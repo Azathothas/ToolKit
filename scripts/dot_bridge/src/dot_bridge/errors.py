@@ -442,6 +442,8 @@ class BridgeError(Exception):
     """Base typed error reported back to callers and MCP clients."""
 
     code: str = "bridge_error"
+    # Fixed name of the check that refused, for logs. Never text of a request or a reply.
+    reason: str | None = None
 
     @property
     def recovery(self) -> str:
@@ -675,6 +677,10 @@ _CLIENT_GUIDANCE = {
     415: "The backend does not support this format. Send the request in a supported format.",
 }
 UPSTREAM_GENERIC_CODES = frozenset({"backend_error", "asb_rpc_error"})
+# Codes that many checks share. A log needs the check too.
+UNSPECIFIC_CODES = frozenset(
+    {"bridge_error", "busy", "conversation_conflict", "upstream_unavailable", "validation_error"}
+)
 
 
 class UpstreamClientError(BackendError):
@@ -712,6 +718,34 @@ def upstream_status(exc: BaseException) -> int | None:
 def permanent_client_status(status: int | None) -> bool:
     """Shared default for client refusals, excluding timeouts and throttling."""
     return status is not None and 400 <= status < 500 and status not in (408, 429)
+
+
+def refusal_reason(exc: BaseException) -> str:
+    """Name the check that refused: its explicit reason, its specific code, or the function that raised."""
+    if reason := getattr(exc, "reason", None):
+        return str(reason)
+    details = getattr(exc, "details", None) or {}
+    if details.get("turn_failed"):
+        service = str(details.get("service_code") or "")
+        return service.lower() if re.fullmatch(r"[A-Za-z0-9_]{1,64}", service) else "turn_failed"
+    for key, reason in (
+        ("frontier", "history_incomplete"),
+        ("outage", "service_unreachable"),
+        ("reconcile_after", "submission_unresolved"),
+        ("operator_action", "prior_turn_unverified"),
+    ):
+        if details.get(key):
+            return reason
+    code = getattr(exc, "code", None)
+    if code and code not in UNSPECIFIC_CODES:
+        return str(code)
+    site, trace = None, exc.__traceback__
+    while trace:
+        module = str(trace.tb_frame.f_globals.get("__name__") or "")
+        if module.startswith(__package__ + "."):
+            site = f"{module.rsplit('.', 1)[-1]}.{trace.tb_frame.f_code.co_name}"
+        trace = trace.tb_next
+    return site or str(code or type(exc).__name__)
 
 
 def upstream_retryable(exc: BaseException) -> bool:

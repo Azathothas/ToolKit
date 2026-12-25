@@ -224,9 +224,13 @@ def test_malformed_optional_proof(tmp_path):
     turn.store = pb.BindingStore(tmp_path)
     turn.binding = turn.store.get(turn.binding.key)
     with pytest.raises(BridgeError) as exc:
-        turn.resume([turn.old, turn.current])
+        turn.resume([result("unknown", "wrong"), turn.current])
     assert exc.value.code == "conversation_conflict"
-    turn.resume([turn.current])
+    # The replayed history itself proves this copy.
+    turn.resume([turn.old, turn.current])
+    turn.handle.submit_tool_output.assert_called_once_with(
+        "rpc-" + turn.current["call_id"], turn.current["output"], success=True
+    )
 
 
 def test_upgrade_before_display_eviction(tmp_path):
@@ -280,9 +284,12 @@ def test_unpaired_result(tmp_path, restart, declare_pending):
 def test_changed_history_with_identical_copies(tmp_path):
     turn = Conversation(tmp_path, 3, "current", "header", True)
     turn.history[0]["content"] = "edited"
-    with pytest.raises(BridgeError) as exc:
+    turn.pool.effective_instructions.return_value = ""
+    turn.pool.acquire.side_effect = RuntimeError("new worker")
+    # The edited history is a new start. Its results never reach the old pause.
+    with pytest.raises(RuntimeError, match="new worker"):
         turn.resume([turn.current, turn.current])
-    assert exc.value.code == "conversation_conflict"
+    assert turn.pool.acquire.call_args.kwargs["fresh"] is True
     turn.handle.submit_tool_output.assert_not_called()
 
 
@@ -307,10 +314,10 @@ def test_old_candidate_without_declaration_identity(tmp_path):
 def test_imported_output_cannot_become_an_answer(tmp_path):
     imported = result("imported", "first")
     turn = Conversation(tmp_path, 3, "current", "header", True, imported=[declaration("imported"), imported])
-    with pytest.raises(BridgeError) as exc:
-        turn.resume([turn.current, imported])
-    assert exc.value.code == "conversation_conflict"
-    turn.handle.submit_tool_output.assert_not_called()
+    turn.resume([turn.current, imported])
+    turn.handle.submit_tool_output.assert_called_once_with(
+        "rpc-" + turn.current["call_id"], turn.current["output"], success=True
+    )
 
 
 if __name__ == "__main__":

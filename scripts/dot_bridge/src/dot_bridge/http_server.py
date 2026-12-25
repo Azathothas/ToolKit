@@ -41,7 +41,7 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -49,7 +49,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import analytics, anthropic, artifacts, desktop_proxy, dot_limits, hedge, pool, replay, room_protocol, wire
+from filelock import Timeout
+
+from . import (
+    __version__,
+    analytics,
+    anthropic,
+    artifacts,
+    desktop_proxy,
+    dot_limits,
+    hedge,
+    pool,
+    replay,
+    room_protocol,
+    wire,
+)
 from .agents import wait_delivery
 from .analytics import discover_unified_models, estimate_tokens
 from .arguments import TASK, check, check_dot_tier
@@ -91,6 +105,7 @@ from .errors import (
     classify_upstream,
     permanent_client_status,
     redact_text,
+    refusal_reason,
     upstream_status,
 )
 from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
@@ -252,6 +267,10 @@ _ENVIRONMENT_FAILURE_STATUS = {
     "cloud_env_expired": 410,
     "cloud_env_offline": 503,
     "edge_blocked": 503,
+    # A lost turn stays lost. A repeat of the same request cannot bring it back.
+    "thread_not_found": 404,
+    "turn_finished": 409,
+    "conversation_conflict": 409,
     "forbidden": 403,
     "account_restricted": 403,
     "room_forbidden": 403,
@@ -382,8 +401,6 @@ def _status_for(exc: BaseException) -> int:
     code = getattr(exc, "code", "")
     if code in ("interrupted", "cancelled", "turn_stalled", "turn_timeout", "request_timeout"):
         return _failure_status(code)
-    if code == "conversation_conflict":
-        return 409
     if code in ("busy", "room_busy"):
         return 429
     if code in ("catalog_busy", "server_busy") or code.startswith("admission_"):
@@ -398,6 +415,24 @@ def _status_for(exc: BaseException) -> int:
     if exc_status == 504 or "timed out" in str(exc).lower():
         return 504
     return 502
+
+
+@contextmanager
+def _claim(home, key):
+    """Claim a receipt. Requests share a fixed set of lock files, so the owner can be unrelated work."""
+    with ExitStack() as stack:
+        try:
+            receipt = stack.enter_context(replay.claim(home, key))
+        except BridgeError as exc:
+            if not isinstance(exc.__cause__, Timeout):
+                raise
+            busy = BridgeError(
+                "Another request holds the receipt lock. The gateway sent nothing. Retry the same request.",
+                code="server_busy",
+            )
+            busy.reason, busy.retry_after = "receipt_lock", 2
+            raise busy from exc
+        yield receipt
 
 
 def _require_completed(status: Any, error: Any = None) -> None:
@@ -981,6 +1016,12 @@ class _ServerState:
             val = entry.get(key)
             if val is not None:
                 safe_entry[key] = redact_text(val) if isinstance(val, str) else val
+        code, outcome = entry.get("error_code"), entry.get("outcome")
+        failed = entry.get("status", 200) >= 400 or code or outcome in ("failed", "interrupted")
+        if failed:
+            safe_entry["reason"] = entry.get("reason") or code or outcome or f"http_{entry['status']}"
+        if failed or "wire" in entry:
+            safe_entry["version"] = __version__
         line = json.dumps(safe_entry, ensure_ascii=False) + "\n"
         with self.log_lock:
             if self.config.log_requests:
@@ -1453,7 +1494,12 @@ def create_http_server(
             if self._local_wire:
                 self._log_local(self._wire_status(status, self._pool_error), err_code or err_type)
             if self._rpc and self._pool_error and err_code != "model_unavailable":
-                if err_code in (dot_limits.WORKER, dot_limits.DAILY) or self._pool_error.details.get("operator_action"):
+                if (
+                    err_code in (dot_limits.WORKER, dot_limits.DAILY)
+                    or self._pool_error.reason
+                    or self._pool_error.details.get("operator_action")
+                ):
+                    # The bridge wrote this message for the client. Add the cause to it.
                     message += " " + _rpc_summary(self._rpc)
                 else:
                     message = _rpc_message(self._rpc)
@@ -1501,7 +1547,7 @@ def create_http_server(
 
         def _generation_error(self, exc, log, started, headers=None, *, on_refusal=None, **fields):
             self._rpc = _rpc_fields(exc)
-            log.update(self._rpc)
+            log.update(self._rpc, reason=refusal_reason(exc))
             if action := exc.details.get("operator_action"):
                 log["operator_action"] = action
             exc = classify_upstream(exc)
@@ -3143,7 +3189,7 @@ def create_http_server(
                     if not owner:
                         self._log_join(log, started)
                         return
-                    with replay.claim(pctx.codex_home, key) as receipt:
+                    with _claim(pctx.codex_home, key) as receipt:
                         # The claim may have waited for another request to publish.
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
@@ -3232,6 +3278,9 @@ def create_http_server(
                             break
                         cancelled.wait(min(remaining, 0.2))
                     if time.monotonic() >= end:
+                        # The receipt counts on the wall clock, which can lag by some milliseconds.
+                        while receipt.outage_seconds() < replay.MAX_OUTAGE_S and time.monotonic() < end + 1:
+                            time.sleep(0.01)
                         raise receipt.blocked()
                     try:
                         self.server.check_admission()
@@ -3803,6 +3852,7 @@ def create_http_server(
                 client_gone, status = True, 499
             except BridgeError as exc:
                 self._rpc = _rpc_fields(exc)
+                log["reason"] = refusal_reason(exc)
                 failure = classify_upstream(exc)
                 status = self._wire_status(_status_for(failure), failure)
                 client_gone = failure.code != "model_unavailable"
@@ -3863,7 +3913,10 @@ def create_http_server(
         ) -> None:
             fields = ex.log_fields()
             if ex.error_code:
-                fields.update(self._rpc or _rpc_fields(getattr(ex.handle, "upstream_error", None)))
+                cause = getattr(ex.handle, "upstream_error", None)
+                fields.update(self._rpc or _rpc_fields(cause))
+                if isinstance(cause, BridgeError) and cause.code == ex.error_code:
+                    log.setdefault("reason", refusal_reason(cause))
             if outcome := getattr(ex, "recovery", None) or getattr(req.receipt, "recovery", None):
                 fields["replay_outcome"] = outcome
             if getattr(ex, "spare_timings", None) is not None:

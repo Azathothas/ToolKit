@@ -47,6 +47,7 @@ from .asb import (
     LOCAL_TOOL_PREFIX,
     RPC_METHODS,
     TERMINAL_TURN_STATES,
+    TOOL_SETTLE_S,
     TURN_AWAITING_TOOLS,
     ToolCall,
     TurnEvent,
@@ -69,10 +70,13 @@ from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     UPSTREAM_GENERIC_CODES,
     AsbRpcError,
+    AuthError,
     BridgeError,
     CloudEnvBusyError,
     CloudEnvExpiredError,
     CloudEnvOfflineError,
+    ThreadNotFoundError,
+    UsageLimitExceededError,
     ValidationError,
     upstream_status,
 )
@@ -122,6 +126,12 @@ MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
 PAUSE_WAIT_S = 5.0
+# An unproven outcome of a tool result may block its conversation this long. Then the gateway rebuilds it.
+UNCERTAIN_S = replay.MAX_UNCERTAIN_S
+# New threads that one request may use, each after its own lost submission.
+MAX_REBUILDS = 3
+# A new Attach shows the open tool calls of a turn within this time.
+ATTACH_WAIT_S = 2.0
 # Idle seconds before the bridge archives a binding's worker. Stateless bindings are cheap to lose.
 BINDING_TTL_S = {"header": 86400.0, "cache_key": 86400.0, "previous_response": 3600.0, "prefix": 1800.0}
 DEFAULT_BINDING_TTL_S = 1800.0
@@ -320,8 +330,80 @@ def item_hash(raw: Any) -> str:
     return _sha(compact(normalized))[:HASH_LEN]
 
 
-def _tool_result_conflict(message: str = "Unknown tool result for this pause.") -> BridgeError:
-    return BridgeError(message, code="conversation_conflict")
+def _conflict(message: str, reason: str, **details: Any) -> BridgeError:
+    """A final refusal of this request. `reason` names the check in the access log."""
+    error = BridgeError(message, code="conversation_conflict", details=details)
+    error.reason = reason
+    return error
+
+
+def _tool_result_conflict(
+    message: str = "This tool result belongs to no known call. Send the call and its result together.",
+    reason: str = "unknown_tool_result",
+) -> BridgeError:
+    return _conflict(message, reason)
+
+
+def _whole_history(req: ProviderRequest) -> bool:
+    """A new thread can continue from this request alone: no server-side prefix, no result without its call."""
+    calls = {i["call_id"] for i in req.items if i.get("type") in CALL_TYPES}
+    results = {i["call_id"] for i in req.items if i.get("type") in OUTPUT_TYPES}
+    return not req.previous_response_id and results <= calls
+
+
+class TurnLost(BridgeError):
+    """The turn or thread behind this conversation is gone. The request history can replace it."""
+
+    code = "conversation_conflict"
+    reason = "turn_lost"
+
+    def __init__(self, *, over: bool = True) -> None:
+        super().__init__("The earlier worker turn is lost.")
+        # False: nobody proved that the old turn ended. Interrupt it.
+        self.over = over
+
+
+# Failures that a second turn would only repeat.
+FINAL_TURN_CODES = frozenset({dot_limits.WORKER, dot_limits.DAILY, "model_unavailable"})
+# The same for typed service errors, in lower case and without prefix and separators.
+FINAL_SERVICE_ERRORS = frozenset({"contextwindowexceeded", "badrequest", "unauthorized", "cyberpolicy"})
+# Ends of the local reader. They prove nothing about the turn at the service.
+READER_LOSS_CODES = frozenset(
+    {"stream_lost", "upstream_unavailable", "asb_rpc_error", "timeout", "turn_stalled", "rate_limit_exceeded"}
+)
+
+
+def _no_history() -> BridgeError:
+    return _conflict(
+        "The earlier worker turn is lost, and this request does not carry the whole history. Resend the "
+        "full conversation, with each tool call and its result, without previous_response_id.",
+        "no_history",
+    )
+
+
+def _rebuild_limit(count: int) -> BridgeError:
+    return _conflict(
+        f"The gateway repeated this request {count} times on a new worker and got no answer. "
+        "Send a new message to continue from the conversation history.",
+        "rebuild_limit",
+        operator_action=replay.MANUAL_ACTION,
+    )
+
+
+def _environment_effects(*, open_turn: bool) -> BridgeError:
+    """The refusal for work that ran in a worker environment. Its effects stay outside the conversation."""
+    if open_turn:
+        text = (
+            "The gateway cannot follow the earlier turn. It ran in a worker environment, so its commands and file "
+            "changes may have run or may still run. Check them first. Then send a new message to continue on a new "
+            "worker."
+        )
+    else:
+        text = (
+            "The worker of this conversation is gone, with the files of its environment. This request did not run. "
+            "Send it again to continue on a new worker."
+        )
+    return _conflict(text, "environment_effects", operator_action=replay.MANUAL_ACTION)
 
 
 def _output_fingerprints(item: dict) -> tuple[str, ...]:
@@ -1159,6 +1241,10 @@ class Binding:
     owner_guard: threading.RLock = field(default_factory=threading.RLock, repr=False)
     fenced: bool = False
     orphan: replay.Receipt | None = field(default=None, repr=False)
+    orphan_since: float = 0.0
+    # Requests without a receipt: the last one that got no answer, how often it went out, since when,
+    # and whether it may have effects at the service.
+    unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
 
     def live_handle(self) -> Any:
         h = self.handle
@@ -1345,7 +1431,7 @@ class BindingStore:
         with binding.owner_guard:
             if binding.fenced:
                 if required:
-                    raise BridgeError("Conversation owner retired.", code="conversation_conflict")
+                    raise _conflict("Conversation owner retired.", "owner_retired")
                 return
             self._save(binding, required=required)
 
@@ -1380,6 +1466,7 @@ class BindingStore:
             new.paused = {}
             new.last_response_id = None
             new.orphan = receipt
+            new.orphan_since = self.clock()
             new.handle = owner.handle
             with self._lock:
                 if self._bindings.get(old.key) is not old:
@@ -1517,6 +1604,11 @@ def _stop_reader(handle):
 class Exchange:
     """One HTTP request's share of a worker turn. Admission already happened when this exists."""
 
+    # The service lists the turn as running, but nothing shows yet that it goes on with the results.
+    unproven = False
+    # Sends the results of calls that a new reader shows late. Returns False when none is open.
+    resend: Callable[[], bool] | None = None
+
     def __init__(
         self,
         bridge: WorkerBridge,
@@ -1555,6 +1647,9 @@ class Exchange:
         self._ordered: list[str] = []
         self._closed = False
         self._committed = False
+        # The verdict at commit. A retired owner never commits.
+        self._final_effort: tuple[str, str] | None = None
+        self._final_model: tuple[str | None, str] | None = None
         self.no_readers: Callable[[], bool] | None = None
         self.environment: EnvironmentSpec = getattr(self.session, "environment", NONE)
         self.instruction_delivery = getattr(handle, "signals", {}).get("instructions", "unverified")
@@ -1648,7 +1743,7 @@ class Exchange:
             or other.state is not self.state
             or other.req is not self.req
         ):
-            raise BridgeError("Invalid spare transfer.", code="conversation_conflict")
+            raise _conflict("Invalid spare transfer.", "spare_transfer")
         self._final_model = self._model_evidence()
         self._final_effort = self._effort()
         target = self.binding
@@ -1732,8 +1827,8 @@ class Exchange:
         return None, "unconfirmed"
 
     def log_fields(self) -> dict[str, Any]:
-        effort, evidence = self._final_effort if self._closed else self._effort()
-        model, model_evidence = self._final_model if self._closed else self._model_evidence()
+        effort, evidence = self._final_effort or self._effort()
+        model, model_evidence = self._final_model or self._model_evidence()
         return {
             "requested_model": self.req.model,
             "effective_model": model,
@@ -1914,12 +2009,17 @@ class Exchange:
         if self.announce:
             self.announce = False
             yield self._progress(PROVISIONING_NOTE)
+        silent_since = time.monotonic()
         while True:
+            if self.unproven and time.monotonic() - silent_since >= replay.MAX_OUTAGE_S:
+                yield self._give_up(f"was silent for {replay.MAX_OUTAGE_S:g} seconds after a tool result")
+                return
             got = False
             # A busy reader can keep yielding control signals past its queue wait timeout.
             poll_at = time.monotonic() + keepalive_s
             for ev in self._events(keepalive_s):
                 got = True
+                silent_since = time.monotonic()
                 if time.monotonic() >= poll_at:
                     yield Out("keepalive")
                     poll_at = time.monotonic() + keepalive_s
@@ -1967,6 +2067,18 @@ class Exchange:
                         )
                     return
             if self.handle.status == TURN_AWAITING_TOOLS:
+                if self.resend:
+                    try:
+                        sent = self.resend()
+                    except BridgeError as exc:
+                        log.warning("late tool result not delivered: %s", exc.code)
+                        yield self._give_up("did not take a tool result")
+                        return
+                    if sent:
+                        pending.clear()
+                        self.unproven = False
+                        yield Out("keepalive")
+                        continue
                 emitted = set(self.binding.calls.values()) | set(self.binding.answered)
                 fresh = [c for c in pending if c.request_id not in emitted]
                 if not fresh:
@@ -2008,6 +2120,17 @@ class Exchange:
             note = self._container_progress() if not got else None
             yield note if note is not None else Out("keepalive")
 
+    def _give_up(self, what: str) -> Out:
+        """End a turn that does not go on after a tool result. A repeat starts a new worker from its history.
+
+        Such a turn has no effects at the service: a worker with an environment gets no client tools.
+        """
+        message = f"The worker turn {what}. Send the full conversation again."
+        _stop_reader(self.handle)
+        self.binding.hash_version = 0
+        self.final_status, self.error_code = "failed", "turn_stalled"
+        return Out("end", status="failed", code="turn_stalled", message=message, usage=dict(self.response_usage))
+
     def _fail_calls(self, request_ids: list[str], why: str) -> None:
         for rid in request_ids:
             try:
@@ -2024,7 +2147,7 @@ class Exchange:
         with self.binding.owner_guard:
             if self.binding.fenced:
                 if required:
-                    raise BridgeError("Conversation owner retired.", code="conversation_conflict")
+                    raise _conflict("Conversation owner retired.", "owner_retired")
                 return
             self._commit(required=required)
 
@@ -2270,9 +2393,12 @@ class WorkerBridge:
             if not candidate or candidate.scope != scope or cid not in candidate.paused.get("calls", {}):
                 continue
             if not candidate.prefix or hashes[: len(candidate.prefix)] != candidate.prefix:
-                raise BridgeError("Changed history for the saved pause.", code="conversation_conflict")
+                # An edited copy of the history is separate work. The original pause stays with its owner.
+                continue
             if owner and owner.key != candidate.key:
-                raise _tool_result_conflict("Tool results belong to different pauses.")
+                raise _tool_result_conflict(
+                    "These tool results belong to different conversations. Send them separately.", "mixed_tool_results"
+                )
             owner = candidate
         if owner:
             return owner, "prefix"
@@ -2295,7 +2421,7 @@ class WorkerBridge:
         key = "gw1:one:" + secrets.token_hex(16)
         return st.store.create(key, "one_shot", scope), "one_shot"
 
-    def _lock_binding(self, st, binding):
+    def _lock_binding(self, st, binding, *, whole_history=False):
         """Fence a disconnected HTTP owner without releasing another thread's mutex."""
         acquired = binding.lock.acquire(blocking=False)
         owner = binding.owner
@@ -2324,9 +2450,27 @@ class WorkerBridge:
                 handle = binding.handle
                 result = replay.lookup(st.pool.asb, handle.session.thread_id, prior.data.copy())
                 if result.outcome != "admitted" or result.status not in replay.TERMINAL_STATUSES:
-                    cause = "is still running" if result.status == "in_progress" else "cannot be verified"
-                    raise prior.prior_error(f"lost its client and {cause}")
-                if handle.status not in TERMINAL_TURN_STATES:
+                    # The environment of the old turn counts, not the one that this request selects.
+                    effects = (
+                        binding.environment != "none" or getattr(handle.session, "environment", NONE).mode != "none"
+                    )
+                    # Work with effects may finish. A service that does not answer can come back.
+                    wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
+                    if self.clock() - binding.orphan_since < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
+                        cause = "is still running" if result.status == "in_progress" else "cannot be verified"
+                        error = prior.prior_error(f"lost its client and {cause}")
+                        error.reason = "prior_request_open"
+                        raise error
+                    # The client moved on. Its next complete request continues from the history.
+                    if effects:
+                        handle._driver.detach()
+                    self._drop_turn(st, binding, over=effects)
+                    binding.orphan = None
+                    if effects:
+                        raise _environment_effects(open_turn=True)
+                    if not whole_history:
+                        raise _no_history()
+                elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
                 st.store.save(binding, required=True)
                 binding.handle = None
@@ -2455,44 +2599,44 @@ class WorkerBridge:
             if delay := receipt.delay():
                 raise replay._frontier_error(delay)
             saved = {}
+        whole_history = _whole_history(req)
         if receipt:
             receipt.safe = (
-                plane == "worker"
-                and environment.mode == "none"
-                and not req.previous_response_id
-                and not req.cloud_alias
-                and not req.has_attachments
-                and not req.artifacts
-                and not pool_admission
-                and not resume_only
-                and saved.get("safe", True) is True
+                plane == "worker" and environment.mode == "none" and whole_history and saved.get("safe", True) is True
             )
         if resume_only and not saved:
-            raise BridgeError("An active receipt is required to reattach.", code="conversation_conflict")
+            raise _conflict("An active receipt is required to reattach.", "no_receipt")
         if saved:
-            if "outage_started" in saved and receipt.due() and not saved.get("resolve_requested"):
-                raise receipt.blocked()
             if receipt.delay():
                 raise receipt.unresolved()
-            if not saved.get("key"):
-                raise receipt.unresolved()
-            binding = st.store.get(saved["key"])
+            binding = st.store.get(saved["key"]) if saved.get("key") else None
             if not binding or binding.scope != binding_scope(owner, req.agent_name, req.lane):
-                if saved.get("state") == "submitting":
+                if not receipt.due():
                     raise receipt.unresolved()
-                raise BridgeError("Prior worker unavailable. Check the original thread.", code="conversation_conflict")
+                if not receipt.safe:
+                    raise receipt.blocked()
+                # The local record of the earlier turn is gone, and its time is over. Use the history.
+                receipt.rejected()
+                saved = {}
+        if saved:
             kind = "previous_response" if req.previous_response_id else binding.kind
         else:
             binding, kind = self._resolve_binding(st, req, owner, hashes)
-        binding = self._lock_binding(st, binding)
+        binding = self._lock_binding(st, binding, whole_history=whole_history)
+        rebuild = False
+        # A failed turn is reported once. A repeat of its request then starts a new turn.
+        reported = saved.get("state") == "active"
         try:
             evidence_start = time.time()
             if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
                 expected = saved.get("prefix", [])
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
-                    raise BridgeError("Submission history changed.", code="conversation_conflict")
+                    raise _conflict("Submission history changed.", "receipt_history_changed")
                 try:
                     resume_delivery = self._reconcile(st, binding, req, plane, environment)
+                except TurnLost as lost:
+                    self._rebuild(st, binding, req, environment, hashes, lost)
+                    resume_delivery = rebuild = True
                 except BridgeError as exc:
                     if (
                         "outage_started" in receipt.data
@@ -2500,8 +2644,8 @@ class WorkerBridge:
                         or not exc.details.get("operator_action")
                     ):
                         raise
-                    self._isolate(st, binding, req)
-                    resume_delivery = True
+                    self._rebuild(st, binding, req, environment, hashes)
+                    resume_delivery = rebuild = True
                 saved = {} if resume_delivery else receipt.data
             if saved:
                 if (
@@ -2510,24 +2654,33 @@ class WorkerBridge:
                     or binding.prefix != saved["prefix"]
                     or (binding.prefix[-len(hashes) :] if req.previous_response_id else binding.prefix) != hashes
                 ):
-                    raise BridgeError(
-                        "Conversation advanced. Retrieve the earlier result.", code="conversation_conflict"
+                    raise _conflict("Conversation advanced. Retrieve the earlier result.", "conversation_advanced")
+                try:
+                    session = st.pool.acquire(
+                        binding.worker_key or binding.key,
+                        model=req.model,
+                        effort=req.effort,
+                        context_window=req.context_window,
+                        tools=req.tools,
+                        developer_instructions=developer_instructions(req, environment),
+                        origin=PLANE_ORIGINS[plane],
+                        environment=environment,
+                        binding=saved,
                     )
-                session = st.pool.acquire(
-                    binding.worker_key or binding.key,
-                    model=req.model,
-                    effort=req.effort,
-                    context_window=req.context_window,
-                    tools=req.tools,
-                    developer_instructions=developer_instructions(req, environment),
-                    origin=PLANE_ORIGINS[plane],
-                    environment=environment,
-                    binding=saved,
-                )
+                except BridgeError as exc:
+                    if exc.code != "worker_lost":
+                        raise
+                    self._rebuild(st, binding, req, environment, hashes, TurnLost())
+                    rebuild, saved = True, {}
+            if saved:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
-                    raise BridgeError("Worker changed. Check the original thread.", code="conversation_conflict")
+                    raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
                 receipt.answered()
+                if reported and receipt.safe and self._turn_failed(st, binding.handle, saved):
+                    self._rebuild(st, binding, req, environment, hashes, TurnLost())
+                    rebuild, saved = True, {}
+            if saved:
                 binding.calls = {}
                 exchange = Exchange(
                     self,
@@ -2543,7 +2696,7 @@ class WorkerBridge:
                 exchange.response_id = saved["response_id"]
             else:
 
-                def admit():
+                def admit(rebuild):
                     return self._admit(
                         st,
                         binding,
@@ -2553,10 +2706,14 @@ class WorkerBridge:
                         plane=plane,
                         environment=environment,
                         pool_admission=pool_admission,
+                        rebuild=rebuild,
                     )
 
                 try:
-                    exchange = admit()
+                    exchange = admit(rebuild)
+                except TurnLost as lost:
+                    self._rebuild(st, binding, req, environment, hashes, lost)
+                    exchange = admit(True)
                 except BridgeError as exc:
                     if (
                         not receipt
@@ -2570,8 +2727,8 @@ class WorkerBridge:
                     receipt.answered()
                     if not receipt.due():
                         raise receipt.unresolved() from exc
-                    self._isolate(st, binding, req)
-                    exchange = admit()
+                    self._rebuild(st, binding, req, environment, hashes)
+                    exchange = admit(True)
                 if receipt:
                     exchange.response_id = receipt.response_id or exchange.response_id
                     st.store.save(binding, required=True)
@@ -2607,37 +2764,237 @@ class WorkerBridge:
             raise
         return exchange
 
-    def _isolate(self, st, binding, req):
-        """Fence one uncertain client-only turn while holding both the receipt and binding locks."""
+    @staticmethod
+    def _turn_failed(st, handle, saved):
+        """The service reports this turn as failed, for a reason that a new turn can avoid."""
+        if handle.status not in ("failed", "interrupted") or handle.error_code in FINAL_TURN_CODES:
+            return False
+        cause = getattr(handle, "upstream_error", None)
+        info = str(getattr(cause, "codex_error_info", None) or "").replace("_", "").lower()
+        info = info.removeprefix("codexerrorinfostring")
+        if isinstance(cause, UsageLimitExceededError) or info in FINAL_SERVICE_ERRORS:
+            return False
+        if isinstance(cause, BridgeError) and cause.details.get("turn_failed"):
+            return True
+        return replay.lookup(st.pool.asb, handle.session.thread_id, saved.copy()).status in ("failed", "interrupted")
+
+    def _rebuild(self, st, binding, req, environment, hashes, lost=None):
+        """Drop a lost turn, so that the next admission starts a new thread from the request history.
+
+        The caller holds the receipt and binding locks. Without `lost` the state of the old turn is unknown.
+        """
         receipt = req.receipt
-        saved = receipt.data
-        if (
-            not receipt.safe
-            or saved.get("phase") not in ("dispatching", "tool_delivery", "admitted", "pause_verification")
-            or saved.get("rebuilt")
-            or saved.get("redelivered")
-            or binding.environment != "none"
+        saved = receipt.data if receipt else {}
+        over = lost is not None and lost.over
+        live = binding.live_handle()
+        if saved and (
+            not saved.get("phase")
             or binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix"))
             or binding.generation > saved.get("generation", -1)
-            or not req.items
+            or (
+                live
+                and (
+                    live.turn_id != saved.get("turn_id")
+                    or short_hash(live.session.thread_id, 32) != saved.get("thread_hash")
+                )
+            )
         ):
-            raise receipt.blocked()
+            # The conversation went on after this request. Its present state stays as it is.
+            error = receipt.blocked()
+            error.reason = "receipt_mismatch"
+            raise error
+        open_turn = bool(saved or binding.paused or live)
+        if binding.environment != "none" or (saved and environment.mode != "none"):
+            # Refuse this request and forget the turn, so that a later message can go on.
+            # The receipt of an open turn stays: an equal request must not repeat its commands.
+            if live:
+                live._driver.detach()
+            self._drop_turn(st, binding, over=True)
+            raise _environment_effects(open_turn=open_turn)
+        if not _whole_history(req):
+            self._drop_turn(st, binding, over=over)
+            if receipt:
+                receipt.rejected()
+            raise _no_history()
+        if saved and not receipt.safe:
+            error = receipt.blocked()
+            error.reason = "prior_turn_unverified"
+            raise error
+        rebuilds = int(saved.get("rebuilt", 0))
+        if rebuilds >= MAX_REBUILDS:
+            raise _rebuild_limit(rebuilds)
+        self._drop_turn(st, binding, over=over, turn_id=saved.get("turn_id"))
+        if receipt:
+            # The old submission is closed. A crash from here on proves that the new one was not sent.
+            receipt.data = {}
+            receipt.save(
+                state="submitting",
+                phase="prepared",
+                created_at=time.time(),
+                key=binding.key,
+                generation=binding.generation,
+                previous_prefix=binding.prefix,
+                prefix=hashes,
+                rebuilt=rebuilds + 1,
+                response_id=receipt.response_id,
+            )
+            receipt.recovery = "isolated_rebuild"
+
+    def _drop_turn(self, st, binding, *, over, turn_id=None):
+        """Stop the old turn as far as possible and forget it. The next request starts from its history."""
+        from .upstream import request_deadline
+
         live = binding.live_handle()
+        turn_id = turn_id or binding.paused.get("turn_id")
         if live:
-            if live.turn_id != saved.get("turn_id") or short_hash(live.session.thread_id, 32) != saved.get(
-                "thread_hash"
-            ):
-                raise receipt.blocked()
             _stop_reader(live)
-        # Persist the fence before replacing the worker. A crash must never grant another rebuild.
-        receipt.save(**(saved | {"rebuilt": True, "resolve_requested": False}))
-        receipt.recovery = "isolated_rebuild"
+        elif not over and (session := st.pool.get(binding.worker_key or binding.key)):
+            try:
+                with request_deadline(time.monotonic() + 2):
+                    st.pool.asb.interrupt_turn(session.thread_id, turn_id=turn_id)
+            except (BridgeError, OSError) as exc:
+                log.warning("lost turn not interrupted: %s", type(exc).__name__)
         binding.handle = None
         binding.calls = {}
         binding.paused = {}
+        binding.last_response_id = None
         binding.hash_version = 0
         binding.effort_confirmation = None
         st.store.save(binding, required=True)
+
+    @staticmethod
+    def _turn_evidence(st, binding, live):
+        """What the service says about the paused turn: its status, not_found, unreachable or None."""
+        from .upstream import request_deadline
+
+        thread = live.session.thread_id
+        saved = {"thread_hash": binding.paused.get("thread_hash"), "turn_id": binding.paused.get("turn_id")}
+        result = replay.lookup(st.pool.asb, thread, saved)
+        if result.status or result.outcome == "unreachable":
+            return result.status or result.outcome
+        return "not_found" if WorkerBridge._thread_gone(st.pool.asb, thread, request_deadline) else None
+
+    @staticmethod
+    def _thread_gone(asb, thread, request_deadline):
+        try:
+            with request_deadline(time.monotonic() + 5):
+                asb.list_turns(thread, limit=1)
+        except ThreadNotFoundError:
+            return True
+        except (BridgeError, OSError):
+            pass
+        return False
+
+    def _pause_fault(self, st, binding, req, live, exc=None):
+        """The error for tool results that the paused turn did not take. None: the open calls decide.
+
+        NOT_FOUND names the open tool request, not always the thread: an accepted result also closes it.
+        The history of the thread decides, and only typed answers count.
+        """
+        receipt = req.receipt
+        if not receipt and isinstance(exc, (AuthError, UsageLimitExceededError)):
+            return exc
+        paused = binding.paused
+        code = getattr(exc, "code", None)
+        closed = isinstance(exc, ThreadNotFoundError) or code == "unknown_tool_call"
+        # turn_finished comes from the local reader, before anything goes out.
+        tried = bool((exc and code != "turn_finished") or paused.get("uncertain_since") or paused.get("acknowledged"))
+        status = self._turn_evidence(st, binding, live)
+        if status in ("in_progress", "completed"):
+            if closed or tried and status == "completed":
+                if not receipt:
+                    return None
+            elif status == "completed":
+                return TurnLost()
+        elif (
+            status in ("failed", "interrupted", "ended", "not_found")
+            or isinstance(exc, ThreadNotFoundError)
+            or live.status in TERMINAL_TURN_STATES
+            and live.error_code not in READER_LOSS_CODES
+        ):
+            return TurnLost()
+        if receipt:
+            if exc is None:
+                return BridgeError(
+                    "Cannot verify the tool pause. Check the original turn.", code="upstream_unavailable"
+                )
+            # Permit an immediate evidence check after the first lost delivery reply.
+            if receipt.recovery == "tool_redelivery":
+                receipt.save(**(receipt.data | {"checks": replay.MAX_CHECKS}))
+            return receipt.unresolved(schedule=False)
+        return self._delivery_unknown(st, binding, status)
+
+    def _delivery_unknown(self, st, binding, status=None):
+        """Without a receipt the binding holds the clock of an unproven tool delivery."""
+        paused = binding.paused
+        now = self.clock()
+        since = min(paused.get("uncertain_since", now), now)
+        paused["uncertain_since"] = since
+        st.store.save(binding)
+        if now - since >= UNCERTAIN_S and status != "unreachable":
+            return TurnLost(over=False)
+        action = (
+            "The service does not answer. Retry the same request."
+            if status == "unreachable"
+            else f"Retry the same request. After {UNCERTAIN_S} seconds the gateway stops the old turn and "
+            "continues from the request history."
+        )
+        error = BridgeError(
+            f"Tool result delivery outcome unknown. {action}",
+            code="upstream_unavailable",
+            details={"reconcile_after": 2},
+        )
+        error.reason = "service_unreachable" if status == "unreachable" else "tool_delivery_unknown"
+        error.retry_after = 2
+        return error
+
+    @staticmethod
+    def _open_calls(paused, live):
+        """The calls of a pause that this reader shows as open: call ID to its present request ID."""
+        upstream = paused.get("upstream", {})
+        return {
+            cid: call.request_id
+            for call in live.pending_tool_calls()
+            for cid, rid in paused["calls"].items()
+            if call.request_id == rid or (call.call_id and call.call_id == upstream.get(rid))
+        }
+
+    def _answer_open(self, binding, live, paused, waiting, delta, update):
+        """The service took a part of the batch. Send only the results of the calls that still wait."""
+        calls, upstream = paused["calls"], paused.get("upstream", {})
+        binding.paused = paused | dict(
+            upstream={waiting.get(c, r): upstream[r] for c, r in calls.items() if r in upstream},
+            acknowledged=sorted(calls.keys() - waiting.keys()),
+            calls=calls | waiting,
+        )
+        binding.calls = calls | waiting
+        self._continue(binding, live, delta, update=update)
+
+    @classmethod
+    def _reread_pause(cls, binding, req, live):
+        """Attach a new reader to the paused turn. Return it with the calls that still wait: id to request.
+
+        NOT_FOUND closes one tool request. Other calls of the same batch can stay open. The calls are None
+        when the reader got no usable stream.
+        """
+        paused = binding.paused
+        calls = paused["calls"]
+        if live.status not in TERMINAL_TURN_STATES:
+            live._driver.detach()
+        taken = [rid for cid, rid in calls.items() if cid in paused.get("acknowledged", ())]
+        live = live.session.recover_existing(paused["turn_id"], [*binding.answered, *taken], **_file_options(req))
+        binding.handle = live
+        end = time.monotonic() + ATTACH_WAIT_S
+        while live.status not in TERMINAL_TURN_STATES and time.monotonic() < end:
+            if live.pending_tool_calls():
+                # The calls of one batch arrive one after the other.
+                time.sleep(TOOL_SETTLE_S)
+                break
+            time.sleep(0.025)
+        waiting = cls._open_calls(paused, live)
+        if not waiting and live.status not in TERMINAL_TURN_STATES and "recovery" in live.signals:
+            return live, None
+        return live, waiting
 
     def _reconcile(self, st, binding, req, plane, environment):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
@@ -2688,10 +3045,12 @@ class WorkerBridge:
             return
         turn = result.turn_id or saved.get("turn_id")
         status = result.status
+        if result.outcome == "unknown" and self._thread_gone(session.pool.asb, session.thread_id, request_deadline):
+            raise TurnLost()
+        if submitted and status in ("failed", "interrupted", "ended"):
+            # The turn ended around a lost tool delivery. The request still has the result.
+            raise TurnLost()
         if not turn:
-            if result.outcome == "no_successor" and receipt.due() and receipt.safe:
-                self._isolate(st, binding, req)
-                return True
             raise receipt.unresolved()
         if submitted:
             # RespondServerRequest can time out after commit. A disconnected
@@ -2772,6 +3131,15 @@ class WorkerBridge:
                     return True
                 if not calls and live.status not in TERMINAL_TURN_STATES and live.first_output_ms is None:
                     if keep_turn:
+                        # A confirmed running turn may stay silent for long. Without that confirmation,
+                        # a few checks end the wait.
+                        limit = replay.MAX_OUTAGE_S if status == "in_progress" else UNCERTAIN_S
+                        checks = receipt.data.get("checks", 0) + (status != "in_progress")
+                        receipt.save(**(receipt.data | {"checks": checks}))
+                        if receipt.uncertain_age() >= limit and (
+                            status == "in_progress" or checks >= replay.MAX_CHECKS
+                        ):
+                            raise TurnLost(over=False)
                         raise receipt.unresolved(schedule=False)
                     raise receipt.unresolved()
         elif result.outcome != "admitted":
@@ -2820,14 +3188,15 @@ class WorkerBridge:
         plane: str,
         environment: EnvironmentSpec,
         pool_admission: bool = False,
+        rebuild: bool = False,
     ) -> Exchange:
         origin = PLANE_ORIGINS[plane]
         live = binding.live_handle()
         if live is not None and (
             live.session.origin != origin or getattr(live.session, "environment", NONE) != environment
         ):
-            raise BridgeError("The active turn uses a different plane or environment.", code="conversation_conflict")
-        if req.receipt and req.receipt.recovery == "isolated_rebuild":
+            raise _conflict("The active turn uses a different plane or environment.", "plane_changed")
+        if rebuild:
             suffix, full_hashes, state = list(req.items), hashes, "mismatch"
         elif kind == "previous_response":
             if binding.hash_version != 2 or binding.last_response_id != req.previous_response_id:
@@ -2839,27 +3208,35 @@ class WorkerBridge:
             suffix, full_hashes, state = list(req.items), hashes, "mismatch"
         else:
             suffix, full_hashes, state = list(req.items), hashes, "new"
-        outputs = [i for i in suffix if i.get("type") in OUTPUT_TYPES]
-        accepted = {}
-        if outputs and binding.paused:
-            if state != "matched" or binding.paused.get("generation") != binding.generation:
-                raise BridgeError("Tool result does not match the saved pause.", code="conversation_conflict")
+        # The first result of each waiting call answers it. An edited history abandons the pause:
+        # its results are part of the transcript.
+        outputs, accepted = [], {}
+        if state == "matched" and any(i.get("type") in OUTPUT_TYPES for i in suffix):
             history = None if kind == "previous_response" else req.items[: len(binding.prefix)]
             suffix, accepted = self._pause_results(binding, suffix, history)
-            outputs = [item for item in suffix if item.get("type") in OUTPUT_TYPES]
-        elif len({i["call_id"] for i in outputs}) != len(outputs):
-            raise ValidationError("Duplicate tool result.")
+            waiting = binding.paused.get("calls") or binding.calls
+            answers = {}
+            for item in suffix:
+                if item.get("type") in OUTPUT_TYPES and item["call_id"] in waiting:
+                    answers.setdefault(item["call_id"], item)
+            outputs = list(answers.values())
         delta = [i for i in suffix if not self._is_echo(binding, i)]
-        others = [i for i in delta if i.get("type") not in OUTPUT_TYPES]
+        others = [i for i in delta if not any(i is answer for answer in outputs)]
         requested_effort = req.effort
+        model_changed = live is not None and live.session.requested.get("model") != req.model
+        if outputs and model_changed and any(i.get("type") == "message" and i.get("role") == "user" for i in others):
+            # A new message for another model ends the old turn. Its results travel with the message.
+            outputs, others = [], delta
         if outputs and binding.paused:
             paused = binding.paused
             calls = paused["calls"]
             receipt = req.receipt
-            if receipt:
-                complete = set(calls) == {o["call_id"] for o in outputs}
-                echoed = {i.get("call_id") for i in req.items if i.get("type") in CALL_TYPES}
-                receipt.safe = receipt.safe and complete and set(calls) <= echoed and not req.has_media
+            acknowledged = set(paused.get("acknowledged", ()))
+            if paused.get("generation") != binding.generation:
+                raise TurnLost()
+            if live is None:
+                # Only a pause that the new reader sees again can take the results.
+                binding.calls = {}
             if not binding.calls and receipt and not receipt.data:
                 # Persist the original pause before Attach. No result has been submitted yet.
                 receipt.save(
@@ -2876,18 +3253,24 @@ class WorkerBridge:
                     response_id=receipt.response_id,
                 )
             if live is None:
-                session = st.pool.acquire(
-                    binding.worker_key or binding.key,
-                    model=req.model,
-                    effort=req.effort,
-                    context_window=req.context_window,
-                    tools=req.tools,
-                    developer_instructions=developer_instructions(req, environment),
-                    origin=origin,
-                    environment=environment,
-                    binding=paused,
-                )
-                live = session.recover_existing(paused["turn_id"], binding.answered, **_file_options(req))
+                try:
+                    session = st.pool.acquire(
+                        binding.worker_key or binding.key,
+                        model=req.model,
+                        effort=req.effort,
+                        context_window=req.context_window,
+                        tools=req.tools,
+                        developer_instructions=developer_instructions(req, environment),
+                        origin=origin,
+                        environment=environment,
+                        binding=paused,
+                    )
+                except BridgeError as exc:
+                    if exc.code == "worker_lost":
+                        raise TurnLost() from exc
+                    raise
+                taken = [rid for cid, rid in calls.items() if cid in acknowledged]
+                live = session.recover_existing(paused["turn_id"], [*binding.answered, *taken], **_file_options(req))
                 binding.handle = live
             if (
                 live.turn_id != paused.get("turn_id")
@@ -2895,7 +3278,7 @@ class WorkerBridge:
                 or short_hash(live.session.thread_id, 32) != paused.get("thread_hash")
                 or (binding.calls and binding.calls != calls)
             ):
-                raise BridgeError("Tool pause changed.", code="conversation_conflict")
+                raise TurnLost()
             # Consume replayed text and tool notifications up to the prior pause only.
             if not binding.calls:
                 wait = (
@@ -2904,48 +3287,40 @@ class WorkerBridge:
                     else PAUSE_WAIT_S
                 )
                 deadline = time.monotonic() + wait
+                waiting = {cid: rid for cid, rid in calls.items() if cid not in acknowledged}
+                upstream = {rid: paused.get("upstream", {}).get(rid) for rid in waiting.values()}
                 while time.monotonic() < deadline:
                     for _ in live.events(timeout=min(0.2, max(0, deadline - time.monotonic()))):
                         if time.monotonic() >= deadline:
                             break
                     if live.status in TERMINAL_TURN_STATES:
-                        raise BridgeError(
-                            "Original tool turn already ended. Check its result.", code="conversation_conflict"
-                        )
+                        break
                     pending = live.pending_tool_calls()
-                    upstream = paused.get("upstream", {})
-                    if set(calls.values()) == {c.request_id for c in pending} and all(
-                        c.request_id not in upstream or upstream[c.request_id] == c.call_id for c in pending
+                    if set(waiting.values()) == {c.request_id for c in pending} and all(
+                        upstream[c.request_id] in (None, c.call_id) for c in pending
                     ):
                         binding.calls = dict(calls)
                         break
                     by_call = {c.call_id: c.request_id for c in pending if c.call_id}
-                    if len(by_call) == len(calls) == len(upstream) and set(upstream.values()) == set(by_call):
-                        binding.calls = {cid: by_call[upstream[rid]] for cid, rid in calls.items()}
+                    if len(by_call) == len(waiting) and set(upstream.values()) == set(by_call):
+                        binding.calls = {cid: by_call[upstream[rid]] for cid, rid in waiting.items()}
+                        binding.calls = {cid: binding.calls.get(cid, rid) for cid, rid in calls.items()}
                         paused["calls"] = dict(binding.calls)
                         break
-                if not binding.calls:
-                    raise BridgeError(
-                        "Cannot verify the tool pause. Check the original turn.",
-                        code="upstream_unavailable" if receipt else "conversation_conflict",
-                    )
-        if (
-            live is not None
-            and state == "matched"
-            and (outputs or not others)
-            and live.session.requested.get("model") != req.model
-        ):
-            raise BridgeError(
+                if not binding.calls and (fault := self._pause_fault(st, binding, req, live)):
+                    raise fault
+        if live is not None and state == "matched" and (outputs or not others) and model_changed:
+            raise _conflict(
                 "The active turn uses another model. Retry with the original model or start a new conversation.",
-                code="conversation_conflict",
+                "model_changed",
             )
 
-        if (
-            state == "matched"
-            and outputs
-            and live is not None
-            and all(str(o.get("call_id")) in binding.calls for o in outputs)
-        ):
+        if outputs and live is None:
+            raise TurnLost(over=False)
+        if outputs:
+            # A verification can prove that the service took the results of an earlier attempt.
+            taken = binding.paused and not binding.calls
+            update, resend = "", None
             try:
                 if req.receipt:
                     req.receipt.answered()
@@ -2966,38 +3341,59 @@ class WorkerBridge:
                         response_id=req.receipt.response_id,
                     )
                 update = _instruction_update(binding, req.leading_text)
-                self._continue(binding, live, delta, receipt=req.receipt, update=update)
+                if not taken:
+                    self._continue(binding, live, delta, receipt=req.receipt, update=update)
             except BridgeError as exc:
-                if req.receipt:
-                    # Permit an immediate evidence check after the first lost delivery reply.
-                    if req.receipt.recovery == "tool_redelivery":
-                        req.receipt.save(**(req.receipt.data | {"checks": replay.MAX_CHECKS}))
-                    raise req.receipt.unresolved(schedule=False) from exc
-                raise
-            else:
-                if binding.answer_prefix_start is None:
-                    binding.answer_prefix_start = len(binding.prefix)
-                binding.remember_answers(accepted)
-                binding.prefix = full_hashes
-                exchange = Exchange(
-                    self,
-                    st,
-                    binding,
-                    req,
-                    live,
-                    mode="continue",
-                    binding_kind=kind,
-                    hashes=hashes,
-                    requested_effort=requested_effort,
-                )
-                if update:
-                    # Tool text is not a developer-field admission, even if a later edit reverts the change.
-                    live.instruction_key = None
-                    exchange.instruction_delivery = "unverified"
-                return exchange
+                fault = self._pause_fault(st, binding, req, live, exc)
+                if fault is exc:
+                    raise
+                if fault:
+                    raise fault from exc
+                taken = True
+            if taken:
+                live, waiting = self._reread_pause(binding, req, live)
+                if waiting is None:
+                    raise self._delivery_unknown(st, binding)
+                paused = binding.paused
+                if waiting:
+                    try:
+                        self._answer_open(binding, live, paused, waiting, delta, update)
+                    except BridgeError as exc:
+                        raise self._delivery_unknown(st, binding) from exc
+                    taken = False
+                else:
+                    # The turn already continues with these results. The new reader shows the rest of it.
+                    binding.answered.extend(paused["calls"].values())
+                    binding.calls, binding.paused, binding.leading_text = {}, {}, None
 
-        if state == "matched" and outputs:
-            raise BridgeError("Cannot verify the original tool pause.", code="conversation_conflict")
+                    def resend():
+                        late = self._open_calls(paused, live)
+                        if late:
+                            self._answer_open(binding, live, paused, late, delta, update)
+                        return bool(late)
+
+            if binding.answer_prefix_start is None:
+                binding.answer_prefix_start = len(binding.prefix)
+            binding.remember_answers(accepted)
+            binding.prefix = full_hashes
+            exchange = Exchange(
+                self,
+                st,
+                binding,
+                req,
+                live,
+                mode="resume" if taken else "continue",
+                binding_kind=kind,
+                hashes=hashes,
+                requested_effort=requested_effort,
+            )
+            exchange.unproven = bool(taken)
+            exchange.resend = resend
+            if update:
+                # Tool text is not a developer-field admission, even if a later edit reverts the change.
+                live.instruction_key = None
+                exchange.instruction_delivery = "unverified"
+            return exchange
 
         if state == "matched" and not outputs and not others and live is not None:
             # A retried request (the stream broke) with nothing new: keep streaming the running turn.
@@ -3029,7 +3425,8 @@ class WorkerBridge:
             return max(1, self.transcript_chars(window) - estimate_tokens(policy) * TRANSCRIPT_CHARS_PER_TOKEN)
 
         turn_items = _turn_items(req.items)
-        others = [i for i in _turn_items(delta) if i.get("type") not in OUTPUT_TYPES]
+        # Results without a waiting call (a background report, an ended turn) are context like any other item.
+        others = _turn_items(delta)
 
         def bootstrap(reason, window):
             text = render_transcript(turn_items, reason=reason, max_chars=bootstrap_chars(window))
@@ -3056,12 +3453,22 @@ class WorkerBridge:
             mode = "bootstrap"
             text = bootstrap("new_generation" if state == "mismatch" else "history", req.context_window)
 
-        if req.receipt and req.receipt.recovery == "isolated_rebuild":
+        if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
             text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
         fresh = state in ("new", "mismatch")
-        try:
-            session = st.pool.acquire(
+        lost = 0
+        if binding.unanswered and not req.receipt:
+            request, count, since, effects = binding.unanswered
+            if request == full_hashes and self.clock() - since < replay.MAX_OUTAGE_S:
+                lost = count
+            if lost and effects:
+                raise _environment_effects(open_turn=True)
+            if lost >= MAX_REBUILDS:
+                raise _rebuild_limit(lost)
+
+        def acquire():
+            return st.pool.acquire(
                 binding.worker_key or binding.key,
                 model=req.model,
                 effort=req.effort,
@@ -3072,6 +3479,20 @@ class WorkerBridge:
                 origin=origin,
                 **({"environment": environment} if environment.own_tools else {}),
             )
+
+        try:
+            try:
+                session = acquire()
+            except ThreadNotFoundError as exc:
+                if state != "matched":
+                    raise
+                raise TurnLost() from exc
+            except BridgeError as exc:
+                if state != "mismatch" or environment.own_tools or exc.code != "cleanup_pending":
+                    raise
+                # The old thread waits for its cleanup. The conversation continues under another worker key.
+                binding.worker_key = "gw1:hedge:" + secrets.token_hex(16)
+                session = acquire()
         except DotWorkerLimitError as exc:
             # Acquisition precedes preparation and dispatch of this user turn.
             if not dot_limits.retry_fields(exc):
@@ -3088,10 +3509,7 @@ class WorkerBridge:
             raise
         tag = short_hash(session.thread_id, 16)
         if kind == "previous_response" and binding.thread_tag != tag:
-            raise BridgeError(
-                "Worker replaced. Resend the full conversation without previous_response_id.",
-                code="conversation_conflict",
-            )
+            raise _conflict("Worker replaced. Resend the full conversation without previous_response_id.", "no_history")
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
             window = session.confirmed.get("context_window") or req.context_window
@@ -3104,6 +3522,8 @@ class WorkerBridge:
             try:
                 previous = replay.recent_turns(session)
             except BridgeError as exc:
+                if isinstance(exc, ThreadNotFoundError) and state == "matched":
+                    raise TurnLost() from exc
                 exc.before_dispatch = True
                 if not pool_admission and exc.details.get("frontier"):
                     raise req.receipt.frontier_failure() from exc
@@ -3165,6 +3585,8 @@ class WorkerBridge:
                 and (exc.code == "instructions_unconfirmed" or isinstance(exc, AsbRpcError))
             ):
                 exc.details["unkeyed_submission"] = True
+                since = binding.unanswered[2] if lost else self.clock()
+                binding.unanswered = (full_hashes, lost + 1, since, environment.mode != "none")
             if (
                 pool_admission
                 and rejected
@@ -3175,8 +3597,11 @@ class WorkerBridge:
                 from .pool import AdmissionError
 
                 raise AdmissionError(exc.code, submission="rejected", retry_after=exc.retry_after) from exc
+            if isinstance(exc, ThreadNotFoundError) and rejected and state == "matched":
+                raise TurnLost() from exc
             raise
         binding.handle = handle
+        binding.unanswered = None
         binding.calls = {}
         binding.paused = {}
         binding.answered = []
@@ -3207,6 +3632,8 @@ class WorkerBridge:
             requested_effort=requested_effort,
         )
         exchange.fresh = state == "new"
+        if rebuild:
+            exchange.recovery = "isolated_rebuild"
         if exchange.fresh:
             exchange._input = text
         exchange.announce = provisioning
@@ -3214,10 +3641,30 @@ class WorkerBridge:
 
     @staticmethod
     def _pause_results(binding: Binding, suffix: list[dict], history: list[dict] | None) -> tuple[list[dict], dict]:
-        """Validate copies before routing any result or mutating the binding."""
-        pending = binding.paused["calls"]
+        """Validate the results before routing any of them or mutating the binding.
+
+        The first result of a waiting call answers it. Clients also report later output under the ID of an
+        earlier call, for example from a background cell. Such an item stays in the list as context.
+        """
+        pending = binding.paused.get("calls") or binding.calls
+        declared = {i["call_id"] for i in [*(history or ()), *suffix] if i.get("type") in CALL_TYPES}
+
+        def replayed(cid, fingerprints):
+            """The history of this request already holds the same result."""
+            return any(
+                item.get("type") in OUTPUT_TYPES
+                and item["call_id"] == cid
+                and set(_output_fingerprints(item)).intersection(fingerprints)
+                for item in history or ()
+            )
+
+        start = binding.answer_prefix_start
+        verified = set(binding.prefix[start:]) if start is not None else set()
+        legacy = set(binding.prefix) if None in binding.answer_proofs.values() else set()
         seen = {}
         accepted = {}
+        historical = set()
+        later = False
         items = []
         for item in suffix:
             if item.get("type") not in OUTPUT_TYPES:
@@ -3225,29 +3672,37 @@ class WorkerBridge:
                 continue
             cid = item["call_id"]
             fingerprints = _output_fingerprints(item)
-            if cid in seen:
-                if seen[cid] != fingerprints:
-                    raise ValidationError("Duplicate tool result.")
+            copies = seen.setdefault(cid, [])
+            if fingerprints in copies:
                 continue
-            seen[cid] = fingerprints
+            if copies:
+                flipped = _output_fingerprints({**item, "is_error": not item.get("is_error", False)})
+                if flipped in copies:
+                    error = ValidationError("One tool result is both a success and an error. Send it once.")
+                    error.reason = "contradictory_tool_result"
+                    raise error
+            copies.append(fingerprints)
             if cid in pending:
-                accepted[cid] = fingerprints[0]
+                accepted.setdefault(cid, fingerprints[0])
                 items.append(item)
-        historical = seen.keys() - accepted.keys()
-        start = binding.answer_prefix_start
-        if historical:
-            verified = set(binding.prefix[start:]) if start is not None else set()
-            legacy = set(binding.prefix) if None in binding.answer_proofs.values() else set()
-            for cid in historical:
-                fingerprints = seen[cid]
-                proof = binding.answer_proofs.get(cid)
-                if proof in fingerprints or verified.intersection(fingerprints):
-                    continue
-                if cid in binding.answer_proofs and proof is None and legacy.intersection(fingerprints):
-                    continue
+                continue
+            proof = binding.answer_proofs.get(cid)
+            if (
+                proof in fingerprints
+                or verified.intersection(fingerprints)
+                or (cid in binding.answer_proofs and proof is None and legacy.intersection(fingerprints))
+                or replayed(cid, fingerprints)
+            ):
+                historical.add(cid)
+            elif cid in binding.answer_proofs or cid in declared:
+                items.append(item)
+                later = True
+            else:
                 raise _tool_result_conflict()
-        if not accepted:
-            raise _tool_result_conflict("No result for the current pause.")
+        if pending and not accepted and not later:
+            raise _tool_result_conflict(
+                "The request answers no waiting tool call. Send the result of the waiting call.", "no_waiting_result"
+            )
 
         if binding.incomplete_call_history:
             unknown = {
@@ -3264,10 +3719,11 @@ class WorkerBridge:
                 ambiguous = unknown - proven
                 if ambiguous and (history is None or any(i.get("call_id") in ambiguous for i in history)):
                     raise _tool_result_conflict(
-                        "Unverified earlier tool call. Resend the full history without the echo."
+                        "Unverified earlier tool call. Resend the full history without the echo.",
+                        "unverified_tool_call",
                     )
                 items = [i for i in items if i.get("type") not in CALL_TYPES or i["call_id"] not in proven]
-        return items, {cid: accepted.get(cid, "") for cid in pending}
+        return items, {cid: accepted.get(cid, "") for cid in pending} if accepted else {}
 
     @staticmethod
     def _is_echo(binding: Binding, item: dict[str, Any]) -> bool:
@@ -3303,10 +3759,12 @@ class WorkerBridge:
         # Keep additions between two results there, not after the entire batch.
         # Build every response before answering the first request.
         replies = []
+        waiting = set(binding.calls)
         # Attach to the first result only. A redelivery skips already acknowledged calls.
         prefix = [update, "\n\n"] if update else []
         for item, (label, body) in _render_items(delta):
-            if item["type"] in OUTPUT_TYPES:
+            if item["type"] in OUTPUT_TYPES and item["call_id"] in waiting:
+                waiting.remove(item["call_id"])
                 replies.append((item, [*prefix, body]))
                 prefix = []
             else:
@@ -3315,7 +3773,9 @@ class WorkerBridge:
                     replies[-1][1].append(extra)
                 else:
                     prefix.extend([extra, "\n\n"])
-        answered = set(receipt.data.get("acknowledged", [])) if receipt else set()
+        # Without a receipt the binding itself remembers the calls that the service confirmed.
+        paused = binding.paused
+        answered = set(receipt.data.get("acknowledged", []) if receipt else paused.get("acknowledged", []))
 
         def submit(call_id, output, success):
             if call_id in answered:
@@ -3326,8 +3786,11 @@ class WorkerBridge:
                 exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
                 raise
             answered.add(call_id)
-            if receipt and len(answered) < len(binding.calls):
-                receipt.save(**(receipt.data | {"acknowledged": sorted(answered)}))
+            if len(answered) < len(binding.calls):
+                if receipt:
+                    receipt.save(**(receipt.data | {"acknowledged": sorted(answered)}))
+                elif paused:
+                    paused["acknowledged"] = sorted(answered)
 
         for out, blocks in replies:
             submit(out["call_id"], _join(blocks), not out.get("is_error", False))
