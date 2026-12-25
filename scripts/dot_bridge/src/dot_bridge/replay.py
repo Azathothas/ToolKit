@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -31,15 +31,20 @@ MAX_UNCERTAIN_S = 20
 MAX_OUTAGE_S = 15 * 60
 OUTAGE_RETRY_S = 4
 OUTAGE_HEARTBEAT_S = 15
+# After an outage outlived its window, one new lookup per interval may still settle the receipt.
+RECHECK_S = 60
 JOIN_IDLE_S = 60
 PRIOR_WAIT_S = 8
-TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed"})
-_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds")
+# `ended`: the service proves that the turn no longer runs, but not how it ended.
+TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
+_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
 SILENCE_S = 45
 POLL_S = 1
 HEARTBEAT_S = 10
 CIRCUIT_WAIT_S = 20
+OWNER_WAIT_S = 5
+GUARD_WAIT_S = 5
 current_receipt = ContextVar("provider_receipt", default=None)
 
 
@@ -120,6 +125,12 @@ def fingerprint(req, body, headers, principal, plane, *, account=None, messages=
 
 @dataclass(frozen=True)
 class Lookup:
+    """What one lookup learnt about a submission.
+
+    `admitted`, `not_admitted` and `no_successor` are proof. `incomplete` can continue on the next call.
+    `unreachable` (no connection) and `unanswered` (the service answered UNKNOWN) say nothing about the
+    turn. `unknown` means that a readable history did not settle it."""
+
     outcome: str = "unknown"
     status: str | None = None
     turn_id: str | None = field(default=None, repr=False)
@@ -406,6 +417,8 @@ def transport_failure(exc):
         ):
             return True
         if isinstance(exc, BridgeError):
+            if exc.details.get("turn_failed"):
+                return False  # The service answered. Only the turn failed.
             if exc.code == "timeout" or (exc.details.get("circuit") and exc.details.get("local")):
                 return True
             # ASB retry budgets can re-raise the first disconnected read without its httpx cause.
@@ -428,6 +441,31 @@ def transport_failure(exc):
     return False
 
 
+def _unanswered(exc):
+    """The service replied, but with no usable status: UNKNOWN, INTERNAL or a bare HTTP 5xx."""
+    from .asb import _uncertain_limit
+    from .errors import AsbRpcError
+
+    exc = _uncertain_limit(exc)
+    if type(exc) is not AsbRpcError or transport_failure(exc):
+        return False
+    rpc = exc.rpc_code
+    return str(rpc).upper() in ("2", "UNKNOWN", "13", "INTERNAL") or (rpc is None and (exc.status_code or 0) >= 500)
+
+
+def _pinned(asb, thread, turn):
+    """The state of a known turn from the sources beside ListTurns."""
+    from .asb import AnswerUnreadableError, recover_without_turns
+
+    try:
+        found = recover_without_turns(asb, thread, turn)
+    except AnswerUnreadableError:
+        return Lookup("admitted", "ended", turn)
+    except Exception:
+        return None
+    return found and Lookup("admitted", "in_progress" if found[0] == "running" else found[0], turn)
+
+
 def lookup(asb, thread, saved):
     """A missing or truncated read is not proof that an upstream mutation failed."""
     from .upstream import request_deadline
@@ -437,7 +475,13 @@ def lookup(asb, thread, saved):
         if not thread or short_hash(thread, 32) != saved.get("thread_hash"):
             return Lookup()
         with request_deadline(time.monotonic() + 5):
-            return _lookup(asb, thread, saved)
+            try:
+                return _lookup(asb, thread, saved)
+            except BridgeError as exc:
+                if not _unanswered(exc):
+                    raise
+                turn = saved.get("turn_id")
+                return (turn and _pinned(asb, thread, turn)) or Lookup("unanswered")
     except ValueError:
         saved.pop("identity_scan", None)
         return Lookup()
@@ -683,7 +727,12 @@ class Receipt:
     def evidence(self, asb, thread):
         started = time.time()
         result = lookup(asb, thread, self.data)
-        if result.outcome == "unreachable":
+        # A known turn still has its replay, and a client-only turn may rebuild. Any other
+        # receipt waits for the service as it does for a lost connection.
+        rebuild = self.data.get("safe") and not self.data.get("rebuilt")
+        if result.outcome == "unreachable" or (
+            result.outcome == "unanswered" and not self.data.get("turn_id") and not rebuild
+        ):
             raise self.unavailable(started)
         self.answered()
         return result
@@ -692,11 +741,12 @@ class Receipt:
         if "outage_started" in self.data:
             self.data["outage_seconds"] = self.outage_seconds()
             del self.data["outage_started"]
+            self.data.pop("blocked_until", None)
             self.save(**self.data)
 
     def due(self):
         if "outage_started" in self.data:
-            return self.outage_seconds() >= MAX_OUTAGE_S
+            return self.outage_seconds() >= MAX_OUTAGE_S and time.time() < self.data.get("blocked_until", math.inf)
         return bool(
             self.data.get("resolve_requested")
             or self.data.get("checks", 0) >= MAX_CHECKS - 1
@@ -724,6 +774,8 @@ class Receipt:
 
     def blocked(self):
         if "outage_started" in self.data and self.outage_seconds() >= MAX_OUTAGE_S:
+            if time.time() >= self.data.get("blocked_until", 0):
+                self.save(**(self.data | {"blocked_until": time.time() + RECHECK_S}))
             action = f"dot_bridge replay resolve {self.reference()}"
             return BridgeError(
                 f"Outage recovery expired. Check the original result, then run {action}.",
@@ -933,6 +985,65 @@ class Receipt:
                 handler._write_sse(data, event=kind)
 
 
+_guard_queues = {}
+
+
+@contextmanager
+def _guarded(guard, timeout):
+    """Threads queue for the guard. Only processes poll for its file, else many threads starve each other."""
+    queue = _guard_queues.setdefault(guard.lock_file, threading.Lock())
+    if not queue.acquire(timeout=timeout):
+        raise Timeout(guard.lock_file)
+    try:
+        with guard.acquire(timeout=timeout, poll_interval=0.01):
+            yield
+    finally:
+        queue.release()
+
+
+@contextmanager
+def owned(root, key, wait=0, *, suffix=".lock"):
+    """Own one key until the block ends. Its lock file exists only while somebody owns the key.
+
+    A guard, shared by all keys with the same first digits, covers each opening of a lock file and each removal
+    by its owner, so nobody can lock a file that is already removed. It is free while the block runs: other
+    keys never wait for the work of this one. Raises Timeout, whose `lock_file` is the busy file."""
+    path = root / (key + ".owner" + suffix)
+    lock = FileLock(str(path), mode=0o600)
+    guard = FileLock(str(root / (key[:3] + suffix)), mode=0o600)
+    end = None
+    while not lock.is_locked:
+        try:
+            with _guarded(guard, min(wait, GUARD_WAIT_S)):
+                lock.acquire(timeout=0)
+        except Timeout as exc:
+            now = time.monotonic()
+            end = now + wait if end is None else end
+            if exc.lock_file == guard.lock_file or now >= end:
+                raise
+            time.sleep(min(0.05, end - now))
+    try:
+        yield
+    finally:
+        lock.release()
+        # Windows deletes the file on release unless a new owner has it open. POSIX keeps it. If this
+        # fails, only the file stays, and the next owner of the key or remove_abandoned deletes it.
+        with suppress(OSError):
+            if path.exists():
+                with _guarded(guard, GUARD_WAIT_S), lock.acquire(timeout=0):
+                    path.unlink()
+
+
+def remove_abandoned(root, *, suffix=".lock", age=0):
+    """A killed owner frees its lock but leaves the file. Owning the key removes it."""
+    end = ".owner" + suffix
+    for path in root.glob("*" + end):
+        with suppress(OSError):
+            if path.stat().st_mtime <= time.time() - age:
+                with owned(root, path.name.removesuffix(end), suffix=suffix):
+                    pass
+
+
 @contextmanager
 def claim(home, key, *, expire=True):
     if not key:
@@ -942,24 +1053,28 @@ def claim(home, key, *, expire=True):
 
     root = home / ".dot_bridge" / "replay"
     _ensure_private_dir(root)
-    # Fixed lock stripes bound the number of persistent lock files.
-    lock = FileLock(str(root / (key[:3] + ".lock")))
-    try:
-        lock.acquire(timeout=5)
-    except Timeout as exc:
-        # Live HTTP readers join before reaching this lock. A different process or a
-        # non-stream writer owns the stripe. Never spend the client retry budget here.
-        raise BridgeError(
-            "Another writer owns the receipt. Check the original result before resubmitting.",
-            code="conversation_conflict",
-        ) from exc
-    try:
-        path = root / (key + ".json")
+    path = root / (key + ".json")
+    with ExitStack() as held:
+        try:
+            held.enter_context(owned(root, key, OWNER_WAIT_S))
+        except Timeout as exc:
+            if exc.lock_file.endswith(".owner.lock"):
+                # Live HTTP readers join before reaching this lock. A different process or a
+                # non-stream writer owns the receipt. Never spend the client retry budget here.
+                raise BridgeError(
+                    "Another writer owns the receipt. Check the original result before resubmitting.",
+                    code="conversation_conflict",
+                ) from None
+            busy = BridgeError(
+                "The receipt store is busy. This attempt sent nothing. Retry the same request.", code="server_busy"
+            )
+            busy.before_dispatch, busy.reason, busy.retry_after = True, "receipt_lock", 1
+            raise busy from None
         if expire and int(key[:2], 16) < 4:
             for old in root.glob("*.json"):
                 try:
                     if old.stat().st_mtime < time.time() - TTL:
-                        with FileLock(str(root / (old.stem[:3] + ".lock")), timeout=0):
+                        with owned(root, old.stem):
                             prior = Receipt(old)
                             if (
                                 prior.data.get("state") in ("complete", "frontier")
@@ -970,6 +1085,8 @@ def claim(home, key, *, expire=True):
                                 prior.retire()
                 except (BridgeError, OSError, Timeout):
                     pass
+            # Never touch the locks of running work: each one costs a guard.
+            remove_abandoned(root, age=TTL)
         receipt = Receipt(path)
         if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
             raise BridgeError(
@@ -983,8 +1100,6 @@ def claim(home, key, *, expire=True):
         ):
             receipt.rejected()
         yield receipt
-    finally:
-        lock.release()
 
 
 _streams = {}
@@ -1002,18 +1117,23 @@ class LiveStream:
         self.readers = 0
         self.gone_at = None
         self.owner_gone = False
+        self.given_up = False
         self.terminal = False
 
     def abandoned(self, disconnected):
         with self.changed:
             self.owner_gone |= disconnected
+            if self.given_up:
+                return True
             if self.readers or not self.owner_gone:
                 self.gone_at = None
                 return False
             now = time.monotonic()
             if self.gone_at is None:
                 self.gone_at = now
-            return now - self.gone_at >= READER_GRACE_S
+            # Final: the producer now stops the turn, so nobody may join it any more.
+            self.given_up = now - self.gone_at >= READER_GRACE_S
+            return self.given_up
 
     def start(self, headers):
         with self.changed:
@@ -1040,7 +1160,9 @@ class LiveStream:
             while not handler._disconnected():
                 with self.changed:
                     stalled = time.monotonic() - last_progress >= JOIN_IDLE_S
-                    if self.headers is None and not self.closed:
+                    # A producer that gave up has nothing for a new reader, who takes over when it has left.
+                    nothing = self.headers is None or (self.given_up and not started)
+                    if nothing and not self.closed:
                         if stalled:
                             error = BridgeError(
                                 "Waiting for stream producer headers. Retry the same request.",
@@ -1050,7 +1172,7 @@ class LiveStream:
                             raise error
                         self.changed.wait(POLL_S)
                         continue
-                    if self.headers is None:
+                    if nothing:
                         return False
                     if not started:
                         frame = None
@@ -1214,7 +1336,7 @@ def status(home, asb):
             terminal and (saved.get("turn_id") or time.time() - created >= TTL)
         ):
             try:
-                with FileLock(str(path.parent / (path.stem[:3] + ".lock")), timeout=0):
+                with owned(path.parent, path.stem):
                     current = Receipt(path)
                     if current.reference() != receipt.reference():
                         continue

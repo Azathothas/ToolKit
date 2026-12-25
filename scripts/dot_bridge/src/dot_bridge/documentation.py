@@ -65,6 +65,7 @@ def reconcile(
     import re
     import secrets
     import tempfile
+    import time
     from contextlib import ExitStack
     from pathlib import Path
 
@@ -103,7 +104,15 @@ def reconcile(
                 raise ValueError(f"Staging failed for {path}")
             if previous is not ... and (linked(path) or linked(path.parent) or snapshot(path) != previous):
                 raise ValueError(f"{path.name} changed while staging")
-            staged.replace(path)
+            # Windows refuses the rename while a scanner or reader holds either file.
+            for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+                try:
+                    staged.replace(path)
+                    break
+                except OSError as exc:
+                    if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                        raise
+                    time.sleep(delay)
         finally:
             if staged is not None:
                 staged.unlink(missing_ok=True)

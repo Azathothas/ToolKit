@@ -161,6 +161,38 @@ def test_managed_spawn_terminal_model_refusal(tmp_path, managed, explicit):
         d.close()
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_managed_worker_moves_on_again_only_with_a_readable_history(tmp_path, managed, readable):
+    """Two proofs of an empty refused turn: the history of the thread allows every model once, typed facts one move."""
+    from test_w3_c import answer_script
+
+    write_auth_json(tmp_path / "home")
+    third = dict(CATALOG[1], slug="gpt-6.2-terra")
+    managed.backend.get_wham_models = Mock(return_value={"models": [*CATALOG, third]})
+    history = {"return_value": {"items": []}} if readable else {"side_effect": OSError("offline")}
+    managed.asb.list_items = Mock(**history)
+    answer_script(managed.asb)
+    success = managed.asb.script
+
+    def script(thread, turn, text):
+        if len(managed.asb.added) <= 2:
+            failed = dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)
+            return [notif("turnCompleted", threadId=thread, turn=failed)]
+        return success(thread, turn, text)
+
+    managed.asb.script = script
+    d = server(tmp_path, managed, result_root=tmp_path)
+    try:
+        assert not tool(d, "spawn", name="test", environment="managed", prompt="check")["isError"]
+        page = wait_ready(d, ["test"])[0]
+        models = [turn["model"] for turn in managed.asb.added]
+        assert models[0] == MODEL and len(set(models)) == len(models) == (3 if readable else 2), models
+        assert page["status"] == ("completed" if readable else "failed"), page
+        assert readable or page["error_code"] == "model_unavailable"
+    finally:
+        d.close()
+
+
 def test_remote_plan_and_fleet_use_an_observed_alternative(tmp_path, monkeypatch):
     from dot_bridge import cli, fleet, hosts, remote_mcp
     from dot_bridge.dot_limits import scope
@@ -220,5 +252,9 @@ def test_default_provider_retries_empty_refusal_in_same_response(tmp_path, keyed
             )
             assert again.status_code == 200 and sse_events(again.text)[-1]["type"] == "response.completed"
         assert [call["model"] for call in h.asb.added] == [ALT, MODEL, ALT]
+        # The refused attempt and the answer have their own rows, and only the first one has a reason.
+        refused, answered = h.log(3)[1:3]
+        assert refused["error_code"] == "model_unavailable" and refused["reason"], refused
+        assert answered["status"] == 200 and "reason" not in answered and not answered.get("error_code"), answered
     finally:
         h.stop()

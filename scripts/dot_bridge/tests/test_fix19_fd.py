@@ -175,6 +175,8 @@ def test_setup_local(binaries, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "load_auth_file", Mock(side_effect=AuthError("Sign in.")))
 
     def doctor(args, **kw):
+        if args[0] == "git":  # The nested doctor asks for the commit of this checkout.
+            return subprocess.CompletedProcess(args, 1, "", "")
         capsys.readouterr()
         status = cli.main(args[4:])
         report = capsys.readouterr().out
@@ -587,14 +589,18 @@ esac""",
     else:
         # Substitute verification and the launcher so the test cannot touch any installed tool.
         source = (root / "install.ps1").read_text()
-        resolver = source[source.index("function Get-BridgeRoot"):source.index("function Assert-BridgeTool")]
-        code = resolver + """
+        resolver = source[source.index("function Get-BridgeRoot") : source.index("function Assert-BridgeTool")]
+        code = (
+            resolver
+            + """
         $DryRun=$Yes=$true
         $toolDir='tools'
         function Assert-BridgeTool {}
         function Invoke-TestBridge { $args -join ' '; $global:LASTEXITCODE=0 }
         $bridge='Invoke-TestBridge'
-        """ + source[source.index("$flags = @()") : source.index("if (!$replaced) {")]
+        """
+            + source[source.index("$flags = @()") : source.index("if (!$replaced) {")]
+        )
         args = ["pwsh", "-NoProfile", "-Command", code]
     result = subprocess.run(args, cwd=tmp_path, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr

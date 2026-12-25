@@ -36,7 +36,6 @@ import hashlib
 import io
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -53,6 +52,7 @@ from filelock import FileLock, Timeout
 
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError, redact_text
+from .fileio import atomic_write_text
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
@@ -768,12 +768,12 @@ class ConfigService:
                 return out
         raise CloudEnvConfigError("Cloud configuration listing was incomplete. Retry the lookup.")
 
-    def draft_candidates(self, home=None):
+    def draft_candidates(self, home=None, configs=None):
         """Only current, private bridge configurations qualify for standalone drafts."""
         spec = build_spec()
         candidates = []
         occupied = False
-        for cfg in self.list():
+        for cfg in self.list() if configs is None else configs:
             name = cfg.get("name")
             ident = cfg.get("id")
             if not worker_config_name(name) or (home and name == CONFIG_NAME and _snapshot_pending(home).exists()):
@@ -1049,6 +1049,91 @@ def _worker_checks(cfg, spec):
     return checks
 
 
+_BRIDGE_NAME = re.compile(r"dot-bridge [a-z-]+(?: [a-z-]+)*(?: [1-9][0-9]{0,3})?")
+
+
+def draft_refusal(configs, home, retry, busy_until):
+    """Why no draft can start: what to wait for or stop first, then the free bridge configurations not used here.
+
+    busy_until(config_id) names what holds a configuration, or None. This never selects a configuration.
+    """
+    spec = build_spec()
+    owned = [c for c in configs if _field(c, "is_owner") is True and _valid_id(c.get("id"))]
+    names = [c.get("name") for c in owned]
+    busy, unused = [], []
+    numbered = named = False
+    for cfg, name in zip(owned, names, strict=True):
+        # Other projects are not the bridge's business.
+        if not isinstance(name, str) or not (worker_config_name(name) or _BRIDGE_NAME.fullmatch(name)):
+            continue
+        try:
+            checks = _worker_checks(cfg, spec)
+            current = checks["content_current"] and checks["cwd"]
+            # A released setup that still serves is no reason to update.
+            serves = current and checks["portal_current"]
+            older = not serves and names.count(name) == 1 and _upgrade_revision(cfg, spec)
+        except (TypeError, ValueError):
+            continue
+        if compute_config_name(name):
+            reason = "only for compute up"
+        elif not worker_config_name(name):
+            reason = "this version does not use that name"
+        elif name == CONFIG_NAME and _snapshot_pending(home).exists():
+            try:
+                call = _publication_exit(_pending_record(_snapshot_pending(home)), home)[1]
+            except (BridgeError, OSError, TypeError, ValueError):
+                call = None
+            reason = "unfinished snapshot, run " + (call or "dot_bridge cloudenv verify")
+        elif older:
+            # Other content can be custom or from a newer version. An update would replace it.
+            reason = "setup of an older release, run dot_bridge cloudenv update"
+        elif not current:
+            reason = "another setup"
+        elif not checks["ready"]:
+            reason = "not ready"
+        elif not all(checks.values()):
+            reason = "changed access, network or secret settings"
+        else:
+            reason = None
+        numbered |= current and name != CONFIG_NAME and worker_config_name(name)
+        held = busy_until(cfg["id"]) or ("until its open draft ends" if _field(cfg, "draft") is not None else None)
+        if reason is None:
+            busy.append(f"{name!r} ({held or 'refused or released a moment ago'})")
+            named |= bool(re.search(r"\benv-[0-9a-f]{32}\b", held or ""))
+        elif not held:
+            unused.append(f"{name!r} ({reason})")
+    text = "No free compute slot."
+    if busy:
+        text += f" Busy: {', '.join(busy)}."
+    text += f" Retry in {math.ceil(retry)} s" + (", or stop a lease named here that nobody needs." if named else ".")
+    if unused:
+        text += f" Free, but not usable for a draft: {', '.join(unused)}."
+        # Offered once. The new configuration is current, so later refusals leave it out.
+        if not numbered:
+            text += (
+                " Only if the owner wants one more slot for good: dot_bridge cloudenv pool add 1. "
+                "That configuration is permanent. This program cannot delete it."
+            )
+    return text
+
+
+def configured_uses():
+    """Names and ids that this profile takes without a lease or a saved selection, each with the reason."""
+    uses = {
+        CONFIG_NAME: "Default for managed workers and drafts.",
+        OFFLINE_CONFIG_NAME: "Default for workers without network access.",
+        COMPUTE_CONFIG_NAME: "Default for compute up.",
+    }
+    for value, reason in (
+        (_wire_choice(), f"Chosen by {WIRE_KEY} in wire.json."),
+        (bridge_env.get(ENV_OVERRIDE), f"Chosen by {ENV_OVERRIDE}."),
+        (bridge_env.get(OFFLINE_ENV_OVERRIDE), f"Chosen by {OFFLINE_ENV_OVERRIDE}."),
+    ):
+        if value and value.strip():
+            uses[value.strip()] = reason
+    return uses
+
+
 # --- which config a worker forks onto ---
 
 
@@ -1089,9 +1174,7 @@ def write_selection(home: Path, value: str | None) -> Path:
         "config": value,
         "selected_at": dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z"),
     }
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(body, indent=1) + "\n")
     return path
 
 
@@ -1626,7 +1709,7 @@ def _publication_exit(record, home):
     from .env_access import Environments
 
     if record.get("generation") and not record.get("operation"):
-        lease = Environments(home, None, None).records().get(record.get("worker"))
+        lease = Environments(home, None, None).records().get(str(record.get("worker")))
         if not lease or not Environments._bound_onboarding(lease):
             return "Approval proof is missing. Ask cloud support to check the original approval.", None
     if record.get("approval_failed") or record.get("approval_conflict"):

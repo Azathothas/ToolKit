@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def profile(tmp_path, monkeypatch):
     return home, launcher
 
 
-def test_registration_drift_ownership_and_cleanup(profile, monkeypatch):
+def test_registration_drift_ownership_and_cleanup(profile, monkeypatch, capsys):
     home, launcher = profile
     entries = {}
     monkeypatch.setattr(user_scheduler, "inspect", lambda spec: (spec["name"] in entries, False))
@@ -45,7 +46,12 @@ def test_registration_drift_ownership_and_cleanup(profile, monkeypatch):
     monkeypatch.setattr(autostart, "manage", lambda *_a, **_k: pytest.fail("foreign gateway touched"))
     assert autostart.registration(home, "check")["refused"]
     launcher.unlink()
+    capsys.readouterr()
     assert user_scheduler.check(home, launcher) == 1
+    # The registered copy stays in place across upgrades. A version in its hint would install an old release.
+    hint = capsys.readouterr().err
+    assert "@TAG#subdirectory=scripts/dot_bridge" in hint and "/releases?q=dot-bridge" in hint
+    assert not re.search(r"dot-bridge-v\d", hint)
     assert autostart.registration(home, "status")["registered"]
     clock = user_scheduler.time.time()
     assert user_scheduler.check(home, launcher) == 1

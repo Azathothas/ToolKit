@@ -50,7 +50,7 @@ from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, requ
 from .errors import AuthError, BridgeError, ValidationError
 from .fileio import atomic_replace, atomic_write_text
 from .registry import process as bridge_env
-from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories
+from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
 
 GATEWAY_PLANES = ("worker", "room", "subagent")
 DEPRECATED_MODES = {"dots-only": "room"}
@@ -58,6 +58,10 @@ DEPRECATED_MODES = {"dots-only": "room"}
 # never a fallback.
 DEFAULT_MODE = "worker"
 DEFAULT_CONFIRM_WAIT = 8.0
+# Without a reset time from the service the bridge checks 10, 30 and 70 minutes after the first refusal.
+# The default includes the third check.
+DEFAULT_LIMIT_WAIT = 4500.0
+MAX_LIMIT_WAIT = 86400.0
 WORKER_TIMEOUT_LIMITS_S = (60.0, 7 * 86400.0)
 FALLBACK_PLANES = ("none", "room")
 DEFAULT_FALLBACK = "none"
@@ -137,6 +141,7 @@ class GatewaySettings:
     expose_max_models: bool = True
     idle_refresh_days: int = 0
     confirm_wait_seconds: float = DEFAULT_CONFIRM_WAIT
+    limit_wait_s: float = DEFAULT_LIMIT_WAIT
     worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
     log_model_names: tuple[str, ...] = ()
     dot_pool: str | None = None
@@ -152,6 +157,8 @@ class GatewaySettings:
                 out.pop(key)
         if self.dot_pool is None:
             out.pop("dot_pool")
+        if self.limit_wait_s == DEFAULT_LIMIT_WAIT:
+            out.pop("limit_wait_s")
         if self.log_model_names:
             out["log_model_names"] = list(self.log_model_names)
         else:
@@ -174,6 +181,7 @@ _SETTING_DEFAULTS = {
         "port",
         "codex_bin",
         "log_model_names",
+        "limit_wait_s",
         "dot_pool",
         "address_family",
         "log_level",
@@ -262,6 +270,7 @@ def gateway_settings(
     allow_codex_credits: Any = None,
     idle_refresh_days: int | None = None,
     confirm_wait_seconds: float | None = None,
+    limit_wait_s: float | None = None,
     worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GatewaySettings, list[str]]:
@@ -431,6 +440,7 @@ def gateway_settings(
         confirm_wait_seconds=DEFAULT_CONFIRM_WAIT
         if confirm_wait_seconds is None
         else confirm_wait(confirm_wait_seconds),
+        limit_wait_s=DEFAULT_LIMIT_WAIT if limit_wait_s is None else limit_wait_seconds(limit_wait_s),
         **given,
     )
     return settings, notes
@@ -462,6 +472,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         argv += ["--worker-turn-timeout", str(settings.worker_turn_timeout_s)]
     if settings.confirm_wait_seconds != DEFAULT_CONFIRM_WAIT:
         argv += ["--confirm-wait-seconds", str(settings.confirm_wait_seconds)]
+    if settings.limit_wait_s != DEFAULT_LIMIT_WAIT:
+        argv += ["--limit-wait", str(settings.limit_wait_s)]
     if settings.default_model is not None:
         argv += ["--default-model", settings.default_model]
     if settings.default_effort is not None:
@@ -952,11 +964,16 @@ def _port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # The gateway binds with this option too. Without it, the closed connections of an instance that
+            # just stopped keep the port "in use" for a minute (TIME_WAIT). A listener still refuses the bind.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
             return False
-    return True
+    # BSD and macOS accept the bind beside a listener on all addresses.
+    return sys.platform in ("win32", "linux") or _listener_pid(port) is None
 
 
 def _listener_pid(port: int, host: str | None = None) -> int | None:
@@ -1501,6 +1518,31 @@ def _stop_if_idle(root, record, seconds):
     return dict(stopped=True, running=False, forced=False, **stats)
 
 
+def _recorded_start(root: Path, record: dict[str, Any]) -> float | None:
+    """Older records need proof of the exact managed child before escalation."""
+    if os.name != "nt" or record.get("process_created") is not None:
+        return record.get("process_created")
+    import psutil
+
+    try:
+        proc = psutil.Process(record["pid"])
+        started = proc.create_time()
+        args = proc.cmdline()
+        if args[1:8] == [
+            "-P",
+            "-m",
+            "dot_bridge.gateway",
+            "--codex-home",
+            str(root.parent),
+            "--instance",
+            record["instance"],
+        ]:
+            return started
+    except (OSError, psutil.Error):
+        pass
+    return None
+
+
 def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     """Stop the active lease holder under gateway.lock. Return whether force was needed."""
     (root / f"stop-{record['instance']}").touch()
@@ -1508,7 +1550,7 @@ def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     if forced:
         pid = record.get("pid")
         if isinstance(pid, int) and pid > 0 and _active(root):
-            terminate_process_tree(pid)
+            terminate_process_tree(pid, started=_recorded_start(root, record))
         if not _wait_inactive(root, 5.0):
             raise BridgeError("Gateway has not confirmed shutdown.", code="gateway_stop_timeout")
     _clean_stale(root)
@@ -1868,6 +1910,8 @@ def manage(
                 out["crash_count"] = proof.get("crash_count", 0)
                 if waits := proof.get("fork_queue"):
                     out.update(fork_queue=waits, queue_scope="gateway")
+                if waits := proof.get("limit_wait"):
+                    out["limit_wait"] = waits
                 if rejected := proof.get("refused_desktop_version"):
                     out["advisories"].append(
                         f"ASB client version {rejected} was refused. "
@@ -1967,6 +2011,8 @@ def manage(
         with open(log_path, "ab") as log:
             proc, breakaway = _spawn_child(child_argv(home, instance, settings), log, env)
         record.update(pid=proc.pid, job_breakaway=breakaway)
+        if os.name == "nt":
+            record["process_created"] = windows_start(proc.pid)
         atomic_write_text(path, json.dumps(record))
         extra = dict(
             token_refresh=dict(token_refresh, last=load_refresh_report(home)),
@@ -1999,7 +2045,7 @@ def manage(
             (root / f"stop-{instance}").touch()
             if not _wait_inactive(root, STARTUP_STOP_GRACE_SECONDS) or proc.poll() is None:
                 # sys.executable may be a venv launcher with the interpreter as its child: end the tree.
-                terminate_process_tree(proc.pid)
+                terminate_process_tree(proc)
             proc.wait(timeout=5)
         _wait_inactive(root, 5.0)
         path.unlink(missing_ok=True)
@@ -2046,6 +2092,29 @@ def add_confirm_wait_argument(parser: argparse.ArgumentParser, *, managed: bool)
         type=seconds,
         default=None if managed else DEFAULT_CONFIRM_WAIT,
         help="Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.",
+    )
+
+
+def limit_wait_seconds(value: float) -> float:
+    if type(value) not in (float, int) or not 0 <= value <= MAX_LIMIT_WAIT:
+        raise ValidationError(f"Set --limit-wait to 0 or to at most {MAX_LIMIT_WAIT:g} seconds.")
+    return float(value)
+
+
+def add_limit_wait_argument(parser: argparse.ArgumentParser, *, default: float | None = None) -> None:
+    def seconds(value: str) -> float:
+        try:
+            return limit_wait_seconds(float(value))
+        except ValidationError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
+
+    parser.add_argument(
+        "--limit-wait",
+        type=seconds,
+        metavar="SECONDS",
+        default=default,
+        help="Hold a streaming request this long while a Dot usage limit lasts, then send it "
+        f"(default {DEFAULT_LIMIT_WAIT:g}). Use 0 to refuse it at once.",
     )
 
 
@@ -2129,6 +2198,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     )
     add_idle_refresh_argument(parser)
     add_confirm_wait_argument(parser, managed=True)
+    add_limit_wait_argument(parser)
     parser.add_argument(
         "--worker-turn-timeout",
         type=float,
@@ -2217,6 +2287,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
     wait = getattr(args, "confirm_wait_seconds", None)
     if wait is not None and args.action not in ("start", "configure", "status"):
         raise ValidationError("Use --confirm-wait-seconds with gateway start, configure or status.")
+    hold = getattr(args, "limit_wait", None)
+    if hold is not None and args.action not in ("start", "configure", "status"):
+        raise ValidationError("Use --limit-wait with gateway start, configure or status.")
     days = getattr(args, "idle_refresh_days", None)
     if days is not None and args.action not in ("start", "configure", "status"):
         raise ValidationError("Idle refresh applies to gateway start, configure or status only.")
@@ -2248,6 +2321,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         rotate_token=args.rotate_token,
         **({"if_idle": idle} if idle is not None else {}),
         **({"confirm_wait_seconds": wait} if wait is not None else {}),
+        **({"limit_wait_s": hold} if hold is not None else {}),
         **({"worker_turn_timeout_s": limit} if limit is not None else {}),
         **({"idle_refresh_days": days} if days is not None else {}),
         **({"expected_owner": expected} if expected is not None else {}),

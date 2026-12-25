@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: 0BSD
+"""remote-mcp reaches a machine on another SSH port, from a separate configuration, and that answers slowly."""
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from dot_bridge import remote_mcp
+from dot_bridge.cli import main
+from dot_bridge.errors import ValidationError
+
+
+@pytest.fixture(autouse=True)
+def free(monkeypatch):
+    monkeypatch.setattr(remote_mcp, "_port_free", lambda _: True)
+
+
+@pytest.fixture
+def config(tmp_path):
+    path = tmp_path / "ssh config"
+    path.write_text("Host box\n  HostName 127.0.0.1\n  Port 8022\n  ClearAllForwardings yes\n  ConnectTimeout 5\n")
+    return path
+
+
+def relay_argv(monkeypatch, tmp_path, arguments):
+    """Run the generated relay up to its first ssh command."""
+
+    class Started(Exception):
+        pass
+
+    async def start(*argv, **_):
+        raise Started(argv)
+
+    monkeypatch.setattr(sys, "argv", ["relay.py", *arguments])
+    monkeypatch.setattr(remote_mcp, "__file__", str(tmp_path / "relay.py"))
+    monkeypatch.setattr("ssl.SSLContext.load_cert_chain", lambda *_: None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    with pytest.raises(Started) as started:
+        remote_mcp._relay()
+    return list(started.value.args[0])
+
+
+def effective(argv):
+    """The settings that the real ssh takes from these arguments."""
+    ssh = shutil.which("ssh")
+    if not ssh:
+        pytest.skip("OpenSSH is not installed")
+    out = subprocess.run([ssh, "-G", *argv[1:]], capture_output=True, text=True, timeout=20, check=True).stdout
+    return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+
+def test_relay_keeps_its_forward_and_waits_for_a_slow_machine(monkeypatch, tmp_path, config):
+    argv = relay_argv(monkeypatch, tmp_path, ["box", "18444", *remote_mcp._ssh_arguments(str(config), None, [])])
+    settings = effective(argv)
+    assert settings["port"] == "8022" and settings["hostname"] == "127.0.0.1"
+    assert settings["clearallforwardings"] == "no" and settings["exitonforwardfailure"] == "yes"
+    assert "remoteforward" in settings
+    assert settings["connecttimeout"] == "60"
+
+
+def test_relay_of_an_earlier_plan_form_still_starts(monkeypatch, tmp_path):
+    argv = relay_argv(monkeypatch, tmp_path, ["box", "18444"])
+    assert argv[:2] == ["ssh", "-N"] and argv[-1] == "box"
+    assert "ConnectTimeout=60" in argv and "ClearAllForwardings=no" in argv
+
+
+@pytest.mark.parametrize("value", ["~/.ssh/k y", '"~/.ssh/k y"', "~/.ssh/ky"])
+def test_key_path_with_a_space_reaches_ssh(monkeypatch, tmp_path, value):
+    options = remote_mcp._ssh_arguments(None, None, [f"identityfile={value}"])
+    settings = effective(relay_argv(monkeypatch, tmp_path, ["box", "18444", *options]))
+    assert settings["identityfile"] == value.strip('"')
+
+
+def test_every_step_of_the_plan_uses_the_options(tmp_path, config, capsys, monkeypatch):
+    flags = ["--ssh-config", str(config), "--ssh-option", "identitiesonly=yes", "--connect-timeout", "120"]
+    args = ["--codex-home", str(tmp_path), "remote-mcp", "me@box:2222", "--port", "18444", *flags, "--json"]
+    assert main(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    words = f"-o ConnectTimeout=120 -F {remote_mcp._quote(str(config))} -o Port=2222 -o IdentitiesOnly=yes"
+    steps = plan["transfer"].split("&&\n")
+    assert len(steps) == 5 and all(words in step for step in [*steps, plan["tunnel"]])
+    assert "me@box:.dot-bridge-remote-" in plan["transfer"]
+    for flag in ("me@box:2222", "--ssh-config", "--ssh-option", "--connect-timeout 120"):
+        assert flag in plan["prepare"]
+    assert "--default-plane worker " in plan["serve"]
+
+
+def test_machines_behind_one_name_do_not_share_a_token(tmp_path, config):
+    def token(target, **options):
+        serve = remote_mcp.plan(tmp_path, target, 18444, prepare=False, **options)["serve"]
+        return re.search(r"remote-mcp-18444-(\w+)\.token", serve)[1]
+
+    assert len({token("box"), token("box:22"), token("box:23"), token("box", ssh_config=str(config))}) == 4
+    assert token("box:23") == token("box", ssh_port=23) == token("box:23", connect_timeout=9)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "ProxyCommand=calc",
+        "proxycommand = calc",
+        "LocalCommand=calc",
+        "PermitLocalCommand=yes",
+        "KnownHostsCommand=calc",
+        "PKCS11Provider=evil.dll",
+        "SecurityKeyProvider=evil.dll",
+        "Include=other",
+        "ClearAllForwardings=yes",
+        "RemoteForward=1 a:1",
+        "HostName=x;calc",
+        "HostName=-oProxyCommand=calc",
+        "User=a`calc`",
+        "ProxyJump=a$(calc)",
+        "ProxyJump=-oProxyCommand=calc",
+        "Port=22\nProxyCommand calc",
+        "Port",
+        "Port=",
+        "=22",
+    ],
+)
+def test_options_cannot_start_a_local_program(tmp_path, option):
+    with pytest.raises(ValidationError):
+        remote_mcp.plan(tmp_path, "box", 18444, prepare=False, ssh_options=[option])
+
+
+@pytest.mark.parametrize(
+    "target,options",
+    [
+        ("box:0", {}),
+        ("box:70000", {}),
+        ("box:22", {"ssh_port": 23}),
+        ("-oProxyCommand=calc", {}),
+        ("box;calc", {}),
+        ("box", {"ssh_config": "missing"}),
+        ("box", {"connect_timeout": 0}),
+    ],
+)
+def test_invalid_machine(tmp_path, target, options):
+    with pytest.raises(ValidationError):
+        remote_mcp.plan(tmp_path, target, 18444, prepare=False, **options)
+
+
+SHELL = shutil.which("pwsh") if os.name == "nt" else shutil.which("sh")
+
+
+@pytest.mark.skipif(not SHELL, reason="needs the shell of the plan")
+@pytest.mark.parametrize("failures", [0, 1, 2])
+def test_transfer_repeats_only_the_first_connection(tmp_path, failures):
+    transfer = remote_mcp.plan(tmp_path, "box", 18444, prepare=False)["transfer"].replace("sleep 5", "sleep 0")
+    fake, log = tmp_path / "fake.py", tmp_path / "calls"
+    fake.write_text(
+        "import pathlib, sys\n"
+        f"log = pathlib.Path({str(log)!r})\n"
+        "seen = log.read_text().splitlines() if log.exists() else []\n"
+        "log.write_text('\\n'.join([*seen, sys.argv[1] + ' ' + sys.argv[-1][:4]]))\n"
+        f"raise SystemExit(255 if len(seen) < {failures} else 0)\n"
+    )
+    program = " ".join(remote_mcp._quote(str(path)) for path in (sys.executable, fake))
+    program = ("& " if os.name == "nt" else "") + program
+    script = re.sub("(?m)^(ssh|scp) ", lambda found: f"{program} {found[0]}", transfer)
+    command = [SHELL, "-NoProfile", "-Command", script] if os.name == "nt" else [SHELL, "-c", script]
+    subprocess.run(command, capture_output=True, timeout=60)
+    calls = [line.split()[0] for line in log.read_text().splitlines()]
+    assert calls == (["ssh", "ssh"] if failures == 2 else ["ssh", "ssh", "scp", "scp", "scp"])

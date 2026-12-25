@@ -212,7 +212,7 @@ def test_output_range_and_recovered_settings(dispatcher):
     assert "1 to 32" in text and "omit outputs" in text
     assert "unconfirmed/xhigh" in agents._compact_one(dict(recovered=True, effort="xhigh"))
     turn = dict(turn=1, status="cancelled", error_code="cancelled", text="draft")
-    assert "cancelled, cancelled" not in agents._no_export_reason(turn, dict(extract_files=True), {})
+    assert "cancelled, cancelled" not in agents._unaccepted_draft(turn, dict(extract_files=True))
 
 
 def test_replacement_survives_close_replay(clients, managed):

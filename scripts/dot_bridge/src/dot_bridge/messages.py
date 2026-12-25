@@ -31,6 +31,18 @@ def visible_messages(page: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def notice_code(message: dict[str, Any]) -> str | None:
+    """The typed server notice of one room message, read over REST or pushed. The daily refusal counts only in
+    message_metadata; another code may also stand at the top level."""
+    meta = message.get("message_metadata")
+    typed = meta.get("server_notice") if isinstance(meta, dict) else None
+    code = typed or message.get("server_notice")
+    if not isinstance(code, str) or not code.strip():
+        return None
+    code = code.strip()
+    return None if code == "orbit_daily_limit" and not typed else code
+
+
 def is_message_error(message: dict[str, Any]) -> bool:
     """Return True for system message_error records that should be filtered out."""
     if message.get("role") != "system":
@@ -228,11 +240,9 @@ def normalize_message(
     if role == "system" and content.get("type"):
         out["system_type"] = content["type"]
     meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
-    server_notice = meta.get("server_notice") or message.get("server_notice")
-    if str(server_notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
-        server_notice = None
-    if isinstance(server_notice, str) and server_notice.strip():
-        out["server_notice"] = server_notice.strip()
+    server_notice = notice_code(message)
+    if server_notice:
+        out["server_notice"] = server_notice
     if isinstance(meta.get("turn_trigger"), str) and meta["turn_trigger"].strip():
         out["turn_trigger"] = meta["turn_trigger"].strip()
     return out

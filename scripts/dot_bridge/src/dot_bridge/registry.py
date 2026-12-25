@@ -156,6 +156,11 @@ ENVIRONMENT = {
         "Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.",
         False,
     ),
+    "DOT_BRIDGE_DEFAULT_MODEL": Environment(
+        "agents",
+        "Dot worker model after --default-model and before the built-in default. A named model is never replaced.",
+        False,
+    ),
     "DOT_BRIDGE_ENV_SYNC_FAILED": Environment(
         "dot_bridge.ps1, dot_bridge, dot_bridge.cmd",
         "Internal saved and restored sentinel. Launchers set it on sync failure",
@@ -301,8 +306,20 @@ FILES = {
         "user_scheduler",
         "Scheduled health check and registration receipt",
     ),
+    "%LOCALAPPDATA%/DotBridge/installs/*/": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/installs/*/",
+        "Install",
+        "upgrade_install",
+        "Verified Windows bootstrap generations, transaction owner and launcher rollback plan",
+    ),
+    "uv/.dot-bridge-store": FileFamily(
+        "uv/.dot-bridge-store", "Install", "upgrade_install", "Path of the Windows bootstrap generations"
+    ),
     "uv/.dot-bridge-install-*/": FileFamily(
-        "uv/.dot-bridge-install-*/", "Install", "upgrade_install", "Verified Windows bootstrap generations"
+        "uv/.dot-bridge-install-*/",
+        "Install",
+        "upgrade_install",
+        "Generation of an earlier installer. Moved when no program uses it.",
     ),
     "uv/.dot-bridge-active": FileFamily(
         "uv/.dot-bridge-active", "Install", "upgrade_install", "Current Windows bootstrap generation"
@@ -311,7 +328,7 @@ FILES = {
         "uv/.dot-bridge-rollback/",
         "Install",
         "upgrade_install",
-        "Windows bootstrap transaction owner and launcher rollback plan",
+        "Transaction of an earlier installer. The next install finishes it.",
     ),
     "~/.cg_profiles.json": FileFamily(
         "~/.cg_profiles.json",
@@ -664,13 +681,7 @@ FILES = {
         "D/room-replies/{digest}.json",
         "Sessions and reporting",
         "delegate",
-        "Per-key dispatch intent and reply receipt",
-    ),
-    "D/room-replies.good.json": FileFamily(
-        "D/room-replies.good.json", "Sessions and reporting", "delegate", "Checksummed room receipt index"
-    ),
-    "D/room-replies.lock": FileFamily(
-        "D/room-replies.lock", "Sessions and reporting", "delegate", "Serializes room receipt index writes"
+        "Per-key dispatch intent, post and reply digests, refusal",
     ),
     "D/room-abandoned.lock": FileFamily(
         "D/room-abandoned.lock", "Sessions and reporting", "delegate", "Serializes abandoned turn updates"
@@ -680,9 +691,6 @@ FILES = {
     ),
     "D/analytics.pending-*.jsonl": FileFamily(
         "D/analytics.pending-*.jsonl", "Sessions and reporting", "analytics", "Pending analytics records"
-    ),
-    "D/room-replies.json": FileFamily(
-        "D/room-replies.json", "Sessions and reporting", "delegate", "Private keyed post and ordered reply digests"
     ),
     "D/room-turn.lock": FileFamily("D/room-turn.lock", "Sessions and reporting", "delegate", "Room turn lock"),
     "D/room-abandoned.json": FileFamily(

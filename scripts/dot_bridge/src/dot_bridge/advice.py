@@ -3,6 +3,7 @@
 
 import json
 
+from .delivery_files import repair_message
 from .dots_workers import read_call
 
 RETRY_ARGUMENT_BYTES = 2048
@@ -84,7 +85,6 @@ def decide(facts):
                 return None, "Export requires a writable result root."
             args = dict(
                 allow_partial=True,
-                inline_artifacts=False,
                 unpublished_only=True,
                 dest=item["dest"],
             )
@@ -102,7 +102,7 @@ def decide(facts):
         if cause := item.get("unverified"):
             if item.get("stop") or not facts.get("writable", True):
                 return None, f"Cannot verify declared files ({cause}). Restore access before retrying."
-            call = read_call(facts, item["name"], item["turn"], export_artifacts=True, inline_artifacts=False)
+            call = read_call(facts, item["name"], item["turn"], export_artifacts=True)
             if "require_fresh" in item:
                 call["arguments"]["require_fresh"] = item["require_fresh"]
             if cause == "missing manifest":
@@ -111,11 +111,24 @@ def decide(facts):
                 call["arguments"]["dest"] = item["dest"]
             return call, "Recheck the outstanding workspace files once."
     for item in items:  # 9
-        if item.get("text_missing"):
-            if item.get("send_blocked"):
-                return None, item["send_blocked"]
-            if item.get("repaired"):
-                return None, "The repair still lacks declared files. Review the answer before requesting more work."
+        if "damaged_blocks" in item or item.get("text_missing"):
+            blocked = item.get("send_blocked") or (
+                "The repair still lacks declared files. Review the answer before requesting more work."
+                if item.get("repaired")
+                else None
+            )
+            if blocked:
+                if item.get("inspected"):
+                    if facts.get("member") or any(i.get("uncertain") for i in items):
+                        return None, blocked
+                    return dict(tool="agent_close", arguments=target), blocked + " Close it when you accept the answer."
+                # Name the step that accepts the answer as it is. The inspection receipt ends the loop.
+                call = read_call(facts, item["name"], item["turn"], allow_partial=True, verbose=True, ack=True)
+                return call, blocked + " Read the partial answer once to accept it."
+            if "damaged_blocks" in item:
+                args = dict(name=item["name"], message=repair_message(item["damaged_blocks"]), **pin)
+                args["request_key"] = item["repair_key"]
+                return dict(tool="agent_send", arguments=args), "Request complete FILE blocks."
             args = dict(
                 name=item["name"],
                 message="Return the complete set of declared FILE blocks.",

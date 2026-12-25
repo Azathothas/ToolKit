@@ -65,7 +65,15 @@ def atomic(path, data):
             tmp.unlink()
             raise
     try:
-        tmp.replace(path)
+        # Windows refuses the rename while a scanner or reader holds either file.
+        for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+            try:
+                tmp.replace(path)
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -287,9 +295,11 @@ def check(home, launcher):
             except (FileNotFoundError, ValueError, KeyError, TypeError):
                 count, first = 0, now
             atomic(failures, json.dumps({"count": count + 1, "first": first}).encode())
+            # This copy outlives the release that wrote it, so it cannot name a version.
             print(
                 "reinstall dot_bridge: uv tool install --force --python 3.13 "
-                '"git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"',
+                '"git+https://github.com/Azathothas/ToolKit@TAG#subdirectory=scripts/dot_bridge"\n'
+                "TAG is the newest dot-bridge-v tag on https://github.com/Azathothas/ToolKit/releases?q=dot-bridge",
                 file=sys.stderr,
             )
             if count + 1 >= 3 and now - first >= 1800:

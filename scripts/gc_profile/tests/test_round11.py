@@ -403,7 +403,7 @@ def test_stop_ends_the_supervisor_itself_not_only_its_launcher(colab, monkeypatc
     monkeypatch.setattr(keepalive, "same_process", lambda pid, started: pid in running)
     assert keepalive.record_self(p, "dev", SUPERVISOR_PID, "tS")["pid"] == SUPERVISOR_PID
 
-    def terminate(pid):
+    def terminate(pid, started, **_):
         terminated.append(pid)
         running.discard(pid)
         if pid == SUPERVISOR_PID:
@@ -428,7 +428,7 @@ def test_stop_never_ends_a_launcher_pid_recorded_without_its_start_time(colab, m
     monkeypatch.setattr(keepalive.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(keepalive.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
     monkeypatch.setattr(keepalive, "same_process", lambda pid, started: pid in running)
-    monkeypatch.setattr(keepalive, "_terminate", lambda pid: terminated.append(pid) or running.discard(pid) or True)
+    monkeypatch.setattr(keepalive, "_terminate", lambda pid, started, **_: terminated.append(pid) or running.discard(pid) or True)
     assert keepalive.stop(p, "dev")["exited"] is True
     assert terminated == [SUPERVISOR_PID] and LAUNCHER_PID in running
 
@@ -441,7 +441,7 @@ def test_stop_does_not_call_a_supervisor_gone_while_it_still_runs(colab, monkeyp
     monkeypatch.setattr(keepalive.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(keepalive.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
     monkeypatch.setattr(keepalive, "same_process", lambda pid, started: pid == SUPERVISOR_PID)
-    monkeypatch.setattr(keepalive, "_terminate", lambda pid: False)  # it cannot be ended
+    monkeypatch.setattr(keepalive, "_terminate", lambda pid, started, **_: False)  # it cannot be ended
     result = keepalive.stop(p, "dev", reason="requested")
     assert result["exited"] is False
 

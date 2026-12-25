@@ -28,6 +28,8 @@ SETTLED_RETENTION_S = 7 * 86400.0
 MAX_OPEN = 200
 CLEANUP_TRIES = 4
 CLEANUP_TTL_S = 3600
+# No later listing names the owner of a fork whose reply was lost. Stop asking after a day.
+RECHECK_TTL_S = 86400.0
 FINAL_STATES = ("confirmed", "not_needed", "ambiguous", "unknown")
 
 
@@ -222,6 +224,7 @@ class ForkLedger:
             dict(
                 name=j["name"],
                 generation_id=j["generation_id"],
+                age_s=max(0, math.ceil(now - item["began"])),
                 attempts=j["attempts"],
                 retry_after_s=max(0, math.ceil(j["next"] - now)),
                 expires_in_s=math.ceil(j["expires"] - now),
@@ -278,7 +281,14 @@ class ForkLedger:
                 eligible = False
             else:
                 eligible = entry["state"] == "open" or (
-                    entry["state"] == "ambiguous" and (manual or now - entry.get("checked_at", 0) >= recheck_interval)
+                    entry["state"] == "ambiguous"
+                    and (
+                        manual
+                        or (
+                            now - entry["ended"] < RECHECK_TTL_S
+                            and now - entry.get("checked_at", 0) >= recheck_interval
+                        )
+                    )
                 )
             if eligible:
                 due[ref] = entry["state"]
@@ -318,11 +328,16 @@ class ForkLedger:
                     job["next"] = self.clock() + 60 * job["attempts"]
             elif value["state"] in FINAL_STATES and not (recheck and value["state"] == "ambiguous"):
                 return
+            elif not state and value["state"] == "open" and self.clock() - value["ended"] >= RECHECK_TTL_S:
+                state, reason = "ambiguous", "lookup_expired"
             value["archived"] = sorted({*value.get("archived", []), *archived})
             value["checked_at"] = self.clock()
             value["checks"] = value.get("checks", 0) + 1
             if state:
-                value.update(state=state, settled_at=self.clock())
+                # A recheck with the same verdict must not renew the retention of the entry.
+                if state != value["state"]:
+                    value["settled_at"] = self.clock()
+                value["state"] = state
                 if state != "ambiguous":
                     value.pop("reason", None)
             if reason:

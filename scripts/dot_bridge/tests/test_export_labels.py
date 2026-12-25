@@ -29,21 +29,22 @@ def _failing(draft=""):
     return script
 
 
-def test_a_batch_without_any_answer_text_refuses_a_label_only_draft(dispatcher, tmp_path):
+def test_a_batch_without_any_answer_text_never_saves_a_label_only_draft(dispatcher, tmp_path):
     d, bundle = dispatcher
     bundle.asb.script = _failing()
     call(d, "spawn", assignments=[dict(name=n, prompt=n) for n in ("a1", "a2")])
     wait_ready(d, ["pair"], all=True)
     out = tool(d, "result", name="pair", save_to="draft", allow_partial=True)
-    assert out["isError"] is True
+    # The request was valid: the reply is the state of the ended turn, so a poller stops.
+    assert out["isError"] is False
     refused = out["structuredContent"]
-    assert "headings and failure labels" in refused["error"], refused
-    # The refusal carries the diagnostics themselves.
+    assert refused["status"] == "failed" and refused["written"] == [] and refused["retryable"] is False
+    assert "no answer text" in refused["error"], refused
     assert {m["name"] for m in refused["failed_members"]} == {"a1", "a2"}
     assert not (tmp_path / "draft").exists()
     extracted = call(d, "result", extract_files=True, allow_partial=True)
     assert "No files found" not in extracted["error"]
-    assert "nothing to extract" in extracted["error"] or "no answer text" in extracted["error"], extracted
+    assert "no answer text" in extracted["error"], extracted
 
 
 def test_a_partial_draft_names_the_flag_that_saves_it(dispatcher, tmp_path):

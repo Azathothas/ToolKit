@@ -128,7 +128,6 @@ _FILES = {
     "backup-index.json": "setup.lock",
     "sessions.json": "sessions.lock",
     "dot_worker_limit.json": "dot_worker_limit.json.lock",
-    "room-replies.json": "room-replies.lock",
 }
 
 
@@ -227,21 +226,13 @@ def _inspect(home, path, lock):
             result = data["result"]
             if not result.get("finished_at") and not 0 <= now - stamp[2] / 1e9 < 60:
                 yield item("delegation_uncertain", "heartbeat overdue", "60 seconds to fence", "completion checkpoint")
-        elif name == "room-replies.json" or path.parent.name == "room-replies":
+        elif path.parent.name == "room-replies":
             if data["version"] != 1:
                 raise ValueError
-            rows = data["rows"] if name == "room-replies.json" else {data["key"]: data["row"]}
-            if not isinstance(rows, dict):
-                raise ValueError
-            for key, row in rows.items():
-                if (
-                    name == "room-replies.json"
-                    and re.fullmatch("[0-9a-f]{64}", key)
-                    and (root / "room-replies" / (key + ".json")).is_file()
-                ):
-                    continue
-                if not isinstance(row, dict) or type(row.get("count")) is not int or row["count"] <= 0:
-                    yield item("room_pending", "reply unverified", "digest fence", "same keyed history lookup", key)
+            row = data["row"] if isinstance(data["row"], dict) else {}
+            replied = type(row.get("count")) is int and row["count"] > 0
+            if not replied and row.get("refused") is not True:
+                yield item("room_pending", "reply unverified", "digest fence", "same keyed history lookup", data["key"])
     except BAD:
         yield item("invalid_record", "unreadable evidence", "preserve until verified", "next locked read")
 
@@ -256,7 +247,7 @@ def _items(home):
         ("gateway-update-*", "gateway.lock"),
         ("circuit-*.json", "gateway.lock"),
         ("delegations/dlg_*.json", "delegations/results.lock"),
-        ("room-replies/*.json", "room-replies.lock"),
+        ("room-replies/*.json", "room-turn.lock"),
     ):
         paths.update((path, root / lock) for path in root.glob(glob))
     for path, lock in paths.items():
@@ -337,13 +328,6 @@ def _repair(home, item):
                 atomic_write_text(path, json.dumps(saved, sort_keys=True), private=True)
                 return True
         return False
-    if item.kind == "invalid_record" and path.name == "room-replies.json":
-        from .delegate import _legacy_rows
-
-        restored = _legacy_rows(path)
-        if _generation(path) == item.generation:
-            sessions._atomic_write_json(path, dict(version=1, rows=restored))
-            return True
     if item.kind in ("probe", "fleet_pass"):
         data = json.loads(path.read_text(encoding="utf8"))
         row = data["accounts"][item.key]
@@ -398,7 +382,7 @@ def _recheck(home, item):
 
 
 SWEEP_SECONDS = 30
-_SWEEP_FILES = ("backup-index.json", "room-replies.json", "dot_worker_limit.json")
+_SWEEP_FILES = ("backup-index.json", "dot_worker_limit.json")
 
 
 def sweep(home, names=_SWEEP_FILES):

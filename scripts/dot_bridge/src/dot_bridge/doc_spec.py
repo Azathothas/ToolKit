@@ -126,6 +126,8 @@ def usage_rows(command, shared):
             notes.append("profile, then CODEX_HOME, then ~/.codex")
         elif action.dest == "default_effort" and command.path == "mcp":
             notes.append("environment, then model catalog")
+        elif action.dest == "default_model" and command.path == "mcp":
+            notes.append("environment, then built-in default")
         elif command.path == "gateway" and action.dest in ("mode", "port"):
             notes.append("uses saved settings when available")
         elif not required and default not in (None, argparse.SUPPRESS, []) and not isinstance(default, bool):

@@ -3,12 +3,16 @@ import io
 import subprocess
 from concurrent.futures import CancelledError
 from threading import Event
+from time import sleep
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from test_w3_b import Wire
+from test_worker_plane import tool_req
 
 from dot_bridge import supervise, workspace_exec, workspace_turn
+from dot_bridge.errors import BridgeError
 from dot_bridge.workspace import workspace_tools
 
 
@@ -126,3 +130,37 @@ def test_interrupt_command(monkeypatch, tmp_path, cancelled):
         assert call.kwargs["shell"] is False
         assert "sleep 30" not in call.args[0]
     assert workspace_turn._command_remaining.get() is None
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+@pytest.mark.parametrize("delivers", [True, False])
+def test_interrupted_command_ends_the_real_turn(monkeypatch, tmp_path, cancelled, delivers):
+    """The stopped command is not answered: a reply resumes the model and its failure hides the outcome."""
+    rpc = Wire()
+    if not delivers:
+        monkeypatch.setattr(rpc, "respond_server_request", Mock(side_effect=BridgeError("Turn is not active.")))
+    rpc.script = lambda thread, turn, _: [tool_req(thread, turn, "r", "workspace_list", {})]
+    specs, _ = workspace_tools(tmp_path, False)
+    event = Event()
+
+    def handler(name, args):
+        if cancelled:
+            event.set()
+        # workspace_exec polls the same budget while its command runs.
+        while True:
+            workspace_turn._command_remaining.get()()
+            sleep(0.01)
+
+    with pytest.raises(CancelledError if cancelled else TimeoutError):
+        workspace_turn.run_workspace_turn(
+            rpc,
+            "test",
+            dynamic_tools=specs,
+            tool_handler=handler,
+            timeout=30 if cancelled else 0.5,
+            cancel_event=event,
+        )
+    assert rpc.responses == []
+    if not delivers:
+        rpc.respond_server_request.assert_not_called()
+    assert len(rpc.interrupts) == 1

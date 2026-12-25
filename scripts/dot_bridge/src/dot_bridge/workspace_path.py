@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 # workspace_path.py
+import errno
 import re
 import stat
 from pathlib import Path
@@ -37,7 +38,7 @@ def _check_node(node: Path, *, directory: bool, create: bool = False, ancestor: 
 
     if directory:
         if not stat.S_ISDIR(info.st_mode):
-            raise NotADirectoryError(str(node))
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(node))
     elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError("Expected a regular file with exactly one link")
 

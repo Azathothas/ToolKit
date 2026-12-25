@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=d7e6a2a1ade0f4396ff23a49f72d1e99c3637e712b54fa06de651b0f985a74bc -->
+<!-- bridge-sha256: PinnedSha256=d3df0fb40ecbbb9fbd8cd75ff9e86121de2de1dc504a0fd1870692696b772956 -->
 
 # dot-bridge-remote
 
@@ -64,6 +64,8 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
+`--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 
 Updates keep Claude tool sets and refresh shared skills once.
 Unattended updates stop for edited skills.
@@ -235,7 +237,11 @@ dot_bridge remote-mcp operator@host
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host (default tailnet-host).` |
+| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host[:port] (default tailnet-host).` |
+| `--ssh-config FILE` | `optional` | `OpenSSH client configuration file for this host.` |
+| `--ssh-port N` | `optional` | `SSH port of the host.` |
+| `--ssh-option KEY=VALUE` | `optional, repeatable` | `OpenSSH option, repeatable. Options that start a program work only from --ssh-config.` |
+| `--connect-timeout SECONDS` | `optional` | `SSH connect timeout (default 60 for the tunnel).` |
 | `--port N` | `optional` | `Free loopback port (default: first available from 18441).` |
 | `--prepare` | `optional` | `Create or reuse the dedicated local token.` |
 
@@ -256,6 +262,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set {agents,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Default Dot worker model for agent_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
@@ -399,6 +406,7 @@ dot_bridge serve --token-file FILE
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--dot-pool DOT_POOL` | `optional` | `Profile pool this gateway may use to create Dot workers.` |
 | `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |

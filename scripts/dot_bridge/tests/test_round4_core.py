@@ -2,6 +2,7 @@
 """Round four. Fake transports, temporary worker registries and offline profiles."""
 
 import threading
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from unittest.mock import Mock
 
@@ -32,6 +33,11 @@ def test_long_progress_keeps_redaction_context(dispatcher, kind, prefix, http):
     bundle.asb.script = lambda *_: []
     tool(d, "spawn", name="live", prompt="test")
     activity = d.team._activity["live"]
+    # The start of a turn hides the activity before it.
+    end = time.monotonic() + 20
+    while "live" not in activity.idle():
+        assert time.monotonic() < end, "The turn never started."
+        time.sleep(0.01)
     data = prefix + "a" * 2100 + "SENTINEL"
     for start in range(0, len(data), 25):
         activity.add("live", kind, data[start : start + 25])

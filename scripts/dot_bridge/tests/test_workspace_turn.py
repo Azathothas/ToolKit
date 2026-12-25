@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
+from test_w3_b import Wire
+from test_worker_plane import tool_req
 
 from dot_bridge.workspace import workspace_tools
 from dot_bridge.workspace_turn import run_workspace_turn
@@ -54,3 +56,21 @@ def test_archives_thread_when_client_raises_after_ready():
     with pytest.raises(RuntimeError, match="client failed"):
         run_workspace_turn(client, "Read a", dynamic_tools=[], tool_handler=None)
     client.archive_thread.assert_called_once_with("t2")
+
+
+@pytest.mark.parametrize(
+    "tool, reason", [("workspace_read", ""), ("workspace_list", "Not a directory")], ids=["missing", "not_directory"]
+)
+def test_file_error_reply_has_no_host_path(tmp_path, tool, reason):
+    (tmp_path / "file.txt").write_text("text", encoding="utf-8")
+    path = "file.txt" if reason else "missing.txt"
+    rpc = Wire()
+    rpc.script = lambda thread, turn, _: [tool_req(thread, turn, "r", tool, {"path": path})]
+    specs, handler = workspace_tools(tmp_path, False)
+    run_workspace_turn(rpc, "Inspect", dynamic_tools=specs, tool_handler=handler, timeout=5)
+    (reply,) = rpc.responses
+    (item,) = reply["contentItems"]["values"]
+    text = item["inputText"]["text"]
+    assert reply["success"] is False
+    assert tmp_path.name not in text and path not in text
+    assert text.startswith("Tool error: " + reason) and text != "Tool error: "

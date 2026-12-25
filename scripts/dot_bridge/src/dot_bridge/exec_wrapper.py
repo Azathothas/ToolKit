@@ -2,7 +2,7 @@
 """Cross-platform `codex exec-server` Local Work executor wrapper & process supervisor.
 
 Implements the `CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH` interception topology cleanly on
-Windows (Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /T /F`)
+Windows (Win32 Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + verified tree cleanup)
 and POSIX (`PR_SET_PDEATHSIG` on Linux + process-group `SIGTERM`/`SIGKILL`):
 
   cloud harness <-> codex exec-server forward --connect ws://127.0.0.1:<proxy>
@@ -419,7 +419,7 @@ def run_exec_wrapper(
         stop_ev.set()
         for proc in (forward_proc, listen_proc):
             if proc is not None and proc.poll() is None:
-                terminate_process_tree(proc.pid)
+                terminate_process_tree(proc)
                 try:
                     proc.terminate()
                     proc.wait(timeout=2.0)

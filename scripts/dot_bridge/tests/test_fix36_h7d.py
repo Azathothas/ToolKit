@@ -18,7 +18,7 @@ from test_round12_integrity import respond
 from dot_bridge import agents, dot_limits, model_health
 from dot_bridge.errors import ModelUnavailableError
 
-THIRD = "gpt-6.2-astra"
+THIRD = "gpt-6.2-terra"
 
 
 @pytest.mark.parametrize("followup", [False, True])

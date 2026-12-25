@@ -2,9 +2,11 @@
 """The saved cloud image of 0.1.5 carries a pid file. Only a live installer may block a new one."""
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
+import uuid
 from types import SimpleNamespace as NS
 
 import pytest
@@ -17,18 +19,23 @@ linux = pytest.mark.skipif(
 )
 
 
-def start(home, script=b"exit 0\n", run="pidtest", *, own_pid=False):
+def start(home, script=b"exit 0\n", *, own_pid=False):
+    # As in cloud.bootstrap: the detached job of an earlier run removes the script of its own name at its end.
+    run = uuid.uuid4().hex
     path = f"/tmp/dot-bridge-cw-{run}.sh"
     with open(path, "wb") as stream:
         stream.write(script)
     prefix = 'echo $$ > "$HOME/.local/state/dot-bridge-cloud-worker/bootstrap.pid"\n' if own_pid else ""
-    return subprocess.run(
+    result = subprocess.run(
         ["sh", "-c", prefix + cloud.BOOTSTRAP_START, "cwb", "install", run, hashlib.sha256(script).hexdigest()],
         env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         timeout=30,
     )
+    if result.returncode:
+        os.unlink(path)
+    return result
 
 
 @linux
@@ -52,7 +59,7 @@ def test_a_reused_pid_never_blocks_the_installer(tmp_path, command):
 def test_launcher_own_pid(tmp_path):
     state = tmp_path / ".local/state/dot-bridge-cloud-worker"
     state.mkdir(parents=True)
-    result = start(tmp_path, run="selfpid", own_pid=True)
+    result = start(tmp_path, own_pid=True)
     assert (result.returncode, result.stdout) == (0, "STATE=started\n")
     assert not (state / "bootstrap.pid").exists()
 
@@ -65,7 +72,7 @@ def test_a_live_installer_still_blocks_a_second_one(tmp_path):
     running = subprocess.Popen(["sh", "-c", "sleep 60; :", "/tmp/dot-bridge-cw-install.sh"])
     (state / "bootstrap.pid").write_text(f"{running.pid}\n")
     try:
-        result = start(tmp_path, run="second")
+        result = start(tmp_path)
     finally:
         running.kill()
         running.wait()

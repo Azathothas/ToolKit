@@ -100,7 +100,7 @@ func newCommand(ctx context.Context, file string, args ...string) *exec.Cmd {
 
 func runCommand(ctx context.Context, c *exec.Cmd, in io.Reader, out, stderr io.Writer) error {
 	c.Stdin, c.Stdout, c.Stderr = in, out, stderr
-	err := c.Run()
+	err := runProcess(c)
 	if err == nil {
 		return nil
 	}
@@ -155,7 +155,7 @@ func RunForegroundEnv(ctx context.Context, file string, args []string, env []str
 	cmd := newCommand(ctx, file, args...)
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runProcess(cmd); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return ee.ExitCode(), nil

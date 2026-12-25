@@ -504,7 +504,7 @@ def test_compact_multiple_managed():
         assert row["completion_id"] == page["completion_id"] and row["missing_outputs"] == page["missing_outputs"]
 
 
-def test_large_default_inline(dispatcher):
+def test_large_inline_on_request(dispatcher):
     d = start(dispatcher)
     wait_ready(d, ["team"])
     with d.team.lock:
@@ -513,8 +513,8 @@ def test_large_default_inline(dispatcher):
         info["artifacts"] = d.team.artifacts.collect(row, "team", [], [("large.bin", b"a" * 1000001)])
         d.team._save(row)
     args = dict(name="team", export_artifacts=True)
-    assert len(tool(d, "result", **args)["content"]) == 2
-    assert len(tool(d, "result", **args, overwrite=True, inline_artifacts=False)["content"]) == 1
+    assert len(tool(d, "result", **args)["content"]) == 1
+    assert len(tool(d, "result", **args, overwrite=True, inline_artifacts=True)["content"]) == 2
 
 
 def test_manifest_filename_never_retries(clients, tmp_path):

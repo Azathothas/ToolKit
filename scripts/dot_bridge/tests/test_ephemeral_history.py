@@ -256,6 +256,7 @@ def test_worker_history_loss_yields_no_answer(clients, wire_client):
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_dead_owner_archive_claim(clients, wire_client, tmp_path, first, confirmed):
     import os
+
     from dot_bridge.delegate import DelegationRecord
 
     client, _ = wire_client
@@ -363,5 +364,5 @@ def test_stream_lost_advice_matches_the_worker_backend():
         agent_spec.error_text("stream_lost", "codex"),
         agents.error_message(BridgeError("lost", code="stream_lost"), "stream_lost", "codex"),
     ):
-        assert "history-backed default or ephemeral=false with workspace off" in text
+        assert "history-backed default or ephemeral=false." in text
         assert text.endswith(agent_spec.DRAFT_RECOVERY)

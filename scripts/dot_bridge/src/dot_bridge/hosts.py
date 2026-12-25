@@ -180,8 +180,10 @@ def _finish_uninstall(path, record, legacy_original):
         _atomic_write_bytes(path, raw + b"\n" if newline else raw.rstrip(b"\r\n"))
 
 
-def claude_entry(home, tool_set, default_effort=None, *, command=None):
-    local = build_mcp_server_entry(home, command=command, tool_set=tool_set, default_effort=default_effort)
+def claude_entry(home, tool_set, default_effort=None, *, default_model=None, command=None):
+    local = build_mcp_server_entry(
+        home, command=command, tool_set=tool_set, default_effort=default_effort, default_model=default_model
+    )
     args = local["args"]
     if command or not CHECKOUT:
         return {"type": "stdio", "command": local["command"], "args": args}
@@ -272,6 +274,7 @@ def install_claude(
     dry_run,
     *,
     default_effort=None,
+    default_model=None,
     claude_cli=None,
     existing_only=False,
     command=None,
@@ -335,7 +338,11 @@ def install_claude(
         if current and not uninstall and tool_set is None:
             selected = _configured_tool_set(args[args.index("mcp") + 1 :], "agents")
             out["tool_set_reason"] = f"Keeping {selected} from the existing entry because --tool-set was omitted."
-        entry = None if uninstall else claude_entry(home, selected, default_effort, command=command)
+        entry = (
+            None
+            if uninstall
+            else claude_entry(home, selected, default_effort, default_model=default_model, command=command)
+        )
         if existing_only and entry is not None:
             # Retain host settings and MCP arguments added to a managed entry.
             entry = {**current, **entry, "args": args}

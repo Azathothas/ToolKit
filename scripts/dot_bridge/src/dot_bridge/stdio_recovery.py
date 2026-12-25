@@ -25,12 +25,16 @@ def identity(root, host, params):
 def recover(team, ctx):
     if not team.root.is_dir() or team.http:
         return
-    with team.lock:
-        candidates = [
-            row["name"]
-            for row in team._rows()
-            if row.get("owner_recovery") == team.recovery_identity and team._absent(row)
-        ]
+    try:
+        with team.lock.acquire(timeout=0.5):
+            candidates = [
+                row["name"]
+                for row in team._rows()
+                if row.get("owner_recovery") == team.recovery_identity and team._absent(row)
+            ]
+    except Timeout:
+        # A busy registry must not fail the caller's own request. A later call recovers.
+        return
     for name in candidates:
         try:
             team._call("adopt", {"name": name}, ctx, recovery=team.recovery_identity)

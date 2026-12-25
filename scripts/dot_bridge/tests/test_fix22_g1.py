@@ -879,13 +879,14 @@ def test_inspect_malformed_only_turn(dispatcher):
     error = refused["structuredContent"]
     assert error["next_call"] is None and not error.get("retry_safe")
     inspection = call(d, "result", name="team", last_successful=True)
+    # Nobody declared a file and no block is complete, so the marker is text.
     assert (
         inspection["selected_turn"] == 1
-        and inspection["status"] == "outputs_incomplete"
-        and inspection["files_incomplete"] == ["missing-end.txt"]
-        and inspection["artifact_validation"] == "invalid"
+        and inspection["status"] == "completed"
+        and "missing-end.txt" in inspection["marker_warning"]
+        and inspection["artifact_validation"] == "no_files"
     )
-    assert inspection["next_call"] is None and not inspection["retryable"]
+    assert inspection["next_call"] is None and not inspection.get("retryable")
 
 
 @pytest.mark.parametrize("cause", ["deferred", "unavailable"])
@@ -905,7 +906,7 @@ def test_partial_inline_delivery(dispatcher, tmp_path, monkeypatch, cause):
         monkeypatch.setattr(agent_spec, "MAX_INPUT_TOTAL_BYTES", 4)
     else:
         monkeypatch.setattr(cache, "read", lose_copy_after_write)
-    reply = tool(d, "result", name="team", turn=4, export_artifacts=True)
+    reply = tool(d, "result", name="team", turn=4, export_artifacts=True, inline_artifacts=True)
     page = reply["structuredContent"]
     assert not reply["isError"] and all((tmp_path / p).read_bytes() == b"four" for p in paths)
     assert any(item.get(cause) for item in page["artifacts"])

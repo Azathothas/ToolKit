@@ -108,11 +108,11 @@ carry at least a quarter of `SpawnRatePerSec`.
 | command | what it does | elevated |
 | --- | --- | --- |
 | `install` | copies the script and this page to `C:\Program Files\StormWatch` (or `-Destination DIR`), writes `config.json` if there is none, and registers and starts the logon task `StormWatch` | yes |
-| `uninstall` | removes the task and stops the watchdog. The folder and its reports stay | yes |
+| `uninstall` | removes the task and stops the watchdog of this folder. A watchdog that runs from another folder is named and left running. The folder and its reports stay | yes |
 | `status` | the task state, the newest reports and the last log lines. Exit 1 when the task is not running | no |
 | `diagnose` | measures once now, writes a report pair, and shows a notification. Prints both paths | yes |
 | `verify REPORT` | checks every process in a report against the live system, and kills nothing | no |
-| `mitigate REPORT` | kills what `verify` calls SAFE, with each one's process tree and the children forked while it dies. `-IncludeOrphaned` and `-IncludeOwned` widen it | no, for your own processes |
+| `mitigate REPORT` | kills what `verify` calls SAFE, with each one's process tree and the children forked while it dies. `-IncludeOrphaned` and `-IncludeOwned` widen it. A target it did not stop is listed as `skipped` with a reason: `already_gone`, `pid_reused`, `not_stopped` or `not_verified` | no, for your own processes |
 | `run` | the resident loop that the task runs | yes |
 | `test-toast` | shows a test notification | no |
 

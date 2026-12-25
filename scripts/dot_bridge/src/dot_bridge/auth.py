@@ -550,7 +550,7 @@ def run_app_server_rpc(
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            terminate_process_tree(proc.pid)
+            terminate_process_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

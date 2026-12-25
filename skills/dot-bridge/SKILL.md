@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=41ce554556bd6d26f5dc84ab16c95cac630a63293c877a21ae82b99b8fba2da3 -->
+<!-- bridge-sha256: PinnedSha256=33ded131c4efdef7c7c51cbdde6f7a369aca86ac5e1bb00d160164f910ebd080 -->
 
 # dot-bridge
 
@@ -66,7 +66,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models can use the latest accepted alternative. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
+Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
 
 Dot `context_window` choices
 
@@ -128,6 +128,7 @@ Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a D
 
 On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
+Set the default Dot worker model with `mcp --default-model` or `DOT_BRIDGE_DEFAULT_MODEL`. The bridge never replaces it.
 
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
 Check `status` for pending, stale or partial results. The default catalog is in `models`. Use `refresh=true` for `models_age_s` and the other catalog views.
@@ -166,7 +167,7 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
 
-Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker uses a history-backed thread by default, also with workspace access. Set `ephemeral=true` to request an ephemeral thread.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
@@ -275,7 +276,7 @@ Execute a retry's `next_call` as given or follow `next_call_ref` within structur
 
 Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
-Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
+Use the proposed partial export with `export_artifacts=true` and `allow_partial=true`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
 This skips files with matching export receipts. Verify the actual bytes under `written`.
 
@@ -455,7 +456,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `file_type_mismatch` | The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block. |
 | `cloud_env_busy` | The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying. |
 | `cloud_env_expired` | The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start. |
-| `cloud_env_connecting` | The cloud environment is connecting. Retry in 5 seconds. |
+| `cloud_env_connecting` | The cloud environment is connecting. Wait retry_after_s seconds before retrying. |
 | `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` (usually 80 to 140 seconds). |
 | `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
@@ -509,7 +510,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `724f08065169`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `dbd6499a6508`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -620,6 +621,8 @@ Collect outstanding results with `agent_wait` before closing the batch. For `unr
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation.
 
+A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record. It frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
+
 After close, `agent_list.fork_cleanup` shows direct fork checks. They stop after one hour or four attempts. The bridge archives only with a creation receipt. A source and timestamp alone leave candidates untouched. To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`.
 
 Use a new generation for new work. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check `key_expires_at` after `request_key_retired`. A new send to a closed worker returns `closed_generation`. Use a fresh key with `agent_spawn` for new work.
@@ -640,7 +643,9 @@ For managed work, `exec_ready` marks the run phase. Release clears readiness. Ch
 
 Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session.
 
-Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds.
+Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot. It shows the age, the state and what frees the slot.
+
+A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 
@@ -681,6 +686,10 @@ Use one assignment name with `member_turn` to select by its own sequence. Start 
 The values in `member_turns`, `assignments[].turn` and `source_span.turn` are batch turns. During recovery, `generation_state` and `recovery_wait` accompany available historical results. After export, follow the pinned acknowledgement call. For sparse reads, follow `outstanding_ranges` in order. Pin each member separately to claim results from different turns.
 
 Absent members show `not_in_this_turn` and the other turn number. A wrong member pin returns `available_turns`. Use `last_completed=true` for the latest finish. This includes failures even during newer work. Use `last_successful=true` for each member's latest completed turn. Members share the page limit.
+
+A turn that ended without answer text returns its `status`, `error` and `next_call`. With `save_to` or `extract_files` it also returns `written=[]`. Stop polling that turn.
+
+Without declared `outputs`, an answer without any complete FILE block is text. `marker_warning` names the markers that it quotes. With declared `outputs`, only the declared paths count.
 
 Completion alone does not validate files. Check `artifact_validation` for `block_format`, `digest_verified`, `signatures_only`, `invalid` or `no_files`.
 
@@ -740,7 +749,7 @@ Put each delimiter on its own line. For a fence, put the language first. Use one
 
 `sha256_checked` lists verified paths. `manifest_checked` refers to names. `block_format` alone checks syntax. An incomplete block prevents extraction even with `allow_partial=true`. Use `save_to` alone to inspect the raw answer.
 
-Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. Disk exports need a result root. By default the bridge requests inline copies at every size. If the bridge omits requested inline copies, check `inline_incomplete`.
+Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. `export_artifacts=true` writes the files under the result root. Set `inline_artifacts=true` to also return them as image and resource blocks. If the bridge omits requested inline copies, check `inline_incomplete`.
 
 An otherwise completed export reports `status=partial`. Read the files listed in `written` under `result_root`. If no path matches, the export fails.
 
@@ -821,7 +830,9 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 `Read pending text pages. UTF-8 total_bytes`
 
-After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
+After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `silent_s` and `last_event_at` for the last event of a running worker. After five quiet minutes, `silence_check` reports the turn state at the service. The check never ends or repeats work.
+
+`registry_busy=true` means other sessions held the worker registry. `agents` then shows the last saved state, and the wait collected nothing. Call it again. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
 Success with failure or cancellation gives `outcome=mixed`. A text-free wait consumes the notification. An answer stays available for its first claim.
 
@@ -949,6 +960,7 @@ dot_bridge mcp
 | --- | --- | --- |
 | `--tool-set {agents,full,compute}` | `optional, default agents` | `agents (agent_* only, default), full (agent_*, dot_*, env_* and compute_*) or compute (env_* and compute_* only, for compute without a Dot worker).` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
+| `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for agent_wait: accept 1 to 120 seconds, cap each wait at 30.` |
 | `--max-result-chars N` | `optional, default 6000` | `max result chars` |

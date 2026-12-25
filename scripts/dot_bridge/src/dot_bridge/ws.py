@@ -29,12 +29,12 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from . import faults, wire
+from . import dot_limits, faults, wire
 from .auth import AccountPin
 from .backend import (
     CHATGPT_ORIGIN,
@@ -43,11 +43,11 @@ from .backend import (
     DotsBackendClient,
     RoomSendUncertainError,
     dot_display_label,
-    room_message_time,
 )
 from .errors import BackendError, BridgeError, ValidationError, redact_text
-from .messages import is_from_dot, normalize_message
+from .messages import is_from_dot, normalize_message, notice_code
 from .network import websocket as ws_connect
+from .room_outcome import TurnEvidence
 
 log = logging.getLogger("dot_bridge.room")
 
@@ -253,6 +253,8 @@ class PushEvent:
     subscription_id: str | None = None
     revision: int | None = None
     recovered: bool | None = None
+    # False on every event of a decoded frame but its last: a waiting reader judges a frame as a whole.
+    batch_end: bool = field(default=True, compare=False)
 
 
 def build_celsius_subscribe_batch(
@@ -282,11 +284,7 @@ def build_celsius_subscribe_batch(
 
 def _extract_server_notice(body: dict[str, Any]) -> str | None:
     msg = body.get("message") if isinstance(body.get("message"), dict) else body
-    meta = msg.get("message_metadata") if isinstance(msg.get("message_metadata"), dict) else {}
-    notice = meta.get("server_notice") or msg.get("server_notice") or body.get("server_notice")
-    if str(notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
-        return None
-    return str(notice).strip() if isinstance(notice, str) and notice.strip() else None
+    return notice_code(msg) or (notice_code({"server_notice": body.get("server_notice")}) if msg is not body else None)
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -412,7 +410,7 @@ def parse_ws_frames(raw: str | bytes, *, backend=None) -> list[PushEvent]:
         for item in parsed:
             if isinstance(item, dict):
                 events.extend(_parse_single_frame_obj(item, backend=backend))
-        return events
+        return [replace(ev, batch_end=False) for ev in events[:-1]] + events[-1:]
     if isinstance(parsed, dict):
         return _parse_single_frame_obj(parsed, backend=backend)
     return []
@@ -664,78 +662,6 @@ class DotsWsClient:
             flush_room_drift(getattr(self.backend.auth, "codex_home", None))
 
 
-def _matches_turn(
-    message: dict[str, Any],
-    root: str,
-    accepted: set[str],
-    *,
-    scoped: bool,
-    legacy_direct: bool,
-) -> bool:
-    target = message.get("reply_to")
-    parents = [message.get("reply_to_message_id")]
-    roots = [message.get("reply_root_message_id"), message.get("root_message_id")]
-    if isinstance(target, dict):
-        parents.extend((target.get("message_id"), target.get("id")))
-        roots.extend((target.get("reply_root_message_id"), target.get("root_message_id")))
-    else:
-        parents.append(target)
-    # Never let one spelling silently override a contradictory reference.
-    parent = next((p for p in parents if p), None)
-    named_root = next((r for r in roots if r), None)
-    if any(p and p != parent for p in parents) or any(r and r != named_root for r in roots):
-        return False
-    if parent is None:
-        return named_root == root or (not scoped and named_root is None)
-    if parent == root:
-        # Legacy callers may send a direct reply inside an older thread.
-        return named_root in (None, root) or legacy_direct
-    return isinstance(parent, str) and parent in accepted and named_root == root
-
-
-def _turn_messages(
-    rows: list[dict[str, Any]],
-    after: str,
-    author_map: dict[str, str],
-    dot_name: str,
-    *,
-    waiting: bool = False,
-    reply_root_message_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Resolve the chain anew on each read, in creation order across all pages."""
-    created = ROOM_MESSAGE_FIELDS["created_at"]
-    accepted: set[str] = set()
-    kept = []
-    started = False
-    scoped = reply_root_message_id is not None
-    for row in sorted((m for m in rows if isinstance(m, dict)), key=lambda m: room_message_time(m.get(created))):
-        if row.get("deleted_at"):
-            continue
-        from_dot = is_from_dot(row, author_map, dot_name)
-        if not from_dot and row.get("role") != "system":
-            break
-        if not from_dot and not waiting:
-            continue
-        if not _matches_turn(
-            row,
-            reply_root_message_id or after,
-            accepted,
-            scoped=scoped,
-            legacy_direct=waiting and not scoped and not started,
-        ):
-            # A scoped search can encounter another thread before its first reply.
-            if not from_dot or (waiting and not started):
-                continue
-            break
-        kept.append(row)
-        if from_dot:
-            started = True
-            mid = row.get("id")
-            if isinstance(mid, str) and mid.strip():
-                accepted.add(mid)
-    return kept
-
-
 def wait_for_dot_reply(
     backend: DotsBackendClient,
     *,
@@ -755,20 +681,27 @@ def wait_for_dot_reply(
     min_poll_interval: float = DEFAULT_MIN_POLL_INTERVAL,
     sleep_fn: Callable[[float], None] | None = None,
     telemetry_out: dict[str, Any] | None = None,
+    evidence: TurnEvidence | None = None,
 ) -> list[dict[str, Any]]:
-    """Wait for a Dot reply newer than `after`, preferring WS push with reconnect + polling fallback."""
+    """Wait for a Dot reply newer than `after`, preferring WS push with reconnect + polling fallback.
+
+    `after` is a read position. A caller that reads one turn in several waits passes the same `evidence`: it
+    names the post whose turn this is. That wait also ends once the evidence says that Dot refused the turn.
+    """
+    refusal_ends = evidence is not None
+    evidence = evidence or TurnEvidence(reply_root_message_id or after)
     author_map = names if names is not None else backend.get_room_authors(room_id, dot)
     dot_name = dot_display_label(dot)
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     sleeper = sleep_fn or time.sleep
 
-    def _record_meta(is_throttled: bool = False, server_notice: str | None = None) -> None:
+    def _record_meta(is_throttled: bool = False) -> None:
         if telemetry_out is None:
             return
         if is_throttled:
             telemetry_out["is_throttled"] = True
-        if server_notice:
-            telemetry_out["server_notice"] = server_notice
+        if evidence.notice:
+            telemetry_out["server_notice"] = evidence.notice
 
     current: list[dict[str, Any]] = []
 
@@ -780,16 +713,22 @@ def wait_for_dot_reply(
         options = {} if probe else {"deadline": deadline}
         if reply_root_message_id is not None:
             options["reply_root_message_id"] = reply_root_message_id
-        raw_items = backend.read_all_after(room_id, after, **options)
-        raw_items = _turn_messages(
-            raw_items, after, author_map, dot_name, waiting=True, reply_root_message_id=reply_root_message_id
+        try:
+            raw_items = backend.read_all_after(room_id, after, **options)
+        except Exception:
+            # A failed read does not hide a refusal that the stream already delivered.
+            if refusal_ends and evidence.refused:
+                return True, current
+            raise
+        raw_items = evidence.select(
+            raw_items,
+            lambda m: is_from_dot(m, author_map, dot_name),
+            waiting=True,
+            scoped=reply_root_message_id is not None,
         )
-        replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
-        normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
-        for nm in normalized:
-            if nm.get("server_notice"):
-                _record_meta(server_notice=str(nm["server_notice"]))
-        return replied, normalized
+        replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items) or (refusal_ends and evidence.refused)
+        _record_meta()
+        return replied, [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
 
     replied, current = _check_messages(initial=True)
     if replied or time.monotonic() >= deadline:
@@ -798,6 +737,7 @@ def wait_for_dot_reply(
     if use_websocket:
         client = ws_client or DotsWsClient(backend)
         last_offset: str | int | None = None
+        changed = False
         for attempt in range(max(0, max_ws_reconnects) + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0.05 or (cancel_event is not None and cancel_event.is_set()):
@@ -813,13 +753,13 @@ def wait_for_dot_reply(
                 ):
                     if ev.offset is not None:
                         last_offset = ev.offset
-                    if ev.is_throttled or ev.server_notice:
-                        _record_meta(is_throttled=ev.is_throttled, server_notice=ev.server_notice)
+                    in_room = not ev.room_id or ev.room_id == room_id
+                    if in_room and ev.server_notice:
+                        evidence.push(ev.server_notice, ev.payload)
+                    _record_meta(is_throttled=ev.is_throttled)
                     if cancel_event is not None and cancel_event.is_set():
                         return current
-                    if ev.room_id and ev.room_id != room_id:
-                        continue
-                    if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
+                    if in_room and ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
                                 ev.payload.get("text")
@@ -828,7 +768,10 @@ def wait_for_dot_reply(
                                 or "Dot is responding"
                             )
                             on_progress(str(progress_msg), ev.payload)
-                    elif ev.event_type in ("calpico-message-add", "calpico-message-update"):
+                    elif in_room and ev.event_type in ("calpico-message-add", "calpico-message-update"):
+                        changed = True
+                    if changed and ev.batch_end:
+                        changed = False
                         replied, current = _check_messages()
                         if replied:
                             return current
@@ -886,7 +829,8 @@ class LiveSnapshot:
     ws_failed: bool = False
     live_error: str | None = None
     is_throttled: bool = False
-    server_notice: str | None = None
+    # Typed notices of this room since our post: (code, event payload).
+    notices: tuple[tuple[str, dict[str, Any]], ...] = ()
 
     @property
     def attached(self) -> bool:
@@ -986,6 +930,10 @@ class RoomLiveWatcher:
             self._snap = LiveSnapshot(**values)
             self._cond.notify_all()
 
+    def begin_post(self) -> None:
+        """Notices that arrived before our post belong to an earlier turn."""
+        self._update(notices=())
+
     def _bump(self) -> None:
         self._update(message_seq=self._snap.message_seq + 1)
 
@@ -993,6 +941,9 @@ class RoomLiveWatcher:
         """Apply one event. Public so tests can drive the tracker without a socket."""
         if ev.offset is not None and ev.topic == _topic("messaging"):
             self._offsets[_topic("messaging")] = ev.offset
+        if ev.server_notice and ev.room_id in (None, self.room_id):
+            with self._cond:
+                self._update(notices=(*self._snap.notices, (ev.server_notice, ev.payload)))
         if ev.event_type == EV_LIVE_READY:
             if ev.room_id in (None, self.room_id):
                 self._our_sub = ev.subscription_id
@@ -1013,7 +964,6 @@ class RoomLiveWatcher:
                 active=any(thread_is_active(t) for t in ev.threads),
                 live_error=None,
                 is_throttled=self._snap.is_throttled or ev.is_throttled,
-                server_notice=ev.server_notice or self._snap.server_notice,
             )
             return
         if ev.event_type == EV_LIVE_ERROR:
@@ -1023,8 +973,6 @@ class RoomLiveWatcher:
         if ev.event_type in MESSAGE_EVENTS or (ev.event_type == EV_SUBSCRIBED and ev.topic == _topic("messaging")):
             if ev.event_type in MESSAGE_EVENTS and ev.room_id not in (None, self.room_id):
                 return
-            if ev.server_notice:
-                self._update(server_notice=ev.server_notice)
             self._bump()
 
     def _run(self) -> None:
@@ -1081,6 +1029,8 @@ class RoomTurnResult:
     is_throttled: bool = False
     server_notice: str | None = None
     replayed: bool = False
+    # The key's receipt already held this outcome, so it says nothing about what Dot accepts now.
+    settled: bool = False
 
     @property
     def text(self) -> str:
@@ -1104,11 +1054,15 @@ def collect_dot_replies(
     author_map: dict[str, str],
     dot_name: str,
     deadline: float | None = None,
+    evidence: TurnEvidence | None = None,
+    replay: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger."""
     raw_items = backend.read_all_after(room_id, after, deadline=deadline)
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
-    kept = _turn_messages(raw_items, after, author_map, dot_name)
+    kept = (evidence or TurnEvidence(after)).select(
+        raw_items, lambda m: is_from_dot(m, author_map, dot_name), replay=replay
+    )
     unknown = 0
     for m in kept:
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
@@ -1137,12 +1091,13 @@ def wait_for_room_turn(
     on_progress: Callable[[str, dict[str, Any]], None] | None = None,
     clock: Callable[[], float] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
+    evidence: TurnEvidence | None = None,
 ) -> RoomTurnResult:
     """Wait for the Dot turn started by `message_id` and return only that turn's messages.
 
     Completion: the room-live turn first seen after our send reaches a terminal status. Fallback when the
     live view is unknown or never shows our turn: `quiet_seconds` without a new or edited Dot message while
-    no turn is active.
+    no turn is active. A typed daily refusal of this turn ends the wait and fails the turn, whatever else it says.
     """
     t = timing or TurnTiming()
     now_fn = clock or time.monotonic
@@ -1161,23 +1116,41 @@ def wait_for_room_turn(
     next_poll = now_fn()
     our_turn: str | None = None
     last_status: str | None = None
+    evidence = evidence or TurnEvidence(message_id)
+
+    def live() -> LiveSnapshot:
+        # A replay belongs to the historical message range. Current live
+        # status may belong to a different request, including a later refusal.
+        snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
+        for notice, payload in snap.notices:
+            evidence.push(notice, payload)
+        return snap
 
     def fetch() -> None:
         nonlocal replies, signature, last_change
         remaining = deadline - now_fn()
         if remaining <= 0:
             return
-        replies, _unknown = collect_dot_replies(
-            backend,
-            room_id=room_id,
-            after=message_id,
-            author_map=author_map,
-            dot_name=dot_name,
-            deadline=time.monotonic() + remaining,
-        )
+        try:
+            replies, _unknown = collect_dot_replies(
+                backend,
+                room_id=room_id,
+                after=message_id,
+                author_map=author_map,
+                dot_name=dot_name,
+                deadline=time.monotonic() + remaining,
+                evidence=evidence,
+                replay=replay_count is not None,
+            )
+        except Exception:
+            # A failed read does not hide a refusal that the stream already delivered.
+            live()
+            if evidence.refused:
+                return
+            raise
         if replay_count is not None:
             replies = replies[:replay_count]
-            if len(replies) != replay_count:
+            if len(replies) != replay_count and not evidence.refused:
                 raise RoomSendUncertainError("Missing room reply range.")
         sig = tuple((m.get("id"), m.get(ROOM_MESSAGE_FIELDS["updated_at"])) for m in replies)
         if sig != signature:
@@ -1189,9 +1162,10 @@ def wait_for_room_turn(
     def finish(
         status: str, *, complete: bool, completion: str | None = None, code: str | None = None
     ) -> RoomTurnResult:
-        # A replay belongs to the historical message range. Current live
-        # status may belong to a different request, including a later refusal.
-        snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
+        snap = live()
+        if evidence.refused and status != "cancelled":
+            status, complete, code = "failed", False, dot_limits.DAILY
+            result.error = dot_limits.DAILY_MESSAGE
         if complete:
             ids = [m.get("id") for m in replies]
             if not all(isinstance(mid, str) and mid.strip() for mid in ids) or len(set(ids)) != len(ids):
@@ -1203,9 +1177,7 @@ def wait_for_room_turn(
         result.turn_hash = id_hash(our_turn) if our_turn else None
         result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
         result.is_throttled = snap.is_throttled
-        result.server_notice = snap.server_notice or next(
-            (m["server_notice"] for m in result.messages if m.get("server_notice")), None
-        )
+        result.server_notice = evidence.notice
         result.error_code = code
         return result
 
@@ -1267,6 +1239,8 @@ def wait_for_room_turn(
         if snap.message_seq != seq_seen or now >= next_poll:
             seq_seen = snap.message_seq
             fetch()
+            if evidence.refused:
+                return finish("failed", complete=False, completion="quiet_period")
             interval = poll_interval if not (snap.known and not snap.ws_failed) else t.max_poll_interval
             next_poll = now_fn() + interval * (0.8 + random.random() * 0.4)
             poll_interval = min(poll_interval * 1.35, max(t.max_poll_interval, 0.05))

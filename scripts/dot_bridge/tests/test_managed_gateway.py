@@ -828,3 +828,21 @@ def test_restart_reuses_the_managed_token_so_a_running_app_keeps_working(tmp_pat
     token_path.write_text("not-a-token", encoding="utf-8")
     assert gw._reusable_token(token_path) is None
     assert gw._reusable_token(tmp_path / "missing.txt") is None
+
+
+# On Windows the serving process itself finds a listener on all addresses (listener.checked_bind).
+@pytest.mark.parametrize("host", ["127.0.0.1", *(["0.0.0.0"] if os.name == "posix" else [])])
+def test_port_is_free_once_its_listener_is_gone(host):
+    with socket.socket() as server:
+        if os.name == "posix":
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # As the gateway does.
+        server.bind((host, 0))
+        server.listen()
+        port = server.getsockname()[1]
+        assert not gw._port_free(port)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            conn, _ = server.accept()
+            conn.close()  # The side that closes first keeps the connection in TIME_WAIT.
+            assert client.recv(1) == b""
+        assert not gw._port_free(port)
+    assert gw._port_free(port)

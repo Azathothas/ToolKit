@@ -18,7 +18,7 @@
 
     -Live adds the cases that start the real Antigravity desktop app with a
     throwaway profile. They verify UserDataDir, GeminiDir and file-based keyring
-    isolation, kill the process that launched it with taskkill /T and by closing
+    isolation, kill the process that launched it with a verified tree walk and by closing
     a kill-on-close job, close a pseudo-console terminal around it, and assert
     what survives. Then they end the app and assert that nothing restarts it.
 
@@ -66,6 +66,7 @@ if (-not $IsWindows) {
     exit 2
 }
 
+. (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
 $script:RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $script:OrigTool = if ($Script) { [IO.Path]::GetFullPath($Script) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\ag_profile.ps1')) }
 if (-not [IO.File]::Exists($script:OrigTool)) { Write-Say "No script at $($script:OrigTool)." 'Red'; exit 2 }
@@ -120,7 +121,7 @@ function Start-Pwsh([string]$File, [string[]]$Arguments, [hashtable]$Env) {
 
 function Wait-Pwsh($Started, [int]$TimeoutSec = 180) {
     if (-not $Started.Process.WaitForExit($TimeoutSec * 1000)) {
-        $Started.Process.Kill($true)
+        Stop-StartedTree $Started.Process
         throw "a child did not finish within ${TimeoutSec}s"
     }
     $Started.Process.WaitForExit()
@@ -169,13 +170,15 @@ function New-CaseContext([string]$Name) {
 function Read-CaseConfig { return ([IO.File]::ReadAllText($script:Ctx.Config) | ConvertFrom-Json -AsHashtable) }
 function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, ($Config | ConvertTo-Json -Depth 10)) }
 
-function Get-ProfileProcesses([string]$UserDataDir) {
-    $needle = '--user-data-dir=' + $UserDataDir
+function Get-ProfileProcesses([string]$UserDataDir, [switch]$Below) {
     $all = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe' OR Name='Antigravity Insiders.exe' OR Name='language_server.exe'" -Verbose:$false)
-    $matched = @($all | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($needle) })
-    $parentIds = @($matched | ForEach-Object { [int]$_.ProcessId })
-    if (-not $parentIds.Count) { return @() }
-    $children = @($all | Where-Object { $parentIds -contains [int]$_.ParentProcessId -and $parentIds -notcontains [int]$_.ProcessId })
+    $matched = @($all | Where-Object { Test-UserDataDir $_.CommandLine $UserDataDir -Below:$Below })
+    $parents = @{}
+    foreach ($p in $matched) { $parents[[int]$p.ProcessId] = $p.CreationDate }
+    $children = @($all | Where-Object {
+        $born = $parents[[int]$_.ParentProcessId]
+        $born -and $_.CreationDate -gt $born -and -not $parents.ContainsKey([int]$_.ProcessId)
+    })
     return @($matched + $children)
 }
 
@@ -196,11 +199,11 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 
 # Ends every process of a test profile (including child language_server.exe) and waits
 # until none is left: a child can outlive its main process by a few seconds.
-function Stop-ProfileApp([string]$UserDataDir) {
+function Stop-ProfileApp([string]$UserDataDir, [switch]$Below) {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
-        $left = @(Get-ProfileProcesses $UserDataDir)
-        foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        $left = @(Get-ProfileProcesses $UserDataDir -Below:$Below)
+        foreach ($p in $left) { Stop-SnapshotProcess $p }
         if (-not $left.Count) { return }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -723,9 +726,20 @@ Add-Case 'the-console-probe-tells-attached-from-none' {
     $r = Invoke-Unit {
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')
         $envList = [string[]]@("SystemRoot=$env:SystemRoot", "PATH=$([Environment]::SystemDirectory)")
+        $before = [datetime]::UtcNow
         $none = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $false 0).Pid
         $hidden = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $true 0).Pid
-        $gone = (Invoke-NativeStart $ping 'ping -n 1 127.0.0.1' $envList $HOME $false 10000).Pid
+        # Keep a handle to the exited process so its PID cannot be reused by the probe.
+        $finished = [Diagnostics.Process]::Start($ping, '-n 1 127.0.0.1')
+        $finished.WaitForExit()
+        $gone = $finished.Id
+        $probes = @(foreach ($id in @($none, $hidden)) {
+            $probe = [Diagnostics.Process]::GetProcessById($id)
+            $null = $probe.Handle
+            $row = Get-CimInstance Win32_Process -Filter "ProcessId = $id AND ParentProcessId = $PID" -Property ProcessId
+            if (-not $row -or $probe.StartTime.ToUniversalTime() -lt $before -or $probe.ProcessName -ine 'ping') { throw 'unexpected probe identity' }
+            $probe
+        })
         try {
             Start-Sleep -Milliseconds 500
             $states = Get-ConsoleAttachment @($none, $hidden, $gone)
@@ -734,7 +748,7 @@ Add-Case 'the-console-probe-tells-attached-from-none' {
                 "$($k[0])=$(if ($s) { $s.State } else { 'missing' })"
             }
         }
-        finally { Stop-Process -Id $none, $hidden -Force -ErrorAction SilentlyContinue }
+        finally { foreach ($probe in $probes) { if (-not $probe.HasExited) { $probe.Kill() } } }
     }
     Assert-Exit $r 0
     Assert-That ($r.Out -match 'DETACHED=none') "a process with no console was not read as none: $(Format-Snip $r.Out)"
@@ -1641,6 +1655,30 @@ Add-Case 'an-unread-console-is-reported-not-passed' {
     Assert-That ($r.Out -match 'UNKNOWN=1' -and $r.Out -match 'MISSING=1') "an unread console passed as fine: $(Format-Snip $r.Out)"
 }
 
+# The PID of a process that ended can belong to another one within seconds.
+Add-Case 'a-stop-ends-its-wait-when-the-recorded-process-is-gone' {
+    $r = Invoke-Unit {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'PING.EXE'), '-n 60 127.0.0.1')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $other = [Diagnostics.Process]::Start($psi)
+        try {
+            $view = Get-ProfileView (Read-Config).Config 'default'
+            $inst = [pscustomobject]@{ Pid = $other.Id; Started = $other.StartTime.AddSeconds(-5); LanguageServerPids = @(); LanguageServers = @() }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Stop-ProfileInstances $view @($inst) -Confirm:$false
+            "FAST=$($clock.Elapsed.TotalSeconds -lt 8)"
+            "SPARED=$(-not $other.HasExited)"
+            "SAME=$(Test-ProcessGone ([pscustomobject]@{ Pid = $other.Id; Started = $other.StartTime }))"
+            "UNVERIFIED=$(Test-ProcessGone ([pscustomobject]@{ Pid = $other.Id; Started = $null }))"
+        }
+        finally { if (-not $other.HasExited) { $other.Kill() } }
+    }
+    Assert-Exit $r 0
+    Assert-That ($r.Out -match 'FAST=True') "the stop waited for another process: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'SPARED=True') "the stop ended another process: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'SAME=False' -and $r.Out -match 'UNVERIFIED=False') "a live process passed as gone: $(Format-Snip $r.Out)"
+}
+
 Add-Case 'live-launch-survives-a-tree-kill-and-isolates-gemini-and-keyring' -LiveOnly {
     Assert-Exit (Run 'add' 't-live') 0
     $udd = Join-Path $script:Ctx.Root 't-live'
@@ -1664,8 +1702,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-isolates-gemini-and-keyring' -Liv
         Assert-That ($again.Out -match 'already running') 'a second launch did not focus the first'
         Start-Sleep -Seconds 3
         Assert-That (@(Get-ProfileProcesses $udd | Where-Object { $_.Name -ne 'language_server.exe' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch '--import=' }).Count -eq 1) 'a second main process started'
-        $kill = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') -ArgumentList '/T', '/F', '/PID', $term.Process.Id -Wait -PassThru -WindowStyle Hidden
-        Assert-That ($kill.ExitCode -eq 0) "taskkill answered $($kill.ExitCode)"
+        Stop-StartedTree $term.Process
         Assert-That (Wait-Until { $term.Process.HasExited } 10) 'the terminal did not die'
         Start-Sleep -Seconds 3
         Assert-That ($null -ne (Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue)) 'the app died with the terminal'
@@ -1675,7 +1712,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-isolates-gemini-and-keyring' -Liv
         Assert-That (-not @(Get-ProfileProcesses $udd).Count) 'something started the app again'
     }
     finally {
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -1698,7 +1735,7 @@ Add-Case 'live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app' -
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][AgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -1717,7 +1754,7 @@ Add-Case 'live-a-job-that-forbids-breakaway-is-reported' -LiveOnly {
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][AgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2017,8 +2054,9 @@ if ($Mutate) {
     }
 }
 
-Stop-ProfileApp $script:RunRoot
-$leftover = @(Get-ProfileProcesses $script:RunRoot).Count
+# Every test profile is a folder below the run folder.
+if ($Live) { Stop-ProfileApp $script:RunRoot -Below }
+$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot -Below).Count } else { 0 }
 if ($leftover) {
     $results.Add([pscustomobject]@{ Name = 'no-test-app-is-left-running'; Status = 'failed'; Seconds = 0; Detail = "$leftover process(es) of a test profile still run" })
     Write-Say "  FAIL  $leftover process(es) of a test profile are still running" 'Red'

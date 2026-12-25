@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=871d9fa51dbb9a1a25745c4e04d10f29115e97b3fbe431ed9cbcef8cdce629ba -->
+<!-- bridge-sha256: PinnedSha256=c8dc043e6b9e8273e55e46a3018cf141e5d9b188bcfb9fc8b4f755e8b2bcfd80 -->
 
 # dot-bridge-operator
 
@@ -175,8 +175,21 @@ Worker and room records are separate. Success clears the corresponding refusal.
 Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
-Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
+Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+
+The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
+When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
+After the limit ends, the waiting requests continue in order, one per second.
+
+Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
+Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
+Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
+
+After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
+Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
+Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
+The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 A zone-less worker clock is read in UTC.
 A zone-less room clock uses this PC time zone.
@@ -184,7 +197,9 @@ Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
+Without a clock, the delay starts at 10 minutes.
+A refusal after the due time doubles it. The longest delay is 60 minutes.
+A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
@@ -1236,7 +1251,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. The bridge retries an archive with `remote_archive=unconfirmed` for a day. `delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
@@ -1340,6 +1355,7 @@ dot_bridge gateway status --owner-only
 | `--idle-refresh-days N` | `at most one in group 3` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 3` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model used when the client omits it.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort used when the client omits it.` |
@@ -2354,6 +2370,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
 | `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |
 | `DOT_BRIDGE_DEFAULT_EFFORT` | `agents, acceptance` | `Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.` | `False` |
+| `DOT_BRIDGE_DEFAULT_MODEL` | `agents` | `Dot worker model after --default-model and before the built-in default. A named model is never replaced.` | `False` |
 | `DOT_BRIDGE_ENV_SYNC_FAILED` | `dot_bridge.ps1, dot_bridge, dot_bridge.cmd` | `Internal saved and restored sentinel. Launchers set it on sync failure` | `False` |
 | `DOT_BRIDGE_EXEC_LOG_DIR` | `exec_recorder` | `Unpinned recorder only. A resolved home takes precedence` | `False` |
 | `DOT_BRIDGE_FANOUT_JITTER_MS` | `sessions` | `Fanout delay, 200 ms, constrained to 0..5000` | `False` |
@@ -2469,6 +2486,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | --- | --- | --- | --- |
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
+| `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
@@ -2572,10 +2590,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
 | `D/room-abandoned.lock` | `Sessions and reporting` | `delegate` | `Serializes abandoned turn updates` |
-| `D/room-replies.good.json` | `Sessions and reporting` | `delegate` | `Checksummed room receipt index` |
-| `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
-| `D/room-replies.lock` | `Sessions and reporting` | `delegate` | `Serializes room receipt index writes` |
-| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent and reply receipt` |
+| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
@@ -2687,8 +2702,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `skills/dot-bridge/SKILL.md in checkout` | `Setup and client` | `agent_spec hosts` | `Source skill` |
 | `uv tool dir/dot-bridge/uv-receipt.toml` | `Tool installation` | `distribution` | `Verify public launchers against the selected installation before setup or removal` |
 | `uv/.dot-bridge-active` | `Install` | `upgrade_install` | `Current Windows bootstrap generation` |
-| `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations` |
-| `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Windows bootstrap transaction owner and launcher rollback plan` |
+| `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Generation of an earlier installer. Moved when no program uses it.` |
+| `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Transaction of an earlier installer. The next install finishes it.` |
+| `uv/.dot-bridge-store` | `Install` | `upgrade_install` | `Path of the Windows bootstrap generations` |
 | `uv/dot-bridge/.bridge-versions/` | `Install` | `updater` | `Verified release directories, selection and interrupted-update recovery` |
 | `{Claude config}.bridge.lock` | `Setup and client` | `hosts` | `Installer lock` |
 | `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |
@@ -2756,7 +2772,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
-| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
+| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |

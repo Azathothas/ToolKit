@@ -150,7 +150,7 @@ def _poll(a, check, names=None, timeout=10.0):
         if names:
             args["names"] = list(names)
         out = call(a, "wait", **args)["structuredContent"]
-        if check(out):
+        if out.get("error_code") != "busy" and check(out):
             return out
         time.sleep(0.05)
     raise AssertionError(f"condition never held: {out}")
@@ -177,13 +177,13 @@ def test_a_stalled_first_turn_shows_working_idle_time_and_the_window_mismatch_ea
     }
     time.sleep(1.1)
     listed = next(x for x in call(a, "list", compact=True)["structuredContent"]["agents"] if x["name"] == "solo")
-    assert listed["phase"] == "working" and listed["idle_s"] >= 1 and listed["settings_warning"]
+    assert listed["phase"] == "working" and listed["silent_s"] >= 1 and listed["settings_warning"]
     _finish_stalled(bundle.asb)
     page = _wait(a, names=("solo",))["structuredContent"]["ready"][0]
     assert page["status"] == "completed"
     # Finished: no idle clock and no live warning on the roster; the receipt keeps the confirmed flag.
     final = next(x for x in call(a, "list")["structuredContent"]["agents"] if x["name"] == "solo")
-    assert "idle_s" not in final and "settings_warning" not in final
+    assert "silent_s" not in final and "settings_warning" not in final
     assert "context_window_mismatch" in page["confirmed"]
     a.close()
 
@@ -204,7 +204,7 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
     states = roster["assignment_status"]
     assert roster["phase"] == "working (1 running, 1 completed)"
     assert states["quick"]["status"] == "completed" and states["slow"]["status"] == "running"
-    assert "idle_s" in states["slow"] and "idle_s" not in states["quick"]
+    assert "silent_s" in states["slow"] and "silent_s" not in states["quick"]
     time.sleep(0.3)
     _finish_stalled(bundle.asb)
     _wait(a)
@@ -213,7 +213,8 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
     slow = call(a, "result", name="slow", verbose=True)["structuredContent"]["latency"]
     for parts in (quick, slow):
         assert parts["e2e_ms"] == sum(v for k, v in parts.items() if k != "e2e_ms"), parts
-    assert quick["sibling_wait_ms"] >= 250 > slow["sibling_wait_ms"]
+    # The slow member can also wait before its start, so only its run and the sum above have a fixed bound.
+    assert quick["sibling_wait_ms"] >= 250
     assert slow["run_ms"] >= 250
     a.close()
 

@@ -45,6 +45,7 @@ from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
 from .catalog import cached_models
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
+from .dots_workers import retry_seconds
 from .errors import (
     UPSTREAM_GENERIC_CODES,
     BridgeError,
@@ -517,6 +518,7 @@ class McpDispatcher:
         allow_codex_credits: bool = False,
         result_root: Path | None = None,
         default_effort: str | None = None,
+        default_model: str | None = None,
         fork_seed: str | None = None,
     ) -> None:
         if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
@@ -541,6 +543,7 @@ class McpDispatcher:
                 allow_codex_credits=allow_codex_credits,
                 result_root=result_root,
                 default_effort=default_effort,
+                default_model=default_model,
                 fork_seed=fork_seed,
             )
             self.team = AgentTeam(profile_ctx.codex_home, lambda: self._get_clients(profile_ctx), **self._team_options)
@@ -1125,13 +1128,11 @@ class McpDispatcher:
                 # Classify full pages first so hidden artifacts and drafts still count.
                 structured["ready"] = [agent_spec.wait_receipt(page) for page in pages]
             inline = []
-            if arguments.get("export_artifacts") is True and any(
+            # The files are on disk. The reply carries a second copy only on request.
+            if arguments.get("inline_artifacts") is True and any(
                 p.get("written") and p.get("artifacts") for p in pages
             ):
-                if "inline_artifacts" not in arguments:
-                    structured["inline_hint"] = "For disk only, set inline_artifacts=false."
-                if arguments.get("inline_artifacts", True):
-                    inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+                inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
             seen_retries = {}
             if name.startswith("agent_"):
                 structured = _project_retries(structured, self._tools, seen_retries)
@@ -1160,8 +1161,9 @@ class McpDispatcher:
                 and arguments.get("target") != "dot-workspace"
                 and exc.code == "cloud_env_offline"
             ):
+                delay = retry_seconds(exc, 5)
                 exc = BridgeError(agent_spec.error_text(exc.code), code="cloud_env_connecting")
-                exc.retry_after = 5
+                exc.retry_after = delay
             cleanup = exc.details.get("cleanup") if name.startswith("env_") else None
             if name.startswith(("dot_", "env_")):
                 exc = classify_upstream(exc, arguments)
@@ -1185,7 +1187,7 @@ class McpDispatcher:
                 if exc.code == "recovering":
                     err_payload["status"] = "recovering"
                 if name == "agent_result" and "written" in exc.details:
-                    for key in ("written", "result_root", "status", "member_turns"):
+                    for key in ("written", "result_root", "status", "turn", "generation_id", "member_turns"):
                         if key in exc.details:
                             err_payload[key] = exc.details[key]
                 if "skipped_turns" in exc.details:
@@ -2511,7 +2513,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 return exc.details
             if args.get("target") == "dot-workspace" or exc.code not in ("cloud_env_offline", "environment_not_ready"):
                 raise
-            return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
+            return {**status, "status": "connecting", "phase": "starting", "retry_after_s": retry_seconds(exc, 5)}
 
     def dot_workspace(handler):
         """Probe the Dot only for explicit offline or ambiguous service failures."""
@@ -2535,7 +2537,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 status = str(state.get("status") or "").strip().lower() if isinstance(state, dict) else ""
                 if status == "connecting":
                     busy = BridgeError(agent_spec.error_text("cloud_env_connecting"), code="cloud_env_connecting")
-                    busy.retry_after = 5
+                    busy.retry_after = retry_seconds(exc, 5)
                     raise busy from exc
                 if status in DOT_WORKSPACE_OFFLINE:
                     raise WorkspaceOfflineError(
@@ -2753,7 +2755,6 @@ _META_KEYS = (
     "capped_at",
     "save_scope",
     "inline_incomplete",
-    "inline_hint",
     "batch_turn",
     "member_turn",
     "member_turns",

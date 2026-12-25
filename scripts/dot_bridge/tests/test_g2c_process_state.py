@@ -321,14 +321,15 @@ def test_no_resend_on_missing_history(tmp_path, monkeypatch):
     assert room.send_message.call_count == 1
 
 
-def test_truncated_room_view(tmp_path, root):
+def test_damaged_receipt_blocks_only_its_key(tmp_path, root):
     from test_r17_p7 import FakeRoom, protocol, run
 
     room = FakeRoom(tmp_path)
     room.on_post = lambda _: room.add("u-dot", "answer")
-    first = run(room, protocol())
-    (root / "room-replies.json").write_text("{")
-    assert run(room, protocol()).messages == first.messages
+    run(room, protocol())
+    next((root / "room-replies").glob("*.json")).write_text("{")
+    with pytest.raises(delegate.RoomSendUncertainError):
+        run(room, protocol())
     run(room, protocol(), key="independent")
     assert len(room.posts) == 2
 

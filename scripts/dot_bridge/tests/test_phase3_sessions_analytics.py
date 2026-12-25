@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -1495,6 +1496,12 @@ def test_review_correctness_concurrency_regressions(tmp_path: Path) -> None:
     r_eph = smgr.run("keep-plane", "scratch", plane="subagent", ephemeral=True)
     assert r_eph["thread_id"] in state_a.archive_requests
     assert smgr.registry.get("keep-plane")["thread_id"] == orig_tid  # type: ignore[index]
+
+    # A limit that only ended the reading leaves the turn running. The room must not get its prompt too.
+    lost = UsageLimitExceededError("limit")
+    lost.submission = "started"
+    with patch.object(asb_a, "run_turn", side_effect=lost), pytest.raises(UsageLimitExceededError):
+        smgr.run("keep-plane", "running turn", plane="subagent", fallback_plane="room")
 
     # Now exhaust primary -> transient room failover must NOT clobber persisted plane="subagent"!
     state_a.exhausted = True

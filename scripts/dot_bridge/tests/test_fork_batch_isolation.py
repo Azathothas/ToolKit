@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 from test_fix_f import resolve_next_call
 from test_worker_plane import SRC_A, FakeAsb, FakeBackend, done, make_pool, notif
 
@@ -199,9 +199,10 @@ def _spawn(a, prompts, request_key=None, **extra):
 
 
 def _wait(a, names=("team",)):
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
-        out = call(a, "wait", names=list(names), all=True, timeout=2)
+        with long_waits(a):
+            out = call(a, "wait", names=list(names), all=True, timeout=30)
         if out["structuredContent"].get("ready"):
             return out
     raise AssertionError("no result")

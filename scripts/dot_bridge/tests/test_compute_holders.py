@@ -188,7 +188,12 @@ def test_occupied_peer_draft_member_visibility(two_profiles_env):
 @pytest.mark.parametrize("active", [False, True])
 def test_legacy_agent_and_queue_views(active):
     gate = SimpleNamespace(holder=lambda: None, cooldown_left=lambda: 0)
-    team = SimpleNamespace(_container_lock=lambda: gate, _managed_queue=lambda: [1], _managed_agent_busy=lambda: active)
+    team = SimpleNamespace(
+        _container_lock=lambda: gate,
+        _managed_queue=lambda: [1],
+        _managed_agent_busy=lambda: active,
+        _slot_holder=lambda busy: None,
+    )
     slot = AgentTeam._managed_slot(team, None)
     assert not slot["free"] and slot["retry_after_s"] == 120
     if active:
@@ -441,3 +446,23 @@ def test_every_draft_reservation_has_one_row_that_says_what_it_blocks(tmp_path):
         (slot["paused"].dir.name[:14], "cooldown", "dot-bridge compute paused", None),
     }, rows
     assert "private" not in json.dumps(rows)
+
+
+@pytest.mark.parametrize("http", [True, False])
+def test_the_queue_names_no_worker_of_another_principal(tmp_path, dots, http):  # noqa: F811
+    d = server(tmp_path, dots)
+    try:
+        ContainerLock(tmp_path / "home").acquire(
+            client="fixture", worker="hidden-name", session="private", generation="g"
+        )
+        msg = {
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "agent_capabilities", "arguments": {"slot_only": True}},
+        }
+        extra = dict(scope=json.dumps(["principal", "one"]), http_client=("test", "")) if http else {}
+        slot = d.handle_message(msg, **extra)["result"]["structuredContent"]["managed_slot"]
+        assert slot["queue_holder"]["state"] == "held" and "private" not in json.dumps(slot)
+        assert ("hidden-name" in json.dumps(slot)) is not http
+    finally:
+        d.close()

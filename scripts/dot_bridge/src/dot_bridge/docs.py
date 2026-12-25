@@ -425,7 +425,10 @@ def cli_text(spec, owner=None):
         if key == "delegate":
             out.append(
                 "Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. "
-                "Only saved background subagent jobs survive a restart.\n\n"
+                "Only saved background subagent jobs survive a restart. "
+                "The bridge retries an archive with `remote_archive=unconfirmed` for a day. "
+                "`delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. "
+                "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
                 f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
@@ -459,7 +462,9 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
                 "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
-                "Direct forks expire after an idle hour. Managed forks expire after 30 minutes. "
+                "Direct forks expire after an idle hour. "
+                "Direct forks of unclosed agent workers expire after 24 idle hours. "
+                "Managed forks expire after 30 minutes. "
                 "Live owners clear their own idle forks and retain configured spares. "
                 "Failed archives retry with backoff. "
                 "Use `dot_bridge workers close KEY` for one worker."
@@ -628,6 +633,10 @@ def worker_help(name):
             "Only use `discard_unread=true` if you accept losing those files.\n\n"
             "During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. "
             "With `discard_unread=true` it stops local observation.\n\n"
+            "A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. "
+            "After one day without proof the bridge ends the record. "
+            "It frees the name and reports the last known state. "
+            "It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.\n\n"
             "After close, `agent_list.fork_cleanup` shows direct fork checks. "
             "They stop after one hour or four attempts. "
             "The bridge archives only with a creation receipt. A source and timestamp alone leave "
@@ -643,6 +652,11 @@ def worker_help(name):
         return (
             "After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. "
             "The turn can still finish. Its execution deadline stays in force. "
+            "Check `silent_s` and `last_event_at` for the last event of a running worker. "
+            "After five quiet minutes, `silence_check` reports the turn state at the service. "
+            "The check never ends or repeats work.\n\n"
+            "`registry_busy=true` means other sessions held the worker registry. "
+            "`agents` then shows the last saved state, and the wait collected nothing. Call it again. "
             "Check `counts` for completed, failed and cancelled members. "
             "`failed` includes `outputs_incomplete`. Count `needs_input` separately. "
             "Ignore questions with `question_current=false`.\n\n"
@@ -687,7 +701,13 @@ def worker_help(name):
             "Set `mine=true` to restrict results to this session.\n\n"
             "Managed rows give a pinned list call for age and activity. "
             "Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. "
-            "Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds.\n\n"
+            "Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. "
+            "`queue_holder` names the worker in the container slot. "
+            "It shows the age, the state and what frees the slot.\n\n"
+            "A finished worker keeps its container for follow-ups. "
+            "It gives up the slot when other work needs it. "
+            "An unread answer does not hold the slot. "
+            "Uncaptured files or a turn with an unknown end hold it for ten minutes.\n\n"
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
             "Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. "
             "Processes share two fork slots per profile by default. "
@@ -724,6 +744,11 @@ def worker_help(name):
             "A wrong member pin returns `available_turns`. "
             "Use `last_completed=true` for the latest finish. This includes failures even during newer work. "
             "Use `last_successful=true` for each member's latest completed turn. Members share the page limit.\n\n"
+            "A turn that ended without answer text returns its `status`, `error` and `next_call`. "
+            "With `save_to` or `extract_files` it also returns `written=[]`. Stop polling that turn.\n\n"
+            "Without declared `outputs`, an answer without any complete FILE block is text. "
+            "`marker_warning` names the markers that it quotes. "
+            "With declared `outputs`, only the declared paths count.\n\n"
             "Completion alone does not validate files. "
             "Check `artifact_validation` for `block_format`, `digest_verified`, `signatures_only`, "
             "`invalid` or `no_files`.\n\n"
@@ -813,8 +838,8 @@ def worker_help(name):
             "An incomplete block prevents extraction even with `allow_partial=true`. "
             "Use `save_to` alone to inspect the raw answer.\n\n"
             "Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. "
-            "For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. "
-            "Disk exports need a result root. By default the bridge requests inline copies at every size. "
+            "`export_artifacts=true` writes the files under the result root. "
+            "Set `inline_artifacts=true` to also return them as image and resource blocks. "
             "If the bridge omits requested inline copies, check `inline_incomplete`.\n\n"
             "An otherwise completed export reports `status=partial`. "
             "Read the files listed in `written` under `result_root`. "
@@ -1068,7 +1093,10 @@ def skills(spec):
             guide.strip(),
         ]
         if name == "cg-profile":
-            parts.append("See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.")
+            parts.append(
+                "See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/"
+                "cg_profile/README.md#profile-reference) for command descriptions."
+            )
             parts.append(profile_text(spec.profile, skill=True))
         elif name == "dot-bridge":
             parts.extend([mcp_text(spec, name), cli_text(spec, name)])

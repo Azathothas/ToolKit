@@ -186,7 +186,7 @@ def test_a_supervisor_outlives_the_job_of_its_launcher(tmp_path, breakaway_ok, m
     finally:
         job.close()
         if standin and keepalive.same_process(*standin):
-            keepalive._terminate(standin[0])
+            keepalive._terminate(*standin)
 
 
 # ---- K1: an empty or truncated sessions.json reads as gc_profile's copy ---------------------------------------------

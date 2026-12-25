@@ -25,6 +25,7 @@ from .activity import preview
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError
 from .exec_wrapper import _Win32JobGuard
+from .fileio import atomic_replace
 from .runtime_env import codex_child_env, find_codex_binary
 from .sessions import _atomic_write_json
 from .watch_codex import render
@@ -265,20 +266,59 @@ def _start(argv, cwd, home, guard, source):
     return proc
 
 
-def _reap_orphans():
+def _children():
+    """Read direct children from the parent field. Some kernels omit /proc/<pid>/task/<tid>/children."""
+    me = os.getpid()
+    if os.readlink("/proc/self") != str(me):
+        raise OSError("Process list belongs to another namespace")
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # The command name can contain spaces and brackets. The fields start after its last bracket.
+            parent = path.read_bytes().rsplit(b")", 1)[1].split()[1]
+        except OSError:
+            continue
+        if int(parent) == me:
+            yield int(path.parent.name)
+
+
+def _gateway_process(home):
+    """The profile's shared gateway serves other clients too, even if this run or its worker had to start it."""
+    from . import gateway
+
+    root = home / ".dot_bridge"
+    try:
+        if not gateway._active(root):
+            return None
+        record = gateway._read_record(root / "managed.json")
+        pid = record.get("pid")
+        # The random instance in its arguments proves that the ID still belongs to that gateway.
+        if type(pid) is int and record["instance"].encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+            return pid
+    except (BridgeError, OSError):
+        pass
+    return None
+
+
+def _reap_orphans(home=None):
     # Called only inside a dedicated Linux subreaper. A detached grandchild may
     # have created a new session. Once its parent exits it belongs to us.
-    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    # Only this thread reaps, so a child keeps its process ID until the next pass.
+    spare = _gateway_process(home) if home else None
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
+            while pid := os.waitpid(-1, os.WNOHANG)[0]:
+                if pid == spare:
+                    spare = None
         except ChildProcessError:
             return
-        for child in children.read_text().split():
+        children = set(_children())
+        if children == {spare}:
+            return
+        # An empty list proves nothing: a child still runs, and the list can hide it.
+        for child in children - {spare}:
             try:
-                os.kill(int(child), signal.SIGKILL)
+                os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         time.sleep(0.02)
@@ -473,7 +513,7 @@ def _publish(row):
     pending = Path(row["pending_report"])
     digest = _report_digest(pending)
     if digest and row.get("exit_code") == 0 and not row.get("teardown_error"):
-        pending.replace(row["report"])
+        atomic_replace(pending, row["report"])
         row["report_sha256"] = digest
         return "completed"
     row["error"] = REPORT_ERROR
@@ -504,7 +544,7 @@ def supervise(folder, *, detached=False):
                     outcome = attempt(folder, row, prompt)
                 finally:
                     if reap:
-                        _reap_orphans()
+                        _reap_orphans(Path(row["account"]))
                 if row["terminal"] in ("completed", "failed"):
                     if outcome != "stream error":
                         row["teardown_error"] = outcome

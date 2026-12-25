@@ -447,7 +447,9 @@ class ProjectSessionManager:
             status = turn.status
         usage_est = correction_cost.usage(labeled_prompt, reply_text)
 
-        if turn is not None and turn.server_notice == "orbit_daily_limit":
+        if turn is not None and turn.settled:
+            pass  # An old outcome is no news about the account's limit.
+        elif turn is not None and turn.server_notice == "orbit_daily_limit":
             from .dot_limits import remember
 
             remember(getattr(self.ledger, "codex_home", None), turn.server_notice, turn.text)
@@ -464,7 +466,8 @@ class ProjectSessionManager:
             turn_id=sent_id or None,
             model=f"dot:{dot_label}",
             status=status,
-            error_code=None if status == "completed" else status,
+            # The turn's own code, so that project history can tell a refusal from another failure.
+            error_code=None if status == "completed" else (turn and turn.error_code) or status,
             server_notice=telemetry_meta.get("server_notice"),
             is_throttled=bool(telemetry_meta.get("is_throttled")),
             failover_from=failover_from,
@@ -727,6 +730,7 @@ class ProjectSessionManager:
                         **workspace_kwargs,
                     )
             except UsageLimitExceededError as exc:
+                to_room = fallback_plane == "room" and getattr(exc, "submission", None) != "started"
                 self.quota.invalidate()
                 self._record_turn(
                     profile=self.profile_name,
@@ -736,14 +740,14 @@ class ProjectSessionManager:
                     model=effective_model,
                     effort=effective_effort,
                     service_tier=effective_tier,
-                    status="refused" if fallback_plane == "room" else "failed",
-                    response_id=None if fallback_plane == "room" else response_id,
+                    status="refused" if to_room else "failed",
+                    response_id=None if to_room else response_id,
                     error_code=(
                         exc.code if exc.code == "out_of_workspace_credits" else exc.codex_error_info or exc.code
                     ),
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
-                if fallback_plane == "room":
+                if to_room:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,

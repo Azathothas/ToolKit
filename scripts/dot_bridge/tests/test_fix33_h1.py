@@ -95,7 +95,7 @@ def test_account_default(dispatcher, tmp_path, monkeypatch):
 
     assert caps()["model_status"] == "unverified"
     bundle.asb.script = lambda t, turn, _: [notif("error", threadId=t, turnId=turn, willRetry=False, error=ERROR)]
-    spawn("refusal")
+    spawn("refusal", model=MODEL)
     assert call(d, "result", name="refusal")["error_code"] == "model_unavailable"
     assert caps()["model_status"] == "refused"
     # Sol is in the catalog even though the fixture has no prior successful alternative.

@@ -23,6 +23,7 @@ Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a D
 
 On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
+Set the default Dot worker model with `mcp --default-model` or `DOT_BRIDGE_DEFAULT_MODEL`. The bridge never replaces it.
 
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
 Check `status` for pending, stale or partial results. The default catalog is in `models`. Use `refresh=true` for `models_age_s` and the other catalog views.
@@ -61,7 +62,7 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 A batch takes 1 to {fact:agents.assignments} assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
 
-Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker uses a history-backed thread by default, also with workspace access. Set `ephemeral=true` to request an ephemeral thread.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
@@ -170,7 +171,7 @@ Execute a retry's `next_call` as given or follow `next_call_ref` within structur
 
 Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
-Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
+Use the proposed partial export with `export_artifacts=true` and `allow_partial=true`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
 This skips files with matching export receipts. Verify the actual bytes under `written`.
 

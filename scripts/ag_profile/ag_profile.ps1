@@ -1466,8 +1466,8 @@ function Get-AntigravityInstances {
     foreach ($p in $procs) {
         if ($p.Name -ieq 'language_server.exe') {
             $ppid = [int]$p.ParentProcessId
-            if (-not $lsByParent.ContainsKey($ppid)) { $lsByParent[$ppid] = [Collections.Generic.List[int]]::new() }
-            $lsByParent[$ppid].Add([int]$p.ProcessId)
+            if (-not $lsByParent.ContainsKey($ppid)) { $lsByParent[$ppid] = [Collections.Generic.List[object]]::new() }
+            $lsByParent[$ppid].Add($p)
         }
     }
 
@@ -1483,14 +1483,19 @@ function Get-AntigravityInstances {
         $full = $null
         if ($udd) { try { $full = Get-FullPath $udd } catch { $full = $udd } }
         $pidInt = [int]$p.ProcessId
-        $lsPids = @(if ($lsByParent.ContainsKey($pidInt)) { $lsByParent[$pidInt].ToArray() })
+        $servers = @(foreach ($child in $lsByParent[$pidInt]) {
+            if ($p.CreationDate -and $child.CreationDate -gt $p.CreationDate) {
+                [pscustomobject]@{ Pid = [int]$child.ProcessId; Started = $child.CreationDate }
+            }
+        })
         $list.Add([pscustomobject]@{
                 Pid                = $pidInt
                 ParentPid          = [int]$p.ParentProcessId
                 Exe                = $exe
                 UserDataDir        = $full
                 Started            = $p.CreationDate
-                LanguageServerPids = $lsPids
+                LanguageServerPids = @($servers | ForEach-Object { $_.Pid })
+                LanguageServers    = $servers
             })
     }
     return $list
@@ -1643,14 +1648,47 @@ function Get-GeminiActivityUtc([string]$GeminiDir) {
     return $latest
 }
 
-function Wait-ProcessesExit([int[]]$Ids, [int]$Seconds) {
+# CIM creation dates have microsecond precision. Pin before checking.
+function Get-VerifiedProcess($Spec) {
+    if (-not $Spec.Started) { return }
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        $null = $pr.Handle
+        $delta = ($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks
+        if ([math]::Abs($delta) -lt 10 -and -not $pr.HasExited) { return $pr }
+    }
+    catch { return }
+}
+
+# True when the recorded process has ended, also when its PID belongs to another one now.
+# One that cannot be verified counts as still running.
+function Test-ProcessGone($Spec) {
+    $pr = $null
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        if ($pr.HasExited) { return $true }
+        if (-not $Spec.Started) { return $false }
+        return [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks) -ge 10
+    }
+    catch [ArgumentException] { return $true }
+    catch { return $false }
+    finally { if ($pr) { $pr.Dispose() } }
+}
+
+function Wait-ProcessesExit([object[]]$Specs, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $alive = @($Ids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
-        if (-not $alive.Count) { return $true }
+        if (-not @($Specs | Where-Object { -not (Test-ProcessGone $_) }).Count) { return $true }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
     return $false
+}
+
+# Ends the recorded process. One that runs but is not provably the recorded one is left alone.
+function Stop-RecordedProcess($Spec) {
+    $pr = Get-VerifiedProcess $Spec
+    if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+    elseif (-not (Test-ProcessGone $Spec)) { Write-Warn "Skipped pid $($Spec.Pid): its start time could not be verified." }
 }
 
 # CloseMainWindow first. Antigravity may keep running in the tray on window close,
@@ -1660,19 +1698,26 @@ function Stop-ProfileInstances {
     [CmdletBinding(SupportsShouldProcess)]
     param($View, [object[]]$Instances)
     $ids = @($Instances | ForEach-Object { $_.Pid })
-    $lsIds = @($Instances | ForEach-Object { @($_.LanguageServerPids) } | Where-Object { $_ } | Select-Object -Unique)
-    $allIds = @($ids + $lsIds | Select-Object -Unique)
+    $specs = @($Instances) + @($Instances | ForEach-Object { @($_.LanguageServers) } | Where-Object { $_ })
     if (-not $PSCmdlet.ShouldProcess("Antigravity profile '$($View.Name)' (pid $($ids -join ', '))", 'Close')) { throw 'Cancelled.' }
-    foreach ($id in $ids) {
-        $pr = Get-Process -Id $id -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        $pr = Get-VerifiedProcess $instance
         if ($pr) { [void]$pr.CloseMainWindow() }
     }
-    if (Wait-ProcessesExit $allIds 15) { Write-Ok "Closed '$($View.Name)'."; return }
+    if (Wait-ProcessesExit $specs 15) { Write-Ok "Closed '$($View.Name)'."; return }
     if (-not $Force) {
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
-    Stop-Process -Id $allIds -Force -ErrorAction SilentlyContinue
-    if (-not (Wait-ProcessesExit $allIds 10)) { throw "Could not stop pid $($allIds -join ', ')." }
+    foreach ($instance in $Instances) {
+        foreach ($server in $instance.LanguageServers) {
+            Stop-RecordedProcess $server
+        }
+        Stop-RecordedProcess $instance
+    }
+    if (-not (Wait-ProcessesExit $specs 10)) {
+        $left = @($specs | Where-Object { -not (Test-ProcessGone $_) } | ForEach-Object { $_.Pid })
+        throw "Could not stop pid $($left -join ', ')."
+    }
     Write-Warn "Terminated '$($View.Name)'."
 }
 
@@ -1997,7 +2042,8 @@ function Get-ConsoleAttachment([int[]]$Ids) {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        $p.Kill($true)
+        # The console probe runs in-process. Use its original handle.
+        $p.Kill()
         Write-Trace 'The console probe did not answer within 30s.'
         return $result
     }

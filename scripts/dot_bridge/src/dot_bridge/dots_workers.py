@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import secrets
 import threading
 import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,11 +30,30 @@ from .asb import (
     rejected_before_commit,
     retry_rpc,
 )
-from .errors import BridgeError, ValidationError
+from .errors import BridgeError, ModelUnavailableError, ValidationError
 from .model_health import refused_empty_turn
+from .room_outcome import TurnEvidence
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
 from .ws import wait_for_dot_reply
+
+_log = logging.getLogger(__name__)
+
+
+def storage_failed(exc):
+    """A busy or unreadable local file, not a decision about the work."""
+    return isinstance(exc, OSError) or (isinstance(exc, BridgeError) and isinstance(exc.__cause__, OSError))
+
+
+@contextmanager
+def beside_answer(what):
+    """A write beside a running or finished turn. Failing local storage never costs the turn its answer."""
+    try:
+        yield
+    except (OSError, BridgeError) as exc:
+        if not storage_failed(exc):
+            raise
+        _log.warning("%s not saved (%s). The turn continues.", what, type(exc).__name__)
 
 
 def room_lock(home: Path, timeout: float):
@@ -342,6 +364,26 @@ def validate_dots(
     return model, effort, window, per
 
 
+def _refused_without_output(handle) -> bool:
+    """Whether the service closed this turn for its model before the model did anything.
+
+    Typed facts only. A turn read back from history can lack events, so it never qualifies,
+    whether the event stream had ended ("recovery") or was still open ("recovered").
+    """
+    signals = getattr(handle, "signals", None) or {}
+    return (
+        handle.status == "failed"
+        and handle.error_code == "model_unavailable"
+        and isinstance(getattr(handle, "upstream_error", None), ModelUnavailableError)
+        and getattr(handle, "first_output_ms", 0) is None
+        and not handle.partial_text
+        and not getattr(handle, "usage", None)
+        and not signals.get("environmentActivity")
+        and not signals.get("recovery")
+        and not signals.get("recovered")
+    )
+
+
 def helper_settings(row: dict, name: str) -> dict:
     """The model, effort and context window one helper of a row runs with."""
     own = (row.get("helper_settings") or {}).get(name) or {}
@@ -511,13 +553,14 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
         deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
+        # The turn stays the turn of our post while the read position moves past Dot's progress messages.
+        evidence = TurnEvidence(receipt["after"])
         while not stop.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
                 raise BridgeError(
                     "No matching Dot report before deadline. Inspect the room.", code="execution_deadline"
                 )
-            telemetry = {}
             replies = wait_for_dot_reply(
                 bundle.backend,
                 dot=dot,
@@ -526,11 +569,9 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 wait_seconds=min(20, left),
                 cancel_event=stop,
                 ws_client=bundle.ws,
-                telemetry_out=telemetry,
+                evidence=evidence,
             )
-            if telemetry.get("server_notice") == dot_limits.DAILY or any(
-                m.get("is_from_dot") and m.get("server_notice") == dot_limits.DAILY for m in replies
-            ):
+            if evidence.refused:
                 raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
             for msg in replies:
                 if msg.get("id"):
@@ -621,6 +662,24 @@ class WorkersCancelled(CancelledError):
         self.partial = partial
         self.settings = settings
         self.parts = parts
+
+
+def retry_seconds(exc, default=None):
+    """The delay the producer of a refusal named, in whole seconds. `default` only when it named none."""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+        return math.ceil(value)
+    return default
+
+
+def _refusal(exc):
+    """What a failed step keeps of its cause, beside its own error code."""
+    delay = retry_seconds(exc)
+    cause = (getattr(exc, "details", None) or {}).get("cause") or getattr(exc, "code", None)
+    return {
+        **({"cause": cause} if isinstance(cause, str) else {}),
+        **({"retry_after_s": delay} if delay else {}),
+    }
 
 
 def _elapsed_ms(start):
@@ -761,10 +820,10 @@ def _receipt(row, name, startup, code=None, exc=None):
     return data
 
 
-def record_preparation_failure(row, helper, exc, stop):
-    # The managed scheduler can fail before calling run_dot_workers.
+def record_preparation_failure(row, helper, exc, stop, code=None):
+    # A limit check or the managed scheduler can refuse a turn before run_dot_workers dispatches a fork.
     startup = WorkerStartup(_startup_deadline(row), stop, lambda *_: None)
-    row["_diagnostics"][helper] = _receipt(row, helper, startup, exc.code, exc)
+    row["_diagnostics"][helper] = _receipt(row, helper, startup, code or exc.code, exc)
 
 
 def managed_retry_allowed(row, helper, delay):
@@ -1078,6 +1137,10 @@ def run_dot_workers(
     stages: dict[str, str] = {}
     stage_lock = threading.Lock()
 
+    def observe(*args, **kwargs):
+        with beside_answer("Live progress"):
+            progress(*args, **kwargs)
+
     def report(name, phase, attempt):
         if not row.get("_kind"):
             return
@@ -1096,7 +1159,7 @@ def run_dot_workers(
                 )
             else:
                 label = batch_phase(stages, helpers)
-            progress(label, None, helper_phase=(name, phase, attempt))
+            observe(label, None, helper_phase=(name, phase, attempt))
 
     import secrets
 
@@ -1177,6 +1240,9 @@ def run_dot_workers(
             **extra,
         )
 
+    if dispatching := row.get("_acquisition"):
+        # From here a missing receipt means an unknown fork. Before this point nothing remote exists.
+        dispatching.set()
     # Creation is the slow step (a fork takes seconds), so helpers are acquired concurrently.
     with ThreadPoolExecutor(max_workers=len(helpers)) as executor:
         futures = {name: executor.submit(acquire, name) for name in helpers}
@@ -1281,10 +1347,11 @@ def run_dot_workers(
         elapsed = max(0, int((ready_at - mark["admitted"]) * 1000)) if startup.staging_s else 0
         startup.timings["staging_ms"] = elapsed or mark.get("upload_ms", 0)
         if row.get("_checkpoint"):
-            progress(None, None, model_clock=(name, end, startup.timings["staging_ms"]))
+            observe(None, None, model_clock=(name, end, startup.timings["staging_ms"]))
 
     def upload(name: str, cancel: threading.Event, deadline: float) -> None:
         mark = marks[name]
+        failed: dict = {}
         mark["upload"] = time.monotonic()
         try:
             result = sessions[name].upload_files(
@@ -1300,13 +1367,14 @@ def run_dot_workers(
                 if startups[name].staging_s:
                     model_clock(name, time.monotonic())
                 uploads[name] = result
-                progress("inputs ready", None, inputs_ready=True)
+                observe("inputs ready", None, inputs_ready=True)
                 return
         except CloudEnvBusyError as exc:
             startups[name].cause = exc
-            uploads[name] = {"delivery": "managed_upload", "error_code": "cloud_env_busy"}
+            uploads[name] = {"delivery": "managed_upload", **_refusal(exc), "error_code": "cloud_env_busy"}
             return
         except Exception as exc:
+            failed.update(_refusal(exc))
             if env.allow_writes and (getattr(exc, "details", None) or {}).get("write_access_lost") is True:
                 uploads[name] = {
                     "delivery": "managed_upload",
@@ -1318,7 +1386,11 @@ def run_dot_workers(
             elapsed = _elapsed_ms(mark["upload"])
             startups[name].timings["upload_ms"] = mark["upload_ms"] = elapsed
             startups[name].timings.setdefault("staging_ms", elapsed)
-        uploads[name] = {"delivery": "managed_upload", "error_code": "input_upload_failed"}
+        uploads[name] = {"delivery": "managed_upload", **failed, "error_code": "input_upload_failed"}
+
+    def upload_refusal(name):
+        kept = {k: v for k, v in uploads.get(name, {}).items() if k in ("error_code", "cause", "retry_after_s")}
+        return {"error_code": "input_upload_failed", **kept}
 
     def drive(name: str, cancel_upload: threading.Event, uploaders: list[threading.Thread]) -> None:
         session = sessions[name]
@@ -1329,17 +1401,19 @@ def run_dot_workers(
             raise BridgeError("Acquisition timed out before admission. Check agent_result.", code="turn_timeout")
         startup.deadline = spawn_deadline
         startup.turn_timeout_s = _turn_seconds(row)
-        if files and env_mode == "managed" and not known.get(name):
+        # A second submission after a model refusal keeps the thread, its container and the upload of the first.
+        startup.staging_s = 0
+        if files and env_mode == "managed" and not known.get(name) and name not in uploads:
             from .input_staging import TOTAL_S
 
             startup.staging_s = TOTAL_S
         _check_submission(spawn_deadline, stop)
         startup.phase("start")
-        if files and env_mode == "managed" and known.get(name):
+        if files and env_mode == "managed" and known.get(name) and name not in uploads:
             # The container exists after the first turn: the files land before the turn starts.
             upload(name, stop, spawn_deadline)
             if uploads[name].get("error_code"):
-                outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
+                outcomes[name] = {"status": "failed", "text": "", **upload_refusal(name)}
                 return
         if known.get(name):
             previous, _ = next(_helper_history(row, name), ({}, {}))
@@ -1387,16 +1461,17 @@ def run_dot_workers(
         startup.phase("run")
         if activity:
             activity(name, "status", "running")
-        if startup.staging_s:
-            # The first turn creates the container; the worker waits for the ready marker.
-            uploader = threading.Thread(
-                target=upload,
-                args=(name, cancel_upload, started + startup.staging_s),
-                name="dot-upload-" + name,
-                daemon=True,
-            )
-            uploader.start()
-            uploaders.append(uploader)
+        if startup.staging_s and name not in uploads:
+            if not uploaders:
+                # The first turn creates the container; the worker waits for the ready marker.
+                uploader = threading.Thread(
+                    target=upload,
+                    args=(name, cancel_upload, started + startup.staging_s),
+                    name="dot-upload-" + name,
+                    daemon=True,
+                )
+                uploader.start()
+                uploaders.append(uploader)
         elif env_mode == "managed":
             model_clock(name, started)
         steered_at_boundary = False
@@ -1421,17 +1496,17 @@ def run_dot_workers(
                     "modelContextWindow",
                     "usage",
                 ):
-                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
+                    observe(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 warning = settings_warning(session.requested, ev)
                 if ev.kind == "configurationUpdate" and (ev.data or {}).get("model"):
-                    progress(None, None, settings_warning=(name, "model", warning))
+                    observe(None, None, settings_warning=(name, "model", warning))
                 field, key = {
                     "modelContextWindow": ("context_window", "model_context_window"),
                     "configurationUpdate": ("effort", "effort"),
                     "modelRerouted": ("model", "to_model"),
                 }.get(ev.kind, (None, None))
                 if field and (ev.data or {}).get(key) is not None:
-                    progress(None, None, settings_warning=(name, field, warning))
+                    observe(None, None, settings_warning=(name, field, warning))
                 if (
                     control
                     and control.boundary.is_set()
@@ -1464,7 +1539,7 @@ def run_dot_workers(
                 if files and name not in uploads:
                     phase += ", staging inputs"
                 if phase != last_phase:
-                    progress(phase, None, retry_after_s=retry_after_s)
+                    observe(phase, None, retry_after_s=retry_after_s)
                     last_phase = phase
         timed_out = False
         if handle.status not in ("completed", "failed", "interrupted"):
@@ -1481,7 +1556,7 @@ def run_dot_workers(
                     "modelContextWindow",
                     "usage",
                 ):
-                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
+                    observe(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
@@ -1497,7 +1572,7 @@ def run_dot_workers(
             fresh[name] = session.confirmed
         if row.get("_checkpoint") and handle.status == "completed":
             details = dict(fresh.get(name, {}), run_ms=marks[name]["run_ms"])
-            progress(None, None, confirmed_update=(name, "model_finished", details))
+            observe(None, None, confirmed_update=(name, "model_finished", details))
             if activity:
                 activity(name, "status", "model completed, collecting result")
         if (steered_at_boundary or stop.is_set()) and handle.status != "completed":
@@ -1527,6 +1602,8 @@ def run_dot_workers(
             "text_complete": getattr(handle, "text_complete", handle.status == "completed"),
             "text": handle.partial_text if handle.error_code in ("stream_lost", "model_unavailable") else handle.text,
         }
+        if _refused_without_output(handle):
+            outcomes[name]["refused_without_output"] = True
 
         if (
             env_mode == "managed"
@@ -1576,8 +1653,7 @@ def run_dot_workers(
             info["partial"] = bool(outcome["text"])
         if info.get("error_code") == "model_unavailable" and startups[name].cause:
             info["model_error"] = str(startups[name].cause)
-        if info.get("error_code") == "cloud_env_connecting":
-            info["retry_after_s"] = 5
+        info.update({k: outcome[k] for k in ("cause", "retry_after_s") if outcome.get(k)})
         if name in uploads:
             info["inputs"] = uploads[name]
         elif env_mode != "managed" and name in fresh and (own := member_files(files, name)):
@@ -1593,8 +1669,18 @@ def run_dot_workers(
         try:
             substitute = row.get("_substitute")
             refusal = None
+            control = row.get("_controls", {}).get(name)
             while True:
-                alternative = substitute(name, per[name]["model"], refusal=refusal) if substitute else None
+                # The service closed the turn for its model: typed facts, or the history of the thread, prove it.
+                ended = outcomes.get(name, {}).get("refused_without_output", False) or bool(
+                    getattr(refusal, "refused_turn_id", None)
+                )
+                if ended:
+                    if control:
+                        control.bind(None)  # Waits for a steer in flight. A later one queues as a message.
+                    if (control and control.delivered) or uploads.get(name, {}).get("error_code"):
+                        break
+                alternative = substitute(name, per[name]["model"], refusal=refusal, ended=ended) if substitute else None
                 if refusal is not None and not alternative:
                     break
                 if alternative:
@@ -1605,16 +1691,11 @@ def run_dot_workers(
                     if refusal is not None:
                         startups[name].admitted_at = None
                         startups[name].turn_created = False
-                        uploads.pop(name, None)
                 drive(name, cancel_upload, uploaders)
-                if not outcomes[name].get("refused_before_execution") or startups[name].stop.is_set():
+                refused = outcomes[name].get("refused_before_execution") or outcomes[name].get("refused_without_output")
+                if not refused or startups[name].stop.is_set():
                     break
                 refusal = startups[name].cause
-                cancel_upload.set()
-                for uploader in uploaders:
-                    uploader.join()
-                uploaders.clear()
-                cancel_upload = threading.Event()
         except Exception as exc:
             startups[name].cause = exc
             outcomes[name] = {"status": "failed", "error_code": getattr(exc, "code", "worker_failed"), "text": ""}
@@ -1631,11 +1712,7 @@ def run_dot_workers(
                 if outcomes.get(name, {}).get("error_code") != "model_unavailable" and (
                     not uploads.get(name) or uploads[name].get("error_code")
                 ):
-                    outcomes[name] = {
-                        "status": "failed",
-                        "error_code": uploads.get(name, {}).get("error_code") or "input_upload_failed",
-                        "text": "",
-                    }
+                    outcomes[name] = {"status": "failed", "text": "", **upload_refusal(name)}
             if name in outcomes:
                 if startups[name].stop.is_set() and outcomes[name]["status"] != "completed":
                     # Interrupts can race admission or upload. Publish the caller's
@@ -1643,7 +1720,9 @@ def run_dot_workers(
                     outcomes[name].update(status="cancelled", error_code="cancelled", text_complete=False)
                 marks[name]["end"] = time.monotonic()
                 if outcomes[name].get("error_code") == "cloud_env_offline":
-                    outcomes[name]["error_code"] = "cloud_env_connecting"
+                    outcomes[name].update(
+                        error_code="cloud_env_connecting", retry_after_s=retry_seconds(startups[name].cause, 5)
+                    )
                 outcomes[name]["completed_at"] = _utc_now_iso()
                 session = sessions[name]
                 # A follow-up can change the session before the other helpers finish.
@@ -1801,6 +1880,7 @@ def run_dot_workers(
             if diagnostics[helpers[0]]["submission"] != "rejected":
                 failure = BridgeError("Managed admission uncertain or already accepted.", code="cloud_env_busy")
                 failure.retry_after = delay
+                failure.settings = settings
                 raise failure
             refused = CloudEnvBusyError(
                 "The platform refused to start the cloud container (session limit): a container closed "
@@ -1816,6 +1896,7 @@ def run_dot_workers(
             cause.partial = first["text"] or ""
             raise cause
         failure = BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
+        failure.retry_after = first.get("retry_after_s") or getattr(cause, "retry_after", None)
         failure.settings = settings
         raise failure
     parts = {name: outcomes[name]["text"] or "" for name in helpers}
@@ -1876,6 +1957,31 @@ def _archive_history(row, name, outcome, settled=None):
     return combine([outcome, *evidence]) or outcome
 
 
+def open_worker_keys(directory) -> set[str] | None:
+    """Registry keys of the direct workers whose agent record is still open for agent_send. None when a
+    record cannot be read, so that a caller keeps every worker."""
+    from .worker_plane import key_hash
+
+    keys = set()
+    for path in directory.glob("*.json"):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                row.get("backend") != "dots"
+                or (row.get("environment") or {}).get("mode") == "managed"
+                or row.get("closing")
+                or row["status"] in ("cleanup_pending", "archiving")
+            ):
+                continue
+            gone = {*row.get("released_names", ()), *row.get("closing_members", ())}
+            keys.update(key_hash(worker_key(row, name)) for name in row["helpers"] if name not in gone)
+        except FileNotFoundError:
+            continue  # Closed since the listing.
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return keys
+
+
 def fork_doubts(root, row) -> dict:
     """agent_list's view of a row's uncertain Forks that settled without an archive (ambiguous or unknown),
     read from the profile's fork ledger in `root`. Empty for rows without uncertain Forks."""
@@ -1900,7 +2006,9 @@ def fork_doubts(root, row) -> dict:
     if not doubts:
         return {}
     advice = FORK_AMBIGUOUS_ADVICE if "ambiguous" in doubts else FORK_UNKNOWN_ADVICE
-    return {"unarchived_forks": doubts, "fork_warning": advice}
+    began = [entries[ref]["began"] for ref in refs if ref in entries]
+    age = {"unarchived_fork_age_s": max(0, int(time.time() - min(began)))} if began else {}
+    return {"unarchived_forks": doubts, **age, "fork_warning": advice}
 
 
 def settle_forks(pool, refs):

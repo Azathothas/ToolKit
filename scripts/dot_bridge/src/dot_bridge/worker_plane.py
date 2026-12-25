@@ -20,6 +20,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -186,7 +187,10 @@ FORK_SETTLE_S = 15.0
 FORK_PEER_GRACE_S = 90.0
 FORK_AMBIGUOUS_ADVICE = "The bridge could not identify this fork safely. It left the candidates untouched."
 FORK_UNKNOWN_ADVICE = "The bridge lacks a complete fork record. Check agent_list before starting another worker."
+# The wait after a seed that may still act (a room message, or a seeder that never reported back).
 SEED_RETRY_S = 300.0
+# The waits after consecutive failures of a seed that acts on nothing but its own thread.
+SEED_WAITS_S = (5, 10, 20, 40, 80, 160, 300)
 SEED_TASK = "Reply only READY. Do not use tools, read files, or take any other action."
 SOURCE_PAGE_LIMIT = 50  # the /tbo threads endpoint caps a page at 50
 MAX_SOURCE_PAGES = 10
@@ -204,6 +208,8 @@ HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
 # account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
 JANITOR_IDLE_S = 3600.0
+# agent_send must still find its worker. While the agent record is open, a direct fork is kept this long.
+OPEN_WORKER_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
 JANITOR_MAX_ARCHIVES = 8
@@ -244,6 +250,13 @@ class _ForkReservation:
 
 
 _reservation: ContextVar[_ForkReservation | None] = ContextVar("compute_reservation", default=None)
+
+
+# The only step that helps an account whose Dot has never started a worker.
+FIRST_SOURCE = (
+    "This account has no Dot worker to fork: ask your Dot in the Dot app to start one background coding worker "
+    "and to keep its thread open after the first answer, which makes the first source."
+)
 
 
 class WorkerUnavailable(BridgeError):
@@ -692,6 +705,13 @@ def _check_fork_publication(directory, threads, *, local=None, rows=None):
             for row in current.values()
         ):
             raise ForkArchiving()
+
+
+def _same_archive(current, row):
+    """Both are the archived row of one container worker. The other check may only have added its result."""
+    return bool(current) and all(
+        current.get(k) == row.get(k) for k in ("status", "thread_id", "generation", "compute_owner")
+    )
 
 
 class WorkerRegistry:
@@ -1145,7 +1165,9 @@ class WorkerSession:
             return {"status": "disconnected", "phase": "failed", "error": exc.code, "retry_after_s": exc.retry_after}
         except BridgeError as exc:
             if exc.code == "cloud_env_offline":
-                return {"status": "connecting", "phase": "starting", "retry_after_s": 5}
+                from .dots_workers import retry_seconds
+
+                return {"status": "connecting", "phase": "starting", "retry_after_s": retry_seconds(exc, 5)}
             return {"status": "unreadable", "phase": None, "error": exc.code}
 
     def upload_files(
@@ -2567,7 +2589,12 @@ class WorkerPool:
         try:
             # reconcile also prunes archived rows past retention, so a long-lived registry stays small.
             pruned = self.reconcile()["pruned"]
-            out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
+            out = self.gc(
+                older_than_s=JANITOR_IDLE_S,
+                managed_older_than_s=JANITOR_MANAGED_IDLE_S,
+                limit=limit,
+                open_older_than_s=OPEN_WORKER_IDLE_S,
+            )
             if pruned:
                 out["pruned"] = pruned
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
@@ -3047,9 +3074,60 @@ class WorkerPool:
             "fork_seed": {"mode": self.fork_seed, "last": (outcomes or {}).get("fork_seed")},
         }
 
-    def _note_strategy(self, name: str, outcome: str, code: str | None, reasons: list[str]) -> None:
+    def _seed_wait(self) -> tuple[float, dict[str, Any]]:
+        """Seconds until the next seed may start, with the record of the last one."""
+        last = self.strategy_status()["fork_seed"]["last"] or {}
+        at = _parse_iso(last.get("at"))
+        if (
+            at is None
+            or last.get("outcome") not in ("failed", "starting")
+            or last.get("reasons", [])[:1] != [self.fork_seed]
+        ):
+            return 0, last
+        age = self.clock() - at
+        # The stored stamp is rounded, so it can lie just after the clock that wrote it.
+        age = round(age, 3)
+        wait = last.get("retry_after_s")
+        wait = wait if isinstance(wait, (int, float)) else SEED_RETRY_S
+        return (wait - age if 0 <= age < wait else 0), last
+
+    def _note_seed_failure(self, exc: BaseException, attempts: list[str], budget: WorkerStartup) -> None:
+        """Record the failure and its wait. A steady wait of minutes outlasts every client retry."""
+        failures = (self._seed_wait()[1].get("failures") or 0) + 1
+        wait = SEED_WAITS_S[min(failures, len(SEED_WAITS_S)) - 1]
+        code = getattr(exc, "code", type(exc).__name__)
+        extra = self._room_hold()
+        if "room" in attempts:
+            # A second room message could act twice. In `auto` only that message waits so long.
+            extra = {"room_after": self.clock() + SEED_RETRY_S}
+        if self.fork_seed == "room":
+            wait = SEED_RETRY_S
+        elif code == "worker_unavailable" or budget.thread_created is None or budget.turn_created is None:
+            # The lost seed can leave one idle thread behind.
+            wait = max(wait, 40)
+        final = isinstance(exc, (AuthError, UpstreamForbidden, UsageLimitExceededError))
+        if isinstance(exc, BridgeError) and not final and getattr(exc, "retry_after", None) is None:
+            exc.retry_after = wait
+        self._note_strategy("fork_seed", "failed", code, attempts, failures=failures, retry_after_s=wait, **extra)
+
+    def _room_hold(self) -> dict[str, float]:
+        """The time before which no new seed message may go to the room, while it lies ahead."""
+        until = (self.strategy_status()["fork_seed"]["last"] or {}).get("room_after")
+        held = isinstance(until, (int, float)) and 0 < until - self.clock() <= SEED_RETRY_S
+        return {"room_after": until} if held else {}
+
+    def _no_source(self) -> StrategyFailed:
+        wait, last = self._seed_wait() if self.fork_seed != "off" else (0, {})
+        if wait <= 0:
+            return StrategyFailed("No Dot worker thread is available.", code="no_source")
+        cause = f"seed_{last['outcome']}:{last.get('code') or 'unreported'}"
+        exc = StrategyFailed("No Dot worker thread is available.", code="no_source", reasons=["no_source", cause])
+        exc.retry_after = math.ceil(wait)
+        return exc
+
+    def _note_strategy(self, name: str, outcome: str, code: str | None, reasons: list[str], **extra: Any) -> None:
         path = self.root / "strategies.json"
-        entry = {"outcome": outcome, "code": code, "reasons": reasons[:8], "at": _iso(self.clock())}
+        entry = {"outcome": outcome, "code": code, "reasons": reasons[:8], "at": _iso(self.clock()), **extra}
         try:
             with self.registry.lock:
                 try:
@@ -3148,21 +3226,17 @@ class WorkerPool:
             sources = [s for s in sources if s.prewarm_seed]
         if sources or time.monotonic() >= deadline or self._closing:
             return sources
-        last = self.strategy_status()["fork_seed"]["last"] or {}
-        at = _parse_iso(last.get("at"))
-        if (
-            last.get("reasons", [])[:1] == [self.fork_seed]
-            and at is not None
-            and 0 <= self.clock() - at < SEED_RETRY_S
-            and last.get("outcome") in ("failed", "starting")
-        ):
+        wait, last = self._seed_wait()
+        if wait > 0:
             return []
+        hold = self._room_hold()
+        kept = hold | ({"failures": last["failures"]} if last.get("failures") else {})
 
         attempts.append(self.fork_seed)
         if self.fork_seed != "room":
             if self.fork_seed == "auto":
                 attempts.append("prewarm")
-            self._note_strategy("fork_seed", "starting", None, attempts)
+            self._note_strategy("fork_seed", "starting", None, attempts, **kept)
             try:
                 return self._prewarm_seed(model, deadline)
             except (AuthError, UpstreamForbidden, UsageLimitExceededError):
@@ -3173,6 +3247,7 @@ class WorkerPool:
                 if (
                     getattr(exc, "code", None) == "worker_unavailable"
                     or self.fork_seed != "auto"
+                    or hold
                     or self._closing
                     or time.monotonic() >= deadline
                 ):
@@ -3183,7 +3258,7 @@ class WorkerPool:
                     attempts.append("existing")
                     return sources
                 attempts.append("room")
-        self._note_strategy("fork_seed", "starting", None, attempts)
+        self._note_strategy("fork_seed", "starting", None, attempts, **kept)
         return self._room_seed(deadline)
 
     def _seed_sources(self, model: str, *, clean=False) -> list[WorkerSource]:
@@ -3210,12 +3285,7 @@ class WorkerPool:
                             self._note_strategy("fork_seed", "ok", None, attempts)
                     except Exception as exc:
                         failures.append(exc)
-                        self._note_strategy(
-                            "fork_seed",
-                            "failed",
-                            getattr(exc, "code", type(exc).__name__),
-                            attempts or [self.fork_seed],
-                        )
+                        self._note_seed_failure(exc, attempts or [self.fork_seed], budget)
             except Timeout:
                 return  # The active seeder owns the outcome.
             except (CancelledError, BridgeError) as exc:
@@ -3264,7 +3334,7 @@ class WorkerPool:
             sources = self._seed_sources(model)
         startup_timeout(FORK_QUEUE_TIMEOUT_S)
         if not sources:
-            raise StrategyFailed("No Dot worker thread is available.", code="no_source")
+            raise self._no_source()
         return sources
 
     @staticmethod
@@ -3359,7 +3429,13 @@ class WorkerPool:
         except StrategyFailed as exc:
             if exc.code != "inherited_history" or self.fork_seed == "off" or not through_first_turn:
                 raise
+            reasons = exc.reasons
         clean = self._seed_sources(request.model, clean=True)
+        if not clean:
+            # Sources exist, so this is not the account without a first source.
+            raise StrategyFailed(
+                "No source has a usable history.", code="no_source", reasons=[*reasons, "clean_seed_unavailable"]
+            )
         with _gate_wait(self._fork_slot()):
             return self._fork_available(request, clean, strategy, through_first_turn)
 
@@ -3869,6 +3945,11 @@ class WorkerPool:
             return "pending"
         except Exception as exc:
             _log.info("Fork lookup pending (%s)", getattr(exc, "code", type(exc).__name__))
+            try:
+                # Count the attempt, so that a check that always fails still ends.
+                self.forks.record(ref, [])
+            except OSError:
+                pass
             return "pending"
 
     def _release_fork_claim(self, claim):
@@ -4011,6 +4092,7 @@ class WorkerPool:
     def _create_worker(self, request: CreateRequest) -> Created:
         reasons: list[str] = []
         last_error = None
+        retry_after = None
         fault = {}
         for name in self.strategies:
             startup_timeout(FORK_QUEUE_TIMEOUT_S)
@@ -4036,6 +4118,7 @@ class WorkerPool:
                 raise
             except StrategyFailed as exc:
                 last_error = exc
+                retry_after = getattr(exc, "retry_after", None) or retry_after
                 fault = network.failure(exc, "acquire") or fault
                 self._note_strategy(name, exc.outcome, exc.code, exc.reasons)
                 reasons.extend(f"{name}:{r}" for r in (exc.reasons or [exc.code]))
@@ -4068,16 +4151,23 @@ class WorkerPool:
             return created
         if any(r.endswith(":fork_retry_exhausted") for r in reasons):
             raise BridgeError("Fork retries exhausted.", code="worker_unavailable") from last_error
+        missing = any(r.endswith(":no_source") and not r.startswith("direct_source:") for r in reasons)
         if request.environment.mode == "managed" and worker_startup.get() is not None:
             # WorkerUnavailable invites coordinator fallback. A room cannot supply a managed container.
             reason = (
-                "No fork source was available. Check agent_capabilities(refresh=true) for fork_seed."
-                if any(r.endswith(":no_source") for r in reasons)
+                FIRST_SOURCE + " Check agent_capabilities(refresh=true) for fork_seed."
+                if missing
                 else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
             )
-            raise BridgeError(reason, code="worker_unavailable") from last_error
+            failure = BridgeError(reason, code="worker_unavailable")
+            failure.retry_after = retry_after
+            raise failure from last_error
         # Disabled or unimplemented alternatives may follow a failed network strategy.
-        failure = WorkerUnavailable("No worker creation strategy succeeded.", reasons)
+        message = FIRST_SOURCE if missing else "No worker creation strategy succeeded."
+        if retry_after:
+            message += f" The bridge starts a new seed worker in {retry_after} seconds. Retry the request then."
+        failure = WorkerUnavailable(message, reasons)
+        failure.retry_after = retry_after
         failure.details.update(fault)
         raise failure from last_error
 
@@ -4948,16 +5038,18 @@ class WorkerPool:
         claim = _ForkReservation(ContainerLock.compute(root), khash, row["compute_owner"])
 
         def settle(current):
-            if current == row and (claim.slot.released(claim.owner, khash) or claim.release()):
+            if (
+                _same_archive(current, row)
+                and not current.get("compute_released")
+                and (claim.slot.released(claim.owner, khash) or claim.release())
+            ):
                 current["compute_released"] = True
             return current
 
         saved = self.registry.update(khash, settle)
-        return (
-            state
-            if saved and saved.get("compute_owner") == claim.owner and saved.get("compute_released")
-            else "unverified"
-        )
+        if saved is None:
+            return state  # The janitor returned the slot and forgot the row.
+        return state if _same_archive(saved, row) and saved.get("compute_released") else "unverified"
 
     def post_provision(self, key: str) -> dict[str, Any] | None:
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook, as a
@@ -5443,7 +5535,8 @@ class WorkerPool:
                 or saved.get("generation", 1) != session.generation
                 or saved.get("status") != status
             ):
-                return "unknown", "unverified"
+                # The registry changed, but the outcome of this archive request stands.
+                return outcome, "unverified"
             container = self._finish_reservation(session.key_hash, saved, container)
         return outcome, container
 
@@ -5626,6 +5719,7 @@ class WorkerPool:
             return self._sessions.get(key)
 
     def _recheck_stop(self, khash, row, timeout_s):
+        """The container of a row whose archive is already confirmed. The janitor can check it at the same time."""
         self._check_compute_owner(khash, row)
         state = row["container"]
         if state in ("stopping", "still_running", "unverified"):
@@ -5640,7 +5734,8 @@ class WorkerPool:
             state = wait_stopped(EnvService(self.asb), env_id, timeout_s=timeout_s) if env_id else "unverified"
 
             def record(current):
-                if current == row:
+                # A stop that the other check verified is final.
+                if _same_archive(current, row) and current.get("container") not in ("stopped", "not_provisioned"):
                     current["container"] = state
                     if state == "stopped":
                         current.pop("stop_environment_id", None)
@@ -5649,14 +5744,12 @@ class WorkerPool:
                 return current
 
             saved = self.registry.update(khash, record)
-            if (
-                not saved
-                or saved.get("generation") != row.get("generation")
-                or saved.get("thread_id") != row.get("thread_id")
-                or saved.get("container") != state
-            ):
-                return {"remote_archive": "unknown", "container": "unverified"}
-            row = saved
+            if saved is None:
+                # The janitor forgets a row only after it verified the stop and returned the slot.
+                return {"remote_archive": "confirmed", "container": "stopped" if row.get("compute_owner") else state}
+            if not _same_archive(saved, row):
+                return {"remote_archive": "confirmed", "container": "unverified"}
+            row, state = saved, saved["container"]
         state = self._finish_reservation(khash, row, state)
         return {"remote_archive": "confirmed", "container": state}
 
@@ -5747,9 +5840,11 @@ class WorkerPool:
         managed_older_than_s: float | None = None,
         limit: int | None = None,
         dry_run: bool = False,
+        open_older_than_s: float | None = None,
     ) -> dict[str, Any]:
         """Archive idle forks unused for `older_than_s` (managed: `managed_older_than_s`) whose owner is
         gone; retry failed archives. At most `limit` archive RPCs (the rest wait for the next pass).
+        With `open_older_than_s`, a direct fork of an open agent record is kept that long instead.
 
         Ages come from stored UTC stamps. A stamp in the future (the clock stepped back, or another
         host's clock) never ages a row: it is kept and counted as `clock_skew`."""
@@ -5773,6 +5868,11 @@ class WorkerPool:
                 would_recheck=[],
             )
         budget = limit
+        opened: set[str] | None = set()
+        if open_older_than_s is not None:
+            from .dots_workers import open_worker_keys
+
+            opened = open_worker_keys(self.root.parent / "agents")
         for khash, row in rows.items():
             status = row.get("status")
             if status == "archived" and row.get("compute_owner") and not row.get("compute_released"):
@@ -5804,6 +5904,8 @@ class WorkerPool:
             age = now - last
             managed = (row.get("environment") or {}).get("mode") == "managed"
             threshold = managed_older_than_s if managed and managed_older_than_s is not None else older_than_s
+            if not managed and open_older_than_s is not None and (opened is None or khash in opened):
+                threshold = max(threshold, open_older_than_s)
             owner_alive = self._owner_alive(row.get("owner")) and row.get("owner") != self.owner
             # A spare is useless to anyone but its owner, so a dead owner's spare is archived at once.
             orphan_spare = status == "spare" and not self._owner_alive(row.get("owner"))
@@ -6184,6 +6286,7 @@ def workers_command(
     if action == "gc":
         receipt = pool.gc(
             older_than_s=JANITOR_IDLE_S if older_than_s is None else older_than_s,
+            open_older_than_s=OPEN_WORKER_IDLE_S if older_than_s is None else None,
             managed_older_than_s=JANITOR_MANAGED_IDLE_S if older_than_s is None else older_than_s,
             dry_run=dry_run,
         )

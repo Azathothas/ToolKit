@@ -11,6 +11,8 @@ from pathlib import Path
 
 TAG = re.compile(r"dot-bridge-v([0-9]+\.[0-9]+\.[0-9]+)")
 VERSIONS = ".bridge-versions"
+# <store>/<id>/tools/dot-bridge. An earlier installer put the folder in uv's tools folder with the prefix.
+GENERATION = re.compile(r"(?:\.dot-bridge-install-)?[0-9a-f]{32}")
 
 
 def install_root(prefix=None):
@@ -77,17 +79,24 @@ def reconcile_releases(versions):
 
 def forward(name):
     root = Path(sys.prefix)
-    if os.name == "nt" and len(root.parents) > 2 and root.parent.parent.name.startswith(".dot-bridge-install-"):
-        tools = root.parents[2]
-        if "--dry-run" not in sys.argv and any(tools.glob(".dot-bridge-retire-*")):
+    if (
+        os.name == "nt"
+        and "--dry-run" not in sys.argv
+        and len(root.parents) > 2
+        and GENERATION.fullmatch(root.parts[-3])
+    ):
+        for stage in root.parents[2].glob(".dot-bridge-retire-*"):
+            import json
+
             from .upgrade_install import install_lock, retire
 
-            anchor = tools / "dot-bridge"
             try:
+                anchor = Path(json.loads((stage / "owner.json").read_bytes())[0])
                 with install_lock(anchor):
                     retire(anchor, public_launcher(root).parent)
-            except OSError:
+            except (OSError, ValueError):
                 pass  # Another launch or installer will retry.
+            break
     versions = root / VERSIONS
     if not versions.is_dir():
         return

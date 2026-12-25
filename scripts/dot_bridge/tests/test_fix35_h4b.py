@@ -153,7 +153,11 @@ def test_configuration_listing(compute, services, capsys, monkeypatch):
         "data": {"values": [dict(id=n, name=n, is_owner=True) for n in ("blue", "other")]}
     }
     code, result = invoke(home, capsys, "cloudenv", "list", "--json")
-    assert code == 0 and [r["name"] for r in result["configurations"]] == ["blue"]
+    assert code == 0 and result["status"] == "complete"
+    assert [(r["name"], r["linked"], r["selected"]) for r in result["configurations"]] == [
+        ("blue", True, True),
+        ("other", False, False),
+    ]
 
 
 @pytest.mark.parametrize("name", ["pool", "cloudenv"])

@@ -219,7 +219,10 @@ def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows installer")
-def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "arguments,tag", [(("-Ref", "dot-bridge-v9.8.7"), "dot-bridge-v9.8.7"), (("-Uninstall",), "TAG")]
+)
+def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path, arguments, tag):
     import subprocess
 
     root, bins = layout
@@ -228,13 +231,16 @@ def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     script = Path(__file__).parents[1] / "install.ps1"
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, "-Ref", "dot-bridge-v0.1.14", "-DryRun"],
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, *arguments, "-DryRun"],
         capture_output=True,
         text=True,
     )
     assert result.returncode == 5
     assert "reinstall dot_bridge" in result.stdout
-    assert 'uv tool install --force --python 3.13 "git+https://github.com/' in result.stdout
+    # The hint installs what the caller asked for. An uninstall names no version, so it points to the releases.
+    source = f"git+https://github.com/Azathothas/ToolKit@{tag}#subdirectory=scripts/dot_bridge"
+    assert f'uv tool install --force --python 3.13 "{source}"' in result.stdout
+    assert ("/releases?q=dot-bridge" in result.stdout) == (tag == "TAG")
 
 
 def test_ordinary_launch_recovers_abandoned_switch(update):
@@ -266,3 +272,13 @@ def test_busy_owned_gateway_returns_exact_retry(tmp_path, monkeypatch):
     result = updater.maintenance(tmp_path, tmp_path / "bin/dot_bridge", previous, "dot-bridge-v2.0.0")
     assert result["restart_pending"] and str(tmp_path) in result["command"] and "--if-idle" in result["command"]
     assert "start" in result["then"]
+
+
+def test_update_names_the_step_that_repairs_uv_tool_list(update, monkeypatch):
+    args, root, _, _ = update
+    args.dry_run = True
+    assert "install_folder" not in updater.update_release(args)
+    earlier = root.parent / (".dot-bridge-install-" + "1" * 32) / "tools/dot-bridge"
+    earlier.mkdir(parents=True)
+    monkeypatch.setattr(updater, "install_root", lambda: earlier)
+    assert "install.ps1" in updater.update_release(args)["install_folder"]

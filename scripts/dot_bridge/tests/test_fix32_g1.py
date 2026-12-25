@@ -149,8 +149,12 @@ def test_outage_cap_survives_reload_without_isolation(h, monkeypatch):
     assert len(h.asb.added) == 1 and len(h.asb.responses) == 1
 
 
-def test_hold_expires_as_one_typed_stream(h, monkeypatch):
+@pytest.mark.parametrize("rate", [1, 0.9], ids=["equal", "lagging"])
+def test_hold_expires_as_one_typed_stream(h, monkeypatch, rate):
     body, headers, _, _ = interrupt(h, monkeypatch)
+    start, clock = time.time(), Mock(wraps=time)
+    clock.time.side_effect = lambda: start + (time.time() - start) * rate
+    monkeypatch.setattr(replay, "time", clock)
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 0.35)
     monkeypatch.setattr(replay, "OUTAGE_HEARTBEAT_S", 0.05)
     monkeypatch.setattr(h.asb, "list_turns", Mock(side_effect=ConnectionRefusedError()))

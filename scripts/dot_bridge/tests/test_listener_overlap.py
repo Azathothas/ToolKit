@@ -11,7 +11,6 @@ from dot_bridge import listener
 from dot_bridge.errors import BridgeError
 from dot_bridge.http_server import GatewayServer
 
-
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows TCP listener table")
 
 # A separate process gives the socket its own lifetime and a verifiable owner.
@@ -57,9 +56,11 @@ def test_existing_owner_keeps_connections(option, held, requested, v6only, confl
         try:
             port, pid = map(int, owner.stdout.readline().split())
             if conflict:
-                with pytest.raises(BridgeError) as error:
-                    with GatewayServer((requested, port), BaseHTTPRequestHandler):
-                        pytest.fail("Overlapping listener accepted")
+                with (
+                    pytest.raises(BridgeError) as error,
+                    GatewayServer((requested, port), BaseHTTPRequestHandler),
+                ):
+                    pytest.fail("Overlapping listener accepted")
                 assert error.value.code == "gateway_port_in_use"
                 assert f"PID {pid}" in str(error.value)
             else:
@@ -110,6 +111,24 @@ def test_ipv6_only_candidate_can_share_port_with_ipv4_owner():
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             super().server_bind()
 
-    with GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as held:
-        with IPv6Only(("::", held.server_port), BaseHTTPRequestHandler) as allowed:
-            assert allowed.server_port == held.server_port
+    with (
+        GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as held,
+        IPv6Only(("::", held.server_port), BaseHTTPRequestHandler) as allowed,
+    ):
+        assert allowed.server_port == held.server_port
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "garbage\n", "  TCP    0.0.0.0:1    0.0.0.0:0    LISTENING    unknown\n", "  TCP    0.0.0.0:1\n"],
+)
+def test_unreadable_listener_table_refuses_the_port(monkeypatch, output):
+    def denied(kind):
+        raise psutil.AccessDenied()
+
+    with GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as free:
+        address = free.server_address
+    monkeypatch.setattr(psutil, "net_connections", denied)
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, output, ""))
+    with pytest.raises(BridgeError, match="Could not check TCP listeners"):
+        GatewayServer(address, BaseHTTPRequestHandler)

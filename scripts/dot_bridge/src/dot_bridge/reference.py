@@ -160,8 +160,21 @@ Worker and room records are separate. Success clears the corresponding refusal.
 Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
-Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
+Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+
+The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
+When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
+After the limit ends, the waiting requests continue in order, one per second.
+
+Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
+Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
+Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
+
+After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
+Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
+Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
+The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 A zone-less worker clock is read in UTC.
 A zone-less room clock uses this PC time zone.
@@ -169,7 +182,9 @@ Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
+Without a clock, the delay starts at 10 minutes.
+A refusal after the due time doubles it. The longest delay is 60 minutes.
+A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
@@ -959,9 +974,21 @@ def manual_prose(text):
             "Each assignment contributes its own usage and duration. Overall totals count the batch once. "
             "Rows without assignment measurements retain their batch groups.",
         ),
-        ("### Provider for native clients", "### Claude Code on Dot credits\n\nRun `dot_bridge use --help` for credential conflicts. See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits)."),
-        ("`usage` reads token counts locally.", "### Reading the usage report\n\nSee [Usage reports and billing evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report)."),
-        ("### Recovery and limits", "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming)."),
+        (
+            "### Provider for native clients",
+            "### Claude Code on Dot credits\n\nRun `dot_bridge use --help` for credential conflicts. See [Claude "
+            "Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits).",
+        ),
+        (
+            "`usage` reads token counts locally.",
+            "### Reading the usage report\n\nSee [Usage reports and billing "
+            "evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report).",
+        ),
+        (
+            "### Recovery and limits",
+            "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and "
+            "recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming).",
+        ),
         ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),
     ):
         # Refresh the whole guide up to its fixed boundary, including older generated prose.
@@ -1809,8 +1836,8 @@ message under the same deadline.
 
 It preserves intent and nonce with a separate correction ID and no repeat attachments. Keyed requests bind the
 principal, account, target, project, validated uploads and payload. Batch position distinguishes identical calls.
-The private room-replies.json keeps up to 1024 post and ordered reply digests. If proof is missing or mismatched,
-check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
+The private room-replies folder keeps one receipt per key with post and ordered reply digests. If proof is missing or
+mismatched, check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
 
 ## Offline wire checks and credential care
 

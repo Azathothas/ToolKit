@@ -36,7 +36,7 @@ def unconfigured_gateway(profile: ProfileContext) -> str | None:
 
 def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
     """Report a scan when available. Offline, only the last good list is persisted."""
-    from .worker_plane import SOURCE_TTL_S, WorkerPool, _iso
+    from .worker_plane import FIRST_SOURCE, SOURCE_TTL_S, WorkerPool, _iso
 
     if live is not None:
         scan = live.get("scan", {})
@@ -55,9 +55,17 @@ def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
             "count": count,
             "reasons": reasons,
             "stale_since": scan.get("stale_since"),
+            **({"next_step": FIRST_SOURCE} if state == "empty" else {}),
         }
 
+    empty = {"source": "cache", "state": "empty", "severity": "warning", "count": 0, "next_step": FIRST_SOURCE}
     if not (home / ".dot_bridge" / "workers" / "sources.json").is_file():
+        # An empty scan leaves no list. The last fork outcome still says that nothing was there to fork.
+        if not (home / ".dot_bridge" / "workers" / "strategies.json").is_file():
+            return {"source": "cache", "state": "missing", "severity": "info"}
+        chain = WorkerPool(home, None, None, diagnostics_only=True).strategy_status()["chain"]
+        if any(s["name"].startswith("fork") and (s["last"] or {}).get("code") == "no_source" for s in chain):
+            return empty
         return {"source": "cache", "state": "missing", "severity": "info"}
     now = time.time()
     try:
@@ -79,6 +87,7 @@ def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
         "count": len(sources),
         "refreshed_at": _iso(stamp),
         "age_seconds": int(age),
+        **({"next_step": FIRST_SOURCE} if state == "empty" else {}),
     }
 
 

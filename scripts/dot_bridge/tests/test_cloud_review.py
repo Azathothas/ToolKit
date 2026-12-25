@@ -535,9 +535,10 @@ def test_driver_timeout_preserves_delta(client, managed, monkeypatch, tmp_path, 
     assert page["error_code"] == "turn_timeout" and page["text"] == draft
     assert page["partial"] is bool(draft)
     result = tool(client, "result", name="ci", save_to="saved.txt")
-    assert result["isError"] and not (tmp_path / "saved.txt").exists()
+    # Without any draft the reply is the state of the ended turn, not a refusal that invites a corrected call.
+    assert result["isError"] is bool(draft) and not (tmp_path / "saved.txt").exists()
     explicit = tool(client, "result", name="ci", save_to="saved.txt", allow_partial=True)
-    assert explicit["isError"] is (not draft)
+    assert not explicit["isError"] and bool(explicit["structuredContent"]["written"]) is bool(draft)
     if draft:
         assert (tmp_path / "saved.txt").read_text() == draft
 
@@ -583,7 +584,8 @@ def test_recovery_separates_remote_completion_from_text(lookup):
     assert driver.error_code == "stream_lost" and driver.partial_text == "prefix"
     assert not driver.text_complete and driver.signals["remote_status"] == "completed"
     if lookup == "unavailable":
-        assert driver.upstream_error is error
+        # The client learns that the turn finished. The failed read is a detail of that outcome.
+        assert driver.upstream_error.details == {"outcome": "answer_unreadable", "cause": error.code}
 
 
 def test_managed_retry_keeps_server_minimum(client, managed, monkeypatch):
