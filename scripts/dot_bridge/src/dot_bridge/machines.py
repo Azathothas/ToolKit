@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: 0BSD
 """Linux machines that run workers: registration, SSH calls, preparation, check and the supervisor's life."""
 
+import contextlib
 import hashlib
 import json
-import os
 import re
 import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,7 +18,19 @@ from filelock import FileLock, Timeout
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
-from .machine_supervisor import BOOT, MARK, NO_WINDOW, message, program_id, read_json, ssh_argv
+from .machine_link import (
+    BOOT,
+    LINE_LIMIT,
+    NO_WINDOW,
+    accept,
+    config_conflicts,
+    message,
+    parse_line,
+    program_id,
+    read_json,
+    ssh_argv,
+    words,
+)
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
@@ -88,15 +101,16 @@ def _lock(home, name="machines"):
     return FileLock(str(folder(home) / f"{name}.lock"), timeout=30)
 
 
-def load(home):
+def _read_list(home):
     path = home / ".dot_bridge" / "machines" / "machines.json"
     if not path.exists():
-        return {}
+        return dict(version=1, machines={})
     try:
-        rows = json.loads(path.read_text(encoding="utf8"))["machines"]
+        data = json.loads(path.read_text(encoding="utf8"))
+        rows = data["machines"]
         if not isinstance(rows, dict) or not all(isinstance(row, dict) for row in rows.values()):
             raise ValueError
-        return rows
+        return data
     except (OSError, ValueError, KeyError, TypeError):
         raise BridgeError(
             f"The machine list is unreadable. Preserve {path} and register the machines again.",
@@ -104,12 +118,18 @@ def load(home):
         ) from None
 
 
+def load(home):
+    return _read_list(home)["machines"]
+
+
 def _change(home, change):
+    """Change the list under its lock. `change` gets the machines and the id of this PC and profile."""
     with _lock(home):
-        rows = load(home)
-        result = change(rows)
-        text = json.dumps(dict(version=1, machines=rows), indent=1)
-        atomic_write_text(folder(home) / "machines.json", text, private=True)
+        data = _read_list(home)
+        # Random and stored once: the paths of two PCs can be equal, and both can use the same machine.
+        data.setdefault("id", secrets.token_hex(8))
+        result = change(data["machines"], data["id"])
+        atomic_write_text(folder(home) / "machines.json", json.dumps(data, indent=1), private=True)
         return result
 
 
@@ -136,36 +156,38 @@ def _ssh():
 # --- calls -------------------------------------------------------------------------------------------------------
 
 
-def call(home, name, op, request=None, *, timeout=CALL_S, cancel=None, alone=False):
-    """Run one operation on the machine and return its result.
+def call(home, name, op, request=None, *, timeout=CALL_S, alone=False):
+    """Run one operation on the machine and return its checked result.
 
     The standing connection of the tunnel is the short way. Without it, or when it breaks, ask again over SSH: every
     operation can run twice without harm, and a start is known by the id of its turn.
     """
     row = machine(home, name)
     request = dict(request or {}, op=op, dir=row["dir"], client=row.get("client"))
-    answer = None if alone else _by_tunnel(home, name, request, timeout, cancel)
+    answer = None if alone else _by_tunnel(home, name, request, timeout)
     if answer is None:
-        answer = _by_ssh(name, row, request, timeout, cancel)
+        answer = _by_ssh(name, row, request, timeout)
+    answer = accept(request, answer)
     if "result" in answer:
         return answer["result"]
     error = answer["error"]
-    text = error.pop("message") + " " + STEPS.get(error["code"], "").format(name=name)
-    raise BridgeError(redact_text(text.strip()), code=error.pop("code"), details=dict(error, retryable=False))
+    code, text = error.pop("code"), error.pop("message")
+    text = f"{text} {STEPS.get(code, '').format(name=name)}".strip()
+    raise BridgeError(redact_text(text), code=code, details=dict(error, retryable=False))
 
 
-def _by_tunnel(home, name, request, timeout, cancel):
+def _by_tunnel(home, name, request, timeout):
     state = read_json(home / ".dot_bridge" / "machines" / "supervisor.json")
     if state.get("tunnels", {}).get(name, {}).get("state") != "up" or state.get("program") != program_id():
         return None
-    end, data = time.monotonic() + timeout, b""
+    end, data = time.monotonic() + timeout, bytearray()
     try:
         with socket.create_connection(("127.0.0.1", state["control"]), timeout=3) as link:
             asked = dict(secret=state["secret"], machine=name, request=request, timeout=timeout)
             link.sendall(json.dumps(asked).encode() + b"\n")
             link.settimeout(0.5)
             while not data.endswith(b"\n"):
-                if (cancel is not None and cancel.is_set()) or time.monotonic() > end:
+                if time.monotonic() > end:
                     return None
                 try:
                     part = link.recv(1 << 16)
@@ -175,41 +197,57 @@ def _by_tunnel(home, name, request, timeout, cancel):
                     return None
                 data += part
         answer = json.loads(data)
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, RecursionError):
         return None
     return answer if "result" in answer or "error" in answer else None
 
 
-def _by_ssh(name, row, request, timeout, cancel):
-    data = message(request)
+def _by_ssh(name, row, request, timeout):
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
     try:
         child = subprocess.Popen(ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes"), **pipes, **NO_WINDOW)
     except OSError as exc:
         raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None
-    end = time.monotonic() + timeout
-    out = err = b""
-    try:
-        while True:
-            try:
-                out, err = child.communicate(data, timeout=min(0.5, max(0.01, end - time.monotonic())))
-                break
-            except subprocess.TimeoutExpired:
-                data = None
-                if (cancel is not None and cancel.is_set()) or time.monotonic() >= end:
+
+    def feed():
+        with contextlib.suppress(OSError), child.stdin:
+            child.stdin.write(message(request))
+
+    def take(stream, into, cap):
+        # The machine decides how much it sends, this PC how much it keeps.
+        with contextlib.suppress(OSError, ValueError):
+            while data := stream.read1(1 << 16):
+                if len(into) + len(data) > cap:
                     child.kill()
-                    child.communicate()
-                    raise _unreachable(name, "no answer in time") from None
+                    return
+                into.extend(data)
+
+    out, err = bytearray(), bytearray()
+    threads = [
+        threading.Thread(target=feed, daemon=True),
+        threading.Thread(target=take, args=(child.stdout, out, LINE_LIMIT), daemon=True),
+        threading.Thread(target=take, args=(child.stderr, err, 1 << 16), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        child.wait(timeout)
+    except subprocess.TimeoutExpired:
+        raise _unreachable(name, "no answer in time") from None
     finally:
-        if child.poll() is None:
-            child.kill()
-    answers = [json.loads(line[len(MARK) :]) for line in out.splitlines() if line.startswith(MARK)]
+        child.kill()
+        child.wait()
+        for thread in threads:
+            thread.join(5)
+        child.stdout.close()
+        child.stderr.close()
+    answers = [data for line in bytes(out).splitlines() if (data := parse_line(line))]
     if answers and ("result" in answers[-1] or "error" in answers[-1]):
         return answers[-1]
     if child.returncode == 127:
         text = f"Machine {name} has no python3. Install Python 3.10 or newer there, then run machine check."
         raise BridgeError(text, code="machine_not_ready", details=dict(retryable=False))
-    said = redact_text(err.decode("utf8", "replace").strip())[-200:]
+    said = redact_text(words(bytes(err).decode("utf8", "replace").strip()[-200:], 200))
     if not answers and child.returncode not in (0, 255) and child.returncode > 0:
         # ssh itself ends with 255. Any other code came from the machine's shell, before our program ran.
         raise BridgeError(
@@ -224,6 +262,7 @@ STEPS = {
     "machine_client_missing": "Run dot_bridge machine check {name} --install-client on the PC.",
     "machine_not_ready": "Run dot_bridge machine check {name} on the PC.",
     "machine_tunnel_down": "Run dot_bridge machine check {name} on the PC. The tunnel reconnects by itself.",
+    "invalid_response": "Run dot_bridge machine check {name} on the PC.",
     "worker_lost": "Call agent_close, then agent_spawn.",
     "worker_closing": "Call agent_spawn with a new name.",
     "not_submitted": "Nothing ran. Call it again.",
@@ -233,7 +272,8 @@ STEPS = {
 def _unreachable(name, detail):
     exc = BridgeError(
         f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. "
-        f"Try again, or run dot_bridge machine check {name} on the PC.",
+        f"Try again, or run dot_bridge machine check {name} on the PC. If the machine is gone for good, run "
+        f"dot_bridge machine remove {name} --force and close its workers.",
         code="machine_unreachable",
         details=dict(retryable=True, retry_after_s=15),
     )
@@ -279,14 +319,16 @@ def ensure_supervisor(home, *, replace=False):
     """
     if not load(home):
         return {}
-    from .gateway import _code_version, _spawn_child, child_env
-    from .remote_mcp import prepare_tls
-
     root = folder(home)
-    version = _code_version()
     with FileLock(str(root / "supervisor-start.lock"), timeout=60):
         state = supervisor(home)
-        if state and (state.get("version") == version or not replace):
+        if state and not replace:
+            return state
+        from .gateway import _code_version, _spawn_child, child_env
+        from .remote_mcp import prepare_tls
+
+        version = _code_version()
+        if state.get("version") == version:
             return state
         if state:
             (root / f"supervisor.stop-{state['instance']}").touch()
@@ -363,7 +405,7 @@ def prepare(home, name, *, wait=20):
             token = secrets.token_hex(32)
             digest = hashlib.sha256(token.encode()).hexdigest()
 
-            def store(rows):
+            def store(rows, _):
                 if name in rows:
                     rows[name]["token_sha256"] = digest
 
@@ -398,19 +440,20 @@ def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, c
             raise ValidationError(f"No SSH config file at {ssh_config}.")
     if directory and not directory.startswith(("/", "~/")):
         raise ValidationError("--dir must be an absolute path on the machine, or start with ~/.")
-    identity = hashlib.sha256(os.path.normcase(str(home.resolve())).encode()).hexdigest()[:12]
     row = dict(
         host=host,
         ssh=_ssh(),
         ssh_config=ssh_config.as_posix() if ssh_config else None,
         lease=lease,
-        # Two PCs or profiles on one machine keep apart.
-        dir=(directory or "~/.dot_bridge/machine").rstrip("/") + "/" + identity,
         client=client,
         added_at=time.time(),
     )
 
-    def store(rows):
+    def store(rows, identity):
+        # Two PCs, two profiles and two names for one host keep apart: each has its token, tunnel and workers.
+        row["dir"] = f"{(directory or '~/.dot_bridge/machine').rstrip('/')}/{identity}-{name}"
+        if other := next((known for known in rows if known != name and known.lower() == name.lower()), None):
+            raise ValidationError(f"Machine {other} is registered already, and the names differ only in case.")
         old = rows.get(name)
         if old and any(old.get(key) != row[key] for key in ("host", "ssh_config", "dir")):
             raise ValidationError(f"Machine {name} is registered with another address. Remove it first.")
@@ -420,7 +463,15 @@ def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, c
     return row
 
 
-def _problems(name, facts, tunnel):
+def _conflict(row, lines):
+    return dict(
+        what=f"Your SSH config adds to the connection of host {row['host']}: {'; '.join(lines)}. The bridge cannot "
+        "switch that off, and with it every worker there could use that way.",
+        do="Give the machine a host alias of its own without these lines, then remove it here and add it again.",
+    )
+
+
+def _problems(name, facts, tunnel, behind=0):
     """What is missing, in plain words, each with one thing to do."""
     out = []
     install = f"dot_bridge machine check {name} --install-client"
@@ -441,7 +492,12 @@ def _problems(name, facts, tunnel):
         )
     if facts["free_mb"] < MIN_FREE_MB:
         out.append(dict(what=f"Only {facts['free_mb']} MB are free below {facts['dir']}.", do="Free disk space."))
-    if not facts["gateway"]:
+    if facts["gateway_reason"] == "certificate":
+        what = "The machine does not accept the certificate of this PC."
+        if abs(behind) > 5:
+            what += f" Its clock is {abs(behind):.0f} s {'behind' if behind > 0 else 'ahead'}."
+        out.append(dict(what=what, do="Set the clock of the machine, or wait until it has passed the time of this PC."))
+    elif not facts["gateway"]:
         reason = facts["gateway_reason"]
         if reason == "no tunnel" and tunnel.get("reason"):
             reason = f"tunnel {tunnel['state']}, last reason {tunnel['reason']}"
@@ -478,6 +534,8 @@ def check(home, name, *, install=False, wait=30):
     from .http_server import DEFAULT_WORKER_MAX as turns
 
     report = dict(name=name, ready=False)
+    if lines := config_conflicts(machine(home, name)):
+        return dict(report, reachable=True, problems=[_conflict(machine(home, name), lines)])
     try:
         if install:
             report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
@@ -488,11 +546,13 @@ def check(home, name, *, install=False, wait=30):
         except BridgeError as exc:
             if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
                 raise
+        asked = time.time()
         facts = call(home, name, "check")
+        behind = asked - facts["clock"] if facts["clock"] else 0
     except BridgeError as exc:
         return dict(report, reachable=exc.code != "machine_unreachable", problems=[dict(what=str(exc), do="")])
     tunnel = supervisor(home).get("tunnels", {}).get(name, {})
-    problems = _problems(name, facts, tunnel)
+    problems = _problems(name, facts, tunnel, behind)
     report.update(
         ready=not problems,
         reachable=True,
@@ -526,7 +586,7 @@ def remove(home, name, *, force=False):
             code="machine_busy",
             details=dict(workers=busy, retryable=False),
         )
-    _change(home, lambda rows: rows.pop(name, None))
+    _change(home, lambda rows, _: rows.pop(name, None))
     return dict(removed=name, token="revoked", files="Worker files stay on the machine.")
 
 

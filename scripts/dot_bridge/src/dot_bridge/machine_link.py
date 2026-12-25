@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: 0BSD
+"""The SSH command line to a machine, and the one border for everything that comes back from it.
+
+A worker has all rights of the machine's user, so whatever a machine says can be written by a worker. No machine may
+harm this PC or another machine: nothing passes this module unless its type, its size and its range are known. Every
+answer is built anew from checked fields. The HTTP requests of a machine have their own strict parser in
+machine_supervisor.
+
+Keep the imports small: every session loads this module.
+"""
+
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+from pathlib import Path
+
+# exec() on the machine: python3 reads the program and its request from standard input. No quoting, nothing in `ps`.
+BOOT = "python3 -I -c 'import sys;b=sys.stdin.buffer;SOURCE=b.read(int(b.readline()));exec(SOURCE)'"
+MARK = b"DOT-BRIDGE-MACHINE "
+CONNECT_S = 150
+# One reply holds at most 1.25 MiB of a worker's text, and control characters grow sixfold as JSON.
+LINE_LIMIT = 12 << 20
+ANSWER_CAP = 1 << 20
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+_HEX = re.compile("[0-9a-f]{32}")
+_STATES = ("queued", "running", "finished", "stopped", "timed_out", "interrupted", "dropped")
+_CODES = (
+    "machine_not_ready",
+    "machine_client_missing",
+    "machine_tunnel_down",
+    "not_submitted",
+    "validation_error",
+    "worker_closing",
+    "worker_lost",
+)
+_USAGE = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+)
+
+
+def program():
+    return Path(__file__).with_name("machine_agent.py").read_bytes()
+
+
+def program_id():
+    """The standing connection serves only callers that would send the same program."""
+    return hashlib.sha256(program()).hexdigest()[:16]
+
+
+def message(request):
+    """The bytes for BOOT: the program and one request line."""
+    text = program()
+    return b"%d\n" % len(text) + text + json.dumps(request).encode() + b"\n"
+
+
+def _base(row):
+    return [row["ssh"], *(["-F", row["ssh_config"]] if row.get("ssh_config") else [])]
+
+
+def ssh_argv(row, remote, *options):
+    """A connection of our own: no shared master, no prompt, our command, and nothing of this PC lent to the machine."""
+    argv = [*_base(row), "-T"]
+    fixed = (
+        "BatchMode=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "ServerAliveInterval=5",
+        "ServerAliveCountMax=6",
+        "RemoteCommand=none",
+        "PermitLocalCommand=no",
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "Tunnel=no",
+        f"ConnectTimeout={CONNECT_S - 30}",
+    )
+    for option in fixed:
+        argv += ["-o", option]
+    return [*argv, *options, row["host"], remote]
+
+
+def config_conflicts(row):
+    """Lines of the user's SSH config that the command line cannot switch off for this host.
+
+    A forward in that file would open with the standing connection too. It can stop it, and a remote one would give
+    every worker on the machine a way to a port of this PC.
+    """
+    try:
+        argv = [*_base(row), "-G", "-o", "ClearAllForwardings=no", row["host"]]
+        done = subprocess.run(argv, capture_output=True, timeout=20, stdin=subprocess.DEVNULL, **NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in done.stdout.decode("utf8", "replace").splitlines():
+        key, _, value = line.strip().lower().partition(" ")
+        if key in ("localforward", "remoteforward", "dynamicforward") or (key, value) in (
+            ("sessiontype", "none"),
+            ("sessiontype", "subsystem"),
+            ("stdinnull", "yes"),
+            ("forkafterauthentication", "yes"),
+        ):
+            found.append(line.strip()[:200])
+    return found
+
+
+def read_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def outcome_path(root, name, turn):
+    """The last typed refusal of a turn. The machine's name is part of it, so no machine can write for another."""
+    return root / "outcomes" / f"{hashlib.sha256(name.encode()).hexdigest()[:16]}-{turn}.json"
+
+
+# --- what a machine says -----------------------------------------------------------------------------------------
+
+
+class Malformed(Exception):
+    pass
+
+
+def parse_line(line):
+    """One line of our program as an object, or None. Depth, size and type of the JSON are the machine's choice."""
+    if not line.startswith(MARK):
+        return None
+    try:
+        data = json.loads(line[len(MARK) :])
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def words(value, cap, lines=False):
+    """Short text without control characters. It can reach a terminal, a log or another path."""
+    if not isinstance(value, str):
+        return ""
+    keep = "\n\t" if lines else ""
+    text = value[:cap].encode("utf8", "replace").decode("utf8")
+    return "".join(c if c.isprintable() or c in keep else " " for c in text)
+
+
+def answer_text(value):
+    """The answer of a worker as it is, but always valid text of a known size."""
+    return value[:ANSWER_CAP].encode("utf8", "replace").decode("utf8") if isinstance(value, str) else ""
+
+
+def number(value, low, high):
+    return value if type(value) in (int, float) and math.isfinite(value) and low <= value <= high else None
+
+
+def whole(value, low=0, high=2**53):
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _dict(value):
+    if not isinstance(value, dict):
+        raise Malformed
+    return value
+
+
+def _list(value, cap):
+    if not isinstance(value, list) or len(value) > cap:
+        raise Malformed
+    return value
+
+
+def _turn(value):
+    value = _dict(value)
+    name, state = value.get("id"), value.get("state")
+    if not isinstance(name, str) or not _HEX.fullmatch(name) or not isinstance(state, str) or state not in _STATES:
+        raise Malformed
+    out = dict(id=name, state=state, later=value.get("later") is True)
+    for key in ("started_at", "ended_at"):
+        out[key] = number(value.get(key), 1, 4e9)
+    out["exit_code"] = whole(value.get("exit_code"), -255, 255)
+    out["terminal"] = value["terminal"] if value.get("terminal") in ("completed", "failed") else None
+    out["error"] = words(value.get("error"), 2000)
+    out["log_tail"] = words(value.get("log_tail"), 1500, lines=True)
+    out["answer"] = answer_text(value.get("answer"))
+    out["answer_bytes"] = max(len(out["answer"].encode()), whole(value.get("answer_bytes")) or 0)
+    if folder := words(value.get("workdir"), 1000):
+        out["workdir"] = folder
+    if isinstance(value.get("usage"), dict):
+        usage = {key: whole(value["usage"].get(key)) for key in _USAGE}
+        out["usage"] = {key: count for key, count in usage.items() if count is not None}
+    return out
+
+
+def _worker(value, worker):
+    value = _dict(value)
+    if value.get("id") != worker:
+        raise Malformed
+    out = dict(
+        exists=value.get("exists") is True,
+        turns=[_turn(turn) for turn in _list(value.get("turns"), 5000)],
+        last_event=words(value.get("last_event"), 8192),
+        last_log=words(value.get("last_log"), 500),
+    )
+    if folder := words(value.get("files"), 1000):
+        out["files"] = folder
+    if value.get("events") is not None:
+        news = _dict(value["events"])
+        offset = whole(news.get("offset"))
+        if not isinstance(news.get("turn"), str) or not _HEX.fullmatch(news["turn"]) or offset is None:
+            raise Malformed
+        out["events"] = dict(turn=news["turn"], offset=offset, data=answer_text(news.get("data")))
+    return out
+
+
+def _poll(value, request):
+    asked = [item["id"] for item in request["workers"]]
+    rows = _list(value.get("workers"), len(asked))
+    if len(rows) != len(asked):
+        raise Malformed
+    workers = [_worker(row, name) for row, name in zip(rows, asked, strict=True)]
+    return dict(workers=workers, tunnel=value.get("tunnel") is True)
+
+
+def _start(value, request):
+    out = dict(worker=_worker(value.get("worker"), request["worker"]), replayed=value.get("replayed") is True)
+    if not any(turn["id"] == request["turn"] for turn in out["worker"]["turns"]):
+        raise Malformed
+    return dict(out, workdir=words(value.get("workdir"), 1000) or None)
+
+
+def _lookup(value, request):
+    if type(value.get("found")) is not bool:
+        raise Malformed
+    worker = _worker(value.get("worker"), request["worker"])
+    if value["found"] != any(turn["id"] == request["turn"] for turn in worker["turns"]):
+        raise Malformed
+    return dict(found=value["found"], worker=worker)
+
+
+def _stop(value, request):
+    if type(value.get("stopped")) is not bool:
+        raise Malformed
+    left = whole(value.get("processes_left"), 0, 10**6) or 0
+    return dict(stopped=value["stopped"], processes_left=left, worker=_worker(value.get("worker"), request["worker"]))
+
+
+def _prepare(value, request):
+    if value.get("token_needed") is True:
+        return dict(token_needed=True)
+    if value.get("ready") is not True:
+        raise Malformed
+    return dict(ready=True, client=words(value.get("client"), 1000))
+
+
+def _check(value, request):
+    interval = words(value.get("client_alive_interval"), 20)
+    return dict(
+        dir=words(value.get("dir"), 1000),
+        python=words(value.get("python"), 40),
+        architecture=words(value.get("architecture"), 40),
+        client=words(value.get("client"), 1000) or None,
+        client_version=words(value.get("client_version"), 60) or None,
+        companion=value.get("companion") is True,
+        free_mb=whole(value.get("free_mb")) or 0,
+        cpus=whole(value.get("cpus"), 1, 10**5) or 1,
+        gateway=value.get("gateway") is True,
+        gateway_reason=words(value.get("gateway_reason"), 60),
+        client_alive_interval=interval or None,
+        ends_user_processes=value.get("ends_user_processes") is True,
+        clock=number(value.get("clock"), 1, 4e9),
+    )
+
+
+def _install(value, request):
+    return dict(installed=words(value.get("installed"), 1000), version=words(value.get("version"), 60))
+
+
+_ANSWERS = dict(poll=_poll, start=_start, lookup=_lookup, stop=_stop, prepare=_prepare, check=_check, install=_install)
+
+
+def accept(request, answer):
+    """The checked form of an answer: {"result": ...} or {"error": ...}, with fields of ours only.
+
+    `invalid_response` says that nothing is known. It must never read as "nothing ran".
+    """
+    try:
+        if "error" not in answer:
+            return dict(result=_ANSWERS[request["op"]](_dict(answer.get("result")), request))
+        error = _dict(answer["error"])
+        code = error.get("code")
+        if not isinstance(code, str) or code not in _CODES:
+            raise Malformed
+        out = dict(code=code, message=words(error.get("message"), 500))
+        if isinstance(error.get("missing"), list):
+            out["missing"] = [name for name in ("codex", "codex-code-mode-host") if name in error["missing"][:4]]
+        if reason := words(error.get("reason"), 60):
+            out["reason"] = reason
+        return dict(error=out)
+    except (Malformed, RecursionError):
+        return dict(error=dict(code="invalid_response", message="The machine sent an answer that does not fit."))

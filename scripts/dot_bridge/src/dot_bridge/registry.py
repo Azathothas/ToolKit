@@ -824,8 +824,8 @@ FILES = {
         "machine_supervisor",
         "State with the secret of the local control channel, log and stop request",
     ),
-    "D/machines/outcomes/{turn}.json": FileFamily(
-        "D/machines/outcomes/{turn}.json",
+    "D/machines/outcomes/{name-hash}-{turn}.json": FileFamily(
+        "D/machines/outcomes/{name-hash}-{turn}.json",
         "Machines",
         "machine_supervisor",
         "Last typed refusal of a machine worker's turn",
@@ -836,8 +836,8 @@ FILES = {
         "machine_workers",
         "Records and collected answers of machine workers",
     ),
-    "~/.dot_bridge/machine/{pc}/ on the machine": FileFamily(
-        "~/.dot_bridge/machine/{pc}/ on the machine",
+    "~/.dot_bridge/machine/{pc}-{name}/ on the machine": FileFamily(
+        "~/.dot_bridge/machine/{pc}-{name}/ on the machine",
         "Machines",
         "machine_agent",
         "Client folder, tunnel port, installed client and all files of the workers",
