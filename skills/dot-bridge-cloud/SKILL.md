@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=89e41d54aafc51162253e43fa8c10f11dcdbad863ecb7c2b238cacc6cd16f569 -->
+<!-- bridge-sha256: PinnedSha256=72a466764ffa3ed0c00bd647c9bc04b425fff1a0e7a7f84cd3010dbcce522662 -->
 
 # dot-bridge-cloud
 
@@ -595,7 +595,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
 
 ### compute attach
 
@@ -608,7 +608,7 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
 
 ### compute proxy
 
@@ -621,7 +621,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto uses the portal, and the platform's own tunnel if the portal fails.` |
+| `--route {auto,quick,portal,platform,rendezvous}` | `optional, default auto` | `auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or command: the platform's own tunnel, then the portal.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
@@ -758,6 +758,18 @@ dot_bridge compute repair HANDLE --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
 
+### compute connections
+
+`Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.`
+
+```sh
+dot_bridge compute connections status --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `{off,on,status}` | `required` | `connections action` |
+
 ### compute autostart
 
 `Show, turn off or turn on the start of the lease timer after a sign-in or a crash.`
@@ -805,6 +817,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
