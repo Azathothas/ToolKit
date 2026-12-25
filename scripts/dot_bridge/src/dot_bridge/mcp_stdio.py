@@ -1271,7 +1271,12 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
-            return self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            result = self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            if action == "capabilities":
+                from .mcp_compute import scope_capability_holders
+
+                scope_capability_holders(self, ctx, result)
+            return result
 
         named = (
             agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits, max_wait=self.team.max_wait)
@@ -1797,13 +1802,21 @@ class McpDispatcher:
             return out
 
         def h_dot_quota(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+            from .mcp_compute import visible_leases
+            from .slot_holders import scoped_quota
+
             b = _bundle(args, ctx)
             assert b.quota is not None
-            return b.quota.snapshot(
+            report = b.quota.snapshot(
                 include_history=bool(args.get("include_history", False)),
                 include_breakdown=bool(args.get("include_breakdown", False)),
                 include_flags=bool(args.get("include_flags", False)),
             )
+            if "dot" not in report:
+                return report
+            home = ctx.profile_ctx.resolve_target(args.get("profile")).codex_home
+            owned = visible_leases(self, ctx, home=home)
+            return dict(report, dot=scoped_quota(report["dot"], owned, http=ctx.http_client is not None))
 
         def _exec_log_dir(args: dict[str, Any], ctx: CallContext) -> Path:
             target = ctx.profile_ctx.resolve_target(args.get("profile"))

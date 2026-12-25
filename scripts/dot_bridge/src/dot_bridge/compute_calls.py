@@ -244,6 +244,7 @@ def up(manager, **options):
 
     fields = dict(
         resume=None,
+        session_bound=False,
         config_name=None,
         name=None,
         net=None,
@@ -288,9 +289,9 @@ def checkpoint(manager, lease):
     return compute_lifecycle.command(manager, "checkpoint", lease)
 
 
-def reap(manager, lease=None, *, dry_run=False):
+def reap(manager, lease=None, *, dry_run=False, visible=None):
     """`compute reap [LEASE] [--dry-run]`: reconcile pending cleanup for one lease, or every pending lease."""
-    return compute_lifecycle.command(manager, "reap", lease, dry_run=dry_run)
+    return compute_lifecycle.command(manager, "reap", lease, dry_run=dry_run, visible=visible)
 
 
 def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None):

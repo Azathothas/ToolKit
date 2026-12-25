@@ -20,7 +20,7 @@ from .cloud_worker_env import (
     read_selection,
 )
 from .compute_errors import ConfirmedRefusal
-from .container_lock import ContainerLock, compute_root
+from .container_lock import ContainerLock, compute_root, workspace_root
 from .dots_workers import worker_key
 from .env_access import Environments
 from .errors import BridgeError
@@ -28,6 +28,8 @@ from .fork_ledger import ForkLedger
 from .gateway import _saved_settings
 from .install_mcp import launcher_command
 from .profiles import _pool_entries, validate_pool_name
+from .slot_holders import holder as slot_holder
+from .slot_holders import profile_holder, shared_holder, unknown_holder
 from .status import _local_record
 from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
 
@@ -385,6 +387,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 scope,
                 holder.get("state") or "held",
                 source="reservation",
+                holder=profile_holder(home, holder) if scope == "profile" else shared_holder(home, lock.dir, holder),
                 reason="Held by a profile binding." if owned else "No matching owner in this profile.",
             )
             if owned:
@@ -396,6 +399,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             keys = [k for k in registry if k.startswith(worker["holder"])]
             bound = bindings.get(keys[0], {}) if len(keys) == 1 else {}
             item = entry("slot", scope, worker["state"], source="managed worker registry", reason=worker["reason"])
+            item["holder"] = slot_holder(home, keys[0], "worker") if len(keys) == 1 else unknown_holder()
             item.update({k: bound[k] for k in ("action", "action_argv", "action_tool", "remote_state") if k in bound})
         elif scope == "account" and (
             lease_handle := next(
@@ -412,9 +416,23 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         ):
             bound = bindings[lease_handle]
             item = entry("slot", scope, "held", source="standalone fork lease", owner_state=bound["state"])
-            item.update(action=bound["action"], action_argv=bound["action_argv"])
-        elif scope == "account" and any(standalone_blocks_managed(v) for v in leases.values()):
-            entry("slot", scope, "held", source="standalone lease", reason="Standalone lease blocks managed startup.")
+            item.update(
+                action=bound["action"], action_argv=bound["action_argv"], holder=slot_holder(home, lease_handle, "fork")
+            )
+        elif scope == "account" and (
+            blocking := next((h for h, v in leases.items() if standalone_blocks_managed(v)), None)
+        ):
+            lease = leases[blocking]
+            entry(
+                "slot",
+                scope,
+                "held",
+                source="standalone lease",
+                reason="Standalone lease blocks managed startup.",
+                holder=unknown_holder()
+                if lease.get("reservation_released")
+                else slot_holder(home, blocking, lease["mode"]),
+            )
         elif failed := [k for k in ("workers", "leases") if k in errors]:
             entry("slot", scope, "unverified", reason="Could not verify " + ", ".join(failed) + ".")
         else:
@@ -423,27 +441,35 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     slot("profile", manager.legacy_slot)
     slot("account", ContainerLock.compute(account) if account else None)
     if account:
-        draft_configs = {
-            lease["environment_config_id"]
-            for lease in leases.values()
-            if lease.get("mode") == "draft"
-            and lease.get("account") == account.name
-            and isinstance(lease.get("environment_config_id"), str)
-            and not lease.get("reservation_released")
-        }
-        for config in sorted(draft_configs):
-            lock = ContainerLock.compute(account, config)
+        workspace = workspace_root(account)
+        folders = read("draft reservations", lambda: sorted(workspace.glob("draft-*")), [])
+        for folder in folders:
+            if not re.fullmatch("draft-[0-9a-f]{64}", folder.name) or folder.is_symlink() or folder.resolve() != folder:
+                continue
+            lock = ContainerLock(folder, durable=True)
             held = read("local draft reservation", lock.holder, None)
-            if held and manager._matches_draft(lock.dir, held, leases):
+            if not held:
+                continue
+            label = shared_holder(home, folder, held, member_root=account)
+            if label["handle"] and manager._matches_draft(lock.dir, held, leases):
                 bound = bindings[held["worker"]]
                 item = entry(
                     "slot",
                     lock.dir.name[:14],
                     held.get("state") or "held",
                     source="profile draft reservation",
+                    holder=label,
                     owner_state=bound["state"],
                 )
                 item.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
+            else:
+                entry(
+                    "slot",
+                    lock.dir.name[:14] if label["handle"] else "draft",
+                    held.get("state") or "held",
+                    source="draft reservation",
+                    holder=label,
+                )
     pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])
     settings = read("gateway selection", lambda: _saved_settings(home), {}) if pools else {}
     for pool in pools:

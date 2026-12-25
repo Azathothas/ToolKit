@@ -231,6 +231,7 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
 
         status, failed = call(d, "compute_status", lease=HANDLE)
         assert not failed and status["handle"] == HANDLE and status["exit_code"] == 0
+        assert status["holder"] == dict(handle=HANDLE, kind="draft", profile="current")
 
         collection(f, zip_bytes())
         monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
@@ -259,7 +260,7 @@ def test_compute_tools_call_the_cli_code_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(admission, "launch", record("launch"))
     monkeypatch.setattr(compute_lifecycle, "command", record("command"))
     monkeypatch.setattr(compute_lifecycle, "down", record("down"))
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -301,12 +302,12 @@ def test_compute_extend_runs_compute_extend_for_sufficient_and_short_grants(runn
 def test_checkpoint_and_reap_call_the_cli_code_paths(monkeypatch, tmp_path):
     seen = []
 
-    def command(manager, action, handle, *, dry_run=False):
+    def command(manager, action, handle, *, dry_run=False, visible=None):
         seen.append((action, handle, dry_run))
         return {"schema": "compute/1", "state": "observed", "handle": handle, "reason": "would_recheck"}, 0
 
     monkeypatch.setattr(compute_lifecycle, "command", command)
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -646,7 +647,7 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
         for leak in (theirs, str(f.m.home), "_argv", '"profile"', '"path"', '"worker"', '"action"'):
             assert leak not in text, leak
         local, _ = call(d, "compute_list", verbose=True)
-        assert theirs in json.dumps(local)  # stdio keeps full local diagnostics
+        assert theirs not in json.dumps(local)  # An unverified lease stays private on stdio too.
 
         monkeypatch.setattr(compute_calls, "status", lambda manager, lease: (nested, 0))
         status, _ = call(d, "compute_status", http=True, scope=scope("s1"), lease=HANDLE, verbose=True)
@@ -744,7 +745,7 @@ def test_transport_diagnostics_are_redacted_at_the_boundary(lease, monkeypatch):
 
 def test_incomplete_operations_are_mcp_errors(monkeypatch, tmp_path):
     """Major: a short grant (exit 1) through compute_extend is an error with the deadline and the next step."""
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     pre = ["dot_bridge", "--codex-home", str(tmp_path), "compute"]
     short = {
@@ -919,6 +920,7 @@ def stock_guest_lease(f, monkeypatch, *, damaged=None):
         guest_node={"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"},
         guest_engine="smp",
         guest_net="podnet",
+        session_bound=False,
     )
     declared = json.loads(bake.inputs()["guest-tools.json"])
     actual = {n: dict(item, ran=True) for n, item in declared.items()}
@@ -1052,3 +1054,24 @@ def test_missing_handle_has_one_reason(tmp_path):
         compute_calls.down(manager, HANDLE, print),
     ):
         assert report["reason"] == "no_active_record", report
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_stdio_reap_visibility(lease, monkeypatch, verbose):  # noqa: F811
+    f = lease
+    other = "env-" + "b" * 32
+    own = dict(f.row, state="cleanup_pending", compute=dict(f.row["compute"], session_bound=False))
+    foreign = dict(own, compute=dict(own["compute"], generation=other, session_bound=True))
+    f.m._save({HANDLE: own, other: foreign})
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: f.m)
+    d = server(f.m.home)
+    try:
+        out, _ = call(d, "compute_reap", dry_run=True, verbose=verbose)
+        assert [r["handle"] for r in out["results"]] == [HANDLE]
+        assert other not in str(out)
+        refused, failed = call(d, "compute_reap", lease=other, dry_run=True)
+        assert failed and refused["code"] == "unknown_id"
+        cli, _ = compute_calls.reap(f.m, dry_run=True)
+        assert {r["handle"] for r in cli["results"]} == {HANDLE, other}
+    finally:
+        d.close()

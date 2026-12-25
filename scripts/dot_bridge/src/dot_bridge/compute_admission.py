@@ -1327,6 +1327,7 @@ def launch(manager, args):
         if worker is None:
             name = selection(manager, args.config_name)
             request = {
+                "session_bound": getattr(args, "session_bound", False),
                 "ttl_seconds": seconds(args.ttl),
                 "route": args.route,
                 "outputs": compute_checkpoint.paths(args.output or ["outputs"]),

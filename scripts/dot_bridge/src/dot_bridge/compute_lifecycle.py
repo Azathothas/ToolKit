@@ -580,7 +580,11 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .slot_holders import holder, lease_holds_slot
+
     out = result(home, worker)
+    if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
+        out["holder"] = holder(home, worker, "draft")
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
     prefix = out["next_argv"][:-1]
     member = row["compute"]
@@ -661,7 +665,7 @@ def admission_status(manager, worker, row):
 LEASE_BUSY_RETRY_S = 15
 
 
-def command(manager, action, worker, *, dry_run=False):
+def command(manager, action, worker, *, dry_run=False, visible=None):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
@@ -686,8 +690,12 @@ def command(manager, action, worker, *, dry_run=False):
                 error_class=classify_failure(exc).value,
             )
             return out, 1
+        if visible is not None:
+            errors = {k: v for k, v in errors.items() if not k.startswith("lease ") or k[6:] in visible}
         items = []
         for handle, row in rows.items():
+            if visible is not None and handle not in visible:
+                continue
             if isinstance(row.get("compute"), dict) and (
                 row.get("state") == "cleanup_pending" or undispatched(row) or row["compute"].get("checkpoint_required")
             ):

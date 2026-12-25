@@ -1995,6 +1995,7 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
         view["blocked_check"] = "reservation_changed"
         if slot.release(session=session, worker=worker, stopped=False, provisioned=False) != "released":
             return
+        view.pop("holder", None)
         view.update(state="released", reason="legacy_closed", checks=checks)
         for key in ("blocked_check", "retry_after_s", "recovery"):
             view.pop(key)
@@ -2008,6 +2009,7 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
 def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
     """The legacy queue gate records a team name, not the account fork's worker hash."""
     from .env_access import _verified_computers
+    from .slot_holders import profile_holder
 
     slot = leases.legacy_slot
     session, name = held.get("session"), held.get("worker")
@@ -2019,6 +2021,7 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
         state="stopping",
         phase="unknown",
         reason="profile_slot",
+        holder=profile_holder(leases.home, held),
         owner_liveness="unknown",
         blocked_check="reservation",
         retry_after_s=120,
@@ -2128,6 +2131,7 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
                 )
                 == "released"
             ):
+                view.pop("holder", None)
                 view.update(state="released", reason="profile_closed" if initial else "inventory_clear")
                 for key in ("blocked_check", "retry_after_s", "recovery"):
                     view.pop(key)
@@ -2161,6 +2165,7 @@ def _reconcile_account_fork(
 ):
     """Inspect one account fork. Exclude standalone leases and never archive a remote candidate."""
     from .env_access import Environments, _verified_computers
+    from .slot_holders import shared_holder
 
     slot = ContainerLock.compute(compute_root(home, asb))
     held = slot.holder()
@@ -2176,6 +2181,7 @@ def _reconcile_account_fork(
     view = {
         "state": held.get("state", "held"),
         "reason": "reserved",
+        "holder": shared_holder(home, slot.dir, held),
         "phase": "unknown",
         "owner_liveness": "unknown",
         "age_s": age,
@@ -2232,6 +2238,8 @@ def _reconcile_account_fork(
     except (Timeout, OSError, BridgeError, ValueError, OverflowError, RecursionError):
         # Missing, foreign or unreadable evidence never authorizes a release.
         pass
+    if view["state"] == "released":
+        view.pop("holder", None)
     return view
 
 
@@ -2286,19 +2294,29 @@ def standalone_blocks_managed(lease):
 
 def managed_reservation_status(home, backend, asb, rows, khash=None, *, registry=None, gate=None):
     from .env_access import Environments
+    from .slot_holders import holder, shared_holder, unknown_holder
 
     if worker := managed_worker_block(rows, khash):
-        return worker
+        keys = [key for key in rows if key.startswith(worker["holder"])]
+        label = holder(home, keys[0], "worker") if len(keys) == 1 else unknown_holder()
+        return {**worker, "holder": label}
     leases = Environments(home, backend, asb)
-    if any(standalone_blocks_managed(r) for r in leases.records().values()):
-        return {"state": "held", "reason": "standalone", "retry_after_s": 120}
+    for handle, row in leases.records().items():
+        if standalone_blocks_managed(row):
+            label = unknown_holder() if row.get("reservation_released") else holder(home, handle, row["mode"])
+            return {"state": "held", "reason": "standalone", "retry_after_s": 120, "holder": label}
     slot = ContainerLock.compute(compute_root(home, asb))
     detail = reconcile_managed_fork(home, backend, asb, registry=registry, gate=gate)
     held = slot.holder()
     if held and (not khash or held.get("session") != rows.get(khash, {}).get("compute_owner")):
         if detail and detail["state"] != "released":
             return {**detail, "held_s": detail["age_s"]}
-        return {"state": "held", "reason": "reserved", "retry_after_s": 120}
+        return {
+            "state": "held",
+            "reason": "reserved",
+            "retry_after_s": 120,
+            "holder": shared_holder(home, slot.dir, held),
+        }
     profile = leases.legacy_slot.holder()
     if profile and profile.get("state") == "stopping":
         detail = _reconcile_profile_stop(leases, profile, False, gate=gate)

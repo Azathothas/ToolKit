@@ -6,7 +6,7 @@ Choose a skill by task. Read the [bridge capabilities](CAPABILITIES.md) before s
 | --- | --- |
 | [`dot-bridge/`](dot-bridge/SKILL.md) | Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence. |
 | [`dot-bridge-operator/`](dot-bridge-operator/SKILL.md) | Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients. |
-| [`dot-bridge-cloud/`](dot-bridge-cloud/SKILL.md) | Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime. |
+| [`dot-bridge-cloud/`](dot-bridge-cloud/SKILL.md) | Run compute without a Dot worker. Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime. |
 | [`dot-bridge-remote/`](dot-bridge-remote/SKILL.md) | Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies. |
 | [`cg-profile/`](cg-profile/SKILL.md) | Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts. |
 | [`wsl-toolkit/`](wsl-toolkit/SKILL.md) | building and operating a base: the configuration, `base ensure`, grants, `base exec`, and attacking the base rather than trusting a page |

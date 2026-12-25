@@ -66,11 +66,13 @@ def atomic_write_bytes(
     private: bool = False,
     mode: int | None = None,
     before_replace: Callable[[], None] | None = None,
+    require_private: bool = False,
 ) -> bool | None:
     """Write via a temp file in the same folder, then `atomic_replace`.
 
     `private` restricts the file to its owner before it becomes visible under its name
-    (returns whether that took effect; None when not asked). `mode` is a POSIX mode for
+    (returns whether that took effect; None when not asked). `require_private` enforces
+    that restriction before writing any bytes and aborts on failure. `mode` is a POSIX mode for
     the temp file, so an executable shim is never visible without its x bit.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,12 +81,16 @@ def atomic_write_bytes(
     restricted: bool | None = None
     try:
         with os.fdopen(fd, "wb") as handle:
+            if require_private:
+                restricted = restrict_to_owner(tmp_path)
+                if not restricted:
+                    raise PermissionError("Could not set owner-only permissions.")
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         if mode is not None and os.name != "nt":
             os.chmod(tmp_path, mode)
-        if private:
+        if private and not require_private:
             restricted = restrict_to_owner(tmp_path)
         if before_replace is None:
             atomic_replace(tmp_path, path)

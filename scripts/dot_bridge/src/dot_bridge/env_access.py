@@ -1773,6 +1773,8 @@ class Environments:
             owner=_sha(owner, 64) if owner is not None else None,
             create_intent=False,
         )
+        if root.parent.parent.name == "members":
+            row["member_digest"] = root.parent.name
         if compute_config is not None:
             from .cloud_worker_env import ConfigService
             from .compute_draft import context, publication, require
@@ -1785,6 +1787,7 @@ class Environments:
             row["compute"] = {
                 "schema": 1,
                 "generation": worker,
+                "session_bound": bool((compute_request or {}).get("session_bound")),
                 "class": "dot_draft",
                 "context": context(self),
                 "publication": publication(self, ident, cfg),
@@ -2803,6 +2806,16 @@ class Environments:
             return cleanup_report(row, worker, home=self.home)
         slot = self._reservation(row)
         if slot.owns(worker):
+            if "compute" not in row and not row.get("release_pending"):
+                held = slot.holder() or {}
+                row["release_receipt"] = next(
+                    (
+                        item
+                        for item in (held, *held.get("retiring", []))
+                        if item.get("session") == worker == item.get("worker")
+                    ),
+                    None,
+                )
             row.update(state="cleanup_pending", release_pending=True)
             self._store(worker, row)
             if slot.release(session=worker, worker=worker, stopped=True) != "released":
@@ -2810,6 +2823,7 @@ class Environments:
         elif not row.get("release_pending") or not slot.released(worker, worker):
             raise ValidationError("The reservation changed. Recheck the current owner.")
         row.pop("release_pending", None)
+        row.pop("release_receipt", None)
         row.update(state="unverified_stopped", reservation_released=True)
         self._store(worker, row)
         slot.settled(worker)
@@ -2863,10 +2877,16 @@ class Environments:
 
     def _draft_owner(self, folder, held):
         from .profiles import discover_profiles
+        from .slot_holders import same_draft_member
 
         unknown = dict(state="owner_unverified", recovery="Check this draft in its original profile.")
         try:
-            homes = {p.codex_home: p.name for p in discover_profiles()}
+            homes = {}
+            ambiguous = set()
+            for profile in discover_profiles():
+                if profile.codex_home in homes:
+                    ambiguous.add(profile.codex_home)
+                homes[profile.codex_home] = profile.name
             homes.setdefault(self.home, None)
             journals = [
                 (home, profile, Environments(home, self.backend, self.asb).records()) for home, profile in homes.items()
@@ -2889,13 +2909,16 @@ class Environments:
         if len(selected) != 1:
             return unknown, None
         home, profile, worker, row = selected[0]
+        local_target = (worker, row) if pending and home == self.home else None
+        if home in ambiguous or not same_draft_member(self.home, home, folder, compute_root(self.home, self.asb), row):
+            return unknown, local_target
         state = row.get("state", "unknown")
         report = cleanup_report(row, worker, home=home) if pending else dict(state=state, recovery=f"Draft is {state}.")
         if profile:
             report.update(owner_profile=profile, recovery=report["recovery"] + f" Owning profile: {profile}.")
         prefix = f'dot_bridge --profile "{profile}"' if profile else "dot_bridge"
         report["next_call"] = f"{prefix} env gc --recheck {worker}" if pending else None
-        return report, (worker, row) if pending and home == self.home else None
+        return report, local_target
 
     def _draft_entry(self, folder, held):
         return self._draft_owner(folder, held)[0]
@@ -3021,9 +3044,10 @@ class Environments:
                 held = ContainerLock(folder, durable=True).holder()
                 if held and any(not self._matches_draft(folder, e, known) for e in (held, *held.get("retiring", []))):
                     result["status"] = "cleanup_pending"
-                    result["pending"].append(folder.name[:14])
                     entry = self._draft_entry(folder, held)
-                    result.setdefault("cleanup", {})[folder.name[:14]] = entry
+                    name = "draft" if entry["state"] == "owner_unverified" else folder.name[:14]
+                    result["pending"].append(name)
+                    result.setdefault("cleanup", {})[name] = entry
                     result.setdefault("recovery", entry["recovery"])
         return result
 
@@ -3235,7 +3259,7 @@ def doctor_cleanup(home, args):
 
 
 def executor_preflight(home, backend, asb, *, target=None, worker=None):
-    """Return only fixed labels and numeric retry guidance. Never run a probe command."""
+    """Return readiness, verified slot labels and retry guidance. Never run a probe command."""
     kind = "worker" if worker else CLI_TARGETS.get(target, "managed")
 
     def result(code=None, delay=0):
@@ -3251,13 +3275,19 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
     try:
         if kind == "managed":
             from .cloud_worker_env import resolve
+            from .slot_holders import profile_holder
             from .worker_plane import _parse_registry, managed_reservation_status
 
             gate = ContainerLock(home)
             if held := gate.holder():
                 if held.get("state") == "stopping":
-                    return {**result("cloud_env_busy"), "state": "stopping", "next_call": "dot_bridge env gc"}
-                return result("cloud_env_busy", 120)
+                    out = {**result("cloud_env_busy"), "state": "stopping", "next_call": "dot_bridge env gc"}
+                else:
+                    out = result("cloud_env_busy", 120)
+                label = profile_holder(home, held)
+                if label["handle"]:
+                    out["holder"] = label
+                return out
             if left := gate.cooldown_left():
                 return result("cloud_env_busy", left)
             try:
@@ -3280,7 +3310,10 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
             except FileNotFoundError:
                 rows = {}
             busy = managed_reservation_status(home, backend, asb, rows)
-            return result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
+            out = result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
+            if busy and isinstance(busy.get("holder"), dict) and busy["holder"].get("handle"):
+                out["holder"] = busy["holder"]
+            return out
         service = EnvService(asb)
         if kind == "pc":
             env_id = computer_environment(backend, "user")

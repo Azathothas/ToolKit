@@ -196,13 +196,18 @@ def _count_records(paths, key, states):
 
 
 def _managed_summary(root):
-    slot = _local_record(root / "managed-container.json").get("state", "no record")
+    from .slot_holders import journal_holders
+
+    gate = _local_record(root / "managed-container.json")
+    slot = gate.get("state", "no record")
     if slot not in ("held", "stopping", "no record"):
         raise ValueError
     leases = _local_record(root / "env" / "leases.json")
     workers = _local_record(root / "workers" / "registry.json").get("workers", {})
+    holders = journal_holders(root.parent, gate, leases, workers)
     return dict(
         profile_slot=slot,
+        **({"holders": holders} if holders else {}),
         leases=len(leases),
         cleanup_pending=sum(
             r["state"] in ("cleanup_pending", "unverified_stopped") and not r.get("reservation_released")
@@ -320,6 +325,10 @@ def status_screen(home, *, live=False):
                 result["summary"] = "dots (" + ", ".join(summary) + ")"
         return result
 
+    compute = read(lambda: _managed_summary(root))
+    dot = read(lambda: _dot_summary(home))
+    if compute.get("holders"):
+        dot["holders"] = compute["holders"]
     return {
         "log_file": str(reported_log_path(home)),
         "gateway_log_file": str(gateway_log_path(home)),
@@ -332,7 +341,7 @@ def status_screen(home, *, live=False):
         "provider": read(provider),
         "claude_code": read(_claude_settings),
         "gateway": read(lambda: _gateway_summary(root, live)),
-        "quota": {"Dot": read(lambda: _dot_summary(home)), "Codex": read(lambda: _codex_summary(home))},
+        "quota": {"Dot": dot, "Codex": read(lambda: _codex_summary(home))},
         "mcp": {
             "codex": read(lambda: _mcp_sets(cfg.get("mcp_servers", {}))) if cfg is not None else {"state": "unknown"},
             "claude_code": read(_claude_mcp),
@@ -341,7 +350,7 @@ def status_screen(home, *, live=False):
             lambda: _count_records((root / "fleet").glob("*/state.json"), "status", ("starting", "running", "backoff"))
         ),
         "replay": read(lambda: _count_records(pending_paths(root), "state", ("submitting", "active"))),
-        "managed_compute": read(lambda: _managed_summary(root)),
+        "managed_compute": compute,
     }
 
 
@@ -373,6 +382,7 @@ def status_text(screen):
     turns = dot.get("worker_turns_24h")
     if turns is not None and dot.get("partial"):
         turns = f"{turns}+"
+    holders = "".join(f", {h['kind']} {h['handle'] or '?'} ({h['profile'] or '?'})" for h in managed.get("holders", []))
     return "\n".join(
         [
             "Partial local snapshot. Gateway health and account capacity remain unverified. "
@@ -389,6 +399,7 @@ def status_text(screen):
             f"Replay         {count('replay')} pending  [replay status]",
             f"Fleet          {count('fleet')} active records  [fleet list]",
             f"Managed        slot {managed.get('profile_slot', '?')}, {managed.get('active_forks', '?')} forks, "
-            f"{managed.get('leases', '?')} leases, {managed.get('cleanup_pending', '?')} pending  [env preflight]",
+            f"{managed.get('leases', '?')} leases, {managed.get('cleanup_pending', '?')} pending{holders}"
+            "  [env preflight]",
         ]
     )
