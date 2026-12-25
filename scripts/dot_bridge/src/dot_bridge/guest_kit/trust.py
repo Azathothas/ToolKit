@@ -148,13 +148,14 @@ link=eth0 gate=192.168.127.1
 exec 3< <(exec dmesg --follow-new --notime)
 while :; do
   : 2>/dev/null > "/dev/udp/$gate/9"  # Something has to be sent before the driver notices.
-  while read -r -t 5 line <&3; do
+  rc=0  # Kept by hand: a loop whose body never ran ends with 0, whatever `read` said.
+  while read -r -t 5 line <&3 || { rc=$?; false; }; do
     case $line in *"$link: sendmmsg err=-32"*) ;; *) continue ;; esac
     ip link set "$link" down
     until ip link set "$link" up; do sleep 1; done
     while read -r -t 1 line <&3; do :; done  # Said about the old end.
   done
-  [ $? -gt 128 ] || exit 1  # Not the time limit: dmesg ended.
+  [ $rc -gt 128 ] || exit 1  # Not the time limit: dmesg ended.
 done
 """
 LINK_UNIT = b"""[Unit]

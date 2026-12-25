@@ -43,11 +43,38 @@ def link(tmp_path):
     program = tmp_path / "link"
     program.write_text(trust.LINK_PROGRAM.decode().replace("192.168.127.1", "127.0.0.1"))
     env = {"PATH": f"{tools}:{os.environ['PATH']}"}
-    running = subprocess.Popen(["bash", str(program)], env=env, start_new_session=True)
+    # As the unit starts it. It needs bash: dash has neither `read -t` nor /dev/udp.
+    started = next(line for line in trust.LINK_UNIT.decode().splitlines() if line.startswith("ExecStart="))
+    shell, installed = started.removeprefix("ExecStart=").split()
+    assert (shell, installed) == ("/bin/bash", "/usr/local/lib/dot-bridge-link")
+    running = subprocess.Popen([shell, str(program)], env=env, start_new_session=True)
     time.sleep(1)
     yield SimpleNamespace(log=log, calls=calls, running=running)
     subprocess.run(["pkill", "-KILL", "-s", str(running.pid)], check=False)
     running.wait()
+
+
+@LINUX
+def test_a_quiet_guest_still_hears_the_one_message_about_its_router(link):
+    """The driver says it once. The program ended after each quiet 5 s, and mostly it was not there to hear it."""
+    for _ in range(12):
+        time.sleep(1)
+        assert link.running.poll() is None, "the link program ended without a reason"
+    with link.log.open("a") as log:
+        log.write(f"{GONE}\n")
+    until = time.monotonic() + 10
+    while link.calls.read_text().count("up") < 3:
+        assert time.monotonic() < until, link.calls.read_text()
+        time.sleep(0.2)
+    time.sleep(7)
+    assert link.running.poll() is None and link.calls.read_text().count("down") == 1
+
+
+@LINUX
+def test_the_link_program_ends_when_the_log_of_the_kernel_ends(link):
+    """Then systemd starts it again."""
+    subprocess.run(["pkill", "-KILL", "-s", str(link.running.pid), "tail"], check=True)
+    assert link.running.wait(10) == 1
 
 
 @LINUX
