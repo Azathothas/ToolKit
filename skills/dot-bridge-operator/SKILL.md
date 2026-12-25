@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=170e8ae7e98618365e0cd8dda4be86386275cbfba6339a1d7757830c89db673b -->
+<!-- bridge-sha256: PinnedSha256=acf25c4295f552871e37efc83f5e4c9394b26411cb2d4c22fabccbb87d0ab121 -->
 
 # dot-bridge-operator
 
@@ -2831,6 +2831,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
 | `{settings}.dot-bridge.lock` | `Setup and client` | `claude` | `Serialize writes to one Claude settings file` |
 | `{target-parent}/.workspace-* or .dot-bridge-*` | `Workers and cloud` | `workspace result_files` | `Workspace or result staging` |
@@ -2852,6 +2853,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
+| `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
 ## Failure reference
 

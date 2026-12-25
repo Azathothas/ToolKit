@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ff9f62f48537ee2800fba3935a075998090570610b11968e6e0affedccb5bfdd -->
+<!-- bridge-sha256: PinnedSha256=542428b0a44b63d24d612446abf9c37ab6b1187c1ada5ba4598e9a230add9763 -->
 
 # dot-bridge-cloud
 
@@ -622,6 +622,7 @@ dot_bridge compute proxy HANDLE.dbr
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
 | `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
@@ -676,6 +677,19 @@ dot_bridge compute list --offline
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
+
+### compute top
+
+`Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
+
+```sh
+dot_bridge compute top --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--watch [SECONDS]` | `optional` | `Show it again and again until Ctrl-C (default: every 10 seconds). With --json one line for each.` |
+| `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 
 ### compute extend
 
@@ -744,6 +758,39 @@ dot_bridge compute down HANDLE --json
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
+
+### compute share
+
+`Hand leases to another agent, tool or person for ordinary SSH, and take them back.`
+
+```sh
+dot_bridge compute share HANDLE --to bob --for 8h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME ...]` | `optional` | `Names or handles of leases.` |
+| `--to WHO` | `optional` | `The receiver, for example bob. One key and folder for each.` |
+| `--for DURATION` | `optional` | `How long, from now (default: 24h). Bridge limit (fixed): 30 days.` |
+| `--as NAME` | `optional` | `The name that the receiver uses.` |
+| `--key FILE` | `optional` | `The receiver's own Ed25519 public key. Then no private key is made or handed over.` |
+| `--out DIR` | `optional` | `The folder for the receiver (default: dot-bridge-shares/WHO in your home).` |
+| `--tailnet` | `optional` | `For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.` |
+| `--off` | `optional` | `Take it back now, with all connections and programs of the receiver.` |
+
+### compute grow
+
+`Give the guest of a lease a larger disk while it runs.`
+
+```sh
+dot_bridge compute grow HANDLE 80 --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `SIZE` | `required` | `The new size of the whole disk in GB, for example 80.` |
+| `--at-restart` | `optional` | `For a guest on an older kernel: make the disk longer now. The guest takes it at its next start.` |
 
 ### compute repair
 
@@ -1293,13 +1340,13 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 ### compute_extend
 
-`Extend to ttl from now, or keep renewed.`
+`Extend to ttl from now, keep renewed, or grow the guest disk.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
 Required inputs are `lease`.
 
-Check availability for `keep, lease, ttl, verbose`.
+Check availability for `disk, keep, lease, ttl, verbose`.
 
 ### compute_list
 

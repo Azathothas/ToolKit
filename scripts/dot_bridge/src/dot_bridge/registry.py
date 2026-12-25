@@ -1018,6 +1018,18 @@ FILES = {
     "D/compute-ssh/names.conf": FileFamily(
         "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"
     ),
+    "~/dot-bridge-shares/{receiver}/": FileFamily(
+        "~/dot-bridge-shares/{receiver}/",
+        "Workers and cloud",
+        "share_folder",
+        "ssh_config, known_hosts, key and README.md for a receiver of compute share",
+    ),
+    "{remote-home}/.local/state/dot-bridge-shares/": FileFamily(
+        "{remote-home}/.local/state/dot-bridge-shares/",
+        "Workers and cloud",
+        "share_door",
+        "On a shared lease: keys, ends and connections of its receivers",
+    ),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
     ),

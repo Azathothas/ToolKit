@@ -66,9 +66,9 @@ def test_a_guest_whose_user_removed_every_tool_stays_ready(lease, monkeypatch): 
     assert report["state"] == "ready", report.get("causes")
     assert report["ssh_argv"] and set(report["core_checks"]) == {"R1", "R2", "R8", "guest_tailnet"}
     advice = {line.partition(":")[0]: line for line in report["advice"]}
-    assert set(advice) == {"attach", "tools", "network", "sudo", "tls"}
+    assert set(advice) == {"attach", "tools", "network", "sudo", "tls", "container"}
     assert "apt-get install tmux" in advice["attach"] and "ssh works" in advice["attach"]
-    assert admission.ready_line({**report, "route_chosen": "portal"}).count("\nnote: ") == 5
+    assert admission.ready_line({**report, "route_chosen": "portal"}).count("\nnote: ") == 6
 
 
 def test_no_ssh_answer_still_refuses(lease, monkeypatch):  # noqa: F811

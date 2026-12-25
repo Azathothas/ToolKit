@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute top`: every leased machine of every profile on this PC, with the reasons to act before one fails.
+
+It reads what the lease timers stored (compute_machine). It asks no machine and no service, and needs no sign-in, so
+it costs the same for one machine and for thirty. Each value is as old as the last look at its machine, and the
+answer says how old that is."""
+
+import json
+import sys
+import time
+
+from . import compute_machine
+from .compute_draft import other_build
+from .compute_lifecycle import expiry_warning, projection, utc
+from .compute_machine import STALE_S, amount, span
+
+SCHEMA = "compute-top/1"
+COLUMNS = (
+    *("NAME", "STATE", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
+    *("SEEN", "ENDS", "PROFILE"),
+)
+GONE = ("expired", "replaced", "ending")  # Nobody can act on the disk of a machine that ended.
+
+
+def homes(home):
+    """{folder: name} of every profile on this PC, with this one first."""
+    from .slot_holders import _profiles
+
+    known = _profiles() or {}
+    return {home: known.get(home) or "current", **{k: name or k.parent.name for k, name in known.items() if k != home}}
+
+
+def timer_findings(lease):
+    """The lease timer renews the lease and looks at its machine. What keeps it from that is the first thing to know."""
+    from .compute_maintenance import problem_text
+
+    found = []
+    if text := compute_machine.silent_timer(lease):
+        found.append({"reason": "timer_silent", "text": text})
+    elif problem := problem_text(lease.get("timer")):
+        found.append({"reason": "timer_hindered", "text": f"The last visit of the lease timer was {problem}."})
+    return found
+
+
+def machine(home, profile, handle, row, now):
+    """One machine for the answer. Every key is always there, and null is a value that nobody knows."""
+    lease = projection(home, handle, row)
+    seen = lease["machine"] or {}
+    name = lease["name"] or handle
+    age = seen.get("observed_seconds_ago")
+    found = timer_findings(lease)
+    if lease["condition"] not in GONE:
+        found += compute_machine.findings(seen, name)
+    if other_build(row):
+        text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
+        found = [{"reason": "other_build", "text": text}]
+    grant = row["compute"].get("grant")
+    if isinstance(grant, (int, float)) and (text := expiry_warning(row, grant, now)):
+        found.insert(0, {"reason": "ends_soon", "text": text})
+    load = seen.get("load") or (None, None)
+    return {
+        "profile": profile,
+        "name": lease["name"],
+        "handle": handle,
+        "state": lease["condition"],
+        "size": seen.get("size"),
+        "observed_at": seen.get("observed_at"),
+        "observed_seconds_ago": age,
+        "old": age is None or age > STALE_S,
+        "cpus": seen.get("cpus"),
+        "cpu_percent": seen.get("cpu_percent"),
+        "load_1m": load[0],
+        "load_5m": load[1],
+        "memory_bytes": seen.get("memory_bytes"),
+        "memory_used_percent": seen.get("memory_used_percent"),
+        "disk_bytes": seen.get("disk_bytes"),
+        "disk_free_bytes": seen.get("disk_free_bytes"),
+        "disk_used_percent": seen.get("disk_used_percent"),
+        "disk_full_in_seconds": seen.get("disk_full_in_seconds"),
+        "disk_can_grow_to_bytes": seen.get("disk_can_grow_to_bytes"),
+        "processes": seen.get("processes"),
+        "process_limit": seen.get("process_limit"),
+        "process_percent": seen.get("process_percent"),
+        "net_in_bytes_per_second": seen.get("net_in_bytes_per_second"),
+        "net_out_bytes_per_second": seen.get("net_out_bytes_per_second"),
+        "answer_seconds": seen.get("answer_seconds"),
+        "age_seconds": lease["age_seconds"],
+        "expires_at": lease["expires_at"],
+        "remaining_seconds": lease["remaining_seconds"],
+        "kept_until": lease["kept_until"],
+        "shares": lease["shares"] or [],
+        "warnings": found,
+    }
+
+
+def look(home, *, only=False):
+    """The answer of `compute top`: all machines, and the profiles whose records could not be read."""
+    from .env_access import Environments
+
+    now, machines, errors = time.time(), [], {}
+    for place, profile in ({home: homes(home)[home]} if only else homes(home)).items():
+        if not (place / ".dot_bridge" / "env" / "leases.json").is_file():
+            continue
+        unread = {}
+        try:
+            rows = Environments(place, None, None).records(errors=unread)
+        except Exception as exc:  # noqa: BLE001
+            rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
+        for handle, row in rows.items():
+            if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
+                continue
+            try:
+                one = machine(place, profile, handle, row, now)
+                table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
+                machines.append(one)
+            except Exception as exc:  # noqa: BLE001
+                unread["lease " + handle] = getattr(exc, "code", type(exc).__name__)
+        errors.update({f"{profile}: {what}": code for what, code in unread.items()})
+    machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
+    return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors}
+
+
+def cells(row):
+    dash, mark = "-", "?" if row["old"] and row["observed_at"] else ""
+
+    def share(key, whole=None, unit=10**9):
+        if row[key] is None:
+            return dash
+        return f"{row[key]}%{mark}" + (f" of {round(row[whole] / unit)}G" if whole and row[whole] else "")
+
+    net = [row["net_in_bytes_per_second"], row["net_out_bytes_per_second"]]
+    ends = dash if row["remaining_seconds"] is None else "in " + span(row["remaining_seconds"])
+    if row["kept_until"]:
+        ends = "kept until " + row["kept_until"].removeprefix("until ")
+    if row["state"] == "expired":
+        ends = f"ended {row['expires_at']}"
+    return (
+        row["name"] or row["handle"],
+        row["state"],
+        share("cpu_percent"),
+        dash if row["load_1m"] is None else f"{row['load_1m']:.1f}/{row['cpus']}{mark}",
+        share("memory_used_percent", "memory_bytes", 2**30),  # As in the size of a machine: 4v24g53d.
+        share("disk_used_percent", "disk_bytes"),
+        dash if row["processes"] is None else f"{row['processes']}{mark}",
+        dash if None in net else " / ".join(amount(count).replace(" ", "") for count in net),
+        dash if row["observed_seconds_ago"] is None else span(row["observed_seconds_ago"]) + " ago",
+        ends,
+        row["profile"],
+    )
+
+
+def table(answer):
+    """The machines with a finding first, then one line for each finding."""
+    machines = sorted(answer["machines"], key=lambda m: not m["warnings"])
+    if machines:
+        rows = [COLUMNS, *map(cells, machines)]
+        widths = [max(len(row[i]) for row in rows) for i in range(len(COLUMNS))]
+        lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in rows]
+        if any(m["old"] and m["observed_at"] for m in machines):
+            lines.append(f"? is a value of more than {span(STALE_S)} ago.")
+    else:
+        lines = ["No compute lease on this PC. dot_bridge compute up NAME starts one."]
+    for row in machines:
+        told = [found["text"] for found in row["warnings"]] + compute_machine.shared(row)
+        lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
+    return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
+
+
+def show(home, *, only=False, as_json=False, every=None, out=None):
+    """Print the answer once, or again and again until Ctrl-C. With --json each answer of a watch is one line."""
+    out = out or sys.stdout
+    terminal = out.isatty()
+    try:
+        while True:
+            answer = look(home, only=only)
+            if as_json:
+                text = json.dumps(answer, ensure_ascii=False, indent=None if every else 2)
+            else:
+                text = table(answer)
+                if every:
+                    text = f"{answer['at']}, again every {every:g} s. Ctrl-C ends it.\n{text}"
+            # In a terminal a new table takes the place of the last one.
+            out.write(("\x1b[H\x1b[2J" if every and terminal and not as_json else "") + text + "\n")
+            out.flush()
+            if not every:
+                return int(bool(answer["errors"]))
+            time.sleep(every)
+    except KeyboardInterrupt:
+        return 0
