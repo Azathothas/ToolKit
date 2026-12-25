@@ -123,6 +123,7 @@ ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
         "environment",
         "project_id",
         "thread_id",
+        "conv",
         "turn_id",
         "model",
         "effort",
@@ -710,6 +711,19 @@ def client_family(name: object) -> str:
 _client = ContextVar("dot_bridge_client", default=None)
 
 
+# The gateway conversation of the request in progress, as the access log names it.
+_conversation = ContextVar("dot_bridge_conversation", default=None)
+
+
+def current_conversation() -> str | None:
+    return _conversation.get()
+
+
+def set_conversation(conv: str | None) -> None:
+    """Name the conversation for the rest of the enclosing client_context."""
+    _conversation.set(conv)
+
+
 def current_client() -> str:
     return _client.get() or "unknown"
 
@@ -717,9 +731,12 @@ def current_client() -> str:
 @contextmanager
 def client_context(name: object):
     token = _client.set(client_family(name))
+    # A kept-alive connection serves several conversations on one thread.
+    conversation = _conversation.set(None)
     try:
         yield
     finally:
+        _conversation.reset(conversation)
         _client.reset(token)
 
 
@@ -805,6 +822,7 @@ class AnalyticsLedger:
         status: str,
         project_id: str | None = None,
         thread_id: str | None = None,
+        conv: str | None = None,
         turn_id: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -846,6 +864,7 @@ class AnalyticsLedger:
             status = "refused"
         if status == "refused":
             effort = None
+        conv = conv or current_conversation()
         u = usage or {}
         raw_input = u.get("input_tokens") if u.get("input_tokens") is not None else u.get("prompt_tokens")
         inp = int(raw_input or 0)
@@ -907,6 +926,8 @@ class AnalyticsLedger:
             "environment": environment if environment in ("none", "managed", "pc_readonly") else None,
             "project_id": str(project_id) if project_id else None,
             "thread_id": str(thread_id) if thread_id else None,
+            # The conversation hash of the gateway access log. Never the client's own id.
+            "conv": conv if isinstance(conv, str) and re.fullmatch(r"[0-9a-f]{12}", conv) else None,
             "turn_id": str(turn_id) if turn_id else None,
             "model": str(model) if model else None,
             "effort": str(effort) if effort else None,
@@ -987,6 +1008,8 @@ class AnalyticsLedger:
         entry = {k: v for k, v in raw_entry.items() if k in ALLOWED_LEDGER_FIELDS}
         if entry.get("environment") is None:
             entry.pop("environment", None)
+        if entry.get("conv") is None:
+            entry.pop("conv", None)
 
         _ensure_private_dir(self.state_dir)
         line_bytes = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")

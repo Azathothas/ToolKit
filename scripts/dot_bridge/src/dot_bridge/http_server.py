@@ -3020,6 +3020,7 @@ def create_http_server(
                 conv=short_hash(req.conv_id) if req.conv_id else None,
                 turn=short_hash(req.turn_id) if req.turn_id else None,
             )
+            analytics.set_conversation(log["conv"])
             project_id = str(body.get("project_id") or "") or None
             if (title is not None or project_id or plane != "worker") and not self._admit_producer(wire):
                 return
