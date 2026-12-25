@@ -1249,14 +1249,47 @@ function Get-DirActivityUtc([string]$Dir) {
     return $latest
 }
 
-function Wait-ProcessesExit([int[]]$Ids, [int]$Seconds) {
+# CIM creation dates have microsecond precision. Pin before checking.
+function Get-VerifiedProcess($Spec) {
+    if (-not $Spec.Started) { return }
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        $null = $pr.Handle
+        $delta = ($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks
+        if ([math]::Abs($delta) -lt 10 -and -not $pr.HasExited) { return $pr }
+    }
+    catch { return }
+}
+
+# True when the recorded process has ended, also when its PID belongs to another one now.
+# One that cannot be verified counts as still running.
+function Test-ProcessGone($Spec) {
+    $pr = $null
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        if ($pr.HasExited) { return $true }
+        if (-not $Spec.Started) { return $false }
+        return [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks) -ge 10
+    }
+    catch [ArgumentException] { return $true }
+    catch { return $false }
+    finally { if ($pr) { $pr.Dispose() } }
+}
+
+function Wait-ProcessesExit([object[]]$Specs, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $alive = @($Ids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
-        if (-not $alive.Count) { return $true }
+        if (-not @($Specs | Where-Object { -not (Test-ProcessGone $_) }).Count) { return $true }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
     return $false
+}
+
+# Ends the recorded process. One that runs but is not provably the recorded one is left alone.
+function Stop-RecordedProcess($Spec) {
+    $pr = Get-VerifiedProcess $Spec
+    if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+    elseif (-not (Test-ProcessGone $Spec)) { Write-Warn "Skipped pid $($Spec.Pid): its start time could not be verified." }
 }
 
 # CloseMainWindow first. The app usually goes to the tray on a close, so a stop
@@ -1266,16 +1299,21 @@ function Stop-ProfileInstances {
     param($View, [object[]]$Instances)
     $ids = @($Instances | ForEach-Object { $_.Pid })
     if (-not $PSCmdlet.ShouldProcess("Claude profile '$($View.Name)' (pid $($ids -join ', '))", 'Close')) { throw 'Cancelled.' }
-    foreach ($id in $ids) {
-        $pr = Get-Process -Id $id -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        $pr = Get-VerifiedProcess $instance
         if ($pr) { [void]$pr.CloseMainWindow() }
     }
-    if (Wait-ProcessesExit $ids 15) { Write-Ok "Closed '$($View.Name)'."; return }
+    if (Wait-ProcessesExit $Instances 15) { Write-Ok "Closed '$($View.Name)'."; return }
     if (-not $Force) {
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
-    Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
-    if (-not (Wait-ProcessesExit $ids 10)) { throw "Could not stop pid $($ids -join ', ')." }
+    foreach ($instance in $Instances) {
+        Stop-RecordedProcess $instance
+    }
+    if (-not (Wait-ProcessesExit $Instances 10)) {
+        $left = @($Instances | Where-Object { -not (Test-ProcessGone $_) } | ForEach-Object { $_.Pid })
+        throw "Could not stop pid $($left -join ', ')."
+    }
     Write-Warn "Terminated '$($View.Name)'."
 }
 
@@ -1587,7 +1625,8 @@ function Get-ConsoleAttachment([int[]]$Ids) {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        $p.Kill($true)
+        # The console probe runs in-process. Use its original handle.
+        $p.Kill()
         Write-Trace 'The console probe did not answer within 30s.'
         return $result
     }

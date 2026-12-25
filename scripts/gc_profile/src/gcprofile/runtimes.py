@@ -3298,6 +3298,9 @@ def cmd_keepalive(args, out: Output):
                      f"{d.get('deadlineAt')}" if d.get("state") in ("running", "starting") and d.get("pid") else "")
                   + (", release at end" if d.get("releaseAtEnd") else "") + (", drive token" if d.get("driveToken")
                                                                              else ""))
+            for row in d.get("skipped") or ():
+                print(f"skipped pid {row['pid']}: its start time was not recorded, so it is not provably the "
+                      "supervisor. Look at it, and end it yourself if it is.")
         else:
             print(kv([(k, v) for k, v in d.items() if k != "profile"]))
 

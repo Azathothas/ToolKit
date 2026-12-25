@@ -6,6 +6,8 @@ SPDX-License-Identifier: 0BSD
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import datetime as dt
 import email.utils
 import os
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -828,27 +831,222 @@ def resolve_iana_timezone(*, tz_env: str | None = None, windows_tz_name: str | N
     return None
 
 
-def terminate_process_tree(pid: int, *, grace_seconds: float = 1.0) -> None:
-    """End a process tree: graceful first, forced after `grace_seconds`.
+def windows_start(pid: int) -> float | None:
+    """Capture a creation time while the caller still knows the process identity."""
+    import psutil
 
-    POSIX: SIGTERM to the process group (or the process), then SIGKILL only if it is still
-    alive when the grace runs out. Windows: `taskkill /T /F` at once. A console-less child
-    cannot be sent CTRL_BREAK from another console, so the graceful channel there is the
-    caller's own (the managed gateway's stop file), tried before this is called.
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError):
+        return None
+
+
+def _windows_children() -> dict[int, list[int]]:
+    """Every running process by the PID of its parent (one Toolhelp snapshot; empty when it fails)."""
+
+    class Entry(ctypes.Structure):
+        _fields_ = [
+            ("size", ctypes.c_uint32),
+            ("usage", ctypes.c_uint32),
+            ("pid", ctypes.c_uint32),
+            ("heap", ctypes.c_size_t),
+            ("module", ctypes.c_uint32),
+            ("threads", ctypes.c_uint32),
+            ("parent", ctypes.c_uint32),
+            ("priority", ctypes.c_long),
+            ("flags", ctypes.c_uint32),
+            ("exe", ctypes.c_wchar * 260),
+        ]
+
+    children: dict[int, list[int]] = {}
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snapshot = ctypes.c_void_p(k32.CreateToolhelp32Snapshot(2, 0))  # TH32CS_SNAPPROCESS
+    if snapshot.value in (None, ctypes.c_void_p(-1).value):
+        return children
+    try:
+        entry = Entry(size=ctypes.sizeof(Entry))
+        more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            children.setdefault(entry.parent, []).append(entry.pid)
+            more = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snapshot)
+    return children
+
+
+class _WindowsTree:
+    """One process we own and everything that descends from it.
+
+    Each member is held by an open handle. Windows does not reuse a PID while a handle to its
+    process is open, so a younger process whose parent PID is a member's is that member's child,
+    also after the member has exited. The caller keeps the root's handle.
     """
+
+    def __init__(self, handle: int, pid: int) -> None:
+        self._root = pid
+        self._held = {pid: (handle, self._born(handle))}
+
+    @staticmethod
+    def _born(handle: int) -> int:
+        times = (ctypes.c_uint64 * 4)()
+        refs = [ctypes.byref(times, 8 * i) for i in range(4)]
+        ok = ctypes.WinDLL("kernel32").GetProcessTimes(ctypes.c_void_p(handle), *refs)
+        return times[0] if ok else 0
+
+    @staticmethod
+    def _parent(handle: int) -> int:
+        info = (ctypes.c_size_t * 6)()  # PROCESS_BASIC_INFORMATION
+        query = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+        failed = query(ctypes.c_void_p(handle), 0, info, ctypes.sizeof(info), None)
+        return 0 if failed else info[5]
+
+    @staticmethod
+    def _ended(handle: int, milliseconds: int = 0) -> bool:
+        import _winapi
+
+        return _winapi.WaitForSingleObject(handle, milliseconds) == _winapi.WAIT_OBJECT_0
+
+    def grow(self) -> None:
+        """Record the descendants that run now."""
+        import _winapi
+
+        # The snapshot below shows every child these will ever have.
+        ended = [pid for pid, (handle, _) in self._held.items() if self._ended(handle)]
+        children = _windows_children()
+        queue = list(self._held)
+        for parent in queue:
+            for pid in children.get(parent, ()):
+                if pid in self._held:
+                    continue
+                try:
+                    handle = _winapi.OpenProcess(0x1000 | 0x100000 | 1, False, pid)  # query, synchronize, terminate
+                except OSError:
+                    continue
+                # The PID can have changed hands between the snapshot and the open: ask the handle.
+                born = self._born(handle)
+                if born > self._held[parent][1] > 0 and self._parent(handle) == parent:
+                    self._held[pid] = (handle, born)
+                    queue.append(pid)
+                else:
+                    _winapi.CloseHandle(handle)
+        for pid in ended:
+            if pid != self._root:
+                _winapi.CloseHandle(self._held.pop(pid)[0])
+
+    def stop(self) -> set[int]:
+        """End every member, the root first. Return the PIDs that this call ended."""
+        import _winapi
+
+        stopped: set[int] = set()
+        for _ in range(5):  # A member can start another one before its turn comes.
+            self.grow()
+            live = [(pid, handle) for pid, (handle, _) in self._held.items() if not self._ended(handle)]
+            if not live:
+                break
+            for _pid, handle in live:
+                try:
+                    _winapi.TerminateProcess(handle, 1)
+                except OSError:
+                    pass  # It is exiting already, or it refuses.
+            stopped.update(pid for pid, handle in live if self._ended(handle, 1000))
+        return stopped
+
+    def close(self) -> None:
+        import _winapi
+
+        for pid, (handle, _) in self._held.items():
+            if pid != self._root:
+                _winapi.CloseHandle(handle)
+        self._held.clear()
+
+
+def _stop_windows_tree(handle: int, pid: int) -> set[int]:
+    tree = _WindowsTree(handle, pid)
+    try:
+        return tree.stop()
+    finally:
+        tree.close()
+
+
+def _stop_recorded_windows_tree(pid: int, started: float) -> set[int]:
+    import _winapi
+
+    import psutil
+
+    try:
+        handle = _winapi.OpenProcess(0x1000 | 0x100000 | 1, False, pid)  # query, synchronize, terminate
+    except OSError:
+        return set()
+    try:
+        # The open handle pins the PID, so this reads the process that would be stopped.
+        if psutil.Process(pid).create_time() != started:
+            return set()
+        return _stop_windows_tree(handle, pid)
+    except (psutil.Error, OSError):
+        return set()  # Already gone or inaccessible.
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+@contextlib.contextmanager
+def _owned_windows_child(proc: subprocess.Popen) -> Iterator[None]:
+    """Resume a child that was created suspended, and end everything it started when the block ends.
+
+    A job does both. Where Windows refuses the job, a thread records the descendants while the
+    processes between them and the child still run.
+    """
+    from .exec_wrapper import _Win32JobGuard
+
+    guard = _Win32JobGuard()
+    handle = ctypes.c_void_p(int(proc._handle))  # type: ignore[attr-defined]
+    in_job = guard._handle and guard._k32.AssignProcessToJobObject(ctypes.c_void_p(guard._handle), handle)
+    tree = None if in_job else _WindowsTree(int(proc._handle), proc.pid)  # type: ignore[attr-defined]
+    done = threading.Event()
+
+    def record(tree: _WindowsTree) -> None:
+        while not done.wait(0.1):
+            tree.grow()
+
+    recorder = threading.Thread(target=record, args=(tree,), daemon=True) if tree else None
+    try:
+        if ctypes.WinDLL("ntdll").NtResumeProcess(handle) != 0:
+            proc.kill()
+            proc.wait()
+            raise OSError("The suspended child could not be started.")
+        if recorder:
+            recorder.start()
+        yield
+    finally:
+        done.set()
+        if tree and recorder:
+            if recorder.ident:
+                recorder.join()
+            tree.stop()
+            tree.close()
+        guard.close()
+
+
+def terminate_process_tree(
+    target: int | subprocess.Popen, *, grace_seconds: float = 1.0, started: float | None = None
+) -> set[int]:
+    """End an owned child or a process whose creation time was recorded, with its descendants.
+
+    Return the PIDs it stopped. Empty means that nothing was: the target had gone, or it is not
+    the recorded process. On POSIX the answer names the signalled target alone.
+
+    POSIX retains its process-group grace period. On Windows the caller tries
+    its graceful channel first, then supplies a Popen (which pins the PID) or
+    the creation time captured when identifying a process outside this call. A Popen whose process
+    has exited still identifies the descendants to stop.
+    """
+    pid = target if isinstance(target, int) else target.pid
     if pid <= 0:
-        return
+        return set()
     if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass  # already gone, or taskkill missing: nothing more this function can do
-        return
+        if not isinstance(target, int):
+            return _stop_windows_tree(int(target._handle), pid)  # type: ignore[attr-defined]
+        return set() if started is None else _stop_recorded_windows_tree(pid, started)
     killpg = getattr(os, "killpg", None)
     getpgid = getattr(os, "getpgid", None)
     getpgrp = getattr(os, "getpgrp", None)
@@ -872,13 +1070,14 @@ def terminate_process_tree(pid: int, *, grace_seconds: float = 1.0) -> None:
         return True
 
     if not _sig(signal.SIGTERM):
-        return
+        return set()
     deadline = time.monotonic() + max(0.0, grace_seconds)
     while time.monotonic() < deadline:
         if _exited(pid) or not _sig(0):
-            return
+            return {pid}
         time.sleep(0.05)
     _sig(getattr(signal, "SIGKILL", signal.SIGTERM))
+    return {pid}
 
 
 def _exited(pid: int) -> bool:
@@ -916,10 +1115,12 @@ def run_subprocess_tree_safe(
     env: dict[str, str] | None = None,
     timeout: float = 20.0,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a subprocess with full process-tree cleanup on timeout (Windows & POSIX)."""
+    """Run a subprocess and clean up its process tree: on timeout, and on Windows also after a normal exit."""
     popen_kwargs: dict[str, object] = {}
     if os.name != "nt":
         popen_kwargs["start_new_session"] = True
+    else:
+        popen_kwargs["creationflags"] = 0x4  # CREATE_SUSPENDED: owned before it can start or exit
     proc: subprocess.Popen[str] = subprocess.Popen(
         args,
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
@@ -932,10 +1133,11 @@ def run_subprocess_tree_safe(
         **popen_kwargs,  # type: ignore[arg-type]
     )
     try:
-        stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+        with _owned_windows_child(proc) if os.name == "nt" else contextlib.nullcontext():
+            stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
         return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
     except subprocess.TimeoutExpired:
-        terminate_process_tree(proc.pid)
+        terminate_process_tree(proc)
         try:
             proc.kill()
         except OSError:

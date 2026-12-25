@@ -471,7 +471,7 @@ pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1 -Live -Mutat
 
 ⚠ **`-Live` starts the real ChatGPT Desktop with throwaway profiles** on a hidden Win32 desktop (`CreateDesktopW`).
 Test windows stay in the background and never steal focus; pass `-ShowWindows` to watch them on the active desktop.
-Live cases verify `UserDataDir` and `CODEX_HOME` writes, post-launch read-back, `taskkill /T` survival, and job breakaway.
+Live cases verify `UserDataDir` and `CODEX_HOME` writes, post-launch read-back, survival of a verified terminal tree kill, and job breakaway.
 They also test ConPTY terminal close (`cmd` and `direct`) and clean teardown of all `codex.exe` workers.
 
 `-Mutate` injects single-guard defects into temporary copies of `cg_profile.ps1` and verifies each target case turns red for the expected reason.

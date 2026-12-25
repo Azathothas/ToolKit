@@ -394,6 +394,56 @@ def test_a_posix_tree_gets_sigterm_and_a_grace_before_sigkill(monkeypatch, obeys
     assert sent == want
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows managed records")
+def test_legacy_gateway_record_requires_the_same_instance(tmp_path, monkeypatch):
+    import psutil
+
+    from dot_bridge import gateway
+
+    args = ["python", "-P", "-m", "dot_bridge.gateway", "--codex-home", str(tmp_path), "--instance", "original"]
+    proc = SimpleNamespace(create_time=lambda: 123.0, cmdline=lambda: args)
+    monkeypatch.setattr(psutil, "Process", lambda pid: proc)
+    root = tmp_path / ".dot_bridge"
+    assert gateway._recorded_start(root, dict(pid=123, instance="original")) == 123.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="original", process_created=None)) == 123.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="original", process_created=99.0)) == 99.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="other")) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows handles")
+def test_windows_tree_requires_the_original_root(tmp_path):
+    import time
+
+    from dot_bridge import runtime_env
+
+    ready = tmp_path / "ready"
+    code = (
+        "import subprocess, sys, time, pathlib; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "pathlib.Path(sys.argv[1]).write_text(str(p.pid)); time.sleep(30)"
+    )
+    with subprocess.Popen([sys.executable, "-c", code, str(ready)]) as root:
+        try:
+            deadline = time.monotonic() + 10
+            while not ready.exists() or not ready.read_text():
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            import psutil
+
+            child = psutil.Process(int(ready.read_text()))
+            started = runtime_env.windows_start(root.pid)
+            assert started is not None
+            runtime_env.terminate_process_tree(root.pid)
+            runtime_env.terminate_process_tree(root.pid, started=started - 1)
+            assert root.poll() is None and child.is_running()
+            runtime_env.terminate_process_tree(root)
+            root.wait(timeout=5)
+            child.wait(timeout=5)
+        finally:
+            if root.poll() is None:
+                root.kill()
+
+
 def test_msys_pre_parse_prints_nothing(capsys):
     """The silent pre-parse must not print help or errors; the real parse prints them once."""
     parser = _build_parser()
@@ -430,3 +480,33 @@ def test_slot_release_during_windows_reader(tmp_path, monkeypatch, persistent):
     else:
         assert lock.release(session="synthetic", worker="ci", stopped=True) == "released"
         assert len(calls) == 2 and lock.holder() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_exec_kill_counts_a_match_that_ended_with_an_earlier_one(monkeypatch):
+    from dot_bridge import exec_store
+
+    child = "import time; print('up', flush=True); time.sleep(30)"
+    start = f"p = subprocess.Popen([sys.executable, '-c', {child!r}])"
+    parent = f"import subprocess, sys; {start}; print(p.pid, flush=True); p.wait()"
+    with subprocess.Popen([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True) as root:
+        try:
+            first = sorted((root.stdout.readline(), root.stdout.readline()))
+            leaf = int(first[0])
+            real = exec_store.terminate_process_tree
+
+            def stop(pid, *, started):
+                out = real(pid, started=started)
+                if pid == leaf:
+                    root.wait(timeout=10)
+                return out
+
+            monkeypatch.setattr(exec_store, "_scan_linux_proc_env", lambda *a: [leaf, root.pid])
+            monkeypatch.setattr(exec_store, "terminate_process_tree", stop)
+            out = exec_store.find_and_kill_dot_processes("thread-1")
+            assert out["killed_pids"] == [leaf, root.pid] and "skipped" not in out
+            again = exec_store.find_and_kill_dot_processes("thread-1")
+            assert again["killed_pids"] == []
+            assert [row["reason"] for row in again["skipped"]] == ["already_gone", "already_gone"]
+        finally:
+            root.kill()

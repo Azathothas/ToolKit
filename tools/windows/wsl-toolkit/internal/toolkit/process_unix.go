@@ -17,3 +17,5 @@ func configureProcess(c *exec.Cmd) {
 		return syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+func runProcess(c *exec.Cmd) error { return c.Run() }

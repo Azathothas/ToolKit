@@ -17,7 +17,7 @@
 
     -Live adds the cases that start the real ChatGPT/Codex desktop app with a
     throwaway profile. They kill the process that launched it, both with
-    taskkill /T and by closing a kill-on-close job, close a pseudo-console
+    a verified tree walk and by closing a kill-on-close job, close a pseudo-console
     terminal around it, and assert what survives. Then they end the app and
     assert that nothing restarts it and no codex.exe worker outlives it.
 
@@ -66,6 +66,7 @@ if (-not $IsWindows) {
     exit 2
 }
 
+. (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
 $script:RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $script:OrigTool = if ($Script) { [IO.Path]::GetFullPath($Script) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\cg_profile.ps1')) }
 if (-not [IO.File]::Exists($script:OrigTool)) { Write-Say "No script at $($script:OrigTool)." 'Red'; exit 2 }
@@ -123,7 +124,7 @@ function Start-Pwsh([string]$File, [string[]]$Arguments, [hashtable]$Env) {
 
 function Wait-Pwsh($Started, [int]$TimeoutSec = 180) {
     if (-not $Started.Process.WaitForExit($TimeoutSec * 1000)) {
-        $Started.Process.Kill($true)
+        Stop-StartedTree $Started.Process
         throw "a child did not finish within ${TimeoutSec}s"
     }
     $Started.Process.WaitForExit()
@@ -174,8 +175,7 @@ function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, (
 
 # Returns every ChatGPT.exe process for $UserDataDir plus its descendant tree
 # (codex.exe, codex-code-mode-host.exe, codex-computer-use-swift.exe).
-function Get-ProfileProcesses([string]$UserDataDir) {
-    $needle = '--user-data-dir=' + $UserDataDir
+function Get-ProfileProcesses([string]$UserDataDir, [switch]$Below) {
     $all = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='codex.exe' OR Name='codex-code-mode-host.exe' OR Name='codex-computer-use-swift.exe'" -Verbose:$false)
     $children = @{}
     $byPid = @{}
@@ -185,7 +185,7 @@ function Get-ProfileProcesses([string]$UserDataDir) {
         if (-not $children.ContainsKey($pp)) { $children[$pp] = [Collections.Generic.List[int]]::new() }
         $children[$pp].Add($id)
     }
-    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and $_.CommandLine -and $_.CommandLine.Contains($needle) })
+    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and (Test-UserDataDir $_.CommandLine $UserDataDir -Below:$Below) })
     $seen = [Collections.Generic.HashSet[int]]::new()
     $out = [Collections.Generic.List[object]]::new()
     $q = [Collections.Generic.Queue[int]]::new()
@@ -197,6 +197,8 @@ function Get-ProfileProcesses([string]$UserDataDir) {
         $cur = $q.Dequeue()
         if (-not $children.ContainsKey($cur)) { continue }
         foreach ($cid in $children[$cur]) {
+            if (-not $byPid[$cur].CreationDate -or -not $byPid[$cid].CreationDate -or
+                $byPid[$cid].CreationDate -le $byPid[$cur].CreationDate) { continue }
             if ($seen.Add($cid)) { $out.Add($byPid[$cid]); $q.Enqueue($cid) }
         }
     }
@@ -218,11 +220,11 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 
 # Ends every process of a test profile (including descendant codex.exe workers) and
 # waits until none is left: a child can outlive its main process by a few seconds.
-function Stop-ProfileApp([string]$UserDataDir) {
+function Stop-ProfileApp([string]$UserDataDir, [switch]$Below) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
-        $left = @(Get-ProfileProcesses $UserDataDir)
-        foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        $left = @(Get-ProfileProcesses $UserDataDir -Below:$Below)
+        foreach ($p in $left) { Stop-SnapshotProcess $p }
         if (-not $left.Count) { return }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -264,7 +266,7 @@ $script:DesktopSource = @(
     '        if (h == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());'
     '        return h;'
     '    }'
-    '    public static int StartOnDesktop(string exe, string cmdLine, string[] env, string cwd, string desktop) {'
+    '    public static System.Diagnostics.Process StartOnDesktop(string exe, string cmdLine, string[] env, string cwd, string desktop) {'
     '        var sb = new StringBuilder();'
     '        foreach (var e in env) sb.Append(e).Append((char)0);'
     '        sb.Append((char)0);'
@@ -276,8 +278,12 @@ $script:DesktopSource = @(
     '            PROCESS_INFORMATION pi;'
     '            if (!CreateProcessW(exe, new StringBuilder(cmdLine), IntPtr.Zero, IntPtr.Zero, false, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, block, cwd, ref si, out pi))'
     '                throw new Win32Exception(Marshal.GetLastWin32Error());'
-    '            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);'
-    '            return pi.dwProcessId;'
+    '            CloseHandle(pi.hThread);'
+    '            try {'
+    '                var process = System.Diagnostics.Process.GetProcessById(pi.dwProcessId);'
+    '                _ = process.Handle;'
+    '                return process;'
+    '            } finally { CloseHandle(pi.hProcess); }'
     '        } finally { Marshal.FreeHGlobal(block); }'
     '    }'
     '}'
@@ -486,9 +492,8 @@ function Invoke-ToolOnHiddenDesktop {
     }
     $envList = [string[]]@($envDict.Keys | Sort-Object | ForEach-Object { "$_=$($envDict[$_])" })
     $cmdLine = "`"$($script:Pwsh)`" -NoLogo -NoProfile -NonInteractive -File `"$wrap`""
-    $runPid = [CgProfileTestDesktop]::StartOnDesktop($script:Pwsh, $cmdLine, $envList, $script:RunRoot, $script:HiddenDesktopName)
-    $proc = Get-Process -Id $runPid -ErrorAction SilentlyContinue
-    if ($proc -and -not $proc.WaitForExit(180000)) { $proc.Kill($true); throw 'a hidden-desktop child did not finish within 180s' }
+    $proc = [CgProfileTestDesktop]::StartOnDesktop($script:Pwsh, $cmdLine, $envList, $script:RunRoot, $script:HiddenDesktopName)
+    if ($proc -and -not $proc.WaitForExit(180000)) { Stop-StartedTree $proc; throw 'a hidden-desktop child did not finish within 180s' }
     $code = if ([IO.File]::Exists($codeFile)) { [int]([IO.File]::ReadAllText($codeFile).Trim()) } else { 1 }
     $out = Read-TextIfAny $outFile
     return [pscustomobject]@{ Code = $code; Out = $out; Err = '' }
@@ -516,8 +521,8 @@ function Start-Terminal([string]$ProfileName, [switch]$Verify) {
         }
         $envList = [string[]]@($envDict.Keys | Sort-Object | ForEach-Object { "$_=$($envDict[$_])" })
         $cmdLine = "`"$($script:Pwsh)`" -NoLogo -NoProfile -NonInteractive -File `"$file`" -ToolPath `"$($script:ToolPath)`" -ConfigPath `"$($script:Ctx.Config)`" -ProfileName `"$ProfileName`" -LogPath `"$log`""
-        $termPid = [CgProfileTestDesktop]::StartOnDesktop($script:Pwsh, $cmdLine, $envList, $script:RunRoot, $script:HiddenDesktopName)
-        return [pscustomobject]@{ Process = (Get-Process -Id $termPid); Log = $log }
+        $terminal = [CgProfileTestDesktop]::StartOnDesktop($script:Pwsh, $cmdLine, $envList, $script:RunRoot, $script:HiddenDesktopName)
+        return [pscustomobject]@{ Process = $terminal; Log = $log }
     }
     $started = Start-Pwsh $file @('-ToolPath', $script:ToolPath, '-ConfigPath', $script:Ctx.Config, '-ProfileName', $ProfileName, '-LogPath', $log) (Get-CaseEnv)
     return [pscustomobject]@{ Process = $started.Process; Log = $log }
@@ -1049,7 +1054,7 @@ Add-Case 'show-and-doctor-report-plan-expiry-and-account-collisions' {
     Assert-That ($u.Out -match [regex]::Escape("plan_active_until $soonIso")) "doctor did not show plan_active_until: $(Format-Snip $u.Out)"
     Assert-That ($u.Out -match "profile 't-a': Codex subscription expires in \d+ day\(s\)") "doctor expiry-soon warning missing: $(Format-Snip $u.Out)"
     Assert-That ($u.Out -match "profile 't-b': configured for $([regex]::Escape($mailB)), but Codex there is signed in as $([regex]::Escape($mailWrong))") "doctor email mismatch warning missing: $(Format-Snip $u.Out)"
-    Assert-That ($u.Out -match "profiles 't-a', 't-b' decode to the same chatgpt_account_id \(identity collision") "doctor account_id collision warning missing: $(Format-Snip $u.Out)"
+    Assert-That ($u.Out -match "profiles 't-a', 't-b' use the same workspace \(same workspace, no distinct members identified\)") "doctor account_id collision warning missing: $(Format-Snip $u.Out)"
     Assert-That (-not $u.Out.Contains($sharedAcct)) 'doctor should not echo raw chatgpt_account_id UUID'
 
     # Distinct chatgpt_account_ids produce no collision warning.
@@ -1062,16 +1067,27 @@ Add-Case 'show-and-doctor-report-plan-expiry-and-account-collisions' {
         (Invoke-Doctor $cfg (Read-Config) 6>&1 | Out-String)
     }
     Assert-Exit $u2 0
-    Assert-That ($u2.Out -notmatch 'decode to the same chatgpt_account_id') "distinct account_ids triggered false collision: $(Format-Snip $u2.Out)"
+    Assert-That ($u2.Out -notmatch "profiles 't-a', 't-b' use the same workspace") "distinct account_ids triggered false collision: $(Format-Snip $u2.Out)"
 }
 
 Add-Case 'the-console-probe-tells-attached-from-none' {
     $r = Invoke-Unit {
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')
         $envList = [string[]]@("SystemRoot=$env:SystemRoot", "PATH=$([Environment]::SystemDirectory)")
+        $before = [datetime]::UtcNow
         $none = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $false 0).Pid
         $hidden = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $true 0).Pid
-        $gone = (Invoke-NativeStart $ping 'ping -n 1 127.0.0.1' $envList $HOME $false 10000).Pid
+        # Keep a handle to the exited process so its PID cannot be reused by the probe.
+        $finished = [Diagnostics.Process]::Start($ping, '-n 1 127.0.0.1')
+        $finished.WaitForExit()
+        $gone = $finished.Id
+        $probes = @(foreach ($id in @($none, $hidden)) {
+            $probe = [Diagnostics.Process]::GetProcessById($id)
+            $null = $probe.Handle
+            $row = Get-CimInstance Win32_Process -Filter "ProcessId = $id AND ParentProcessId = $PID" -Property ProcessId
+            if (-not $row -or $probe.StartTime.ToUniversalTime() -lt $before -or $probe.ProcessName -ine 'ping') { throw 'unexpected probe identity' }
+            $probe
+        })
         try {
             Start-Sleep -Milliseconds 500
             $states = Get-ConsoleAttachment @($none, $hidden, $gone)
@@ -1080,7 +1096,7 @@ Add-Case 'the-console-probe-tells-attached-from-none' {
                 "$($k[0])=$(if ($s) { $s.State } else { 'missing' })"
             }
         }
-        finally { Stop-Process -Id $none, $hidden -Force -ErrorAction SilentlyContinue }
+        finally { foreach ($probe in $probes) { if (-not $probe.HasExited) { $probe.Kill() } } }
     }
     Assert-Exit $r 0
     Assert-That ($r.Out -match 'DETACHED=none') "a process with no console was not read as none: $(Format-Snip $r.Out)"
@@ -2101,6 +2117,28 @@ Add-Case 'stop-handles-idle-and-running-profiles' {
     Assert-That ($u.Out -match 'STOPPED=t-a:777') "stop did not call Stop-ProfileInstances: $(Format-Snip $u.Out)"
 }
 
+Add-Case 'a-stop-counts-a-process-as-gone-only-when-that-is-known' {
+    $r = Invoke-Unit {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'PING.EXE'), '-n 60 127.0.0.1')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $other = [Diagnostics.Process]::Start($psi)
+        try {
+            $born = $other.StartTime.ToUniversalTime()
+            foreach ($row in @(@('SAME', 'PING', $born), @('REUSED', 'PING', $born.AddSeconds(-5)), @('RENAMED', 'x', $born), @('UNVERIFIED', $null, $null))) {
+                "$($row[0])=$(Wait-SpecsExit @([pscustomobject]@{ Pid = $other.Id; Name = $row[1]; StartedUtc = $row[2] }) 0)"
+            }
+            $spec = [pscustomobject]@{ Pid = $other.Id; Name = 'PING'; StartedUtc = $born }
+            $other.Kill(); $other.WaitForExit()
+            "ENDED=$(Wait-SpecsExit @($spec) 3)"
+        }
+        finally { if (-not $other.HasExited) { $other.Kill() } }
+    }
+    Assert-Exit $r 0
+    foreach ($want in 'SAME=False', 'REUSED=True', 'RENAMED=True', 'UNVERIFIED=False', 'ENDED=True') {
+        Assert-That ($r.Out -match $want) "expected ${want}: $(Format-Snip $r.Out)"
+    }
+}
+
 Add-Case 'dir-activity-ignores-empty-codex-subfolder' {
     Assert-Exit (Run 'add' 't-a') 0
     $r = Invoke-Unit {
@@ -2163,8 +2201,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-ends-with-the-app' -LiveOnly {
         Assert-That ($again.Out -match 'already running') 'a second launch did not focus the first'
         Start-Sleep -Seconds 3
         Assert-That (@(Get-ProfileProcesses $udd | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and $_.CommandLine -notmatch '--type=' }).Count -eq 1) 'a second main process started'
-        $kill = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') -ArgumentList '/T', '/F', '/PID', $term.Process.Id -Wait -PassThru -WindowStyle Hidden
-        Assert-That ($kill.ExitCode -eq 0) "taskkill answered $($kill.ExitCode)"
+        Stop-StartedTree $term.Process
         Assert-That (Wait-Until { $term.Process.HasExited } 10) 'the terminal did not die'
         Start-Sleep -Seconds 3
         Assert-That ($null -ne (Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue)) 'the app died with the terminal'
@@ -2174,7 +2211,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-ends-with-the-app' -LiveOnly {
         Assert-That (-not @(Get-ProfileProcesses $udd).Count) 'something started the app again'
     }
     finally {
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2197,7 +2234,7 @@ Add-Case 'live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app' -
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2216,7 +2253,7 @@ Add-Case 'live-a-job-that-forbids-breakaway-is-reported' -LiveOnly {
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2276,7 +2313,15 @@ Add-Case 'an-attached-instance-is-named-by-doctor-status-and-focus' {
         $view = Get-ProfileView $cfg 't-att'
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')
         $envList = [string[]]@("SystemRoot=$env:SystemRoot", "PATH=$([Environment]::SystemDirectory)")
+        $before = [datetime]::UtcNow
         $attPid = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $true 0).Pid
+        $probes = @(foreach ($id in @($attPid)) {
+            $probe = [Diagnostics.Process]::GetProcessById($id)
+            $null = $probe.Handle
+            $row = Get-CimInstance Win32_Process -Filter "ProcessId = $id AND ParentProcessId = $PID" -Property ProcessId
+            if (-not $row -or $probe.StartTime.ToUniversalTime() -lt $before -or $probe.ProcessName -ine 'ping') { throw 'unexpected probe identity' }
+            $probe
+        })
         try {
             Start-Sleep -Milliseconds 500
             $script:AttInst = [pscustomobject]@{
@@ -2298,7 +2343,7 @@ Add-Case 'an-attached-instance-is-named-by-doctor-status-and-focus' {
             $focOut = (Invoke-Launch $cfg 't-att' 6>&1 | Out-String) -replace '\s+', ' '
             "FOCUS_ATTACHED=$($focOut -match 'attached to a terminal')"
         }
-        finally { Stop-Process -Id $attPid -Force -ErrorAction SilentlyContinue }
+        finally { foreach ($probe in $probes) { if (-not $probe.HasExited) { $probe.Kill() } } }
     }
     Assert-Exit $r 0
     Assert-That ($r.Out -match 'DOC_EXIT=1' -and $r.Out -match 'DOC_ATTACHED=True') "doctor did not name it: $(Format-Snip $r.Out)"
@@ -2618,9 +2663,10 @@ if ($Mutate) {
     }
 }
 
-Stop-ProfileApp $script:RunRoot
+# Every test profile is a folder below the run folder.
+if ($Live) { Stop-ProfileApp $script:RunRoot -Below }
 Close-HiddenDesktop
-$leftover = @(Get-ProfileProcesses $script:RunRoot).Count
+$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot -Below).Count } else { 0 }
 if ($leftover) {
     $results.Add([pscustomobject]@{ Name = 'no-test-app-is-left-running'; Status = 'failed'; Seconds = 0; Detail = "$leftover process(es) of a test profile still run" })
     Write-Say "  FAIL  $leftover process(es) of a test profile are still running" 'Red'
