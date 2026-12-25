@@ -137,6 +137,9 @@ def make_httpx_client(
             timeout=timeout,
             follow_redirects=follow_redirects,
             http2=use_h2,
+            # Each connection carries one call at a time (network.OneCall), so parallel workers need more of them.
+            # The library counts the busy ones against the idle limit too. Idle ones end after 5 seconds.
+            limits=httpx.Limits(max_connections=200, max_keepalive_connections=200),
             event_hooks={"response": [_note_response_date]},
         )
     )
