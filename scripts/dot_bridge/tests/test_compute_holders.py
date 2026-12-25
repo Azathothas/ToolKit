@@ -415,3 +415,29 @@ def test_a_reserved_configuration_names_only_a_verified_holder(two_profiles_env)
     refusal = paused_slot(home, root, dict(mode="fork"), fork, CloudEnvBusyError("Busy."))
     assert f"The fork slot is reserved by {HANDLE} (fork, profile beta)" in str(refusal)
     assert refusal.details["label"] == dict(handle=HANDLE, profile="beta", kind="fork")
+
+
+def test_every_draft_reservation_has_one_row_that_says_what_it_blocks(tmp_path):
+    root = compute_root(tmp_path, None)
+    published = {c: {"name": f"dot-bridge compute {c}"} for c in ("own", "foreign", "paused", "free")}
+    (tmp_path / ".dot_bridge").mkdir(exist_ok=True)
+    (tmp_path / ".dot_bridge/cloud-readiness.json").write_text(json.dumps({"publications": published}))
+    row = dict(mode="draft", state="running", account=root.name, environment_config_id="own")
+    Environments(tmp_path, None, None)._save({HANDLE: row})
+    slot = {c: ContainerLock.compute(root, c) for c in (*published, "unknown")}
+    slot["own"].acquire(client="env", worker=HANDLE, session=HANDLE)
+    slot["own"].note_refused(60)  # An older pause under a held reservation blocks nothing more.
+    for config in ("foreign", "unknown"):
+        slot[config].acquire(client="env", worker="private", session="private")
+    slot["paused"].dir.mkdir(parents=True)
+    slot["paused"].note_refused(60)
+    out = owned_compute.inventory(tmp_path, None, None, offline=True)
+    rows = [r for r in out["resources"] if r["kind"] == "slot" and r["name"] not in ("profile", "account")]
+    found = {(r["name"], r["state"], r.get("configuration"), (r.get("holder") or {}).get("handle")) for r in rows}
+    assert len(rows) == 4 and found == {
+        (slot["own"].dir.name[:14], "held", None, HANDLE),
+        ("draft", "held", "dot-bridge compute foreign", None),
+        ("draft", "held", None, None),
+        (slot["paused"].dir.name[:14], "cooldown", "dot-bridge compute paused", None),
+    }, rows
+    assert "private" not in json.dumps(rows)
