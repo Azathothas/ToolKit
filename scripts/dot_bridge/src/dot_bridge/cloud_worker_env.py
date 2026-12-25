@@ -929,7 +929,7 @@ def draft_refusal(configs, home, retry, busy_until):
     owned = [c for c in configs if _field(c, "is_owner") is True and _valid_id(c.get("id"))]
     names = [c.get("name") for c in owned]
     busy, unused = [], []
-    numbered = False
+    numbered = named = False
     for cfg, name in zip(owned, names, strict=True):
         # Other projects are not the bridge's business.
         if not isinstance(name, str) or not (worker_config_name(name) or _BRIDGE_NAME.fullmatch(name)):
@@ -945,7 +945,7 @@ def draft_refusal(configs, home, retry, busy_until):
         elif name == CONFIG_NAME and _snapshot_pending(home).exists():
             try:
                 call = _publication_exit(_pending_record(_snapshot_pending(home)), home)[1]
-            except BridgeError:
+            except (BridgeError, OSError, TypeError, ValueError):
                 call = None
             reason = "unfinished snapshot, run " + (call or "dot_bridge cloudenv verify")
         elif older:
@@ -963,12 +963,13 @@ def draft_refusal(configs, home, retry, busy_until):
         held = busy_until(cfg["id"]) or ("until its open draft ends" if _field(cfg, "draft") is not None else None)
         if reason is None:
             busy.append(f"{name!r} ({held or 'refused or released a moment ago'})")
+            named |= bool(re.search(r"\benv-[0-9a-f]{32}\b", held or ""))
         elif not held:
             unused.append(f"{name!r} ({reason})")
     text = "No free compute slot."
     if busy:
         text += f" Busy: {', '.join(busy)}."
-    text += f" Retry in {math.ceil(retry)} s, or stop a lease named here that nobody needs."
+    text += f" Retry in {math.ceil(retry)} s" + (", or stop a lease named here that nobody needs." if named else ".")
     if unused:
         text += f" Free, but not usable by this version: {', '.join(unused)}."
         # Offered once. The new configuration is current, so later refusals leave it out.
@@ -1419,7 +1420,7 @@ def _publication_exit(record, home):
     from .env_access import Environments
 
     if record.get("generation") and not record.get("operation"):
-        lease = Environments(home, None, None).records().get(record.get("worker"))
+        lease = Environments(home, None, None).records().get(str(record.get("worker")))
         if not lease or not Environments._bound_onboarding(lease):
             return "Approval proof is missing. Ask cloud support to check the original approval.", None
     if record.get("approval_failed") or record.get("approval_conflict"):
