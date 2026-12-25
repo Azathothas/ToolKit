@@ -329,6 +329,7 @@ class Transport(httpx.BaseTransport):
         self.inner = inner
         # HTTPX constructs TLS, HTTP/2 and proxy pools. Swap only their socket backend.
         inner._pool._network_backend = network.Backend()
+        network.one_call_each(inner._pool)
 
     def close(self):
         self.inner.close()

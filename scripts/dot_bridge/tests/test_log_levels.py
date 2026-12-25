@@ -88,13 +88,7 @@ def test_parallel_calls_work_at_each_level(client, configured, monkeypatch, tmp_
         monkeypatch.setenv("DOT_BRIDGE_LOG_LEVEL", level)
     log = tmp_path / "logs" / "bridge.log"
     configured(None if source == "environment" else level, log if source == "file" else None)
-    # The HTTP library shares its connection between threads without a lock, at every level. Without any
-    # logging that hit one of some hundred runs of this test. A level that causes the fault fails each time.
-    tries = []
-    while len(tries) < 3 and tries[-1:] != [{("HTTP/2", "ok")}]:
-        log.unlink(missing_ok=True)
-        tries.append(outcomes(client))
-    assert tries[-1] == {("HTTP/2", "ok")}, tries
+    assert outcomes(client) == {("HTTP/2", "ok")}
     if source == "file":
         lines = log.read_text().splitlines() if log.exists() else []
         rows = [json.loads(line.split(" rpc ", 1)[1]) for line in lines if " dot_bridge.rpc rpc " in line]
