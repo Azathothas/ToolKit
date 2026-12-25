@@ -91,7 +91,7 @@ class ResourceHook(BuildHookInterface):
         # Two builds of one version can hold different code. Name the commit when it is not the release.
         source_commit = runpy.run_path(str(root / "src/dot_bridge/build_info.py"))["source_commit"]
         if commit := source_commit(root, self.metadata.version):
-            self.stage = TemporaryDirectory()
+            # In the folder of the guest payload. A second folder here would delete the first one before the build.
             record = Path(self.stage.name) / "build.json"
             record.write_text(json.dumps({"commit": commit}), encoding="utf-8")
             build_data["force_include"][str(record)] = f"{prefix}dot_bridge/data/build.json"
