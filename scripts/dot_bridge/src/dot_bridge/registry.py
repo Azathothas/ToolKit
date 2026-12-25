@@ -872,12 +872,6 @@ FILES = {
         "container_lock",
         "Per-account fork and per-configuration draft slots and mutexes",
     ),
-    "~/.dot_bridge/compute/{account}/{slot}/managed-container.wanted": FileFamily(
-        "~/.dot_bridge/compute/{account}/{slot}/managed-container.wanted",
-        "Workers and cloud",
-        "container_lock",
-        "Time of the last refused request, read by a holder that is done",
-    ),
     "~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json": FileFamily(
         "~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json",
         "Workers and cloud",

@@ -27,8 +27,7 @@ from .fileio import retry_sharing_violation
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"
-# Touched by a refused caller. A holder that no longer works sees it and gives the slot back.
-WANTED_FILE = "managed-container.wanted"
+# How long a refused caller's request for the slot stays valid.
 WANTED_S = 10.0
 COOLDOWN_MIN_S = 5.0
 COOLDOWN_MAX_S = 600.0
@@ -145,20 +144,25 @@ class ContainerLock:
     def want(self) -> None:
         """Ask the holder for the slot. Callers in other profiles cannot see each other's queue."""
         try:
-            if self.path.exists():
-                (self.dir / WANTED_FILE).touch()
-        except OSError:
+            with self.mutex.acquire(timeout=0):
+                rec = self._cooldown()
+                now = self.clock()
+                if self.path.exists() and not 0 <= now - rec.get("wanted_at", 0) < WANTED_S / 4:
+                    self._write(self.cooldown_path, {**rec, "wanted_at": now})
+        except (OSError, BridgeError):
             # The refusal stands without the request.
             return
 
     def wanted(self) -> bool:
         """Whether a caller asked in the last seconds, after the current holder took the slot."""
         try:
-            asked = (self.dir / WANTED_FILE).stat().st_mtime
+            asked = self._cooldown().get("wanted_at")
             since = (self._read(self.path) or {}).get("since")
-        except (OSError, BridgeError):
+        except BridgeError:
             return False
-        return type(since) in (int, float) and asked > since and abs(time.time() - asked) < WANTED_S
+        if type(asked) not in (int, float) or type(since) not in (int, float):
+            return False
+        return asked > since and 0 <= self.clock() - asked < WANTED_S
 
     def owns(self, worker):
         rec = self.holder()
