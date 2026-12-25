@@ -450,3 +450,11 @@ def test_no_word_of_a_machine_reaches_the_terminal_as_a_command(machine, monkeyp
         said = capsys.readouterr().out
         assert not set("\x1b\x07\u202e") & set(said) and "\nfake" not in said, argv
     assert compute_errors.stderr_detail(b"bad \x1b[2J\x07 thing \xc3\xa9") == "bad ?[2J? thing \u00e9"
+
+
+@pytest.mark.parametrize("lie", [{"boot": "\ud800"}, {"kernel": "\ud800"}, {"memory_largest": ["\ud800", 5]}])
+def test_half_a_letter_does_not_end_the_visits_of_the_timer(machine, monkeypatch, lie):  # noqa: F811
+    """No file can hold it, so the record could not be stored, and no visit came as far as the copy of the outputs."""
+    watched(machine.m, monkeypatch, **{**FULL, **lie})
+    machine.visit()
+    assert machine.m.record(HANDLE)["compute"]["machine"]["cpus"] == FULL["cpus"]

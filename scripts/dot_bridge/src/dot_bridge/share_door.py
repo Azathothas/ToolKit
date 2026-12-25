@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -28,6 +29,8 @@ SSHD, KEYGEN = "/usr/sbin/sshd", "/usr/bin/ssh-keygen"
 MARK = "DOT_BRIDGE_SHARE"
 UNKNOWN = 69  # EX_UNAVAILABLE: this machine has no such share, or its time is over.
 CONNECTIONS = 32
+LARGEST = 2**20  # No file that is read here is as large.
+AHEAD = 10**6  # So far can another list of the owner be ahead. More is a number that a receiver wrote.
 CONFIG = """HostKey "{folder}/host"
 AuthorizedKeysFile "{folder}/authorized_keys"
 PidFile none
@@ -63,15 +66,29 @@ def root():
     return Path.home() / ".local/state/dot-bridge-shares"
 
 
+def clear(path):
+    """Take away what is at the place of a file, whatever it is."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def write(path, text):
     stage = path.with_name(path.name + ".new")
-    stage.write_text(text)
+    clear(stage)
+    with stage.open("x") as file:
+        file.write(text)
+    if path.is_dir():
+        clear(path)
     os.replace(stage, path)
 
 
 def read(path):
+    """The text of a file. A receiver can put a pipe, a link or something without an end there, and that is no text."""
     try:
-        return path.read_text()
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)) as file:
+            return file.read(LARGEST) if stat.S_ISREG(os.fstat(file.fileno()).st_mode) else ""
     except (OSError, ValueError):
         return ""
 
@@ -228,9 +245,9 @@ def listen(ident, fd):
 
 
 def revision(path):
-    """The number of the last list. One that no owner reached is none: it would keep out every list to come."""
+    """The number of the last list."""
     text = read(path).strip()
-    return int(text) if text.isdecimal() and len(text) < 16 else 0
+    return int(text) if text.isdecimal() and len(text) < 20 else 0
 
 
 def tailnet(port, *target):
@@ -257,11 +274,11 @@ def close_listener(folder):
     note, port = read(folder / "listener").strip(), read(folder / "port")
     if note:
         end(lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note) else set())
-    if port:
+    if port.isdecimal() and len(port) < 6:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             tailnet(port)
     for name in ("listener", "port"):
-        (folder / name).unlink(missing_ok=True)
+        clear(folder / name)
 
 
 def open_share(folder, share):
@@ -283,7 +300,7 @@ def open_share(folder, share):
 def close(folder):
     """First no new login, then the end of everything that runs, then the folder."""
     for name in ("until", "authorized_keys"):
-        (folder / name).unlink(missing_ok=True)
+        clear(folder / name)
     close_listener(folder)
     ended = end(lambda: members(folder.name))
     shutil.rmtree(folder)
@@ -319,9 +336,11 @@ def apply(spec):
     top = root()
     top.mkdir(parents=True, exist_ok=True)
     top.chmod(0o700)
+    if (top / "lock").is_symlink() or not (top / "lock").is_file():
+        clear(top / "lock")
     with (top / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if (known := revision(top / "revision")) > spec["revision"]:
+        if 0 < (known := revision(top / "revision")) - spec["revision"] <= AHEAD:
             return {"older": known}  # A newer list of the owner was here first.
         write(top / "revision", str(spec["revision"]))
         write(top / "door.py", source())

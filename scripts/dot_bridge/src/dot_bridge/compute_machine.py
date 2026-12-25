@@ -123,7 +123,7 @@ def look(manager, row):
     return {
         **facts,
         "kernel": printable(str(seen["kernel"])[:80]),
-        "boot": str(seen.get("boot") or "")[:36],
+        "boot": printable(str(seen.get("boot") or "")[:36]),
         "grows": seen.get("grows") is True,
         "portal": seen["portal"] is True,
         "at": time.time(),

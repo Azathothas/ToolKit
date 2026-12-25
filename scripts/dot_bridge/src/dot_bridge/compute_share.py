@@ -37,6 +37,7 @@ WATCH_S = 2  # How soon a running connection of a receiver ends after the owner'
 PROGRAM = Path(__file__).with_name("share_door.py")
 SERVE = 'exec /usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-shares/door.py" serve "$1"'
 PC, TAILNET = "this PC", "tailnet"
+AHEAD = 10**6  # As in share_door, which runs on Linux only.
 PLAIN = "This lease has no guest, so the receiver has everything on it, also what you left there."
 GUEST = "The receiver has the whole guest, with sudo, and nothing around it."
 UNASKED = "The guest was not asked yet whether it is kept away from its container. compute up --resume does that."
@@ -160,6 +161,7 @@ def sync(manager, worker):
             # Somebody changed the list meanwhile, or this PC has an old copy of its record. Its next list is newer. A
             # number without an end would keep every later change out of the record, also the one that ends a share.
             older = number(answer["older"])
+            require(older - revision <= AHEAD, "The lease gave no usable answer about its shares.")
             change(manager, worker, lambda found, seen=older: seen)
             continue
 

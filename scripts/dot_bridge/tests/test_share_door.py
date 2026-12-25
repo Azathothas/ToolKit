@@ -324,3 +324,27 @@ def test_a_senseless_revision_is_none(machine, written):
     out = machine.apply({})
     assert "older" not in out and not (machine.top / A).exists()
     assert machine.apply({A: machine.door("bob")}, rev=1) == {"older": 2}  # The order of the lists still counts.
+
+
+@pytest.mark.parametrize("name", ["seen", "port", "listener", "run/1-2-3.log", "seen.new", "../revision", "../lock"])
+@pytest.mark.parametrize("kind", ["pipe", "endless", "folder"])
+def test_what_a_receiver_puts_at_the_place_of_a_file_holds_back_no_end(machine, name, kind):
+    """Opening a pipe waits for ever, and a link can lead to something without an end."""
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    place = machine.top / A / name
+    place.unlink(missing_ok=True)
+    {"pipe": os.mkfifo, "endless": lambda path: path.symlink_to("/dev/zero"), "folder": os.mkdir}[kind](place)
+    started = time.monotonic()
+    assert B in machine.apply({A: machine.door("bob"), B: machine.door("eve")})["shares"]
+    machine.apply({})
+    assert not (machine.top / A).exists() and not (machine.top / B).exists() and time.monotonic() - started < 10
+
+
+def test_no_number_of_a_receiver_takes_the_order_from_the_lists(machine):
+    """An older list that is still on its way must not open the door again, whatever was in the file before."""
+    for number in ("9" * 15, "9" * 19, str(10**6 + 7)):
+        machine.apply({A: machine.door("bob")}, rev=5)
+        (machine.top / "revision").write_text(number)
+        machine.apply({}, rev=6)
+        assert machine.apply({A: machine.door("bob")}, rev=5) == {"older": 6} and not (machine.top / A).exists()
+        (machine.top / "revision").unlink()
