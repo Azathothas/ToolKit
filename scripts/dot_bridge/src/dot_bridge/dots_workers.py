@@ -1231,7 +1231,8 @@ def run_dot_workers(
         startup = startups[name]
         startup.fork_ticket = row.get("_fork_tickets", {}).get(name)
         begin = marks[name]["acquire"] = time.monotonic()
-        marks[name]["slot_admitted"] = row.get("_admitted_at", begin)
+        # A second fork is no second wait for admission.
+        marks[name].setdefault("slot_admitted", row.get("_admitted_at", begin))
         split = latency(marks[name], turn_start, begin)
         startup.timings.update(
             queue_ms=split["admission_queue_ms"],
@@ -1709,7 +1710,10 @@ def run_dot_workers(
             admitted_at=None,
             turn_deadline=None,
             queue_timeout_s=None,
+            thread_created=False,
+            archive="not_needed",
         )
+        pool.replace_refused(worker_key(row, name), sessions[name].binding())
         row.get("_fork_tickets", {}).pop(name, None)
         sessions[name] = acquire(name)
         if checkpoint:

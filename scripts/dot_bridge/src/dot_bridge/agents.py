@@ -4206,7 +4206,7 @@ class AgentTeam:
             # Released legacy records normalized omission to the configured default.
             # Some unversioned development records already preserved the omission.
             if legacy and payload["backend"] == "dots" and (not previous or "model" in previous):
-                payload.setdefault("model", spec_mod.DEFAULT_MODEL)
+                payload.setdefault("model", spec_mod.FORMER_DEFAULT_MODEL)
             default = (current or {}).get("spawn_defaults", {}).get("effort", self.default_effort)
             if default:
                 payload.setdefault("effort", default)
@@ -4710,14 +4710,15 @@ class AgentTeam:
             self._persist(job, publish)
             return message_id
 
-        def substitute(helper, selected, refusal, *, ended=False):
+        def substitute(helper, selected, refusal, *, ended=False, catalog=None):
             """Settings of the next model, or None. `ended` marks a turn that the service closed without output."""
             options = row.get("omitted_models", {}).get(helper)
             if row.get("_kind") not in ADMITTED_KINDS or options is None:
                 return None
 
             home = self.root.parent.parent
-            catalog = self._catalog(bundle)
+            catalog = catalog or self._catalog(bundle)
+            built_in = selected in (spec_mod.DEFAULT_MODEL, spec_mod.FORMER_DEFAULT_MODEL)
             health = model_health.default_health(home, selected, catalog, on_refusal=True)
             if (
                 refusal is None
@@ -4732,7 +4733,7 @@ class AgentTeam:
                 if ended:
                     # The service ended this turn for its model, so no work can still run. Only the
                     # built-in default may move on, and only once for each member turn.
-                    if selected != spec_mod.DEFAULT_MODEL or attempts or not evidence.get("turn_id"):
+                    if not built_in or attempts or not evidence.get("turn_id"):
                         return None
                     attempts[selected] = {
                         "reason": "refused by the service before any output.",
@@ -4769,8 +4770,10 @@ class AgentTeam:
                     raise ValidationError(str(exc), code="model_unavailable", details=exc.details) from exc
                 settings = dict(model=model, effort=effort, context_window=window)
                 observed = getattr(refusal, "observed_at", None)
+                earlier = (current.get("generation_substitutions") or {}).get(helper) or {}
+                origin = earlier.get("default_substituted_from") or (selected if built_in else spec_mod.DEFAULT_MODEL)
                 receipt = dict(
-                    default_substituted_from=spec_mod.DEFAULT_MODEL,
+                    default_substituted_from=origin,
                     default_substituted_to=model,
                     reason="model_unavailable",
                     refused_model=selected,
@@ -4800,12 +4803,15 @@ class AgentTeam:
         if dots and row["turn"] > 1 and not recover and row.get("omitted_models"):
             # The receipt names the model that this turn runs on, so choose it now and not at dispatch.
             row["_kind"] = kind or "send"
-            refused = model_health.refused_models(self.root.parent.parent)
+            home = self.root.parent.parent
+            refused = model_health.refused_models(home)
+            # The team lock is held here. Use only a catalog that is present, and never wait for the service.
+            rows = next(iter(self._models.live_rows(home)), None) or cached_models(home)
             chosen = []
             try:
-                for helper in sorted(targets):
+                for helper in sorted(targets) if rows else ():
                     if (selected := helper_settings(row, helper)["model"]) in refused:
-                        chosen.append(substitute(helper, selected, None))
+                        chosen.append(substitute(helper, selected, None, catalog=rows))
             except (BridgeError, OSError):
                 pass  # The turn meets the same refusal, and its result reports it.
             if any(chosen):

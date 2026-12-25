@@ -30,6 +30,8 @@ from .distribution import resource
 DEFAULT_BACKEND = "dots"
 BACKENDS = ("dots", "codex")
 DEFAULT_MODEL = "gpt-6.2-astra"
+# Workers that an earlier version started without a model still run on its default.
+FORMER_DEFAULT_MODEL = "gpt-6.3-astra"
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = "medium"
 CODEX_OPT_IN = "--allow-codex-credits"

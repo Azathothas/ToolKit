@@ -7,6 +7,7 @@ service behaviour that fits the times: a replayed error without a turn ID, a rep
 turn while the service still ends it, and a second turn that the service runs with the first model.
 """
 
+import json
 import threading
 import time
 from unittest.mock import Mock
@@ -19,7 +20,7 @@ from test_fix_f import finish_batch, server, tool
 from test_qa_blind_fixes import make_bundle
 from test_worker_plane import FakeAsb, done, notif
 
-from dot_bridge import dot_limits, dots_workers, model_health
+from dot_bridge import agent_spec, dot_limits, dots_workers, model_health
 from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.errors import AsbRpcError
@@ -245,5 +246,101 @@ def test_a_failed_second_fork_leaves_nothing_behind(team, monkeypatch):
     result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
     assert result["status"] == "failed" and result["submission"] == "rejected" and result["attempts"] == 2, result
     assert result["remote_turn_created"] is False and models(asb) == [DEFAULT_MODEL]
+    assert result["remote_thread_created"] is False and result["remote_archive"] == "not_needed"
+    # The first fork is archived, so the next message starts a new worker.
+    monkeypatch.setattr(asb, "fork_thread", fork)
+    call(d, "send", name="job", message="more")
+    finish_batch(d, "job", 2)
+    assert call(d, "result", name="job", turn=2)["effective_model"] == SECOND
     closed = call(d, "close", name="job", discard_unread=True)
-    assert closed["name_free"] and asb.archived == [asb.added[0]["thread"]], closed
+    assert closed["name_free"] and asb.archived == [turn["thread"] for turn in asb.added], closed
+
+
+def test_a_refused_archive_never_stops_the_second_model(team):
+    d, asb, home = team
+    Service(asb, "scoped_replay", delay=0)
+    archive, refusals = asb.archive_thread, []
+
+    def refuse(thread):
+        if len(refusals) < 2:
+            refusals.append(thread)
+            raise AsbRpcError("The turn is still ending.", status_code=409, rpc_code="FAILED_PRECONDITION")
+        return archive(thread)
+
+    asb.archive_thread = refuse
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    result = call(d, "result", name="job", turn=1)
+    assert (result["status"], result["effective_model"]) == ("completed", SECOND)
+    first, second = (turn["thread"] for turn in asb.added)
+    assert first in refusals and first not in asb.archived
+    # The janitor archives it later, and the running worker stays.
+    pool = d.team._pool
+    real = pool.clock
+    for later in (600, 1200):
+        pool.clock = lambda later=later: real() + later
+        pool.janitor_pass()
+    assert asb.archived == [first]
+    asb.archive_thread = archive
+    assert call(d, "close", name="job", discard_unread=True)["remote_archive"] == "confirmed"
+    assert asb.archived == [first, second]
+
+
+def test_a_follow_up_never_waits_for_the_catalog_under_the_team_lock(team):
+    d, asb, home = team
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    model_health.observe(home, dot_limits.scope(home), DEFAULT_MODEL, accepted=False)
+    (home / "models_cache.json").write_text(json.dumps({"models": ROWS}))
+    d.team._models._rows.clear()
+    fetching, answer = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        fetching.set()
+        answer.wait(10)
+        return {"models": ROWS}
+
+    d.team.clients().backend.get_wham_models = slow
+    threading.Timer(3, answer.set).start()
+    start = time.monotonic()
+    receipt = call(d, "send", name="job", message="again")
+    call(d, "list")
+    assert time.monotonic() - start < 2 and receipt["model"] == SECOND
+    answer.set()
+    finish_batch(d, "job", 2)
+    assert call(d, "result", name="job", turn=2)["effective_model"] == SECOND == models(asb)[-1]
+
+
+def test_a_worker_on_the_former_default_moves_on_in_its_first_follow_up(team):
+    d, asb, home = team
+    former = agent_spec.FORMER_DEFAULT_MODEL
+    d.team.clients().backend.get_wham_models.return_value = {"models": [dict(ROWS[0], slug=former), *ROWS]}
+    service = Service(asb, "scoped_replay", delay=0, closing=0.1, refused=())
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    with d.team.lock:
+        row = d.team._load(d.team._path("job"))
+        d.team._save(json.loads(json.dumps(row).replace(DEFAULT_MODEL, former)))
+    service.refused = {former}
+    call(d, "send", name="job", message="more")
+    finish_batch(d, "job", 2)
+    result = tool(d, "result", name="job", turn=2)["structuredContent"]
+    assert result["status"] == "completed", result
+    assert (result["requested_model"], result["effective_model"]) == (former, DEFAULT_MODEL)
+    assert models(asb)[-2:] == [former, DEFAULT_MODEL] and refused(home) == {former}
+
+
+def test_the_refused_turn_is_no_queue_time(team):
+    d, asb, home = team
+    Service(asb, "scoped_replay", delay=0)
+    add = asb.add_user_message
+
+    def slow(*args, **kwargs):
+        time.sleep(0 if asb.added else 1)
+        return add(*args, **kwargs)
+
+    asb.add_user_message = slow
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
+    assert result["queue_ms"] < 900 and result["latency"]["setup_ms"] >= 900, result["latency"]

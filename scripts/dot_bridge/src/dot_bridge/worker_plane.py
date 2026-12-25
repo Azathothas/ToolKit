@@ -838,6 +838,19 @@ class WorkerRegistry:
         finally:
             self.lock.release()
 
+    def move(self, khash: str, target: str) -> bool:
+        """Give the record of a failed archive another key. False when there is no such record."""
+        try:
+            with self.lock:
+                rows = self.load()
+                if rows.get(khash, {}).get("status") != "archive_failed":
+                    return False
+                rows[target] = rows.pop(khash)
+                self.save(rows)
+                return True
+        except Timeout:
+            return False  # The next acquisition reports the busy registry.
+
 
 # --- sessions and turns ---
 
@@ -5789,6 +5802,19 @@ class WorkerPool:
             if container is not None:
                 out["container"] = container
             return out
+
+    def replace_refused(self, key: str, binding: dict[str, Any]) -> None:
+        """Archive the worker of a refused turn and free its key for the next one. A failed archive never
+        stops the next worker: the record moves to a key of its own, and the janitor repeats the archive."""
+        try:
+            outcome = self.release(key, binding=binding)["remote_archive"]
+        except BridgeError as exc:
+            outcome = exc.code
+        if outcome in ("confirmed", "not_needed"):
+            return
+        with self._key_lock(key):
+            moved = self.registry.move(key_hash(key), key_hash("refused:" + secrets.token_hex(16)))
+        _log.warning("The fork of a refused turn is not archived yet (%s). Moved for the janitor: %s", outcome, moved)
 
     def _detach_idle(self, session, snapshot, threshold, *, dry_run):
         """Release an expired local binding without racing a turn start, key acquisition or capture."""
