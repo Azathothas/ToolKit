@@ -127,7 +127,13 @@ function Assert-BridgeTool {
     $root = Get-BridgeRoot
     if (!(Test-Path -LiteralPath (Join-Path $root 'Lib/site-packages/dot_bridge/__init__.py'))) {
         Write-Output 'reinstall dot_bridge: stop the gateway and close Codex and Claude Code, then run:'
-        Write-Output 'uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"'
+        $from = $Source
+        if (!$from) {
+            # An uninstall names no version.
+            $from = 'git+https://github.com/Azathothas/ToolKit@TAG#subdirectory=scripts/dot_bridge'
+            Write-Output 'TAG is the newest dot-bridge-v tag on https://github.com/Azathothas/ToolKit/releases?q=dot-bridge'
+        }
+        Write-Output "uv tool install --force --python 3.13 `"$from`""
         exit 5
     }
     $python = Join-Path $root 'Scripts/python.exe'
