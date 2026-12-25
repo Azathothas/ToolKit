@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=11bf12f6520dc53a5645fb1d79d219862de0c17d15a83d0ff1dc9bb06a2aaaab -->
+<!-- bridge-sha256: PinnedSha256=e0cb2b83d7fd983509494162fedbe6c6e7d6a878e3fe414f62af961067bdf9ec -->
 
 # dot-bridge-cloud
 
@@ -84,6 +84,7 @@ Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It 
 `dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
 Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
 Press Ctrl+C to stop. Run it again to go on.
+
 Without a name it takes every numbered one with an older setup and no draft. It names them and asks first.
 Releases before this one cannot use an updated configuration.
 
