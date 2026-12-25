@@ -1091,6 +1091,8 @@ def test_scope_rule_is_strict_on_released_and_frozen_on_compute_lines():
         ({"path": {}, "mode": {"enum": ["a"]}}, ["turn"]),
         ({"turn": {"minimum": 1}, "path": {}, "mode": {"enum": ["a"]}}, ["turn.type"]),
         ({"turn": {"type": "integer"}, "path": {}, "mode": {}}, ["mode"]),
+        # Without a type, a client sends text.
+        ({"turn": {}, "path": {}, "mode": {"enum": ["a"]}}, ["turn"]),
     ],
 )
 def test_a_dropped_limit_of_an_input_is_no_lost_field(schema, lost):
