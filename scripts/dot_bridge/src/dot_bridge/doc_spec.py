@@ -117,7 +117,7 @@ def usage_rows(command, shared):
             notes.append(
                 "inherits saved value"
                 if command.path == "fleet send"
-                else "default " + {"effort": "xhigh", "model": "gpt-6.3-astra"}[action.dest]
+                else "default " + {"effort": "xhigh", "model": agent_spec.DEFAULT_MODEL}[action.dest]
             )
             purpose = purpose.split("Default")[0].strip() or "Select the worker " + action.dest + "."
         elif action.dest in ("workspace_root", "pc_root"):

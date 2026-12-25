@@ -14,7 +14,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from conftest import write_auth_json
-from provider_harness import CATALOG, TOKEN, Harness
+from provider_harness import CATALOG, TOKEN, WORKER_CATALOG, Harness
 from test_managed_gateway import _free_port
 
 from dot_bridge import (
@@ -605,6 +605,7 @@ def test_startup_lease_contention(tmp_path, monkeypatch):
 def test_managed_catalog_proof(tmp_path, monkeypatch):
     raw = "a" * 64
     h = Harness(tmp_path, instance="c" * 32, principals=http_server.parse_token_specs([raw]))
+    h.bundle.backend.get_wham_models.return_value = {"models": WORKER_CATALOG}
     try:
         root = h.home / ".dot_bridge"
         root.mkdir(exist_ok=True)
@@ -613,7 +614,7 @@ def test_managed_catalog_proof(tmp_path, monkeypatch):
         (root / "managed.json").write_text(json.dumps(lease))
         monkeypatch.setattr(gateway, "_active", lambda _: True)
         rows = desktop._gateway_catalog(h.home, h.base + "/v1", False)
-        assert rows and rows[0]["slug"] == CATALOG[0]["slug"]
+        assert rows and rows[0]["slug"] == WORKER_CATALOG[0]["slug"]
         output = acceptance.run_acceptance(h.home, clients="openai", port=h.server.server_port)
         assert output["ok"]
         assert raw not in json.dumps(output)

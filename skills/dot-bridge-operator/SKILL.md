@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=412a245b7e34f94c5fa7fe5788fe9d51cf437b74a1219e2d448973d67a53d0f7 -->
+<!-- bridge-sha256: PinnedSha256=acf25c4295f552871e37efc83f5e4c9394b26411cb2d4c22fabccbb87d0ab121 -->
 
 # dot-bridge-operator
 
@@ -182,7 +182,8 @@ Live doctor treats sample failures as advisories.
 Gateway status and /readyz report cached timings by family.
 Sample failures never change readiness.
 
-Use `--log-level debug` for RPC timings. Warnings also reach stderr.
+Use `--log-level debug` for RPC timings. With `trace`, each call also lists its HTTP `steps` with their times.
+Warnings also reach stderr.
 MCP and gateway diagnostics rotate under .dot_bridge/logs.
 Doctor and status report MCP and gateway log paths.
 Contract reports response-header wait as server_ms.
@@ -468,7 +469,7 @@ dot_bridge fleet run docs --brief brief.md
 | `--brief FILE` | `required` | `UTF-8 instructions.` |
 | `--account ACCOUNT` | `optional` | `Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session.` |
 | `--effort EFFORT` | `optional, default xhigh` | `Reasoning effort, if the model offers it.` |
-| `--model MODEL` | `optional, default gpt-6.3-astra` | `Select the worker model.` |
+| `--model MODEL` | `optional, default gpt-6.2-astra` | `Select the worker model.` |
 | `--out OUT` | `optional` | `Checkpoint and report directory. Defaults to the working directory.` |
 | `--skip-git-repo-check` | `optional` | `Explicitly allow a non-repository working directory.` |
 | `--sandbox {read-only,workspace-write}` | `optional` | `Override the profile sandbox for the working directory. --out only selects report paths.` |

@@ -83,7 +83,7 @@ def test_capability_hints(dispatcher, tmp_path):
     d, _ = dispatcher
     write_catalog(
         tmp_path / "home",
-        [dict(slug="gpt-6.3-astra", default_reasoning_level="low", supported_reasoning_levels=["low", "high"])],
+        [dict(slug="gpt-6.2-astra", default_reasoning_level="low", supported_reasoning_levels=["low", "high"])],
     )
     cap = call(d, "capabilities")
     assert cap["models"][0]["catalog_effort_hint"] == "low"
