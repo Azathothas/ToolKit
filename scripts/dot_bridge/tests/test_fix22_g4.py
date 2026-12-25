@@ -1198,15 +1198,27 @@ def test_unreadable_checks_reset_after_running(h, monkeypatch):
         _until(lambda: drivers and drivers[0]._admitted_at)
         driver = drivers[0]
         original = h.asb.list_turns
-        for count in (1, 2, 0, 1, 2, 3):
+        for count in (1, 2, 0, 1, 2):
             h.asb.list_turns = original if count == 0 else Mock(side_effect=AsbRpcError("unavailable", status_code=503))
             clock.t += 45
             _until(lambda count=count: driver._missing_checks == count)
-            if count < 3:
-                assert not h.asb.interrupts and not result.done()
+            assert not h.asb.interrupts and not result.done()
+        # The third failed lookup replaces the silent stream. It proves nothing about the turn.
+        clock.t += 45
+        _until(lambda: driver.signals.get("reattached"))
+        assert not h.asb.interrupts and not result.done()
+        h.asb.feed(driver.thread_id).put(
+            notif(
+                "itemCompleted",
+                threadId=driver.thread_id,
+                turnId=driver.turn_id,
+                item={"agentMessage": {"text": "from items"}},
+            )
+        )
+        h.asb.feed(driver.thread_id).put(done(driver.thread_id, driver.turn_id))
         reply = result.result(5)
-    assert "turn_stalled" in reply.text and "response.completed" not in reply.text
-    assert h.asb.interrupts == [driver.turn_id]
+    assert "response.completed" in reply.text and "turn_stalled" not in reply.text
+    assert not h.asb.interrupts and len(h.asb.added) == 1
 
 
 def test_agent_wait_does_not_end_quiet_worker(h, monkeypatch, tmp_path):

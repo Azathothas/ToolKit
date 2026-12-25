@@ -71,7 +71,9 @@ def test_lost_follow_up(tmp_path):
     clock = [0]
     client = object.__new__(AsbClient)
     final = "x" * 10000
-    client.list_items = pages([answer(final)]).list_items
+    history = pages([answer(final)]).list_items
+    # The final item exists only after the turn has ended.
+    client.list_items = lambda *a, **kw: history(*a, **kw) if clock[0] >= 40 else {"items": []}
 
     def turns(*args, **kwargs):
         if clock[0] == 0:
