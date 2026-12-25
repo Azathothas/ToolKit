@@ -360,6 +360,8 @@ class TurnLost(BridgeError):
         self.over = over
 
 
+# Failures that a second turn would only repeat.
+FINAL_TURN_CODES = frozenset({dot_limits.WORKER, dot_limits.DAILY, "model_unavailable"})
 # Ends of the local reader. They prove nothing about the turn at the service.
 READER_LOSS_CODES = frozenset(
     {"stream_lost", "upstream_unavailable", "asb_rpc_error", "timeout", "turn_stalled", "rate_limit_exceeded"}
@@ -2531,6 +2533,8 @@ class WorkerBridge:
             binding, kind = self._resolve_binding(st, req, owner, hashes)
         binding = self._lock_binding(st, binding, rebuildable=rebuildable)
         rebuild = False
+        # A failed turn is reported once. A repeat of its request then starts a new turn.
+        reported = saved.get("state") == "active"
         try:
             evidence_start = time.time()
             if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
@@ -2573,7 +2577,7 @@ class WorkerBridge:
                         binding=saved,
                     )
                 except BridgeError as exc:
-                    if exc.code != "worker_lost" or resume_only:
+                    if exc.code != "worker_lost":
                         raise
                     self._rebuild(st, binding, req, environment, hashes, TurnLost())
                     rebuild, saved = True, {}
@@ -2582,6 +2586,10 @@ class WorkerBridge:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
                 receipt.answered()
+                if reported and receipt.safe and self._turn_failed(st, binding.handle, saved):
+                    self._rebuild(st, binding, req, environment, hashes, TurnLost())
+                    rebuild, saved = True, {}
+            if saved:
                 binding.calls = {}
                 exchange = Exchange(
                     self,
@@ -2665,6 +2673,18 @@ class WorkerBridge:
             raise
         return exchange
 
+    @staticmethod
+    def _turn_failed(st, handle, saved):
+        """The service reports this turn as failed, for a reason that a new turn can avoid."""
+        if handle.status not in ("failed", "interrupted") or handle.error_code in FINAL_TURN_CODES:
+            return False
+        cause = getattr(handle, "upstream_error", None)
+        if isinstance(cause, UsageLimitExceededError):
+            return False
+        if isinstance(cause, BridgeError) and cause.details.get("turn_failed"):
+            return True
+        return replay.lookup(st.pool.asb, handle.session.thread_id, saved.copy()).status in ("failed", "interrupted")
+
     def _rebuild(self, st, binding, req, environment, hashes, lost=None):
         """Drop a lost turn, so that the next admission starts a new thread from the request history.
 
@@ -2709,7 +2729,7 @@ class WorkerBridge:
         rebuilds = int(saved.get("rebuilt", 0))
         if rebuilds >= MAX_REBUILDS:
             raise _conflict(
-                f"The gateway submitted this request {rebuilds} times to a new worker, and each reply was lost. "
+                f"The gateway repeated this request {rebuilds} times on a new worker and got no answer. "
                 "Send a new message to continue from the conversation history.",
                 "rebuild_limit",
                 operator_action=replay.MANUAL_ACTION,
@@ -2798,7 +2818,7 @@ class WorkerBridge:
             elif status == "completed":
                 return TurnLost()
         elif (
-            status in ("failed", "interrupted", "not_found")
+            status in ("failed", "interrupted", "ended", "not_found")
             or isinstance(exc, ThreadNotFoundError)
             or live.status in TERMINAL_TURN_STATES
             and live.error_code not in READER_LOSS_CODES
@@ -2885,7 +2905,7 @@ class WorkerBridge:
         status = result.status
         if result.outcome == "unknown" and self._thread_gone(session.pool.asb, session.thread_id, request_deadline):
             raise TurnLost()
-        if submitted and status in ("failed", "interrupted"):
+        if submitted and status in ("failed", "interrupted", "ended"):
             # The turn ended around a lost tool delivery. The request still has the result.
             raise TurnLost()
         if not turn:

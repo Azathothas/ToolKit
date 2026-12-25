@@ -15,7 +15,7 @@ from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import __version__, http_server, provider_bridge, replay
 from dot_bridge.asb import RPC_METHODS
-from dot_bridge.errors import AsbRpcError, BridgeError, ThreadNotFoundError
+from dot_bridge.errors import AsbRpcError, BridgeError, ThreadNotFoundError, refusal_reason
 
 PATH = "/v1/responses"
 CAP = fixture("codex_turn_request.json")
@@ -250,6 +250,35 @@ def test_failed_cleanup_does_not_block_the_rebuild(h):
     for _ in range(3):
         assert completed(h.post(PATH, body, CAP["headers"]))["output_text"] == "rebuilt"
     assert len(h.asb.added) == 2
+
+
+def test_failed_turn_is_reported_once_and_then_repeated(h):
+    """A retry must not read the same failed turn again and again."""
+    headers = CAP["headers"]
+
+    def fail(t, u, _):
+        h.asb.listed_turns[t] = [dict(id=u, status="TURN_STATUS_FAILED")]
+        return [done(t, u, "TURN_STATUS_FAILED")]
+
+    h.asb.script = fail
+    assert sse_events(h.post(PATH, CAP["body"], headers).text)[-1]["type"] == "response.failed"
+    answer_with(h.asb, "second turn")
+    replies = [h.post(PATH, CAP["body"], headers) for _ in range(3)]
+    assert all(completed(r)["output_text"] == "second turn" for r in replies)
+    assert len(h.asb.added) == len(threads(h.asb)) == 2
+
+
+def test_repeated_turn_failures_are_limited(h):
+    headers = CAP["headers"]
+
+    def fail(t, u, _):
+        h.asb.listed_turns[t] = [dict(id=u, status="TURN_STATUS_FAILED")]
+        return [done(t, u, "TURN_STATUS_FAILED")]
+
+    h.asb.script = fail
+    replies = [h.post(PATH, CAP["body"], headers) for _ in range(7)]
+    assert len(h.asb.added) == 1 + provider_bridge.MAX_REBUILDS
+    assert replies[-1].status_code == 409 and replies[-1].headers["x-should-retry"] == "false"
 
 
 # --- the outcome stays unknown ---
@@ -573,6 +602,18 @@ def test_receipt_lock_of_another_request_is_retryable(h, monkeypatch):
 # --- access log ---
 
 
+@pytest.mark.parametrize(
+    ("details", "reason"),
+    [
+        ({"turn_failed": True, "service_code": "SERVER_OVERLOADED"}, "server_overloaded"),
+        ({"turn_failed": True, "service_code": "free text of the service"}, "turn_failed"),
+        ({"outage": True}, "service_unreachable"),
+    ],
+)
+def test_reason_is_a_fixed_name(details, reason):
+    assert refusal_reason(BridgeError("private words", code="asb_rpc_error", details=details)) == reason
+
+
 def test_every_refusal_row_has_a_reason_and_a_version(h):
     body, _ = pause(h, IDENTITY["header"])
     secret = "private words"
@@ -585,10 +626,7 @@ def test_every_refusal_row_has_a_reason_and_a_version(h):
     rows = h.log(5)
     assert all(row["version"] == __version__ for row in rows)
     assert "reason" not in rows[0]
-    assert [row["reason"] for row in rows[1:]] == [
-        "unknown_tool_result",
-        "provider_bridge._array",
-        rows[3]["reason"],
-        "asb_rpc_error",
-    ]
-    assert rows[3]["reason"] and secret not in h.log_path.read_text(encoding="utf8")
+    unknown_tool, bad_tools, bad_model, failed_turn = (row["reason"] for row in rows[1:])
+    assert unknown_tool == "unknown_tool_result" and bad_tools == "provider_bridge._array" and bad_model
+    assert failed_turn in ("asb_rpc_error", "turn_failed")
+    assert secret not in h.log_path.read_text(encoding="utf8")

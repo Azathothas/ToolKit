@@ -3910,7 +3910,10 @@ def create_http_server(
         ) -> None:
             fields = ex.log_fields()
             if ex.error_code:
-                fields.update(self._rpc or _rpc_fields(getattr(ex.handle, "upstream_error", None)))
+                cause = getattr(ex.handle, "upstream_error", None)
+                fields.update(self._rpc or _rpc_fields(cause))
+                if isinstance(cause, BridgeError) and cause.code == ex.error_code:
+                    log.setdefault("reason", refusal_reason(cause))
             if outcome := getattr(ex, "recovery", None) or getattr(req.receipt, "recovery", None):
                 fields["replay_outcome"] = outcome
             if getattr(ex, "spare_timings", None) is not None:

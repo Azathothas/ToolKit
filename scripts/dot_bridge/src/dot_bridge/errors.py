@@ -725,6 +725,9 @@ def refusal_reason(exc: BaseException) -> str:
     if reason := getattr(exc, "reason", None):
         return str(reason)
     details = getattr(exc, "details", None) or {}
+    if details.get("turn_failed"):
+        service = str(details.get("service_code") or "")
+        return service.lower() if re.fullmatch(r"[A-Za-z0-9_]{1,64}", service) else "turn_failed"
     for key, reason in (
         ("frontier", "history_incomplete"),
         ("outage", "service_unreachable"),
