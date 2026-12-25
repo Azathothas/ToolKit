@@ -437,6 +437,9 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
             def compact(field):
+                if field == NAME:
+                    # In the regular expressions of JSON Schema, \w is exactly A-Za-z0-9_.
+                    return {**field, "pattern": field["pattern"].replace("A-Za-z0-9._-", r"\w.-")}
                 if field == {"type": "string", "minLength": 1}:
                     return {"type": "string"}
                 if field.get("type") == "string" and field.get("enum"):

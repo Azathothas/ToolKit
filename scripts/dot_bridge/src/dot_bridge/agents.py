@@ -402,7 +402,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "inline_artifacts": BOOL,
                 "require_fresh": BOOL,
                 "strip_prefix": TEXT,
-                "dest": dict(TEXT, description="Relative"),
+                "dest": dict(TEXT, description="Relative."),
                 "overwrite": BOOL,
                 "verbose": VERBOSE,
             },
