@@ -887,15 +887,18 @@ def dial(manager, worker, row, connect, deadline, caller_ticket):
     entry = ticket_entry(member, caller_ticket)
     if entry and entry["kind"] != "session":
         return open_portal(connect, deadline)
-    old = proof_age(member) > JUST_PROVEN_S and standing_proof(member, worker)
+    standing = standing_proof(member, worker)
     try:
         return connect()
     except Exception as exc:
         no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
-        if not old and classify_failure(exc, scope="portal") != Outcome.TRANSIENT:
+        final = classify_failure(exc, scope="portal") != Outcome.TRANSIENT
+        # The machine can have stopped right after the last proof, so a refusal always asks for a new one.
+        asks = standing and (final or proof_age(member) > JUST_PROVEN_S)
+        if final and not asks:
             raise
     with request_deadline(deadline):
-        if old:
+        if asks:
             with suppress(LeaseRowChanged):  # Another login repaired it meanwhile, or the next dial says what it is.
                 prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
         if no_machine:
