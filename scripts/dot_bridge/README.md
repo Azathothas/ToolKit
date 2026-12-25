@@ -432,7 +432,7 @@ A failed proactive refresh returns the still-valid token and backs off for 60 se
 
 ### Revoked sign-in
 
-The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary, for up to 10 seconds, and does not wait for ChatGPT Desktop. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
+The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary and does not wait for ChatGPT Desktop. Bridge limit (fixed): 10 seconds. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
 
 `refresh-last.json` records the refusal for the `auth.json` that is on the disk. `status` and `doctor` read it without a network call. Other commands answer from it for 300 seconds and then ask the service again. A new sign-in writes `auth.json` and ends the record at once.
 
@@ -441,7 +441,7 @@ The service can answer HTTP 401 with a code that names the key as revoked, such 
 | The service names the key as revoked or refused | The sentence above |
 | The key expired, or the clock of this PC is wrong | Nothing. The refresh ladder repairs it. If the ladder fails, the error names each step and does not say revoked. |
 | HTTP 401 without a code | `HTTP 401 without a reason from the service. A proxy can answer like this.` |
-| HTTP 403 | `forbidden`, `account_restricted` or `edge_blocked` |
+| HTTP 403 | The code of the refusal, such as `forbidden` |
 | No connection | `Could not reach ChatGPT` |
 
 A client of the gateway gets HTTP 401 with the state and the advice to ask the person who runs the gateway. It gets no command and no path of that computer.

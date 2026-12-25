@@ -2399,12 +2399,24 @@ class QuotaInspector:
     ) -> dict[str, Any]:
         """Full multi-source quota & hidden Dot signals report."""
         from .dot_limits import snapshot
+        from .upstream import ask_once
 
         out: dict[str, Any] = {
             "preflight": self.preflight(use_cache=False),
             "dot": snapshot(self.ledger.codex_home),
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
         }
+        # The preflight repeated its requests to both services. If none answered, every part here asks once.
+        with ask_once(out["preflight"]["source"] == "none"):
+            self._add_parts(
+                out,
+                include_history=include_history,
+                include_breakdown=include_breakdown,
+                include_flags=include_flags,
+            )
+        return out
+
+    def _add_parts(self, out, *, include_history, include_breakdown, include_flags):
         try:
             out["wham_usage"] = _codex_fields(self.backend.get_usage())
         except BridgeError as exc:
@@ -2441,4 +2453,3 @@ class QuotaInspector:
                 out["account_plan_flags"] = quota_fields(self.backend.get_account_plan_flags())
             except BridgeError as exc:
                 component_error(out, "account_plan_flags_error", exc)
-        return out

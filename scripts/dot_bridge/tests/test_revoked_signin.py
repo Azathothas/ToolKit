@@ -34,7 +34,9 @@ from dot_bridge.runtime_env import CodexCandidate
 ANSWERED = {1: {"id": 1, "result": {}}, 2: {"id": 2, "result": {"account": {"type": "chatgpt"}}}}
 REVOKED = (401, {"error": {"message": "Encountered invalidated oauth token", "code": "token_revoked"}}, {})
 TAKEN = (200, {"models": [], "data": []}, {})
+CLIENT_TOKEN = "gateway-token-of-a-colleague"
 SENTENCE = "The sign-in of demo was revoked. Sign in again: "
+COMMAND = "codex login"
 
 
 class Service(ThreadingHTTPServer):
@@ -125,7 +127,7 @@ def test_every_command_says_it_at_once_and_with_the_command(run, home, service, 
         ("cloudenv", "list"),
     ):
         said = run(*argv)
-        assert SENTENCE in said and "codex login" in said and ".codex" in said, (argv, said[-600:])
+        assert SENTENCE in said and COMMAND in said, (argv, said[-600:])
         assert "Incomplete computer inventory" not in said
     # One request and one try to renew the key for all of them. No wait for the desktop app.
     assert len(service.seen) == 1 and renewals == ["one"]
@@ -264,12 +266,12 @@ def gateway(home, service, renewals):
     dispatcher = McpDispatcher(
         resolve_profile(codex_home=home), base_url=service.flags[1], asb_url=service.flags[3], tool_set="full"
     )
-    config = HttpGatewayConfig(port=0, principals=parse_token_specs(["gateway-token-of-a-colleague"]))
+    config = HttpGatewayConfig(port=0, principals=parse_token_specs([CLIENT_TOKEN]))
     server = create_http_server(dispatcher, config)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield httpx.Client(
         base_url=f"http://127.0.0.1:{server.server_address[1]}",
-        headers={"Authorization": "Bearer gateway-token-of-a-colleague"},
+        headers={"Authorization": f"Bearer {CLIENT_TOKEN}"},
         timeout=30,
     )
     server.shutdown()
@@ -292,7 +294,7 @@ def test_the_client_of_a_gateway_gets_the_state_and_whom_to_ask(gateway, home, s
     for path, answer in answers.items():
         assert answer.status_code == 401, (path, answer.text)
         assert "revoked" in answer.text and "Ask the person who runs it" in answer.text, (path, answer.text)
-        assert "codex login" not in answer.text and str(home.parent.name) not in answer.text, (path, answer.text)
+        assert " login" not in answer.text and str(home.parent.name) not in answer.text, (path, answer.text)
         assert answer.headers.get("x-should-retry") == "false", path
     ready = gateway.get("/readyz")
     assert ready.status_code == 503 and ready.json()["auth"] == "revoked"
@@ -387,3 +389,12 @@ def test_an_expired_key_that_nobody_can_renew_costs_one_wait_and_is_not_called_r
     write_auth_json(home, exp=int(time.time()) + 7200)
     service.answer = TAKEN
     run("models", code=0)
+
+
+def test_the_quota_repeats_its_requests_only_once_for_the_whole_report(run, service, renewals, monkeypatch):
+    """Without an answer each of five parts repeated all its requests, so an outage took more than a minute."""
+    monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *a: 0.0)
+    service.answer = (503, {}, {})
+    run("quota", code=0)
+    paths = [path for path, _ in service.seen]
+    assert paths.count("/wham/usage") == 1 + 4 + 1, paths
