@@ -308,6 +308,20 @@ def test_limit_refusal_gives_the_container_slot_back(managed_client, managed, li
     assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")
 
 
+def test_limit_refusal_keeps_a_running_container(managed_client, managed, limited):
+    d = managed_client
+    limited["on"] = False
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    assert wait_ready(d, ["ci"])[0]["status"] == "completed"
+    limited["on"] = True
+    tool(d, "send", name="ci", message="second")
+    assert_never_sent(wait_ready(d, ["ci"])[0])
+    limited["on"] = False
+    tool(d, "send", name="ci", message="third")
+    assert wait_ready(d, ["ci"])[0]["status"] == "completed"
+    assert len(managed.asb.forks) == 1 and not managed.asb.archived
+
+
 # --- uncertain forks have a bounded life and a visible age ---
 
 

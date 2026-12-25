@@ -3427,13 +3427,15 @@ class AgentTeam:
                 retry = None
                 preparing = True
                 try:
-                    if not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
-                        # Refuse here, not before the slot was taken, so that cleanup below gives it back.
-                        dot_limits.admit(self.root.parent.parent)
-                    update("running", phase="preparing cloud environment")
                     # The snapshot selects a new fork. An existing session uses its
                     # bound environment and pool.acquire verifies its generation.
                     resume = row["turn"] > 1 and helper in (one.get("workers") or {})
+                    if not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
+                        # A refusal gives a new slot back in the cleanup below. An existing container stays.
+                        keep = resume and not batch
+                        dot_limits.admit(self.root.parent.parent)
+                        keep = False
+                    update("running", phase="preparing cloud environment")
                     config = {}
                     if not resume and hasattr(pool, "prepare_managed"):
                         config = prepare(
@@ -4748,7 +4750,8 @@ class AgentTeam:
                     error_code, retry_after = "cloud_env_connecting", retry_seconds(exc, 5)
                 error = error_message(exc, error_code, row.get("backend", "codex"))
                 sent = any(
-                    receipt.get("submission") in ("admitted", "unknown") for receipt in row["_diagnostics"].values()
+                    receipt.get("error_code") and receipt.get("submission") in ("admitted", "unknown")
+                    for receipt in row["_diagnostics"].values()
                 )
                 if error_code == "cloud_env_connecting":
                     error = SENT_REFUSED if sent else error.replace("retry_after_s seconds", f"{retry_after} seconds")
@@ -11123,16 +11126,18 @@ class AgentTeam:
             due, attempt = retries.get(row["id"], (now + CLEANUP_RETRY_S[0], 0))
             if now >= due and not self._shutdown.is_set():
                 attempt += 1
+                # A process that starts after a long pause first gives the service its chance.
+                last = attempt >= len(CLEANUP_RETRY_S)
                 due = time.monotonic() + CLEANUP_RETRY_S[min(attempt, len(CLEANUP_RETRY_S) - 1)]
                 try:
-                    self._retry_cleanup(row)
+                    self._retry_cleanup(row, last)
                 except (BridgeError, OSError, CancelledError) as exc:
                     _log.info("Worker cleanup pending (%s).", getattr(exc, "code", type(exc).__name__))
             self._cleanup_retries[row["id"]] = due, attempt
         waits = [due - time.monotonic() for due, _ in self._cleanup_retries.values()]
         return max(0.05, min([*waits, CLEANUP_RETRY_S[-1]]))
 
-    def _retry_cleanup(self, row):
+    def _retry_cleanup(self, row, last):
         name = row["name"]
         if row["status"] not in ("cleanup_pending", "archiving"):
             # Members of an open batch that a caller asked to close.
@@ -11150,7 +11155,7 @@ class AgentTeam:
                     current["cleanup_since"] = time.time()
                     _atomic_write_json(self._path(name), current)
             return
-        expired = time.time() - since >= CLEANUP_GIVE_UP_S
+        expired = last and time.time() - since >= CLEANUP_GIVE_UP_S
         # Only a caller's close may end a record, and never one with an answer nobody read.
         if row.get("closing") and (row.get("discard_outputs") or not self._delivery_state(row)["unread"]):
             ctx = SimpleNamespace(
@@ -11263,7 +11268,8 @@ class AgentTeam:
                 self._idle_thread.join()
             self._cleanup_due.set()
             if self._cleaner:
-                self._cleaner.join()
+                # A late attempt finds the session closed. The next session repeats it.
+                self._cleaner.join(CONTAINER_STOP_WAIT_S + 5)
             for transfer in self._transfers.values():
                 transfer.join()
             with self._pool_lock:
