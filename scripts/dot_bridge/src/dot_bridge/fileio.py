@@ -3,8 +3,10 @@
 
 `atomic_replace` is the only rename: on Windows a reader, an indexer or Defender that
 holds the target without FILE_SHARE_DELETE makes `os.replace` fail with a sharing
-violation (WinError 5, 32 or 33) for a moment, so it retries those, bounded. Any other
-error, and every error on POSIX, is raised at once.
+violation (WinError 5, 32 or 33) for a moment, so it retries those, bounded. A virus scan
+of a new file took longer than 3 seconds in practice. Any other error, and every error on
+POSIX, is raised at once. Code that also runs without this package has its own short loop:
+upgrade_install.rename, user_scheduler.atomic and documentation.reconcile.
 
 `restrict_to_owner` is what chmod 0600 means on Windows, where chmod only toggles the
 read-only bit: a protected DACL that grants the current user alone full control, so
@@ -19,7 +21,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-REPLACE_ATTEMPTS = 11
+REPLACE_ATTEMPTS = 20
 REPLACE_BACKOFF_SECONDS = 0.05
 # ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
 # ERROR_LOCK_VIOLATION: all transient while another process holds the file.
@@ -49,7 +51,7 @@ def atomic_replace(
     attempts: int = REPLACE_ATTEMPTS,
     before_replace: Callable[[], None] | None = None,
 ) -> None:
-    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
+    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~10 s)."""
 
     def replace():
         if before_replace is not None:

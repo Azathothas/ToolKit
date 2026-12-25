@@ -65,7 +65,15 @@ def atomic(path, data):
             tmp.unlink()
             raise
     try:
-        tmp.replace(path)
+        # Windows refuses the rename while a scanner or reader holds either file.
+        for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
+            try:
+                tmp.replace(path)
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         tmp.unlink(missing_ok=True)
 

@@ -34,7 +34,6 @@ import datetime as dt
 import hashlib
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -51,6 +50,7 @@ from filelock import FileLock, Timeout
 
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from .fileio import atomic_write_text
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
@@ -957,9 +957,7 @@ def write_selection(home: Path, value: str | None) -> Path:
         "config": value,
         "selected_at": dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z"),
     }
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(body, indent=1) + "\n")
     return path
 
 

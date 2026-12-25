@@ -271,7 +271,7 @@ def recover_legacy(root, bins):
 
 def rename(source, target):
     # This file also runs standalone, so it cannot use fileio.atomic_replace.
-    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, None):
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, None):
         try:
             source.replace(target)
             return
