@@ -54,7 +54,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Model seconds from admission"
+TIMEOUT_DESCRIPTION = "Seconds the model may work."
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -368,13 +368,9 @@ SPAWN_RULE = (
 
 
 def spawn_description() -> str:
-    from .worker_plane import fork_concurrency
-
     return (
-        f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
-        "Dot credits. "
-        f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
+        f"Start a worker ({'+'.join(SOLO_INPUTS)}) or a batch ({BATCH_INPUT}, named <first assignment>-batch). "
+        "Spends Dot credits. After a lost reply repeat it with the same request_key"
     )
 
 
@@ -389,8 +385,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a batch turn [request_key]"
-LIST_DESCRIPTION = "List workers & unread turns"
+SEND_DESCRIPTION = "Send a worker or batch its next message"
+LIST_DESCRIPTION = "List your workers and unread answers"
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -398,7 +394,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Read pending text pages. UTF-8 total_bytes"
+    return "Wait for answers and read them"
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -538,14 +534,12 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished last_successful all ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. eof/hashes"
-REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "file_output_disabled? extract_files -> content. Save full_answer/page_only"
-)
-ADOPT_DESCRIPTION = "Take ownership of an orphan"
-CLOSE_DESCRIPTION = "Close by name to archive"
-CAPABILITIES_DESCRIPTION = "List roots & models (refresh=true)"
+_RESULT_OPTIONS = "Read an answer again or save its files. A long one has pages. "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof"
+REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof. file_output_disabled? extract_files returns the content"
+ADOPT_DESCRIPTION = "Take over a worker whose session ended"
+CLOSE_DESCRIPTION = "Archive a worker and free its name"
+CAPABILITIES_DESCRIPTION = "List models, limits and file roots. refresh=true asks the service"
 
 
 def fork_observations(ledger):
