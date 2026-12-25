@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=27646d28ff29cbcf28c65709f328f2eaca9ce303a5b52bdd388f044bf728d516 -->
+<!-- bridge-sha256: PinnedSha256=012e4093c298a2d8505cd9d29abc6310f2732af7e9bacbb95038bf5911fb7c5e -->
 
 # dot-bridge-cloud
 
@@ -176,7 +176,6 @@ Use an installed OpenSSH client for the SSH steps.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
-     With two profiles use `ssh -F` with one file for each, because the first `Host *.dbr` decides.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
