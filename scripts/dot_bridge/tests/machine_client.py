@@ -5,6 +5,8 @@
 COUNT FILE  append a line: shows how often the work ran       SLEEP S     work for a while
 DETACH      leave a child in a session of its own             MODEL TEXT  one request through the provider
 FAIL TEXT   end the turn as failed                            SILENT      end without any event
+UNTIL FILE  work until this file exists
+BIG BYTES   an answer of control characters, the worst case for JSON
 """
 
 import json
@@ -92,6 +94,11 @@ def main():
             subprocess.Popen(["setsid", "sleep", "300"])
         elif order == "MODEL":
             said.append(model(settings, rest))
+        elif order == "UNTIL":
+            while not Path(rest).exists():
+                time.sleep(0.05)
+        elif order == "BIG":
+            said.append("\x01" * int(rest))
         elif order == "FAIL":
             out(type="turn.failed", error=dict(message=rest))
             return 1

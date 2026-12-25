@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -31,12 +32,14 @@ TESTS = Path(__file__).resolve().parent
 SSH = """
 import os, socket, subprocess, sys, threading, time
 from pathlib import Path
-args, forward, config = sys.argv[1:], None, None
+args, forward, config, show = sys.argv[1:], None, None, "-G" in sys.argv
 while args and args[0].startswith("-"):
     word = args.pop(0)
     if word == "-F": config = Path(args.pop(0))
     elif word == "-o": args.pop(0)
     elif word == "-R": forward = args.pop(0).split(":")
+if show:
+    print(config.read_text() if config else ""); sys.exit(0)
 host, command = args
 home = config.parent / "hosts" / host
 with open(home / "calls", "a") as log: log.write(f"{os.getpid()} {'tunnel' if forward else 'call'}\\n")
@@ -83,6 +86,7 @@ class Gateway:
     def __init__(self):
         self.token, self.instance = secrets.token_hex(32), secrets.token_hex(16)
         self.mode, self.seen, self.hold = "ok", [], 0
+        self.now = self.most = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,7 +115,10 @@ class Gateway:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 outer.seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                outer.now += 1
+                outer.most = max(outer.most, outer.now)
                 time.sleep(outer.hold)
+                outer.now -= 1
                 if self.headers.get("Authorization") != "Bearer " + outer.token:
                     return self.send(401, dict(error=dict(code="invalid_bearer_token")))
                 if outer.mode == "limit":
@@ -255,6 +262,11 @@ class Farm:
             done(t, n),
         ]
         self.supervisor = None
+        self.log = []
+        handler = logging.Handler()
+        handler.emit = lambda record: self.log.append(record.getMessage())
+        monkeypatch.setattr(machine_supervisor.log, "handlers", [handler])
+        monkeypatch.setattr(machine_supervisor.log, "level", logging.INFO)
         self.session = self.connect()
 
     def connect(self):
@@ -328,9 +340,14 @@ class Farm:
         (self.supervisor.root / f"wake-{name}").touch()
 
     def close(self):
+        from dot_bridge import machines
+
         self.session.close()
         if self.supervisor:
             self.supervisor.close()
+        for name in machines.load(self.home):  # ends a supervisor process that a test has started
+            machines.remove(self.home, name, force=True)
+        until(lambda: not machines.supervisor(self.home), 30)
         self.gateway.close()
         end_host(self.folder / "hosts")
 
@@ -353,4 +370,16 @@ def stand_ins(farm, order):
                     found.append(line)
         except OSError:
             continue
+    return found
+
+
+def on_host(farm, host, text):
+    """(pid) of the processes of one host whose command line holds the text."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*/environ"):
+        with contextlib.suppress(OSError):
+            if f"HOME={farm.folder / 'hosts' / host}".encode() in entry.read_bytes().split(b"\0"):
+                line = (entry.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+                if text in line:
+                    found.append(int(entry.parent.name))
     return found

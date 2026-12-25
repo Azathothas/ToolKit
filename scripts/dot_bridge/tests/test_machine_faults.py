@@ -270,8 +270,10 @@ def test_a_look_waits_for_a_start_that_is_under_way(tmp_path):
         thread.start()
         time.sleep(0.3)
         (folder / "turns" / ("0001-" + "b" * 32)).mkdir()
-        agent.write(folder / "runner.json", json.dumps(agent.proof(os.getpid())))
+        owner = open(folder / "runner.lock", "a")  # noqa: SIM115 - held like a runner holds it
+        fcntl.flock(owner, fcntl.LOCK_EX)
     thread.join(5)
+    owner.close()
     assert [turn["state"] for turn in seen[0]["turns"]] == ["queued"]
 
 

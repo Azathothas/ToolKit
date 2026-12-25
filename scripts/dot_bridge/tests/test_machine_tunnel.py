@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: 0BSD
 """Registration, the guarded way to the gateway and the supervisor of all tunnels."""
 
+import contextlib
 import http.client
 import json
 import os
+import shutil
+import socket
 import ssl
+import subprocess
 import sys
 import tarfile
 import threading
@@ -14,7 +18,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from machine_harness import Gateway, LocalSupervisor, end_host, make_home, make_host, make_ssh, tunnel_pids, until
 
-from dot_bridge import autostart, cli, machine_supervisor, machines
+from dot_bridge import autostart, cli, machine_link, machine_supervisor, machines
 from dot_bridge.errors import BridgeError, ValidationError
 
 linux = pytest.mark.skipif(sys.platform != "linux", reason="The machine side is a Linux program.")
@@ -40,13 +44,17 @@ def register(place, name, token=None):
     machines.add(place.home, name, host="nowhere.invalid")
     if token:
         digest = machines.hashlib.sha256(token.encode()).hexdigest()
-        machines._change(place.home, lambda rows: rows[name].update(token_sha256=digest))
+        machines._change(place.home, lambda rows, *_: rows[name].update(token_sha256=digest))
 
 
-def ask(place, method, path, token, body=None, **headers):
+def port_of(place, name="a"):
+    return until(lambda: place.supervisor.value.ports.get(name))
+
+
+def ask(place, method, path, token, body=None, *, machine="a", **headers):
     """A request as the machine sends it, without the SSH part of the way."""
     context = ssl.create_default_context(cafile=str(place.supervisor.root / "tls" / "ca.pem"))
-    conn = http.client.HTTPSConnection("127.0.0.1", place.supervisor.value.port, timeout=20, context=context)
+    conn = http.client.HTTPSConnection("127.0.0.1", port_of(place, machine), timeout=20, context=context)
     try:
         conn.request(method, path, body, {"Authorization": f"Bearer {token}", **headers})
         reply = conn.getresponse()
@@ -65,7 +73,7 @@ def test_machine_token_allows_model_requests_only(place):
     headers = place.gateway.seen[-1][1]
     assert headers["authorization"] == "Bearer " + place.gateway.token
     assert not [name for name in headers if name.startswith("x-dot")]
-    assert ask(place, "GET", "/v1/codex/models?client_version=1", "b" * 64)[0] == 200
+    assert ask(place, "GET", "/v1/codex/models?client_version=1", "b" * 64, machine="b")[0] == 200
     assert ask(place, "GET", "/healthz", "a" * 64)[0] == 200
     seen = len(place.gateway.seen)
     for method, path in (
@@ -84,9 +92,16 @@ def test_machine_token_allows_model_requests_only(place):
         status, error = ask(place, "POST", "/v1/responses", token, b"")
         assert (status, error["error"]["code"]) == (401, "machine_token_refused")
     assert len(place.gateway.seen) == seen
+    assert ask(place, "POST", "/v1/responses", "b" * 64, b"", machine="a")[0] == 401  # another machine's token
+    old = port_of(place)
+    context = ssl.create_default_context(cafile=str(place.supervisor.root / "tls" / "ca.pem"))
     machines.remove(place.home, "a")
-    assert ask(place, "POST", "/v1/responses", "a" * 64, b"")[0] == 401
-    assert ask(place, "POST", "/v1/responses", "b" * 64, b"")[0] == 200
+    conn = http.client.HTTPSConnection("127.0.0.1", old, timeout=20, context=context)
+    with contextlib.suppress(OSError):  # refused at once, or the listener is gone already
+        conn.request("POST", "/v1/responses", b"", {"Authorization": "Bearer " + "a" * 64})
+        assert conn.getresponse().status == 401
+    until(lambda: "a" not in place.supervisor.value.ports)
+    assert ask(place, "POST", "/v1/responses", "b" * 64, b"", machine="b")[0] == 200
 
 
 def test_removal_cuts_a_running_stream(place):
@@ -197,11 +212,11 @@ def test_git_bash_paths_of_the_machine_commands():
 
 def test_ssh_options_beat_the_users_file():
     row = dict(ssh="ssh", ssh_config="C:/x/config", host="h")
-    argv = machine_supervisor.ssh_argv(row, "cmd", "-o", "ClearAllForwardings=no")
+    argv = machine_link.ssh_argv(row, "cmd", "-o", "ClearAllForwardings=no")
     assert argv[:3] == ["ssh", "-F", "C:/x/config"] and argv[-2:] == ["h", "cmd"]
     for option in ("BatchMode=yes", "ServerAliveInterval=5", "ControlPath=none", "ClearAllForwardings=no"):
         assert option in argv
-    assert '"' not in machine_supervisor.BOOT
+    assert '"' not in machine_link.BOOT
 
 
 def test_scheduled_check_brings_the_supervisor_back(place, monkeypatch):
@@ -327,3 +342,261 @@ def test_release_digests_cover_both_programs():
     for files in machines.CLIENT_FILES.values():
         assert [item["name"] for item in files] == ["codex", "codex-code-mode-host"]
         assert all(len(item["sha256"]) == 64 and machines.CLIENT_VERSION in item["url"] for item in files)
+
+
+# --- the border between machines, and between a machine and this PC ---
+
+
+def raw(place, head, body=b""):
+    """The exact bytes of a request. Returns the status, or None if the connection just closed."""
+    context = ssl.create_default_context(cafile=str(place.supervisor.root / "tls" / "ca.pem"))
+    with (
+        socket.create_connection(("127.0.0.1", port_of(place)), timeout=20) as plain,
+        context.wrap_socket(plain, server_hostname="127.0.0.1") as link,
+    ):
+        link.sendall(head + b"\r\n\r\n" + body)
+        reply = link.recv(4096)
+    return int(reply.split(b" ")[1]) if reply else None
+
+
+def test_header_that_only_the_gateway_would_split(place):
+    register(place, "a", "a" * 64)
+    place.supervisor = LocalSupervisor(place.home)
+    good = b"POST /v1/responses HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + b"a" * 64 + b"\r\nContent-Length: 2"
+    assert raw(place, good, b"hi") == 200
+    seen = len(place.gateway.seen)
+    for line in (
+        b"X-A: a\nx-dot-bridge-force: 1",
+        b"X-A: a\rx-dot-bridge-force: 1",
+        b"X-A: a\x00b",
+        b"X-A: a\r\n folded: b",
+        b"X-A : a",
+        b"X-A",
+        b"Content-Length: 2",
+        b"Authorization: Bearer " + b"a" * 64,
+    ):
+        assert raw(place, good + b"\r\n" + line, b"hi") == 400, line
+    for start in (
+        b"POST /v1/responses?x=1 HTTP/1.1",
+        b"POST /v1/responses HTTP/1.0",
+        b"POST  /v1/responses HTTP/1.1",
+        b"POST /v1/../v1/responses HTTP/1.1",
+        b"GET /v1/codex/models?client_version=1&include_hidden=true HTTP/1.1",
+        b"POST /v1/responses\nX: y HTTP/1.1",
+    ):
+        assert raw(place, good.replace(b"POST /v1/responses HTTP/1.1", start), b"hi") == 403, start
+    assert raw(place, good + b"\r\nTransfer-Encoding: chunked", b"hi") == 411
+    assert raw(place, good.replace(b"Length: 2", b"Length: +2"), b"hi") == 411
+    assert raw(place, good.replace(b"Length: 2", b"Length: 999999999999"), b"hi") == 413
+    assert len(place.gateway.seen) == seen
+    assert raw(place, good + b"\r\nX-Dot-Bridge-Plane: subagent\r\nCookie: a\r\nSession-Id: s", b"hi") == 200
+    headers = place.gateway.seen[-1][1]
+    assert headers["session-id"] == "s" and not {"cookie", "x-dot-bridge-plane"} & headers.keys()
+
+
+def test_one_machine_cannot_use_up_what_others_need(place):
+    register(place, "a", "a" * 64)
+    register(place, "b", "b" * 64)
+    place.supervisor = LocalSupervisor(place.home)
+    place.gateway.mode = "limit"
+    for number in range(machine_supervisor.MAX_NOTES + 20):
+        turn = {"x-dot-bridge-machine-turn": f"{number:032x}"}
+        assert ask(place, "POST", "/v1/responses", "a" * 64, b"", **turn)[0] == 400
+    notes = place.supervisor.root / "outcomes"
+    until(lambda: any(path.name.endswith(f"{number:032x}.json") for path in notes.glob("*.json")))
+    assert len(list(notes.glob("*.json"))) == machine_supervisor.MAX_NOTES
+    context = ssl.create_default_context(cafile=str(place.supervisor.root / "tls" / "ca.pem"))
+    held = []
+    for _ in range(machine_supervisor.MAX_STREAMS):
+        plain = socket.create_connection(("127.0.0.1", port_of(place)), timeout=20)
+        held.append(context.wrap_socket(plain, server_hostname="127.0.0.1"))
+    until(lambda: len(place.supervisor.value.streams["a"]) == machine_supervisor.MAX_STREAMS)
+    with pytest.raises((OSError, http.client.HTTPException)):
+        ask(place, "GET", "/healthz", "a" * 64)
+    assert ask(place, "GET", "/healthz", "b" * 64, machine="b")[0] == 200
+    for link in held:
+        link.close()
+
+
+def test_requests_of_one_machine_leave_room_for_others(place, monkeypatch):
+    """One gateway with 32 slots and 600 requests a minute serves every machine and the user's own client."""
+    assert machine_supervisor.MAX_REQUESTS <= 16 and machine_supervisor.MAX_PER_MINUTE <= 300
+    monkeypatch.setattr(machine_supervisor, "MAX_REQUESTS", 2)
+    monkeypatch.setattr(machine_supervisor, "MAX_PER_MINUTE", 6)
+    monkeypatch.setattr(machine_supervisor, "MINUTE_S", 3)
+    register(place, "a", "a" * 64)
+    register(place, "b", "b" * 64)
+    place.supervisor = LocalSupervisor(place.home)
+    place.gateway.hold = 0.3
+    done = []
+
+    def run():
+        done.append((ask(place, "POST", "/v1/responses", "a" * 64, b"a")[0], time.monotonic()))
+
+    threads = [threading.Thread(target=run) for _ in range(8)]
+    begun = time.monotonic()
+    for thread in threads:
+        thread.start()
+    until(lambda: place.gateway.seen)
+    assert ask(place, "POST", "/v1/responses", "b" * 64, b"b", machine="b")[0] == 200
+    assert time.monotonic() - begun < 1.5
+    for thread in threads:
+        thread.join(20)
+    assert [status for status, _ in done] == [200] * 8 and max(end for _, end in done) - begun > 2.5
+    assert place.gateway.most <= 3  # two of the one machine, one of the other
+
+
+def test_a_note_of_one_machine_is_not_read_for_another(place):
+    turn = "1" * 32
+    paths = {machine_link.outcome_path(place.folder, name, turn) for name in ("a", "b")}
+    assert len(paths) == 2
+
+
+HOSTILE = [None, True, -1, 10**40, 1e308, float("nan"), float("inf"), "", "\x1b[2J\nx", "\ud800", "y" * 70000, [], {}]
+HOSTILE += [[[]], {"a": 1}, "dot_worker_limit", ["codex", 5, {}]]
+
+
+def spoiled(value):
+    """The value with every single field replaced by every hostile one."""
+    if isinstance(value, dict):
+        for key in value:
+            for new in [*HOSTILE, *spoiled(value[key])]:
+                yield {**value, key: new}
+            yield {k: v for k, v in value.items() if k != key}
+    elif isinstance(value, list):
+        for index in range(len(value)):
+            for new in [*HOSTILE, *spoiled(value[index])]:
+                yield [*value[:index], new, *value[index + 1 :]]
+
+
+def test_no_answer_of_a_machine_gets_through_unchecked():
+    turn = dict(id="b" * 32, seq=1, state="finished", started_at=1.0, ended_at=2.0, exit_code=0, terminal="completed")
+    turn.update(error="e", usage=dict(input_tokens=1), workdir="/w", answer="text", answer_bytes=4, log_tail="log")
+    news = dict(turn="b" * 32, offset=5, data="{}")
+    worker = dict(id="a" * 32, exists=True, turns=[turn], files="/f", last_event="{}", last_log="l", events=news)
+    facts = dict(dir="/d", python="3", architecture="x", client="/c", client_version="1", companion=True, free_mb=1)
+    facts.update(
+        cpus=1, gateway=True, gateway_reason="", client_alive_interval="0", ends_user_processes=False, clock=1.0
+    )
+    cases = dict(
+        poll=dict(workers=[worker], tunnel=True),
+        start=dict(replayed=False, workdir="/w", worker=worker),
+        lookup=dict(found=True, worker=worker),
+        stop=dict(stopped=True, processes_left=0, worker=worker),
+        prepare=dict(ready=True, client="/c"),
+        check=facts,
+        install=dict(installed="/c", version="1"),
+    )
+    request = dict(workers=[dict(id="a" * 32)], worker="a" * 32, turn="b" * 32)
+    shapes = {}
+
+    def shape(value):
+        if isinstance(value, dict):
+            return {key: shape(item) for key, item in value.items()}
+        return [shape(item) for item in value] if isinstance(value, list) else None
+
+    def harmless(value):
+        if isinstance(value, dict):
+            return all(harmless(item) for item in value.values())
+        if isinstance(value, list):
+            return all(harmless(item) for item in value)
+        if isinstance(value, str):
+            value.encode()
+            return len(value) <= machine_link.ANSWER_CAP
+        return value is None or isinstance(value, bool) or abs(value) < 2**54
+
+    for op, good in cases.items():
+        answer = machine_link.accept(dict(request, op=op), dict(result=good))
+        shapes[op] = shape(answer["result"]).keys()
+        for bad in [*HOSTILE, *spoiled(good)]:
+            answer = machine_link.accept(dict(request, op=op), dict(result=bad))
+            if "error" in answer:
+                assert answer["error"]["code"] == "invalid_response"
+            else:
+                assert answer["result"].keys() <= shapes[op] | {"events", "token_needed"}
+                assert harmless(answer["result"]), (op, bad)
+    error = dict(code="machine_not_ready", message="m", missing=["codex"], reason="r")
+    for bad in [*HOSTILE, *spoiled(error), dict(error, next_call="x", retry_safe=True)]:
+        found = machine_link.accept(dict(op="start"), dict(error=bad))["error"]
+        assert found.keys() <= {"code", "message", "missing", "reason"} and harmless(found)
+        assert found["code"] in (*machine_link._CODES, "invalid_response")
+        assert "\x1b" not in found["message"] and "\n" not in found["message"]
+
+
+def test_lines_that_try_to_break_the_reader():
+    mark = machine_link.MARK
+    for line in (b"[" * 300_000, b'{"a":' * 300_000, b"9" * 5000, b"\xff\xfe", b"[]", b"1", b"null", b'"x"'):
+        assert machine_link.parse_line(mark + line + b"\n") is None
+    assert machine_link.parse_line(b"login banner {}\n") is None
+    link = machine_supervisor.Link(None)
+    for key in ([], {}, None, 1, "1", "x" * 100):
+        link.answer(dict(id=key, result={}))  # nobody asked
+
+
+def test_two_pcs_with_the_same_path_keep_apart(tmp_path, monkeypatch):
+    """The second PC has its profile at the same path. Here the first one moves away to make room."""
+    monkeypatch.setattr(machines, "_ssh", lambda: "ssh")
+    home = tmp_path / "home"
+    home.mkdir()
+    first = machines.add(home, "m", host="h")["dir"]
+    assert machines.add(home, "m", host="h")["dir"] == first  # stable for one PC
+    home.rename(tmp_path / "other-pc")
+    from dot_bridge import analytics
+
+    analytics._private_dirs.clear()
+    home.mkdir()
+    assert machines.add(home, "m", host="h")["dir"] != first
+    with pytest.raises(ValidationError):
+        machines.add(home, "M", host="h")
+
+
+@pytest.mark.skipif(not shutil.which("ssh"), reason="needs an ssh client")
+def test_lines_of_the_users_ssh_config(tmp_path):
+    config = tmp_path / "config"
+    row = dict(ssh=machines._ssh(), ssh_config=config.as_posix(), host="h")
+    config.write_text("Host h\n  HostName 127.0.0.1\n  RemoteCommand uptime\n  ForwardAgent yes\n")
+    assert machine_link.config_conflicts(row) == []
+    argv = machine_link.ssh_argv(row, "ours")
+    assert "RemoteCommand=none" in argv and "ForwardAgent=no" in argv
+    shown = subprocess.run([*argv[:-2], "-G", "h"], capture_output=True, text=True).stdout.lower()
+    assert "remotecommand uptime" not in shown and "forwardagent no" in shown
+    config.write_text("Host h\n  RemoteForward 9090 localhost:90\n  LocalForward 8080 localhost:80\n")
+    lines = machine_link.config_conflicts(row)
+    assert len(lines) == 2
+    problem = machines._conflict(row, lines)
+    assert "9090" in problem["what"] and "alias" in problem["do"]
+
+
+@linux
+def test_a_forward_in_the_users_config_never_opens(place, monkeypatch):
+    ssh = make_ssh(place.folder)
+    monkeypatch.setattr(machines, "_ssh", lambda: ssh)
+    host = make_host(place.folder, "m1")
+    config = place.folder / "ssh_config"
+    config.write_text("RemoteForward 9090 localhost:90\n")
+    machines.add(place.home, "m1", ssh_config=config, directory="~/dir")
+    place.supervisor = LocalSupervisor(place.home)
+    until(lambda: place.supervisor.value.states.get("m1", {}).get("reason") == "ssh_config_conflict")
+    assert not (host / "calls").exists()
+    report = machines.check(place.home, "m1", wait=1)
+    assert not report["ready"] and "RemoteForward 9090" in report["problems"][0]["what"]
+
+
+def test_a_wrong_clock_is_named():
+    facts = dict(companion=True, client="/c", client_version="1", free_mb=9999, gateway=False)
+    facts.update(gateway_reason="certificate")
+    (problem,) = machines._problems("m", facts, {}, behind=60)
+    assert "60 s behind" in problem["what"] and "clock" in problem["do"]
+
+
+def test_texts_of_the_first_review():
+    from dot_bridge import agent_spec
+
+    assert agent_spec.TIMEOUT_DESCRIPTION.startswith("Model seconds")
+    assert "machine remove m --force" in str(machines._unreachable("m", "x"))
+
+
+def test_a_session_without_machines_loads_no_event_loop():
+    code = "import sys, dot_bridge.machine_workers; print('asyncio' in sys.modules, 'psutil' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False False"
