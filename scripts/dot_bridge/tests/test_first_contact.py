@@ -16,6 +16,8 @@ from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.model_aliases import choices
 from dot_bridge.profiles import resolve_profile
 
+STOP = SignInMissing("no sign-in")
+
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
@@ -56,6 +58,55 @@ def test_a_spawn_without_a_sign_in_says_so_at_once(server, tmp_path):
     assert call(server, "capabilities", refresh=True)[1]
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_the_sign_in_command_names_a_program_that_exists(tmp_path, monkeypatch, found):
+    """post-install can make a private copy. A shell does not find that one by the name codex."""
+    from dot_bridge import model_cli, runtime_env
+
+    own = tmp_path / "private copy" / "codex"
+    own.parent.mkdir()
+    own.write_text("")
+    monkeypatch.setattr(runtime_env, "private_codex", lambda: own)
+    monkeypatch.setattr(model_cli.shutil, "which", lambda name: "codex" if found else None)
+    said = [model_cli.login_command(tmp_path), *map(str, model_cli.login_hints(tmp_path).values())]
+    commands = [text for text in said if "login" in text]
+    assert commands and all((f"'{own}'" in text) != found and text.endswith(" login") for text in commands)
+
+
+def test_another_account_is_not_a_missing_sign_in(tmp_path):
+    """A server keeps the account that it started with. A new sign-in would not help, so nobody is sent there."""
+    from dot_bridge.auth import AuthManager
+    from dot_bridge.errors import AuthError
+
+    client = SimpleNamespace(auth=AuthManager(tmp_path))
+    write_auth_json(tmp_path)
+    require_sign_in(client, tmp_path)
+    client.auth._pin._account = "another"
+    with pytest.raises(AuthError, match="selected account") as error:
+        require_sign_in(client, tmp_path)
+    assert "codex login" not in str(error.value)
+    (tmp_path / "auth.json").write_text("{", encoding="utf-8")
+    with pytest.raises(SignInMissing, match="Cannot read the sign-in"):
+        require_sign_in(client, tmp_path)
+
+
+@pytest.mark.parametrize("backend", ["dots", "codex"])
+def test_only_a_dot_worker_needs_the_sign_in_of_chatgpt(tmp_path, monkeypatch, backend):
+    """A Codex worker runs the Codex program, which can use an API key or the key store of the system."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text('{"OPENAI_API_KEY": "test"}', encoding="utf-8")
+    d = McpDispatcher(resolve_profile(codex_home=tmp_path), allow_codex_credits=True)
+    d.handle_message({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "test", "version": "1"}}})
+    asked = []
+    monkeypatch.setattr(agents, "require_sign_in", lambda *a, **kw: asked.append(a) or (_ for _ in ()).throw(STOP))
+    monkeypatch.setattr(d.team, "_workspace", lambda args: (_ for _ in ()).throw(ValidationError("went on")))
+    try:
+        answer, failed = call(d, "spawn", name="one", prompt="hello", backend=backend)
+        assert failed and ("went on" in answer["error"]) == (backend == "codex") and bool(asked) == (backend == "dots")
+    finally:
+        d.close()
+
+
 def test_a_remote_client_gets_no_path_of_this_computer(tmp_path):
     from dot_bridge.auth import AuthManager
 
@@ -92,6 +143,9 @@ CLEAN = {"remote_thread_created": False, "remote_archive": "not_needed"}
         ({"threads": {"one": "thread"}}, {}),
         ({"workers": {"one": "key"}}, {}),
         ({"inflight": {"1": ["one"]}}, {}),
+        ({"pending_turns": {"2": ["one"]}}, {}),
+        ({}, {"container_lease": {"id": "env"}}),
+        ({"turns": [{"turn": 1, "helpers": ["two"], "diagnostics": CLEAN}]}, {}),
         ({"slot_owner": "me"}, {}),
         ({"backend": "codex"}, {}),
         ({"turns": []}, {}),
@@ -148,21 +202,21 @@ def test_a_refused_model_comes_last_and_is_never_suggested(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Only Windows refuses a read during a replacement")
-def test_a_record_that_is_replaced_at_this_moment_is_read_again(tmp_path, monkeypatch):
+def test_a_record_that_another_program_holds_is_read_again(tmp_path):
+    """With a real hold, because open() does not report the Windows code that a made-up error would have."""
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
     path = tmp_path / "one.json"
     path.write_text("{}", encoding="utf-8")
-    reads = []
-    real = type(path).read_text
-
-    def busy(self, *a, **kw):
-        reads.append(self)
-        if len(reads) < 3:
-            raise PermissionError(13, "denied", str(self), 5)
-        return real(self, *a, **kw)
-
-    monkeypatch.setattr(type(path), "read_text", busy)
-    monkeypatch.setattr(fileio, "REPLACE_BACKOFF_SECONDS", 0.001)
-    assert fileio.read_shared(path) == "{}" and len(reads) == 3
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    held = kernel.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+    with pytest.raises(PermissionError):
+        path.read_text(encoding="utf-8")
+    threading.Timer(0.1, kernel.CloseHandle, (wintypes.HANDLE(held),)).start()
+    assert fileio.read_shared(path) == "{}"
 
 
 def test_a_worker_record_uses_the_patient_read(server, monkeypatch):

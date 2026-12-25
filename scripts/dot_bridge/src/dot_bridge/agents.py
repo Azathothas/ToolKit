@@ -9641,7 +9641,7 @@ class AgentTeam:
         try:
             require_sign_in(client, home, local=local)
         except SignInMissing as exc:
-            if refresh:
+            if refresh and not self.allow_codex_credits:
                 raise
             sign_in = {"sign_in": "missing", **exc.details}
         from .capability_cache import capability_snapshot
@@ -10439,7 +10439,9 @@ class AgentTeam:
                     common_only=len(private) < len(tasks),
                 )
             bundle = self.clients()
-            require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
+            if backend == "dots":
+                # The program of a Codex worker has its own ways to sign in, such as an API key.
+                require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
             if action == "spawn":
                 root = self._workspace(args)
                 environment = validate_environment({**args, "backend": backend})

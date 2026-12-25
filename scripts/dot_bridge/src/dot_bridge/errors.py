@@ -520,22 +520,26 @@ class SignInMissing(BridgeError):
 
 
 def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
-    """Read the sign-in from disk and refuse at once if there is none. `local`: the caller works on this computer."""
-    from .auth import AuthManager
+    """Read the sign-in from disk and refuse at once if there is none. `local`: the caller works on this computer.
+
+    A sign-in of another account keeps its own error: a new sign-in would not help there."""
+    from .auth import AuthManager, _AccountChanged
 
     auth = getattr(client, "auth", None)
     if not isinstance(auth, AuthManager):
         return
     try:
         auth.read(refresh_if_expired=False)
+    except _AccountChanged:
+        raise
     except AuthError as exc:
-        text = "Nobody is signed in to this profile. "
-        if local:
-            from .model_cli import login_command
+        if not local:
+            raise SignInMissing(GATEWAY_SIGN_IN_FAILED, details={"suggested_action": GATEWAY_SIGN_IN_FAILED}) from exc
+        from .model_cli import login_command
 
-            action = f"Sign in: {login_command(home)}"
-        else:
-            action = "Ask the person who runs this bridge to run `dot_bridge doctor` on that computer."
+        unread = isinstance(exc.__cause__, (OSError, ValueError))
+        text = "Cannot read the sign-in of this profile. " if unread else "Nobody is signed in to this profile. "
+        action = f"Sign in: {login_command(home)}"
         raise SignInMissing(text + action, details={"suggested_action": action}) from exc
 
 
