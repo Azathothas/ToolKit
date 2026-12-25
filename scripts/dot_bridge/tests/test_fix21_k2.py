@@ -91,7 +91,8 @@ def test_process_race(tmp_path, mode):
                 proc.terminate()
                 proc.join(5)
     assert all(p.exitcode == 0 for p in contenders)
-    assert sorted(r[0] for r in results) == ["adopted", "not_owner"]
+    # The loser can also meet the registry while the winner writes. Both answers leave the worker to the winner.
+    assert sorted(r[0] for r in results) in (["adopted", "not_owner"], ["adopted", "busy"])
     pages = [r[2] for r in results]
     claims = [r[3] for r in results]
     assert all(p["completion_id"] == original["completion_id"] for p in pages + claims)

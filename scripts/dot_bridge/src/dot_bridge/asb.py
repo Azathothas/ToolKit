@@ -33,6 +33,7 @@ from concurrent.futures import CancelledError
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1757,6 +1758,12 @@ class AsbClient:
         AddUserMessage, ...) is retried only on 429, which the server sends before doing any work: a 5xx
         may come after the work ran, and running it again would repeat it."""
         full_method = normalize_rpc_method(method)
+        safe = is_idempotent_method(full_method) if idempotent is None else bool(idempotent)
+        if not safe and (closing := upstream.closing_server()):
+            unanswered = AsbRpcError(f"ASB {full_method} timed out.", method=full_method, status_code=504)
+            unanswered.still_running = True
+            send = partial(self.unary, method, request, timeout=timeout, deadline=deadline, idempotent=idempotent)
+            return upstream.give_up_on_close(send, closing, unanswered)
         payload = {"method": full_method, "request": request or {}}
         refreshed = False
         attempt = 0
@@ -1770,7 +1777,6 @@ class AsbClient:
             deadline = min(deadline or startup.deadline, startup.deadline)
             startup.remaining(self.timeout)
         budget = RetryBudget(timeout or self.timeout, deadline)
-        safe = is_idempotent_method(full_method) if idempotent is None else bool(idempotent)
         while True:
             budget.remaining()
             with request_deadline(budget.deadline):
@@ -1781,7 +1787,11 @@ class AsbClient:
                 with (
                     rpc_log.rpc(logged_method, attempt + 1 + int(refreshed), retry_reason, correlation),
                     self._client.stream(
-                        "POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()
+                        "POST",
+                        self.asb_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=budget.remaining(change=not safe),
                     ) as resp,
                 ):
                     upstream.require_identity(resp)
@@ -4057,6 +4067,10 @@ class AsbTurnDriver:
             with self._lock:
                 self._submitting.discard(request_id)
             raise
+        self.close_call(request_id)
+
+    def close_call(self, request_id: str) -> None:
+        """Nobody waits for this tool result any more: the service has it, or it has closed the call."""
         with self._cond:
             self._submitting.discard(request_id)
             if len(self._pending) == 1 and request_id in self._pending:

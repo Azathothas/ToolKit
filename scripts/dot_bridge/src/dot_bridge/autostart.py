@@ -19,7 +19,8 @@ class Gateway:
 
     @staticmethod
     def matches(saved, spec):
-        return saved == spec
+        # The installation that registered the task can use another Python than the selected release.
+        return bool(saved) and all(saved.get(key) == spec[key] for key in ("home", "launcher"))
 
     @staticmethod
     def check(home, launcher):

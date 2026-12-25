@@ -8219,3 +8219,58 @@ Bridge coverage 100%: 124 commands, 265 options, 25 profile verbs, 54 tools, 70 
 - MEASURED locally on 2026-12-20 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured at most 8,013 bytes. Sixteen HTTP results measured at most 8,040 bytes.
 - The three REV-0118c Minors stay open for 0.1.19: the Dot fork-worker `stream_lost` advice, the terminal-size patch in `test_fix22_g9.py` and the 75 ms cold capability read in the fixture renderer.
 - The wheel built from this commit, its isolated installation and the independent verdict on the stamp are separate later steps and are not recorded here. The reviews are in `.tmp/t57/fix36/review/rev-0118.md`, `rev-0118b.md` and `rev-0118c.md`.
+
+## TOOL-107. Stamp 0.1.18 again with the stability repairs
+
+**Source** The operator's direction of 2026-12-25 (stability first), field reports and the open bridge issues.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+Users of 0.1.17 lost gateway conversations and finished answers. Some clients patched their own copies. The 0.1.18 stamp of TOOL-106 did not repair these faults and was not published.
+
+## Premise
+
+MEASURED on 2026-12-25 with stand-ins: each joined repair has a regression test that fails on the base commit. Two live tests of candidates ran against the service. The first one found four major faults, the second one confirmed their repairs, a managed container and the managed gateway.
+
+## Approach
+
+Join the repair branches into the TOOL-106 stamp: installer layout, Windows process stops, ported recovery fixes, refused room turns, configuration listing and fleet stop, worker answer durability, gateway conversations, per-key receipt locks, stream recovery without the turn list, the wait at a usage limit, the default worker model, per-conversation usage and the repairs of the repository checks.
+Also join result handling, the managed slot, export defaults, recovery of pool conversations and the repairs of a live test of this version.
+
+The version stays 0.1.18.
+
+## Consumers
+
+The gateway routes, the MCP agent tools, the CLI, the installers and the skills. The change is breaking for a script that reads gateway status codes or replaces the old `remote-mcp` connect timeout. At a usage limit a streaming request now waits. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home, with no `CLAUDE*` or `RDV_*` variable set.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree released
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_stuck_conversations.py tests/test_fix41_recovery.py tests/test_limit_wait.py tests/test_default_model.py tests/test_conversation_usage.py tests/test_receipt_locks.py tests/test_worker_durability.py tests/test_room_refusal.py tests/test_install_layout.py tests/test_remote_ssh.py tests/test_fx_results.py tests/test_pool_recovery.py tests/test_live_findings.py
+```
+
+Require exit zero from every command and complete documentation coverage.
+
+## Closing
+
+**Closed 2026-12-25 15:14 UTC.** Joined the repairs and checked the reviewed tree.
+
+```text
+Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 179 inputs, 252 files, 226 codes, 991 examples
+124 released fixtures verified
+784 passed, 6 skipped (five parallel parts)
+```
+
+- MEASURED on 2026-12-25 with the full suite on six Linux machines: 7,399 passed, 111 skipped, 48 not run because the machines have no PowerShell. Those files passed on Windows.
+- MEASURED on 2026-12-25 on Windows, full suite on the commit before the last update repairs: 7,502 passed, 39 skipped, 1 failed once and passed in three more runs (a fault drill read a status file while it was replaced), 1 left out because it registers a real task.
+- MEASURED on 2026-12-25 on Windows, final tree: the installer, autostart, updater, pool and document files, 312 passed and 4 skipped.
+- MEASURED on 2026-12-25: update from 0.1.17, way back and update again with open conversations, 13 of 13 state checks each on Windows and Linux.
+- MEASURED on 2026-12-25 on Windows, script suites: StormWatch 61 of 61 in PowerShell 7 and 5.1, the four Pester files 22 of 22, the ChatGPT, Claude and Antigravity profile suites 80, 62 and 67 passed and 17 live cases skipped, the changed Colab profile files passed.
+- MEASURED on 2026-12-25: 24 of 24 repository rules passed. The Go tests run in the push proof.

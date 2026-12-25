@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 from filelock import Timeout
@@ -26,7 +26,8 @@ class PoolError(BridgeError):
         message = {
             "pool_unavailable": "No compatible Dot worker is available. Retry shortly.",
             "pool_replay_required": "Resend complete client history and portable media without previous_response_id.",
-            "pool_uncertain": "Submission unresolved. Retry the same request to reattach on its original member.",
+            "pool_uncertain": "Submission unresolved. Retry the same request to reattach on its original member. "
+            f"After {replay.MAX_OUTAGE_S // 60} minutes without evidence the gateway starts anew from the history.",
         }[code]
         super().__init__(message, code=code)
         self.status_code = status_code
@@ -47,6 +48,8 @@ class Intent:
     failover: bool
     keyed: bool = False
     resume_only: bool = False
+    # The request replaces a lost turn. Its history is all that is left, so nobody may trim it, also on a repeat.
+    anew: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,22 @@ class Route:
     replayable: bool = False
     # A previous, proven refusal can survive a retry with the required full transcript.
     refused: bool = False
+    # When a request first found that nobody can say how the turn of `intent` stands.
+    open_since: float = 0
+
+
+# 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
+_LATER_FIELDS = {"anew", "open_since"}
+
+
+def _dump(record: Intent | Route | Health) -> str:
+    return json.dumps(asdict(record, dict_factory=lambda row: {k: v for k, v in row if v or k not in _LATER_FIELDS}))
+
+
+def _load(cls, data: dict):
+    """Ignore the fields of a later version, so that a user can go back to this one."""
+    known = {field.name for field in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known})
 
 
 @dataclass
@@ -86,7 +105,7 @@ class Conversation:
         response = self.response if response is None else response
         prefix = self.prefix if prefix is None else prefix
         ttl = 1800 if route.environment != "none" else 86400
-        values = (json.dumps(asdict(route)), response, prefix, time.time() + ttl, self.scope, self.key)
+        values = (_dump(route), response, prefix, time.time() + ttl, self.scope, self.key)
         key = self.key
         with self.store.transaction() as db:
             if not self.generation:
@@ -107,7 +126,7 @@ class Conversation:
                 historical = replace(completed, resume_only=resume_only)
                 db.execute(
                     "INSERT INTO completed VALUES (?,?,?,?)",
-                    (self.scope, completed.fingerprint, json.dumps(asdict(historical)), time.time() + replay.TTL),
+                    (self.scope, completed.fingerprint, _dump(historical), time.time() + replay.TTL),
                 )
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
@@ -125,6 +144,20 @@ class Conversation:
         self.key = key
         self.generation += 1
         self.route, self.response, self.prefix = route, response, prefix
+
+
+def open_intents(root: Path) -> list[tuple[str, str, float]]:
+    """Member account, receipt key and start of the wait for each unfinished turn. Reads only."""
+    path = root / "affinity.sqlite3"
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            found = db.execute("SELECT data FROM routes WHERE expires > ?", (time.time(),))
+            rows = [json.loads(raw) for (raw,) in found]
+    except sqlite3.Error:
+        raise PoolError() from None
+    return [(r["intent"]["account"], r["intent"]["receipt_key"], r.get("open_since", 0)) for r in rows if r["intent"]]
 
 
 @dataclass(frozen=True)
@@ -186,7 +219,7 @@ class Affinity:
     def health(self, account: str) -> Health:
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
-            return Health(**json.loads(row[0])) if row else Health()
+            return _load(Health, json.loads(row[0])) if row else Health()
 
     def note(
         self,
@@ -200,7 +233,7 @@ class Affinity:
         """Only a completed canary may thaw repeated quota refusals. Auth needs an operator."""
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
-            old = Health(**json.loads(row[0])) if row else Health()
+            old = _load(Health, json.loads(row[0])) if row else Health()
             now = time.time()
             if code in ("auth_error", "reauth_required"):
                 new = replace(old, quarantined=True)
@@ -220,10 +253,17 @@ class Affinity:
                 if code == "dot_worker_limit":
                     until = min(until, now + 3600)
                 new = Health(old.success, until, limits, old.failures + 1)
-            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, json.dumps(asdict(new))))
+            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, _dump(new)))
 
     def _resolve(
-        self, scope: str, explicit: str, previous: str, prefixes: list[str], fallback: str, outputs: list[str]
+        self,
+        scope: str,
+        explicit: str,
+        previous: str,
+        prefixes: list[str],
+        fallback: str,
+        outputs: list[str],
+        whole: bool,
     ) -> str:
         with self.transaction() as db:
             # Unfinished intents are recovery records even after the worker's idle TTL.
@@ -236,9 +276,14 @@ class Affinity:
                 chunk = outputs[start : start + 500]
                 marks = ",".join("?" for _ in chunk)
                 rows = db.execute(
-                    f"SELECT DISTINCT conversation FROM pending WHERE scope=? AND call IN ({marks}) LIMIT 2",
+                    "SELECT DISTINCT conversation,prefix FROM pending JOIN routes USING(scope,conversation) "
+                    f"WHERE scope=? AND call IN ({marks})",
                     (scope, *chunk),
                 ).fetchall()
+                if whole:
+                    # Each result comes with its call. Under another thread ID, or with an edited history, this is
+                    # separate work, and the original pause stays with its owner.
+                    rows = [r for r in rows if r[0] == explicit or (not explicit and r[1] in prefixes)]
                 if rows:
                     if len(rows) != 1 or (explicit and explicit != rows[0][0]):
                         raise PoolError("pool_replay_required")
@@ -280,16 +325,18 @@ class Affinity:
         timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
         with ExitStack() as held:
             try:
-                held.enter_context(replay.owned(self.root, fingerprint, timeout, suffix=".retry.lock"))
+                # The gateway tries again as long as its client waits.
+                wait = min(timeout, replay.OWNER_WAIT_S)
+                held.enter_context(replay.owned(self.root, fingerprint, wait, suffix=".retry.lock"))
             except Timeout:
-                raise PoolError() from None
+                raise replay.same_request(PoolError()) from None
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(
                     "SELECT intent FROM completed WHERE scope=? AND fingerprint=?", (scope, fingerprint)
                 ).fetchone()
             if row:
-                intent = Intent(**json.loads(row[0]))
+                intent = _load(Intent, json.loads(row[0]))
                 if not intent.keyed or intent.fingerprint != fingerprint:
                     raise PoolError("pool_uncertain")
                 yield intent
@@ -309,9 +356,10 @@ class Affinity:
         outputs: list[str],
         fallback: str,
         deadline: float | None,
+        whole: bool = False,
     ) -> Iterator[Conversation]:
         # Resolve aliases twice so that a concurrent resume cannot consume an old response.
-        args = scope, explicit, previous, prefixes, fallback, outputs
+        args = scope, explicit, previous, prefixes, fallback, outputs, whole
         key = self._resolve(*args)
         timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
         with ExitStack() as held:
@@ -329,11 +377,12 @@ class Affinity:
                 generation, raw, response, prefix = row
                 data = json.loads(raw)
                 if data["intent"]:
-                    data["intent"] = Intent(**data["intent"])
+                    data["intent"] = _load(Intent, data["intent"])
                 data["pending"] = tuple(data["pending"])
-                route = Route(**data)
-                if route.revision != revision:
-                    if previous or not explicit or route.intent or route.pending or route.environment != "none":
+                route = _load(Route, data)
+                # The caller settles an open turn first, also one of an earlier pool configuration.
+                if route.revision != revision and not route.intent:
+                    if previous or not explicit or (route.pending and not whole) or route.environment != "none":
                         raise PoolError("pool_replay_required")
                     # Preserve only proof of an old conversation. No obsolete member may be selected.
                     route = Route(route.revision, replayable=route.replayable)
@@ -341,10 +390,15 @@ class Affinity:
                 generation, route, response, prefix = 0, Route(revision), "", ""
             yield Conversation(self, scope, key, generation, route, response, prefix)
 
+    def forget(self, scope: str, fingerprint: str) -> None:
+        """Drop the pointer to a finished request. Its receipt holds nothing any more."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM completed WHERE scope=? AND fingerprint=?", (scope, fingerprint))
+
     def clear_quarantine(self, account: str) -> None:
         # Retain the last admission evidence, including any independent quota hold.
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
             if row:
-                state = replace(Health(**json.loads(row[0])), quarantined=False)
-                db.execute("UPDATE health SET data=? WHERE account=?", (json.dumps(asdict(state)), account))
+                state = replace(_load(Health, json.loads(row[0])), quarantined=False)
+                db.execute("UPDATE health SET data=? WHERE account=?", (_dump(state), account))

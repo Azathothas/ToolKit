@@ -1554,6 +1554,7 @@ def update_codex_provider_config(
     base_url: str = "http://127.0.0.1:18426/v1",
     model_catalog_url: str | None = None,
     env_key: str | None = DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    own_env_key: bool = False,
     bearer_token: str | None = None,
     requires_openai_auth: bool = False,
     supports_websockets: bool = False,
@@ -1615,6 +1616,7 @@ def update_codex_provider_config(
         )
         if (
             pid == DEFAULT_MODEL_PROVIDER_ID
+            and not own_env_key
             and desired.get("env_key") == DEFAULT_MODEL_PROVIDER_ENV_KEY
             and not requires_openai_auth
             and re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/v1", desired["base_url"])
@@ -1914,6 +1916,7 @@ def install_provider_for_targets(
     base_url: str = "http://127.0.0.1:18426/v1",
     model_catalog_url: str | None = None,
     env_key: str | None = DEFAULT_MODEL_PROVIDER_ENV_KEY,
+    own_env_key: bool = False,
     bearer_token: str | None = None,
     requires_openai_auth: bool = False,
     supports_websockets: bool = False,
@@ -1945,7 +1948,7 @@ def install_provider_for_targets(
         )
         targets.append((pctx.name, pctx.codex_home))
 
-    from .gateway import _saved_settings, provider_port
+    from .gateway import _saved_settings, port_note, provider_port
 
     results: list[dict[str, Any]] = []
     endpoints: dict[Path, str] = {}
@@ -1954,6 +1957,7 @@ def install_provider_for_targets(
     managed = (
         not uninstall
         and provider_id == DEFAULT_MODEL_PROVIDER_ID
+        and not own_env_key
         and not bearer_token
         and (env_key == DEFAULT_MODEL_PROVIDER_ENV_KEY or (requires_openai_auth and not env_key))
         and re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/v1", base)
@@ -1975,13 +1979,19 @@ def install_provider_for_targets(
                 if endpoint != base and (model_catalog_url or isinstance(usage_url, str)):
                     raise ValidationError("Use default catalog and usage URLs for multiple gateway ports.")
                 endpoints[home] = endpoint
-                with provider_port(home, port, dry_run=True, check_port=True):
+                with provider_port(home, port, dry_run=True, check_port=True, busy_ok=dry_run):
                     pass
         for prof_name, home in targets:
             with ExitStack() as move:
                 if home in endpoints:
                     moved[home] = move.enter_context(
-                        provider_port(home, urlsplit(endpoints[home]).port, dry_run=dry_run, check_port=True)
+                        provider_port(
+                            home,
+                            urlsplit(endpoints[home]).port,
+                            dry_run=dry_run,
+                            check_port=True,
+                            busy_ok=dry_run,
+                        )
                     )
                 res = update_codex_provider_config(
                     home,
@@ -1990,6 +2000,7 @@ def install_provider_for_targets(
                     base_url=endpoints.get(home, base_url),
                     model_catalog_url=model_catalog_url,
                     env_key=env_key,
+                    own_env_key=own_env_key,
                     bearer_token=bearer_token,
                     requires_openai_auth=requires_openai_auth,
                     supports_websockets=supports_websockets,
@@ -2001,6 +2012,8 @@ def install_provider_for_targets(
                     dry_run=dry_run,
                 )
                 res["changed"] |= moved.get(home, False)
+                if dry_run and home in endpoints and (note := port_note(home, urlsplit(endpoints[home]).port)):
+                    res["warning"] = note
                 res["profile"] = "explicit-home" if codex_home and not all_profiles else prof_name
                 results.append(res)
     return results

@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=1f5151a2ecd75566195b09997cdfc98c9b706c47e92fd279f70e9d937fb66310 -->
+<!-- bridge-sha256: PinnedSha256=6e63ecba48fd70da3c7e1af5b2d219993fa17847acaac57014cc5f1de98f7791 -->
 
 # dot-bridge
 
@@ -458,7 +458,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `cloud_env_busy` | The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying. |
 | `cloud_env_expired` | The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start. |
 | `cloud_env_connecting` | The cloud environment is connecting. Wait retry_after_s seconds before retrying. |
-| `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` (usually 80 to 140 seconds). |
+| `cloud_env_config_error` | Run the command in the message, such as `dot_bridge env gc --recheck ID` for an open lease. Without one, run `dot_bridge cloudenv verify`. |
 | `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
@@ -517,7 +517,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `f044bad37013`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `718db77f6d08`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -652,7 +652,7 @@ Filter `agent_list` by `name` and `generation_id`. A mismatched generation retur
 
 Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot. It shows the age, the state and what frees the slot.
 
-A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files hold it for ten minutes. So does a turn with an unknown end.
+A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files hold it for ten minutes. A turn with an unknown end does too.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 

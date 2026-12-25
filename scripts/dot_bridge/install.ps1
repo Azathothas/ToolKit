@@ -963,4 +963,8 @@ if (!$replaced) {
 Assert-BridgeTool
 Write-Output "Tool directory: $bin"
 if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+# This script stops no program. It names those that still run the previous version, and older skills.
+$check = 'import sys; import dot_bridge.updater as u; getattr(u, ''leftovers'', lambda *_: None)(*sys.argv[1:])'
+& (Join-Path (Get-BridgeRoot) 'Scripts/python.exe') -IB -c $check $toolDir $bridge
+exit $code

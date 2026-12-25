@@ -576,7 +576,7 @@ def test_cli_version_profiles_and_doctor(two_profiles_env: dict[str, Path], caps
     assert rc == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["ok"] is True
-    assert doc["auth"]["account_id"] == "acct-alpha"
+    assert doc["auth"]["account_id"].startswith("hidden-") and "acct-alpha" not in json.dumps(doc["auth"])
     # Ensure no raw access token or refresh token is emitted by doctor!
     assert "access_token" not in doc["auth"]
     assert "refresh_token" not in doc["auth"]

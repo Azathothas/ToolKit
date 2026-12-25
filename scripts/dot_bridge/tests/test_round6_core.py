@@ -543,7 +543,7 @@ def test_dead_owner_managed_history(tmp_path, managed, monkeypatch, stage):
             pool.registry.update(worker_plane.key_hash(key), lambda r: {**r, "generation": 2})
         view = tool(second, "adopt", name="test")["structuredContent"]
         if stage in ("before", "after"):
-            assert view["status"] == ("cleanup_pending" if stage == "before" else "completed")
+            assert view.get("status") == ("cleanup_pending" if stage == "before" else "completed"), view
             assert tool(second, "close", name="test")["structuredContent"]["status"] == "closed"
             assert len(managed.asb.archived) == 1
         else:

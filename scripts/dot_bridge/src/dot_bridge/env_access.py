@@ -1148,6 +1148,33 @@ def _record_phase(row, phase):
     row.update(last_phase=phase, observed_at=_now_iso())
 
 
+def create_unknown(row):
+    """The service never confirmed the container of this lease. Nobody knows yet whether it exists.
+
+    Compute leases have their own rule and their own commands (compute_draft.reply_lost)."""
+    known = ("compute", "draft_id", "environment_id", "thread_id", "onboarding_thread")
+    return row.get("mode") == "draft" and bool(row.get("create_intent")) and not any(row.get(k) for k in known)
+
+
+def _unknown_create_action(row, worker):
+    from .found_container import text
+
+    if found := text(row):
+        look = f"To look now, run dot_bridge env gc --recheck {worker}."
+        return f"The service did not confirm the new container. {found} {look}"
+    # An earlier check cannot tell a late container from no container.
+    age = _age(row.get("create_at", row.get("created")))
+    when = "Run"
+    if age is not None and age <= DRAFT_SETTLE_S:
+        due = dt.datetime.fromtimestamp(row.get("create_at", row.get("created")) + DRAFT_SETTLE_S + 1, dt.UTC)
+        when = f"After {due:%H:%M:%S} UTC, run"
+    return (
+        "The service did not confirm the new container, so one may exist. "
+        f"{when} dot_bridge env gc --recheck {worker}. It checks only this request. "
+        "An open worker server or gateway also checks by itself from then on."
+    )
+
+
 def cleanup_report(row, worker=None, *, home=None):
     phase = row.get("last_phase") or "unknown"
     if row.get("reservation_released"):
@@ -1164,6 +1191,10 @@ def cleanup_report(row, worker=None, *, home=None):
         reason = "release_pending"
         action = "Local reservation release is pending. Recheck this lease."
         next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
+    elif worker and create_unknown(row):
+        reason = "create_unconfirmed"
+        action = _unknown_create_action(row, worker)
+        next_call = f"dot_bridge env gc --recheck {worker}"
     elif row.get("account_changed"):
         reason = "account_changed"
         action = "Restore the original account in this profile. Then run dot_bridge env gc."
@@ -1565,7 +1596,7 @@ class Environments:
 
                 sent = not isinstance(exc, DispatchAuthorityChanged) and not rejected_before_commit(exc)
                 if sent and getattr(exc, "status_code", None) != 409:
-                    self._observe_lost_create(service, row, save)
+                    self._observe_lost_create(service, row, save, ended=not getattr(exc, "still_running", False))
                 raise
             if "compute" in row:
                 compute["response"] = res
@@ -2140,6 +2171,15 @@ class Environments:
                 raise
             detail = {
                 **(cleanup_report(row, home=self.home) if row.get("environment_id") else {}),
+                **(
+                    dict(
+                        outcome="unknown",
+                        recovery=_unknown_create_action(row, worker),
+                        next_call=f"dot_bridge env gc --recheck {worker}",
+                    )
+                    if create_unknown(row)
+                    else {}
+                ),
                 "worker": worker,
                 "state": "cleanup_pending",
                 "error_code": getattr(exc, "code", type(exc).__name__),
@@ -2260,10 +2300,11 @@ class Environments:
             return None
         return {"draft_id": ident, "environment_id": _environment_id(draft), "revision": _field(draft, "revision")}
 
-    def _observe_lost_create(self, service, row, save):
+    def _observe_lost_create(self, service, row, save, *, ended=True):
         # Pin a candidate while we still hold the configuration slot. A later GC must never guess
         # based only on the config name or adopt a replacement draft.
-        row["create_ended_at"] = time.time()
+        if ended:
+            row["create_ended_at"] = time.time()
         try:
             save()
             if "compute" in row:
@@ -3010,6 +3051,9 @@ class Environments:
             command = _display_command(
                 [launcher_command(), "--codex-home", str(self.home.resolve()), "env", "gc", "--recheck", ref, "--json"]
             )["action"]
+            unknown = scope == "lease" and create_unknown(record)
+            if unknown:
+                reason = "create_unconfirmed"
             out.append(
                 dict(
                     scope=scope,
@@ -3022,6 +3066,7 @@ class Environments:
                     expires_in_s=max(0, expires - age) if age is not None else None,
                     fenced=scope != "cooldown" and age is not None and age >= FENCE_AFTER_S,
                     command=command,
+                    **({"suggested_action": _unknown_create_action(record, key)} if unknown else {}),
                 )
             )
             if scope == "snapshot" and key and "generation" not in record:
@@ -3262,7 +3307,9 @@ class Environments:
             from .compute_draft import undispatched
 
             selected = rows.get(recheck, {}) if isinstance(recheck, str) else {}
-            if selected.get("state") not in ("cleanup_pending", "unverified_stopped") and not undispatched(selected):
+            # A killed server leaves `starting`. The operation lock protects the lease of a live one.
+            known = selected.get("state") in ("starting", "cleanup_pending", "unverified_stopped")
+            if not known and not undispatched(selected):
                 raise ValidationError("Choose a pending lease from dot_bridge env gc.")
         stopped = {}
         for worker in [recheck] if recheck is not None else rows:
