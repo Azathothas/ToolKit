@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=44ca9ad75b77eca0decd339304adbcf5ad726057cd25186909ecf53cfa709eb6 -->
+<!-- bridge-sha256: PinnedSha256=fbbb08a1c5c241a303949956cb4ccadadb750051d1e4f48b10db3c08230e17fc -->
 
 # dot-bridge-cloud
 
@@ -561,6 +561,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
+| `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
@@ -778,6 +779,20 @@ dot_bridge compute share HANDLE --to bob --for 8h --json
 | `--out DIR` | `optional` | `The folder for the receiver (default: dot-bridge-shares/WHO in your home).` |
 | `--tailnet` | `optional` | `For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.` |
 | `--off` | `optional` | `Take it back now, with all connections and programs of the receiver.` |
+
+### compute group
+
+`Let leases reach each other by name with ssh, scp and rsync, also while this PC is off.`
+
+```sh
+dot_bridge compute group HANDLE --join team --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME ...]` | `optional` | `Names or handles of leases.` |
+| `--join TEAM` | `at most one in group 1` | `Take the leases into this group. The first one makes it.` |
+| `--leave` | `at most one in group 1` | `Take the leases out of their group.` |
 
 ### compute grow
 
@@ -1332,7 +1347,7 @@ Check availability for `lease, verbose, yes`.
 
 ### compute_exec
 
-`Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).`
+`Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).`
 
 `compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
 
@@ -1402,13 +1417,13 @@ Check availability for `lease, verbose`.
 
 ### compute_up
 
-`Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
+`Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
 
 `compute_up({"ttl": "2h"})`
 
 Required inputs are `none`.
 
-Check availability for `config, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `config, group, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 

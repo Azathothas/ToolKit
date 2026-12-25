@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9911917ba35e334428c6c5adb8794370e4abe7b6dcff4de538c60ec7b513b4fe -->
+<!-- bridge-sha256: PinnedSha256=aeaf171eadfe05587eed3f16fd2ead8ae2345613392870124e12d54a3964d394 -->
 
 # dot-bridge-operator
 
@@ -2321,6 +2321,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `Managed cloud and tailnet` | `Leave or reap orphan nodes, including preview` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Relay, tag, pin and stock DERP overrides` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Direct way from a leased container into the tailnet` | `direct_tailnet tailnet_dial` |
+| `Managed cloud and tailnet` | `Leases that reach each other by name` | `compute_group group_door` |
 | `Provider and gateway` | `Loopback managed service, saved configuration and rotation` | `gateway` |
 | `Provider and gateway` | `Owner-only status and conditional stop` | `gateway` |
 | `Provider and gateway` | `Custom HTTP listen host, principal mapping and Host allowlist` | `cli` |
@@ -2636,6 +2637,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
+| `D/compute-ssh/{handle}.dbr/group-pair` | `Workers and cloud` | `compute_group` | `What the relay asks of those who connect to this lease of a group` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
 | `D/computer.serve.lock` | `Local Work` | `headless` | `Allow one service or registration at a time per profile` |
@@ -2837,7 +2839,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `On a lease in a group: its keys, the list of the others, podnet and its pair at the relay` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
+| `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |
 | `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
 | `{settings}.dot-bridge.lock` | `Setup and client` | `claude` | `Serialize writes to one Claude settings file` |
 | `{target-parent}/.workspace-* or .dot-bridge-*` | `Workers and cloud` | `workspace result_files` | `Workspace or result staging` |
