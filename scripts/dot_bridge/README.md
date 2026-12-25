@@ -3694,7 +3694,7 @@ Filter `agent_list` by `name` and `generation_id`. A mismatched generation retur
 
 Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot. It shows the age, the state and what frees the slot.
 
-A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
+A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files hold it for ten minutes. A turn with an unknown end does too.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 

@@ -702,7 +702,7 @@ def worker_help(name):
             "A finished worker keeps its container for follow-ups. "
             "It gives up the slot when other work needs it. "
             "An unread answer does not hold the slot. "
-            "Uncaptured files or a turn with an unknown end hold it for ten minutes.\n\n"
+            "Uncaptured files hold it for ten minutes. A turn with an unknown end does too.\n\n"
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
             "Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. "
             "Processes share two fork slots per profile by default. "
