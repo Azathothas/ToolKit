@@ -113,6 +113,13 @@ def _reported_calls(settings):
     return sum(counts) if counts and all(isinstance(n, int) for n in counts) else None
 
 
+def _cleanup_since(row, member=None):
+    """When the oldest unfinished cleanup of this record, or of one closing member, first ran."""
+    states = row.get("member_cleanup", {})
+    times = [state["since"] for name, state in states.items() if member in (None, name)]
+    return row.get("cleanup_since") or min(times, default=None)
+
+
 def _since_queue(row):
     """Elapsed time to one observation. Staging, execution and transfer can overlap."""
     return max(0, int((time.monotonic() - row["_queued_at"]) * 1000))
@@ -2528,7 +2535,7 @@ class AgentTeam:
             "status": "orphaned"
             if row["status"] != "cleanup_pending" and absent
             else live.get("status", row["status"]),
-            **({"cleanup_age_s": max(0, int(time.time() - since))} if (since := row.get("cleanup_since")) else {}),
+            **({"cleanup_age_s": max(0, int(time.time() - since))} if (since := _cleanup_since(row, member)) else {}),
             **({"dropped_turns": row["dropped_turns"]} if row.get("dropped_turns") else {}),
             **_routing(row),
             **(fork_doubts(self.root.parent / "workers", row) if row.get("backend") == "dots" else {}),
@@ -8210,6 +8217,7 @@ class AgentTeam:
                             "mine",
                             "owner_host",
                             "age_s",
+                            "cleanup_age_s",
                             "recovery",
                             "next_call",
                             "next_call_template",
@@ -8280,7 +8288,7 @@ class AgentTeam:
                         if row["owner"] != self.session:
                             peer = roster[index]
                             if not targeted:
-                                fields = ("owner_host", "name", "status", "age_s")
+                                fields = ("owner_host", "name", "status", "age_s", "cleanup_age_s")
                                 out["agents"][index] = {k: peer[k] for k in fields if k in peer}
                             elif peer.get("owner_lost") or peer.get("phase") == "capture":
                                 fields = ("owner_lost", "phase", "available", "next_call")
@@ -8686,9 +8694,9 @@ class AgentTeam:
                 for event in members.values():
                     event.set()
 
-    def _release_name(self, row, name, status, archive="not_needed"):
+    def _release_name(self, row, name, status, archive="not_needed", **warning):
         """Keep the batch history, but never target a later owner of this name."""
-        receipt = dict(name=name, batch=row["name"], status=status, generation_id=row["id"], name_free=True)
+        receipt = dict(name=name, batch=row["name"], status=status, generation_id=row["id"], name_free=True, **warning)
         if status == "closed":
             receipt["remote_archive"] = archive
         self._bury(dict(name=name, id=row["id"]), receipt)
@@ -8696,17 +8704,19 @@ class AgentTeam:
         row.setdefault("released_names", []).append(name)
         row.get("threads", {}).pop(name, None)
         row.get("closing_members", {}).pop(name, None)
+        row.get("member_cleanup", {}).pop(name, None)
         self._save(row)
         retained_inputs.reclaim(self.root, plan.obsolete)
         self.close_receipts[name] = dict(receipt, status="closed", remote_archive=archive)
         return receipt
 
-    def _close_member(self, batch, name, args):
+    def _close_member(self, batch, name, args, *, exited=None):
+        """`exited` names an owner whose requested close this session finishes after it is gone."""
         path = self._path(batch)
         with self.lock:
             row = self._load(path)
             self._check_generation(row, args)
-            if row["owner"] != self.session:
+            if row["owner"] != self.session and not (row["owner"] == exited and self._absent(row)):
                 raise self._not_owner(row)
             if row.get("closing") or name not in row["helpers"] or name in row.get("released_names", ()):
                 raise BridgeError("Batch changed. Check agent_list.", code="worker_closing")
@@ -8757,21 +8767,21 @@ class AgentTeam:
                         else "Read remaining results, then repeat agent_close to free the name."
                     ),
                 )
+            row.setdefault("member_cleanup", {}).setdefault(name, {"since": time.time()})
             self._save(row)
             self._archiving_members.add((row["id"], name))
+        archive, settled = "failed", False
         try:
             bundle = self.clients()
             if row.get("backend") == "dots":
                 result = release_dot_workers(self._worker_pool(bundle), {**row, "helpers": [name]})
                 archive = result["remote_archive"]
             else:
-                archive = "not_needed"
-                if thread := row.get("threads", {}).get(name):
+                thread = row.get("threads", {}).get(name)
+                if thread:
                     bundle.asb.archive_thread(thread)
-                    archive = "confirmed"
+                archive = "confirmed" if thread else "not_needed"
             if archive not in ("confirmed", "not_needed"):
-                self._start_cleaner()
-                self._cleanup_due.set()
                 return dict(
                     receipt,
                     status="cleanup_pending",
@@ -8781,27 +8791,42 @@ class AgentTeam:
                 )
             with self.lock:
                 current = self._reload(path, row["id"])
-                if current["owner"] != self.session:
+                if name in current.get("released_names", ()):
+                    # Another session finished the same close of an exited owner.
+                    receipt.update(status="closed", name_free=True, remote_archive=archive)
+                elif current["owner"] != row["owner"]:
                     raise self._not_owner(current)
-                return self._release_name(current, name, "closed", archive)
+                else:
+                    receipt = self._release_name(current, name, "closed", archive)
+                settled = True
+                return receipt
         finally:
-            with self.lock:
-                self._archiving_members.discard((row["id"], name))
+            self._archiving_members.discard((row["id"], name))
+            if not settled:
+                self._start_cleaner()
+                self._cleanup_due.set()
+                with beside_answer("Member cleanup"), self.lock:
+                    current = self._load(path) if path.exists() else {}
+                    if current.get("id") == row["id"] and (state := current.get("member_cleanup", {}).get(name)):
+                        state["remote_archive"] = archive
+                        self._save(current)
 
     def _finish_closes(self, row, members):
         """Terminal publication can precede batch completion by minutes."""
+        for member, discard in row.get("closing_members", {}).items():
+            if member in members and not row.get("closing"):
+                args = dict(expected_generation_id=row["id"], discard_unread=discard)
+                try:
+                    self._close_member(row["name"], member, args, exited=row["owner"])
+                except (BridgeError, OSError, CancelledError):
+                    # The closing reservation survives failures so a repeated close can retry safely.
+                    continue
         try:
-            for member, discard in row.get("closing_members", {}).items():
-                if member in members and not row.get("closing"):
-                    self._close_member(
-                        row["name"], member, dict(expected_generation_id=row["id"], discard_unread=discard)
-                    )
             if not row.get("inflight") and (ctx := self._discard_closes.pop(row["id"], None)):
                 self._dispatch(
                     "close", dict(name=row["name"], expected_generation_id=row["id"], discard_unread=True), ctx
                 )
-        except (BridgeError, OSError, Timeout, CancelledError):
-            # The closing reservation survives failures so a repeated close can retry safely.
+        except (BridgeError, OSError, CancelledError):
             return
 
     def _release_rejected(self, name, args):
@@ -9483,7 +9508,7 @@ class AgentTeam:
                     result["fork_cleanup"] = cleanup
                     if self._pool is None and not ctx.http_client:
                         self._worker_pool(self.clients())
-            if any(a.get("status") == "cleanup_pending" for a in result.get("agents", ())):
+            if any(a.get("status") == "cleanup_pending" or "cleanup_age_s" in a for a in result.get("agents", ())):
                 self._start_cleaner()
         if action == "spawn":
             if (
@@ -11133,7 +11158,11 @@ class AgentTeam:
             if row["owner"] == self.session:
                 if row["status"] != "cleanup_pending" and not row.get("closing_members"):
                     continue
-            elif row["status"] not in ("cleanup_pending", "archiving") or not self._absent(row):
+            elif (
+                (row["status"] not in ("cleanup_pending", "archiving") and not row.get("closing_members"))
+                or not self._absent(row)
+                or self._adoption_pending(row)
+            ):
                 continue
             due, attempt = retries.get(row["id"], (now + CLEANUP_RETRY_S[0], 0))
             if now >= due and not self._shutdown.is_set():
@@ -11155,6 +11184,8 @@ class AgentTeam:
             # Members of an open batch that a caller asked to close.
             if not row.get("inflight"):
                 self._finish_closes(row, list(row["closing_members"]))
+                if last:
+                    self._give_up_members(row)
             return
         if self._running(name) or row["id"] in self._retirements:
             return
@@ -11187,6 +11218,23 @@ class AgentTeam:
                 self._give_up_close(row)
         elif row["owner"] == self.session or expired:
             self._settle_release(row, expired)
+
+    def _give_up_members(self, row):
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if current["owner"] != row["owner"] or current.get("closing") or current.get("inflight"):
+                return
+            for name, state in list(current.get("member_cleanup", {}).items()):
+                if (
+                    time.time() - state["since"] < CLEANUP_GIVE_UP_S
+                    or name not in current.get("closing_members", {})
+                    or (row["id"], name) in self._archiving_members
+                    or (not current["closing_members"][name] and self._delivery_state(current, name)["unread"])
+                ):
+                    continue
+                archive = state.get("remote_archive", "unknown")
+                self._release_name(current, name, "closed", archive, fork_final=True, fork_warning=CLEANUP_GIVEN_UP)
+                _log.warning("Member cleanup ended without proof after %s s.", CLEANUP_GIVE_UP_S)
 
     def _give_up_close(self, row):
         with self.lock:
