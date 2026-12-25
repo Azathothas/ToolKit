@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=27a138f73da2693497796117598564374f0fa89b43f9239ce5991ffc07ef7813 -->
+<!-- bridge-sha256: PinnedSha256=d60af77a418e8d2db4c80205ecf2e552de179655311b94bbf91cf92861364465 -->
 
 # dot-bridge-cloud
 
@@ -765,7 +765,7 @@ dot_bridge cloudenv --help
 
 ### cloudenv list
 
-`List configurations linked to this profile.`
+`List every configuration that you own and mark those linked to this profile.`
 
 ```sh
 dot_bridge cloudenv list --json

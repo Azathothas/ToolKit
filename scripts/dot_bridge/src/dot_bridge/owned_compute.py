@@ -10,7 +10,15 @@ import shlex
 import time
 from collections import Counter
 
-from .cloud_worker_env import ConfigService, _field, _pending_record, _snapshot_pending, is_ready, read_selection
+from .cloud_worker_env import (
+    ConfigService,
+    _field,
+    _pending_record,
+    _snapshot_pending,
+    configured_uses,
+    is_ready,
+    read_selection,
+)
 from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
 from .env_access import Environments
@@ -80,19 +88,42 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         if len(owned_matches) == 1 and not any(cfg.get("id") == selection for cfg in configs):
             selected_id = owned_matches[0].get("id")
         local_ids.add(selected_id)
+        # cloudenv list only: the profile also uses its defaults and the configurations of its forks.
+        uses = configured_uses() if configurations_only else {}
+        unknown = bool(errors)
+        for handle, lease in leases.items() if configurations_only and account else ():
+            if lease.get("account") != account.name:
+                continue
+            ident = lease.get("environment_config_id") or lease.get("fork_config_id")
+            source = str((lease.get("configuration") or {}).get("source"))
+            if ident:
+                uses[ident] = f"Lease {handle} is on record ({lease.get('state') or 'unverified'})."
+            elif source != "default:named" and not source.endswith(":base"):
+                unknown = True
         for cfg in configs:
-            if not cfg.get("id") or cfg["id"] not in local_ids or _field(cfg, "is_owner") is not True:
+            if _field(cfg, "is_owner") is not True:
+                continue
+            ident = cfg.get("id")
+            recorded = isinstance(ident, str) and bool(ident) and ident in local_ids
+            use = next((uses[k] for k in (ident, cfg.get("name")) if isinstance(k, str) and k in uses), None)
+            linked = recorded or bool(use)
+            if not linked and not configurations_only:
                 continue
             name = cfg.get("name") or "(unnamed)"
-            selected = cfg["id"] == selected_id
+            selected = recorded and ident == selected_id
+            if not use and recorded:
+                use = "The CLI supports deselecting persistent configurations. It has no deletion command."
+            elif not use and unknown:
+                use = "Unknown. A local record is unreadable or a lease does not name its configuration."
             entry(
                 "configuration",
                 name,
                 "ready" if is_ready(cfg) else "present",
                 ["cloudenv", "select", "default"] if selected else None,
+                linked=True if linked else None if unknown else False,
                 selected=selected,
                 action_effect="Clear selection" if selected else None,
-                reason="The CLI supports deselecting persistent configurations. It has no deletion command.",
+                reason=use or "No lease, selection, default or pending snapshot of this profile uses it.",
             )
 
     if configurations_only:
@@ -100,7 +131,23 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         for row in rows:
             if row["action_argv"]:
                 row.update(_display_command(row["action_argv"]))
-        return dict(status="partial" if errors else "complete", configurations=rows, count=len(rows), errors=errors)
+        marks = Counter(row["linked"] for row in rows)
+        if "configurations" in errors:
+            summary = "The configuration listing of the service could not be read."
+        else:
+            summary = f"{marks[True]} linked, {marks[False]} more owned at the service."
+            if marks[None]:
+                summary += f" {marks[None]} with an unknown link."
+        return dict(
+            status="partial" if errors else "complete",
+            summary=summary,
+            configurations=rows,
+            count=len(rows),
+            linked_count=marks[True],
+            unlinked_count=marks[False],
+            unknown_link_count=marks[None],
+            errors=errors,
+        )
 
     bindings = {}
     agents = {}

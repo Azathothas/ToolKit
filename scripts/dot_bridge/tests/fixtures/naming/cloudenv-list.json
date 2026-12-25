@@ -3,6 +3,7 @@
     "command": "dot_bridge cloudenv list --json"
   },
   "status": "complete",
+  "summary": "2 linked, 0 more owned at the service.",
   "configurations": [
     {
       "kind": "configuration",
@@ -17,13 +18,28 @@
         "select",
         "default"
       ],
+      "linked": true,
       "selected": true,
       "action_effect": "Clear selection",
-      "reason": "The CLI supports deselecting persistent configurations. It has no deletion command.",
+      "reason": "Default for managed workers and drafts.",
       "action_shell": "powershell",
       "action_cmd": "dot_bridge --codex-home profile cloudenv select default"
+    },
+    {
+      "kind": "configuration",
+      "name": "dot-bridge cloud worker (offline)",
+      "state": "ready",
+      "action": null,
+      "action_argv": null,
+      "linked": true,
+      "selected": false,
+      "action_effect": null,
+      "reason": "Default for workers without network access."
     }
   ],
-  "count": 1,
+  "count": 2,
+  "linked_count": 2,
+  "unlinked_count": 0,
+  "unknown_link_count": 0,
   "errors": {}
 }

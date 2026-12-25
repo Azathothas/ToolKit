@@ -305,6 +305,97 @@ print(json.dumps({"type":"turn.completed"}),flush=True)
     assert not (tmp_path / "escaped").exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="The subreaper exists on Linux only.")
+def test_reaper_stops_only_its_descendants(tmp_path):
+    import subprocess
+
+    # The names imitate the fields of /proc/<pid>/stat. A stranger with the same name must survive.
+    sleeper = "import ctypes,time;ctypes.CDLL(None).prctl(15,b'x) S 1 (y',0,0,0);print(flush=True);time.sleep(60)"
+    parent = f"""import subprocess,sys
+child=subprocess.Popen([sys.executable,"-c",{sleeper!r}],stdout=subprocess.PIPE,start_new_session=True)
+child.stdout.readline()
+print(child.pid,flush=True)
+"""
+    reaper = f"""import ctypes,os,subprocess,sys
+sys.path.insert(0,{str(Path(fleet.__file__).parents[1])!r})
+from dot_bridge import fleet
+assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
+pid=int(subprocess.run([sys.executable,"-c",{parent!r}],stdout=subprocess.PIPE,check=True).stdout)
+os.kill(pid,0)
+fleet._reap_orphans()
+print(pid,flush=True)
+"""
+    stranger = subprocess.Popen([sys.executable, "-c", sleeper], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        stranger.stdout.readline()
+        done = subprocess.run([sys.executable, "-c", reaper], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        assert not Path("/proc", done.stdout.strip()).exists()
+        assert stranger.poll() is None
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The subreaper exists on Linux only.")
+@pytest.mark.parametrize("starter", ["supervisor", "worker"])
+@pytest.mark.parametrize("proven", [True, False])
+def test_supervisor_spares_only_the_proven_gateway(tmp_path, starter, proven):
+    """The run needs the shared gateway and starts it. Other clients use it after the run."""
+    import os
+    import signal
+    import subprocess
+
+    folder, row = record(tmp_path)
+    root = tmp_path / ".dot_bridge"
+    instance = "a1" * 16
+    service = """import sys,time
+from pathlib import Path
+from filelock import FileLock
+lock=FileLock(sys.argv[1])
+lock.acquire()
+Path(sys.argv[2]).touch()
+time.sleep(60)
+"""
+    argv = [sys.executable, "-c", service, str(root / "gateway.owner"), str(root / "up")]
+    argv += ["--instance", instance if proven else "b2" * 16]
+    managed = dict(instance=instance, mode="worker", port=1234, settings={})
+    start = f"""import json,os,subprocess,sys,time
+from pathlib import Path
+def start():
+    child=subprocess.Popen({argv!r},stdout=subprocess.DEVNULL,start_new_session=True)
+    Path({str(root / "managed.json")!r}).write_text(json.dumps(dict({managed!r},pid=child.pid)))
+    while not Path({str(root / "up")!r}).exists(): time.sleep(0.02)
+"""
+    orphan = "import os,time;from pathlib import Path;Path('orphan').write_text(str(os.getpid()));time.sleep(60)"
+    worker = f"""{start}
+if {starter == "worker"}: start()
+sys.stdin.buffer.read()
+subprocess.Popen([sys.executable,"-c",{orphan!r}],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+while not (Path("orphan").exists() and Path("orphan").read_text()): time.sleep(0.02)
+print(json.dumps(dict(type="turn.completed")),flush=True)
+Path(sys.argv[1]).write_text("done")
+"""
+    supervisor = f"""{start}
+sys.path.insert(0,{str(Path(fleet.__file__).parents[1])!r})
+from dot_bridge import fleet
+def command(row):
+    if {starter == "supervisor"}: start()
+    return [sys.executable,"-c",{worker!r},row["pending_report"]]
+fleet.command=command
+fleet.supervise(Path({str(folder)!r}),detached=True)
+"""
+    subprocess.run([sys.executable, "-c", supervisor], cwd=tmp_path, check=True, timeout=40)
+    pid = json.loads((root / "managed.json").read_text())["pid"]
+    try:
+        assert fleet.load(folder)["status"] == "completed"
+        assert not Path("/proc", (tmp_path / "orphan").read_text()).exists()
+        assert Path(f"/proc/{pid}").exists() is proven
+    finally:
+        if Path(f"/proc/{pid}").exists():
+            os.kill(pid, signal.SIGKILL)
+
+
 @pytest.mark.parametrize("rejected", [True, False])
 def test_only_rejected_steer_can_fall_back(tmp_path, monkeypatch, rejected):
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")

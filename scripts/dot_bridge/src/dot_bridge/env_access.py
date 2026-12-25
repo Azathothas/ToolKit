@@ -1343,6 +1343,8 @@ class Environments:
                 )
             envs, config = pool.resolve_environment_config()
             row["configuration"] = {k: config[k] for k in ("source", "fallback", "detail") if k in config}
+            # Separate from environment_config_id, which names a draft slot. A selection can change under a lease.
+            row["fork_config_id"] = envs[0]["managed"]["environment_config_id"]
             from .asb import rejected_before_commit
 
             for source in sources:
@@ -1478,7 +1480,9 @@ class Environments:
                 return False
         return True
 
-    def _claim(self, pool, worker, row, root, candidates):
+    def _claim(self, pool, worker, row, root, candidates, configs=()):
+        from .cloud_worker_env import draft_refusal
+
         # Inventory may need a network request. The atomic compute claim below
         # still arbitrates between simultaneous admissions, including other homes.
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
@@ -1512,7 +1516,43 @@ class Environments:
                     retry = min(retry or 600, exc.retry_after or 120)
                     continue
                 return slot
-            raise CloudEnvBusyError("No free compute slot.", retry_after=retry or 120)
+            retry = retry or 120
+
+            def until(config):
+                return self._busy_until(config, rows, root, row["owner"])
+
+            draft = row["mode"] == "draft"
+            text = draft_refusal(configs, self.home, retry, until) if draft else "No free compute slot."
+            raise CloudEnvBusyError(text, retry_after=retry)
+
+    def _busy_until(self, config, rows, root, caller):
+        """What holds this draft configuration, and who can end that. None if no local record does."""
+        for handle, lease in rows.items():
+            if lease.get("environment_config_id") != config:
+                continue
+            if lease.get("state") == "cleanup_pending":
+                return "until the cleanup of a stopped lease ends, run dot_bridge env gc"
+            if lease.get("snapshot"):
+                return "until its snapshot build ends"
+            owner = lease.get("owner")
+            if caller is not None and owner != caller:
+                return "until another session stops its lease"
+            if caller is not None:
+                return f"until your lease ends, call env_stop with worker={handle}"
+            if owner is not None:
+                return (
+                    "until the MCP session that owns its lease stops it, or after that session exited, "
+                    f"run dot_bridge env stop --recover --worker {handle}"
+                )
+            return f"until its lease ends, run dot_bridge env stop --worker {handle}"
+        slot = ContainerLock.compute(root, config)
+        try:
+            if slot.holder():
+                return "until another profile releases it"
+            left = slot.cooldown_left()
+        except BridgeError:
+            return "its reservation record is unreadable, run dot_bridge doctor"
+        return f"cooling down for {math.ceil(left)} s" if left else None
 
     def _launch(self, pool, worker, row, root, cancel):
         from .asb import rejected_before_commit
@@ -1522,12 +1562,12 @@ class Environments:
         rejected = set()
         while True:
             with draft_mutex(root) if draft else nullcontext():
+                service = ConfigService(self.asb)
+                configs = service.list() if draft else []
                 candidates = (
-                    [c for c in ConfigService(self.asb).draft_candidates(self.home) if c not in rejected]
-                    if draft
-                    else [None]
+                    [c for c in service.draft_candidates(self.home, configs) if c not in rejected] if draft else [None]
                 )
-                slot = self._claim(pool, worker, row, root, candidates)
+                slot = self._claim(pool, worker, row, root, candidates, configs)
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
