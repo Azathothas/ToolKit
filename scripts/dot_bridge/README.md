@@ -5829,8 +5829,12 @@ A connection that lasts, with `compute proxy NAME`, and a copy over MCP take the
 portal refuses or stays away for about 8 seconds. One line on stderr then names the reason.
 
 After a failure this route is left out for 1 minute, and for twice as long after each further one. Bridge limit
-(fixed): 1 hour. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls show
-its last use under `routes`, or null.
+(fixed): 10 minutes. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls
+show its last use under `routes`, or null, and warn if a login used it because the portal failed.
+
+Its tunnels never renew the login of the profile. They get the access key alone, in `.dot_bridge/tunnel` of the
+profile, and only the bridge renews. If no other route passes an admission, the checks run over this one. Status then
+says `portal_closed`, logins return to the portal as soon as it opens, and `compute up --resume` checks it again.
 
 `dot_bridge compute connections off` ends all SSH connections of one profile and keeps new ones away until `compute
 connections on`, for example while you sign in again. Other profiles go on, and so does the lease timer. A client that
@@ -6770,6 +6774,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
+| `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
