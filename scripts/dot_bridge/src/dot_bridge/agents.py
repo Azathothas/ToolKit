@@ -3073,7 +3073,12 @@ class AgentTeam:
             try:
                 with gate.mutex:
                     holder = gate._read(gate.path)
-                    return holder.get("slot_id") != row["slot_id"] if holder else not gate.path.exists()
+                    if not holder:
+                        return not gate.path.exists()
+                    # A second lease of this same generation does not settle a stopped container.
+                    return holder.get("slot_id") != row["slot_id"] and (
+                        states == {"not_provisioned"} or holder.get("generation_id") != row["id"]
+                    )
             except (OSError, Timeout):
                 return False
         if outcome == "not_held" and row.get("slot_owner", self.session) != self.session:
@@ -8760,6 +8765,8 @@ class AgentTeam:
                     bundle.asb.archive_thread(thread)
                     archive = "confirmed"
             if archive not in ("confirmed", "not_needed"):
+                self._start_cleaner()
+                self._cleanup_due.set()
                 return dict(
                     receipt,
                     status="cleanup_pending",

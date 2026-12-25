@@ -620,3 +620,33 @@ def test_first_upload_refusal_keeps_cause_and_never_advises_a_repeat(managed_cli
     own = turn["settings"]["confirmed"]["ci"]
     assert (own["cause"], own["retry_after_s"]) == ("lock_contention", 7)
     assert len(managed.asb.added) == 1
+
+
+def test_a_slot_that_was_already_returned_does_not_block_the_close(managed_client, managed):
+    d = managed_client
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    assert wait_ready(d, ["ci"])[0]["status"] == "completed"
+    # The slot was given back, but the write of that receipt was lost.
+    d.team._container_lock().path.unlink()
+    closed = tool(d, "close", name="ci")["structuredContent"]
+    assert (closed["status"], closed["container"]) == ("closed", "stopped"), closed
+
+
+def test_pending_member_close_finishes(workers, quick):
+    d, upstream, _ = workers
+    tool(d, "spawn", name="team", assignments=[{"name": n, "prompt": n} for n in ("left", "right")])
+    wait_ready(d, ["left", "right"], n=2)
+    until(lambda: not d.team.jobs)
+    archive, failures = upstream.archive_thread, [AsbRpcError("unavailable", status_code=503)]
+
+    def flaky(tid):
+        if failures:
+            raise failures.pop()
+        return archive(tid)
+
+    upstream.archive_thread = flaky
+    pending = tool(d, "close", name="left")["structuredContent"]
+    assert pending["status"] == "cleanup_pending"
+    assert until(lambda: tombstone(d, "left"))["remote_archive"] == "confirmed"
+    assert len(upstream.archived) == 1
+    assert tool(d, "close", name="team")["structuredContent"]["status"] == "closed"
