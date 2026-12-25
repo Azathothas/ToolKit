@@ -560,7 +560,7 @@ The gateway checks the configured port and reads the login again on each managed
 | `--transcript-window-share` | 0.5 | Share of the worker window that a rebuilt transcript may fill (0.05 to 0.9) |
 | `--worker-environment` | `none` | `none`, `managed` or `pc_readonly`. See the cloud environment section. |
 | `--worker-pc-root PATH` | `DOT_BRIDGE_PC_ROOT` | `pc_readonly` only: the one folder the worker may read |
-| `--allow-environment-header` | off | Honour `x-dot-bridge-environment` for each request |
+| `--allow-environment-header` | off | Honour `x-dot-bridge-environment: managed` for each request. The value `none` needs no permission. |
 | `--environment-allow-writes` | off | Managed containers: `/workspace` is writable on every turn |
 | `--environment-network` | off | Controls the turn sandbox. The proxy can still work with this flag off. For isolation use `agent_spawn({"name":"check","prompt":"Reply OK","environment":"managed","network":false})`. |
 | `--expose-cloud-models` | off | Add a `SLUG-cloud` model for each model: the same model in a managed container |
@@ -928,7 +928,7 @@ A forked worker normally has no environment. The client's tools are its only too
 
 | Mode | Where the worker's tools run | How to select it |
 | --- | --- | --- |
-| `none` | Nowhere. Client tools only. | Default |
+| `none` | Nowhere. Client tools only. | Default, or the header `x-dot-bridge-environment: none` |
 | `managed` | A private Linux container (user `agent`, `/workspace`). It provisions on the first turn. | `agent_spawn environment=managed`, `serve --worker-environment managed`, a `SLUG-cloud` model, or the `x-dot-bridge-environment` header |
 | `pc_readonly` | This PC, through the desktop exec-server relay. Read-only, outside the Plane 3 recorder. | `serve --worker-environment pc_readonly --worker-pc-root PATH` only |
 

@@ -2205,14 +2205,15 @@ class WorkerBridge:
         return released
 
     def environment_for(self, req: ProviderRequest) -> EnvironmentSpec:
-        """`<slug>@cloud` selects managed; else the header (only with --allow-environment-header, and only
-        none, managed or the gateway default); else the gateway default (--worker-environment)."""
+        """`<slug>@cloud` selects managed; else the header (none always, managed only with
+        --allow-environment-header, or the gateway default); else the gateway default (--worker-environment)."""
         mode = self.environment
         header = req.environment
         if header == "dot_workspace":
             raise EnvironmentUnsupported(DOT_WORKSPACE_REFUSAL)
         if header is not None and header != mode:
-            if not self.allow_environment_header:
+            # `none` only takes rights away, so it needs no permission.
+            if header != "none" and not self.allow_environment_header:
                 raise ValidationError(
                     "x-dot-bridge-environment is not enabled on this gateway (serve --allow-environment-header)."
                 )

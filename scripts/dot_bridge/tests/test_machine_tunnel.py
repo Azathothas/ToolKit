@@ -68,11 +68,14 @@ def test_machine_token_allows_model_requests_only(place):
     register(place, "b", "b" * 64)
     place.supervisor = LocalSupervisor(place.home)
     turn = {"x-dot-bridge-machine-turn": "1" * 32, "x-dot-bridge-plane": "subagent", "x-dot-bridge-effort": "low"}
+    turn["x-dot-bridge-environment"] = "managed"
     status, body = ask(place, "POST", "/v1/responses", "a" * 64, b"hi", **turn)
     assert status == 200 and b"model says hi" in body
     headers = place.gateway.seen[-1][1]
     assert headers["authorization"] == "Bearer " + place.gateway.token
-    assert not [name for name in headers if name.startswith("x-dot")]
+    # The PC adds this one itself: a machine gets no container of the account and no folder of the PC.
+    dots = {name: value for name, value in headers.items() if name.startswith("x-dot")}
+    assert dots == {"x-dot-bridge-environment": "none"}
     assert ask(place, "GET", "/v1/codex/models?client_version=1", "b" * 64, machine="b")[0] == 200
     assert ask(place, "GET", "/healthz", "a" * 64)[0] == 200
     seen = len(place.gateway.seen)

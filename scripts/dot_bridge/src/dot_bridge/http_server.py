@@ -468,7 +468,7 @@ class HttpGatewayConfig:
     worker_environment: str = "none"
     # pc_readonly only: the one folder a remote worker may read (validated; never home or a drive root).
     worker_pc_root: str | None = None
-    # Honour x-dot-bridge-environment (none or managed, or the default) per request.
+    # Honour x-dot-bridge-environment: managed per request. `none` needs no permission.
     allow_environment_header: bool = False
     # Managed containers: per-turn workspace-write and network access, both off unless set.
     environment_allow_writes: bool = False

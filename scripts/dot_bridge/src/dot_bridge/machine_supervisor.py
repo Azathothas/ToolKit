@@ -505,6 +505,9 @@ class Supervisor:
         try:
             kept = [f"{key}: {value}" for key, value in asked["headers"].items()]
             kept += [f"host: 127.0.0.1:{row['port']}", f"authorization: Bearer {token}", "connection: close"]
+            # Whatever the gateway gives its workers by default: a machine gets model turns, never the container of the
+            # account or a folder of this PC.
+            kept.append("x-dot-bridge-environment: none")
             if asked["method"] == "POST":
                 kept.append(f"content-length: {asked['size']}")
             head = f"{asked['method']} {asked['target']} HTTP/1.1\r\n" + "\r\n".join(kept) + "\r\n\r\n"

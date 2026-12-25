@@ -1591,7 +1591,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_serve.add_argument(
         "--allow-environment-header",
         action="store_true",
-        help="Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).",
+        help="Honour x-dot-bridge-environment: managed per request. The value none needs no permission.",
     )
     p_serve.add_argument(
         "--environment-allow-writes",
