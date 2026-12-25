@@ -1,5 +1,6 @@
 """The platform's own tunnel as one more way to a lease: when it is used, what it never does, and how it looks."""
 
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from dot_bridge.runtime_env import CodexCandidate
 
 AWAY = Unreachable("no answer from the portal (gaierror). Check the network")
 OPENED = SimpleNamespace(name="tunnel")
+UNOPENED = platform.Stream._unopened
 
 
 @pytest.fixture
@@ -104,6 +106,27 @@ def test_when_both_fail_the_portal_has_the_last_word(lease, tunnel, capsys, faul
     assert tunnel.pumped == []
 
 
+@pytest.mark.parametrize("why", ["silent", "failed a moment ago"])
+def test_a_portal_that_used_up_its_time_gets_no_second_try_before(lease, tunnel, why):  # noqa: F811
+    """A portal that takes the connection and never answers costs 15 to 20 s for each try."""
+    row = proven(lease, 5)
+    if why == "silent":
+
+        def fails(*args, **kwargs):
+            tunnel.clock.slept += 20
+            raise AWAY
+    else:
+        row["compute"]["platform"] = {
+            **{"ok": True, "at": time.time() - 30},
+            **{"portal_failed": "machine_offline", "portal_failed_at": time.time() - 30},
+        }
+        lease.m._store(HANDLE, row)
+        fails = AWAY
+    tunnel.portal.side_effect = fails
+    assert session.run_proxy(tunnel.m, HANDLE) == 0
+    assert tunnel.pumped == [OPENED] and tunnel.portal.call_count == 1
+
+
 def test_the_portal_gets_the_rest_of_the_time_after_a_failed_tunnel(lease, tunnel):  # noqa: F811
     proven(lease, 5)
     tunnel.portal.side_effect = lambda *a, **k: "socket" if tunnel.clock.slept > 30 else (_ for _ in ()).throw(AWAY)
@@ -159,7 +182,7 @@ def test_a_failure_of_this_way_says_nothing_about_the_lease(lease, tunnel, capsy
     """404 also comes while a machine starts again, and 503 also after its end."""
     before = proven(lease, 5)["compute"]
     said = SimpleNamespace(said=b"Error: WebSocket upgrade rejected with status " + status, late=False)
-    tunnel.connect.side_effect = lambda *a, **k: (_ for _ in ()).throw(platform.Stream._unopened(said, 20))
+    tunnel.connect.side_effect = lambda *a, **k: (_ for _ in ()).throw(UNOPENED(said, 20))
     assert session.run_proxy(tunnel.m, HANDLE, "platform") == code
     last = capsys.readouterr().err.splitlines()[-1]
     assert last.startswith(f"dot_bridge compute proxy: {word}: HTTP {status.decode()}: ")
@@ -198,7 +221,9 @@ def dialer(lease, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(platform, "Stream", stream)
     monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
-    monkeypatch.setattr(platform, "time", SimpleNamespace(time=lambda: seen.now, monotonic=time.monotonic))
+    monkeypatch.setattr(platform, "tunnel_home", lambda auth, home, renew=True: (auth.read(), home)[1])
+    fake = SimpleNamespace(time=lambda: seen.now, monotonic=time.monotonic, sleep=lambda s: None)
+    monkeypatch.setattr(platform, "time", fake)
     seen.row = proven(lease, 5)
     seen.member = lambda: lease.m.record(HANDLE)["compute"]
 
@@ -223,7 +248,72 @@ def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer
         dialer.instead()
         assert dialer.starts == []  # Nothing is tried in the pause.
         dialer.now += 2
-    assert pauses == [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]
+    assert pauses == [60, 120, 240, 480, 600, 600, 600, 600, 600]
+
+
+def test_one_dropped_login_pauses_nothing(dialer):
+    """Many logins began at once, and the server dropped this one. The others came through."""
+    dialer.fault = None
+    platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
+    dialer.fault, good = platform.unreachable("Connection closed"), dialer.member()["platform"]
+    dialer.instead()
+    assert dialer.member()["platform"] == good and not platform.paused(dialer.member())
+    dialer.now += 61
+    dialer.instead()
+    assert platform.paused(dialer.member())
+
+
+def test_failures_of_long_ago_do_not_count(dialer):
+    for _ in range(6):
+        dialer.instead()
+        dialer.now = dialer.member()["platform"]["paused_until"] + 1
+    assert dialer.member()["platform"]["fails"] == 6
+    dialer.now += platform.AGED_S
+    dialer.instead()
+    note = dialer.member()["platform"]
+    assert note["fails"] == 1 and round(note["paused_until"] - dialer.now) == 60
+
+
+def test_a_pause_of_another_clock_does_not_count(dialer):
+    dialer.now += 86400
+    dialer.instead()
+    dialer.now -= 86400
+    assert not platform.paused(dialer.member())
+
+
+@pytest.mark.parametrize(
+    "said, late, limit, starts",
+    [
+        (b"kex_exchange_identification: Connection closed by remote host", False, 5, 3),
+        (b"kex_exchange_identification: Connection closed by remote host", False, 0, 1),
+        (b"Error: WebSocket upgrade rejected with status 404", False, 5, 1),
+        (b"Error: WebSocket upgrade rejected with status 401", False, 5, 1),
+        (b"", True, 5, 1),
+    ],
+    ids=["dropped", "ended later", "404", "401", "no answer"],
+)
+def test_only_a_login_that_the_server_dropped_comes_back(dialer, monkeypatch, said, late, limit, starts):
+    """The tunnel's own answer is the same a second later, and asking again would cost time."""
+    monkeypatch.setattr(platform, "DROPPED_S", limit)
+    dialer.fault = UNOPENED(SimpleNamespace(said=said, late=late), 20)
+    dialer.instead()
+    assert len(dialer.starts) == starts
+
+
+def test_status_and_ls_name_a_portal_that_fails(dialer):
+    dialer.fault = None
+    platform.instead(dialer.m, HANDLE, dialer.row, time.monotonic() + 100, refusal(404))
+    row = dialer.m.record(HANDLE)
+    assert admission.derive(dialer.m, HANDLE, row)["routes"]["platform"]["portal_failed"] == "portal_missing"
+    text = "The portal failed when a login last used it (portal_missing). Logins use the platform route."
+    assert text in lifecycle.projection(dialer.m.home, HANDLE, row)["warning"]
+    # A single login takes this route first, so it says nothing about the portal.
+    dialer.now += 40
+    platform.dialed(dialer.m, HANDLE, row, time.monotonic() + 100)
+    row = dialer.m.record(HANDLE)
+    assert text in lifecycle.projection(dialer.m.home, HANDLE, row)["warning"]
+    row["compute"]["platform"]["portal_failed_at"] -= platform.LONGEST_PAUSE_S
+    assert "portal failed" not in (lifecycle.projection(dialer.m.home, HANDLE, row).get("warning") or "")
 
 
 def test_a_success_ends_the_pause(dialer):
@@ -246,15 +336,15 @@ def test_a_refused_account_is_asked_again_only_after_the_longest_pause(dialer):
     dialer.fault = BridgeError("No.", code="environment_unverified", details={"reason": "platform_refused"})
     dialer.instead()
     note = dialer.member()["platform"]
-    assert note["reason"] == "platform_refused" and round(note["paused_until"] - dialer.now) == 3600
+    assert note["reason"] == "platform_refused" and round(note["paused_until"] - dialer.now) == 600
 
 
-def test_a_success_is_written_down_once_a_minute(dialer, monkeypatch):
+def test_a_success_is_written_down_only_now_and_then(dialer, monkeypatch):
     """40 logins at the same moment would wait for each other here."""
     dialer.fault = None
     stored = Mock(side_effect=dialer.m._store)
     monkeypatch.setattr(dialer.m, "_store", stored)
-    for later in (0, 1, 30, 70):
+    for later in (0, 1, 20, 70):
         row = dialer.m.record(HANDLE)
         dialer.now += later
         platform.dialed(dialer.m, HANDLE, row, time.monotonic() + 100)
@@ -384,33 +474,50 @@ def test_nothing_is_dialed_before_the_lease_is_proven(race):
 
 
 def test_only_some_logins_open_a_tunnel_at_the_same_time(dialer, monkeypatch):
-    """The platform's server drops logins when more than 10 are unfinished."""
+    """The platform's server drops logins when more than 10 are unfinished. The others wait for their turn."""
     inside, most, lock, results = [0], [0], threading.Lock(), []
 
     def stream(argv, env, limit, started):
         with lock:
             inside[0] += 1
             most[0] = max(most[0], inside[0])
-        time.sleep(0.5)
+        time_sleep(0.3)
         with lock:
             inside[0] -= 1
         return OPENED
 
-    def login():
-        try:
-            results.append(platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100))
-        except BridgeError as exc:
-            results.append(exc.details["reason"])
-
     monkeypatch.setattr(platform, "Stream", stream)
+    monkeypatch.setattr(platform, "time", SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=time_sleep))
+
+    def login():
+        results.append(platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100))
+
     threads = [threading.Thread(target=login) for _ in range(30)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert most[0] <= platform.OPENINGS < 10
-    assert results.count(OPENED) >= platform.OPENINGS and set(map(str, results)) == {str(OPENED), "platform_crowded"}
-    assert "platform" not in dialer.member()
+    assert results == [OPENED] * 30 and 1 < most[0] <= platform.OPENINGS < 10
+
+
+def test_a_login_that_waits_for_its_turn_gives_way_to_the_portal(race, monkeypatch):
+    """It is no fault of the route, so nothing is paused."""
+    held = [race.m._lease_lock(HANDLE, f"tunnel{n}") for n in range(platform.OPENINGS)]
+    for lock in held:
+        lock.acquire()
+    stream, real = Mock(side_effect=AssertionError("no place was free")), platform.connect
+    monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
+    monkeypatch.setattr(platform, "tunnel_home", lambda auth, home, renew: home)
+    monkeypatch.setattr(platform, "Stream", stream)
+    before = threading.active_count()
+    assert race.run(real, Way("portal")) == 0
+    assert race.pumped == ["portal"] and race.note() is None
+    until = time.monotonic() + 5
+    while threading.active_count() > before and time.monotonic() < until:
+        time_sleep(0.05)
+    assert threading.active_count() <= before and stream.call_count == 0  # It does not wait on for nothing.
+    for lock in held:
+        lock.release()
 
 
 # --- the program and its command -------------------------------------------------------------------------------------
@@ -419,6 +526,7 @@ def test_only_some_logins_open_a_tunnel_at_the_same_time(dialer, monkeypatch):
 def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkeypatch):  # noqa: F811
     monkeypatch.setenv(session.TICKET_ENV, "ticket")
     monkeypatch.setenv("CODEX_HOME", "C:/another/profile")
+    monkeypatch.setenv("CODEX_ACCESS_TOKEN", "another login")
     row = proven(lease, 5)
     argv = platform.server_argv(["client"], row)
     options = [argv[i + 1] for i, word in enumerate(argv) if word == "-o"]
@@ -430,6 +538,86 @@ def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkey
         assert session.portal_token(folder) not in str(argv)
     env = platform.environment(lease.m.home)
     assert env["CODEX_HOME"] == str(lease.m.home.resolve()) and session.TICKET_ENV not in env
+    assert "CODEX_ACCESS_TOKEN" not in env
+
+
+def login_of(left=86400, **changed):
+    """A login whose access key ends in `left` seconds."""
+    claims = SimpleNamespace(iat=1000, is_expired=lambda skew_seconds: left < skew_seconds)
+    fields = dict(access_token="access-1", refresh_token="renews", account_id="me", last_refresh_at=1.0, claims=claims)
+    key = SimpleNamespace(**{**fields, **changed})
+    return key, Mock(read=Mock(return_value=key))
+
+
+def test_a_tunnel_never_gets_the_key_that_renews_the_login(tmp_path):
+    """Forty tunnels at once would be forty renewals with one key, and the service can end the login for that."""
+    home = tmp_path / "profile"
+    key, auth = login_of()
+    for word in ("access-1", "access-2"):
+        key.access_token = word
+        folder = platform.tunnel_home(auth, home)
+        text = (folder / "auth.json").read_text()
+        assert json.loads(text)["tokens"]["access_token"] == word and "renews" not in text
+        # What the program (0.177.4 and 0.180) needs for a login that it never renews. Each one was left out once.
+        login = json.loads(text)
+        assert login["auth_mode"] == "chatgptAuthTokens" and login["last_refresh"] == "1970-01-01T00:00:01Z"
+        assert login["tokens"] == dict(access_token=word, id_token=word, account_id="me", refresh_token="")
+        assert platform.environment(folder)["CODEX_HOME"] == str(folder) != str(home)
+    if os.name != "nt":
+        assert (folder / "auth.json").stat().st_mode & 0o777 == 0o600
+    auth.read.side_effect = AuthError("Sign in again.", code="reauth_required")
+    with pytest.raises(AuthError):
+        platform.tunnel_home(auth, home)
+
+
+def test_the_login_of_the_tunnels_is_written_only_when_it_changed(tmp_path, monkeypatch):
+    """Also if the profile does not say when it was renewed: a time of now would be another one at each login."""
+    _, auth = login_of(last_refresh_at=None)
+    written = Mock(side_effect=platform.atomic_write_bytes)
+    monkeypatch.setattr(platform, "atomic_write_bytes", written)
+    for _ in range(3):
+        folder = platform.tunnel_home(auth, tmp_path)
+        time_sleep(0.5)
+    assert written.call_count == 1 and "1970-01-01T00:16:40Z" in (folder / "auth.json").read_text()
+
+
+@pytest.mark.parametrize("other", ["writes the same", "writes nothing"])
+def test_two_logins_that_write_at_the_same_moment(tmp_path, monkeypatch, other):
+    """Windows refuses to replace a file that somebody has open."""
+    _, auth = login_of()
+    real = platform.atomic_write_bytes
+
+    def write(path, data, **options):
+        if other == "writes the same":
+            real(path, data, **options)
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(platform, "atomic_write_bytes", write)
+    if other == "writes the same":
+        assert platform.holds(platform.tunnel_home(auth, tmp_path) / "auth.json", b"") is False
+    else:
+        with pytest.raises(BridgeError) as fault:
+            platform.tunnel_home(auth, tmp_path)
+        assert session.failure(fault.value)[2] == 75
+
+
+@pytest.mark.parametrize("left, tunnel", [(86400, True), (290, False), (-5, False)])
+def test_a_tunnel_beside_the_portal_never_starts_a_renewal(tmp_path, left, tunnel):
+    """OpenSSH ends `compute proxy` when a short command is done. In the middle of a renewal the new key was lost."""
+    _, auth = login_of(left)
+    if tunnel:
+        platform.tunnel_home(auth, tmp_path, renew=False)
+    else:
+        with pytest.raises(BridgeError) as fault:
+            platform.tunnel_home(auth, tmp_path, renew=False)
+        assert fault.value.details["reason"] == "login_renewal_due"
+    assert [call.kwargs for call in auth.read.call_args_list] == [{"refresh_if_expired": False}]
+
+
+def test_a_login_that_is_due_goes_to_the_portal_and_blames_nobody(race, monkeypatch):
+    due = BridgeError("Due.", code="upstream_unavailable", details={"reason": "login_renewal_due"})
+    assert race.run(Way("tunnel", fault=due), Way("portal")) == 0
+    assert race.pumped == ["portal"] and race.note() is None and race.took < 1.0
 
 
 @pytest.mark.parametrize("name", ["env & calc", "env;id", "--help", "env\nid", "", None])
@@ -649,6 +837,25 @@ def test_the_tailnet_comes_after_both(client, monkeypatch, answers, ends):
     assert [route for route, _ in client.ran] == ["quick", ends]
 
 
+@pytest.mark.parametrize("word", ["portal_missing: HTTP 404", "portal_refused: HTTP 403", "missing_package"])
+def test_an_enrolled_guest_goes_on_whatever_the_portal_said(client, monkeypatch, word):
+    """The line is the one of our own ProxyCommand. The portal says nothing about the guest, so its proof stays."""
+    row = client.m.record(HANDLE)
+    row["compute"]["routes"]["tailnet"] = {"ok": True}
+    row["compute"]["guest_node"] = {"node_sha": "x"}
+    client.m._store(HANDLE, row)
+    ran = []
+
+    def ssh(manager, worker, row, route, command, **kwargs):
+        ran.append(route)
+        said = f"dot_bridge compute proxy: {word}. Trying again does not help.\nConnection closed by UNKNOWN port 65535"
+        return subprocess.CompletedProcess([], 0 if route == "tailnet" else 255, b"", said.encode())
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    assert admission.connect(client.m, arguments()) == (None, 0)
+    assert ran == ["quick", "tailnet"] and "proof" in client.record()
+
+
 def test_status_and_ls_show_this_way_like_the_others(dialer):
     def shown():
         row = dialer.m.record(HANDLE)
@@ -687,6 +894,107 @@ def test_the_command_line_and_the_stanza_name_the_way(tmp_path):
     assert " compute proxy --route portal %n" in session.ssh_config(tmp_path, "portal")
     assert " compute proxy --route quick %n" in session.ssh_config(tmp_path)
     assert compute_dial.recognize([*plain, "--route", "quick"]).route == "quick"
+
+
+# --- an admission without the portal --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def admitting(lease, monkeypatch):  # noqa: F811
+    """The certification of a machine whose routes pass or fail as `works` says."""
+    seen = SimpleNamespace(m=lease.m, works={"portal": False, "platform": True}, tried=[])
+
+    def certify(manager, worker, row, route, wrong, prepare):
+        assert wrong.is_file(), "without the file OpenSSH offers no key, and nothing is checked"
+        seen.tried.append((route, session._TICKET.get()))
+        if not seen.works[route]:
+            raise seen.error
+
+    seen.error = BridgeError("SSH login failed.", code="environment_unverified")
+    monkeypatch.setattr(admission, "certify", certify)
+    monkeypatch.setattr(admission, "owner_check", lambda *a: {"ok": True, "at": time.time(), "reason": "verified"})
+    good = {"ok": True, "at": time.time(), "reason": "verified"}
+    seen.checks = Mock(return_value={f"R{i}": dict(good) for i in range(3, 8)})
+    monkeypatch.setattr(admission, "guest_checks", seen.checks)
+    monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
+    proven(lease, 5, admission="certifying")
+    return seen
+
+
+def certified(admitting):
+    row = admitting.m.record(HANDLE)
+    with session.ticket(admission.issue(row["compute"], "certify")):
+        admission.certification(admitting.m, HANDLE, row)
+    return admitting.m.record(HANDLE)
+
+
+def test_a_machine_is_admitted_over_the_platform_when_the_portal_is_closed(admitting):
+    row = certified(admitting)
+    member = row["compute"]
+    assert [route for route, _ in admitting.tried] == ["portal", "platform"]
+    assert member["checks"]["R2"]["ok"] and admitting.checks.call_args.args[3] == "platform"
+    # The failed portal had ended the ticket of the pass. This route got its own.
+    assert admission.valid_ticket(member, admitting.tried[1][1])["kind"] == "certify"
+    member.update(admission="admitted", timer={"last_tick": time.time()})
+    out = admission.derive(admitting.m, HANDLE, row)
+    assert out["state"] == "degraded" and out["route_chosen"] == "platform" and not out["routes"]["portal"]["ok"]
+    assert out["ssh_argv"][-2:] == ["--route", "auto"]  # So the portal is used again as soon as it is open.
+    assert out["reason"] == "portal_closed" and "compute up --resume" in out["detail"]
+
+
+def test_a_short_fault_of_the_portal_is_repeated_before_the_platform_admits(admitting, monkeypatch):
+    """`compute up` tries three times. The first version was content with a lease without a portal after 30 seconds."""
+    admitting.error = BridgeError("SSH command failed (exit 255).", code="upstream_unavailable")
+    waits, passes = [], []
+
+    def admit(manager, worker, row):
+        passes.append(row)
+        with session.ticket(admission.issue(row["compute"], "certify")):
+            return admission.certification(manager, worker, row)
+
+    monkeypatch.setattr(admission, "admit", admit)
+    monkeypatch.setattr(admission, "check_row", lambda *a: None)
+    monkeypatch.setattr(admission.time, "sleep", waits.append)
+    admission.admit_steadily(admitting.m, HANDLE, admitting.m.record(HANDLE))
+    routes = [route for route, _ in admitting.tried]
+    assert routes == ["portal"] * 3 + ["platform"] and waits == list(admission.ADMIT_WAITS)
+    admitting.tried.clear()
+    admit(admitting.m, HANDLE, admitting.m.record(HANDLE))  # The timer has one try for each visit.
+    assert [route for route, _ in admitting.tried] == ["portal", "platform"]
+
+
+@pytest.mark.parametrize("works", [{"portal": True}, {"portal": False, "platform": False}])
+def test_the_portal_decides_if_it_works_or_nothing_does(admitting, works):
+    admitting.works = works
+    member = certified(admitting)["compute"]
+    assert member["checks"]["R2"]["ok"] is works["portal"] and "platform" not in member["routes"]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_resume_checks_the_portal_again(lease, tunnel, monkeypatch, alone):  # noqa: F811
+    row = proven(lease, 5)
+    if alone:
+        row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.ensure", lambda home: "running")
+    monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
+    report = {"ssh_argv": ["x"], "core_checks": {}, "reason": "ready"}
+    monkeypatch.setattr(lifecycle, "command", lambda *a: (report, 0))
+    seen = admission.resume(lease.m, HANDLE, arguments(), None, lambda text: None)
+    assert seen == (None if alone else (report, 0))
+
+
+@pytest.mark.parametrize("origin", ["https://lease.chatgpt.site", None])
+@pytest.mark.parametrize("portal", ["open again", "closed"])
+def test_a_machine_admitted_that_way_uses_the_portal_when_it_opens(lease, tunnel, portal, origin):  # noqa: F811
+    row = proven(lease, 5)
+    row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
+    row["compute"]["ssh"]["origin"] = row["compute"]["proof"]["origin"] = origin
+    lease.m._store(HANDLE, row)
+    if portal == "closed":
+        tunnel.portal.side_effect = refusal(404)
+    assert session.run_proxy(tunnel.m, HANDLE) == 0
+    assert tunnel.pumped == ["socket" if origin and portal == "open again" else OPENED]
 
 
 def test_the_guard_of_the_tests_refuses_a_real_program():

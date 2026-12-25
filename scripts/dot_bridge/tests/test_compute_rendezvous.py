@@ -80,12 +80,12 @@ def test_portal_fallback_reauthorizes_before_stream(monkeypatch, tmp_path):
     assert connect.call_args.args == (None, "portal", "test")
 
 
-def test_admission_failure_never_falls_back(monkeypatch):
+def test_admission_failure_never_falls_back(monkeypatch, tmp_path):
     monkeypatch.setattr(admission, "authorize", Mock(side_effect=BridgeError("revoked")))
     monkeypatch.setattr(route, "prepare", lambda *a: pytest.fail("used refused lease"))
     monkeypatch.setattr(session.compute_transport, "portal_socket", lambda *a: pytest.fail("used refused lease"))
     with pytest.raises(BridgeError):
-        session.proxy(None, HANDLE, "rendezvous")
+        session.proxy(SimpleNamespace(home=tmp_path), HANDLE, "rendezvous")
 
 
 @pytest.mark.parametrize("target,version", [("prod", 3), ("v0100", 2)])

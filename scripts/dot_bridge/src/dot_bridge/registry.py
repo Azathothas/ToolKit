@@ -1018,6 +1018,9 @@ FILES = {
         "compute_configurations",
         "One added configuration at a time",
     ),
+    "D/tunnel/auth.json": FileFamily(
+        "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),

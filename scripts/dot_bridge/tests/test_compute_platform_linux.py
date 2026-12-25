@@ -61,7 +61,7 @@ class Page(BaseHTTPRequestHandler):
 
 
 def listening(port):
-    for _ in range(100):
+    for _ in range(600):  # A login on a busy machine takes seconds.
         try:
             return socket.create_connection(("127.0.0.1", port), 1).close()
         except OSError:
@@ -149,7 +149,7 @@ def login(lab, *command, port, route=(), **options):
     for option in ("BatchMode=yes", "IdentityAgent=none", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"):
         argv += ["-o", option]
     argv += ["-o", f"UserKnownHostsFile={known}", "-o", f"HostKeyAlias={lab.handle}"]
-    return subprocess.run([*argv, "agent@machine", *command], capture_output=True, timeout=90, **options)
+    return subprocess.run([*argv, "agent@machine", *command], capture_output=True, timeout=240, **options)
 
 
 BAD_GATEWAY = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
@@ -168,7 +168,10 @@ def test_a_stock_login_goes_on_when_the_portal_is_down(lab, portal):
     assert b"Using the platform route." in done.stderr
     tunnel = lab.tunnels()[-1]
     assert tunnel["argv"][:4] == ["tcp-tunnel", "--environment-id", "env", "--port"]
-    assert tunnel["env"]["CODEX_HOME"] == str(lab.home.resolve())
+    folder, login_of_profile = Path(tunnel["env"]["CODEX_HOME"]), json.loads((lab.home / "auth.json").read_text())
+    given = json.loads((folder / "auth.json").read_text())["tokens"]
+    assert folder == lab.home.resolve() / ".dot_bridge/tunnel" and not given["refresh_token"]
+    assert given["access_token"] == login_of_profile["tokens"]["access_token"]
 
 
 def test_every_byte_arrives_in_both_directions(lab):
@@ -205,10 +208,20 @@ def test_a_killed_login_leaves_nothing_behind(lab):
 # --- one login or command: both routes ------------------------------------------------------------------------------
 
 
-def working_portal(lab):
-    """The portal and the relay behind it, in front of the lease's own server."""
+BUSY = b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n"
+
+
+def working_portal(lab, places=1000):
+    """The portal and the relay behind it, in front of the lease's own server. Today's relay has 4 places."""
+    free = threading.BoundedSemaphore(places)
 
     def relay(peer, sock):
+        try:
+            carry(sock)
+        finally:
+            free.release()
+
+    def carry(sock):
         with socket.create_connection(("127.0.0.1", lab.ports["lease"])) as server:
 
             def down():
@@ -223,7 +236,7 @@ def working_portal(lab):
                     if one[0] in (0, 2):
                         server.sendall(one[1])
 
-    return Peer(relay)
+    return Peer(relay, answer=lambda peer, headers: None if free.acquire(blocking=False) else BUSY)
 
 
 @pytest.mark.parametrize("tunnel, portals", [("works", 0), ("404", 1), ("silent", 1)])
@@ -239,6 +252,39 @@ def test_a_single_login_works_whatever_the_tunnel_does(lab, monkeypatch, tunnel,
         portal.close()
     assert (done.returncode, done.stdout, done.stderr) == (0, b"agent\n", b"") and len(portal.upgrades) == portals
     assert len(lab.tunnels()) == 1 and (tunnel != "silent" or 3 <= took < 18), took
+
+
+@pytest.mark.parametrize("route", ["quick", "auto"])
+@pytest.mark.parametrize("portal", ["4 places", "down"])
+@pytest.mark.parametrize("count", [40, 60])
+def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count, portal, route):
+    """The platform's server has OpenSSH's own limit here, as on a machine: it drops logins from 10 unfinished ones."""
+    monkeypatch.setenv("STANDIN_DELAY", "2")
+    monkeypatch.setenv("PEER_PROOF_S", "2")
+    peer = working_portal(lab, 4)
+    if portal == "down":
+        peer.close()
+    results = [None] * count
+
+    def one(n):
+        results[n] = login(lab, f"echo {n}", port=peer.port, route=("--route", route))
+
+    threads = [threading.Thread(target=one, args=(n,)) for n in range(count)]
+    begun = time.monotonic()
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        peer.close()
+    failed = [done.stderr[-300:] for n, done in enumerate(results) if done.stdout != f"{n}\n".encode()]
+    tunnels = len(lab.tunnels()) if (lab.folder / "tunnel.jsonl").is_file() else 0
+    print(
+        f"{count} logins, portal {portal}, {route}: {count - len(failed)} through in {time.monotonic() - begun:.1f} s"
+    )
+    print(f"{tunnels} tunnels, {len(peer.upgrades)} portal connections")
+    assert not failed, "\n".join([f"{len(failed)} of {count} were lost", *(text.decode() for text in failed)])
 
 
 # --- forwards, as the documents show them ---------------------------------------------------------------------------

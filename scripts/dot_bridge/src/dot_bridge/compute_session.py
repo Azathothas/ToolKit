@@ -881,11 +881,15 @@ def open_portal(connect_once, deadline):
         delay = min(8, delay * 2)
 
 
-def open_beside(connect_once, deadline, instead):
-    """The portal first. If it stays away for some seconds, the platform route, and after that the portal again."""
+def open_beside(connect_once, deadline, instead, slow=None):
+    """The portal first. If it stays away for some seconds, the platform route, and after that the portal again.
+    `slow` is the failure of a first try that needs no second one: it took this long, or the portal failed a moment
+    ago, too."""
     from .compute_errors import Outcome, classify_failure
 
     try:
+        if slow is not None:
+            raise slow
         return open_portal(connect_once, min(deadline, time.monotonic() + compute_platform.AFTER_PORTAL_S))
     except Exception as exc:
         try:
@@ -913,9 +917,12 @@ def dial(manager, worker, row, connect, deadline, caller_ticket, instead=None):
     if entry and entry["kind"] != "session":
         return open_portal(connect, deadline)
     standing = standing_proof(member, worker)
+    begun, slow = time.monotonic(), None
     try:
         return connect()
     except Exception as exc:
+        if time.monotonic() - begun >= compute_platform.AFTER_PORTAL_S or compute_platform.helped(member):
+            slow = exc
         no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
         final = classify_failure(exc, scope="portal") != Outcome.TRANSIENT
         # The machine can have stopped right after the last proof, so a refusal always asks for a new one.
@@ -930,7 +937,7 @@ def dial(manager, worker, row, connect, deadline, caller_ticket, instead=None):
                 prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
         if no_machine:
             reopen_portal(manager, worker)
-    return open_beside(connect, deadline, instead) if instead else open_portal(connect, deadline)
+    return open_beside(connect, deadline, instead, slow) if instead else open_portal(connect, deadline)
 
 
 REOPEN_WAIT_S = 20
@@ -1000,7 +1007,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
             import sys
 
             print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
-            return proxy(manager, host, "portal")
+            return proxy(manager, host)
         with warnings:
             return compute_rendezvous.serve(record, manager.home, worker)
     require(route in ("auto", "quick", "portal", compute_platform.ROUTE), "Unknown proxy transport.")
@@ -1010,9 +1017,11 @@ def proxy(manager, host, route="auto", *, host_plane=False):
         route = "portal"
     if not scoped:
         compute_switch.refuse(manager.home)
+    info = row["compute"].get("ssh") or {}
+    if route in ("auto", "quick") and not info.get("origin") and compute_platform.certified_alone(row["compute"]):
+        route = compute_platform.ROUTE  # The service listed no portal for this machine.
 
     def over_portal(check=lambda: None, instead=None):
-        info = row["compute"].get("ssh") or {}
         if not isinstance(info.get("origin"), str):
             raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")

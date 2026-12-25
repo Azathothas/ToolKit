@@ -88,13 +88,17 @@ def read_frame(sock):
 
 
 def main():
-    """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS..."""
+    """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS...
+
+    With PEER_PROOF_S the service proves the lease in so many seconds. Else no proof can be made."""
+    import os
     import sys
+    import time
 
     import db_offline_guard
     import httpx
 
-    from dot_bridge import compute_portal, compute_socket
+    from dot_bridge import compute_admission, compute_portal, compute_socket
     from dot_bridge.__main__ import run
 
     db_offline_guard.install()  # Nothing here leaves the loopback.
@@ -106,6 +110,13 @@ def main():
             request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=port)
             return super().handle_request(request)
 
+    if seconds := os.environ.get("PEER_PROOF_S"):
+
+        def proven(manager, worker, row, **options):
+            time.sleep(float(seconds))
+            return {"boot_id": row["compute"]["ssh"]["boot_id"]}, time.time() + 9000
+
+        compute_admission.live_proof = proven
     compute_portal.httpx = type(
         "Local", (), {"Client": lambda **k: client(**{**k, "transport": Local()}), "Request": httpx.Request}
     )

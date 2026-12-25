@@ -2105,10 +2105,11 @@ class Environments:
             break
         pool = WorkerPool(self.home, self.backend, self.asb, diagnostics_only=True, spares=0, fork_seed="off")
         try:
+            named = {"config_name": config_name} if config_name else {}
             with self._operation(worker):
                 failure = None
                 try:
-                    slot, verified = self._launch(pool, worker, row, root, cancel, config_name)
+                    slot, verified = self._launch(pool, worker, row, root, cancel, **named)
                     try:
                         from .compute_admission import authority_check
 

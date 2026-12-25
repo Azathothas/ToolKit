@@ -16,6 +16,8 @@ take the portal first (`instead`).
 """
 
 import contextvars
+import functools
+import json
 import os
 import queue
 import random
@@ -31,9 +33,11 @@ from filelock import Timeout
 from websockets.exceptions import ConnectionClosedError
 
 from . import compute_keys, compute_transport
+from .auth import EXPIRY_SKEW_SECONDS
 from .compute_draft import local, require, state
-from .compute_errors import reason_of, stderr_detail
+from .compute_errors import Outcome, reason_of, stderr_detail
 from .errors import AuthError, BridgeError
+from .fileio import atomic_write_bytes
 from .runtime_env import (
     _owned_windows_child,
     codex_candidates,
@@ -52,13 +56,21 @@ END_S = 3
 QUICK_S = 3
 # Where the portal is first, it gets this long before this route is tried. A short fault is over by then.
 AFTER_PORTAL_S = 8
-PAUSE_S, LONGEST_PAUSE_S = 60, 3600
+PAUSE_S, LONGEST_PAUSE_S = 60, 600
+AGED_S = 3600  # Failures of so long ago say nothing about now.
+DROPPED_S = 5  # A login that a busy server dropped ends sooner than this.
 # The platform's server drops some logins when more than 10 are unfinished (MEASURED). We cannot change that.
 OPENINGS = 8
-NOTED_S = 60
+PORTAL_CLOSED = (
+    "The portal of this lease did not pass its checks, so the platform route admitted it. Logins use the portal again "
+    "as soon as it opens. compute up --resume checks it."
+)
+NOTED_S = 30
 # OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
 # OpenSSH that it starts takes the note for its own handles, and then never answers.
 HANDLE_NOTE = "_POSIX_FD_STATE"
+# The program would take it in place of the login of the profile, and the tunnel refuses it.
+OTHER_LOGIN = "CODEX_ACCESS_TOKEN"
 
 
 def unreachable(what):
@@ -66,13 +78,53 @@ def unreachable(what):
 
 
 def environment(home):
-    """The program signs in with the login of this profile. It gets nothing that belongs to the bridge or a lease."""
+    """What the program gets: its home, and nothing that belongs to the bridge or a lease."""
     env = {
         name: value
         for name, value in codex_child_env().items()
-        if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG")) and not name.upper().endswith(HANDLE_NOTE)
+        if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG", OTHER_LOGIN))
+        and not name.upper().endswith(HANDLE_NOTE)
     }
     return {**env, "CODEX_HOME": str(home.resolve())}
+
+
+def tunnel_home(auth, home, renew=True):
+    """A home for the tunnels of this profile: its access key, without the key that renews it.
+
+    With the complete login each program renews by itself in the last 5 minutes of the access key. Many tunnels that
+    start together would all do that with the same key, and the service can end the whole login for it. So only the
+    bridge renews, one at a time for each profile (`auth.read`). This kind of login is one that its owner renews.
+
+    `renew` is False for a tunnel that races the portal: the winner can end this process in the middle of a renewal,
+    and the new key would be lost. An old key then leaves the login to the portal, which renews before it dials."""
+    key = auth.read() if renew else auth.read(refresh_if_expired=False)
+    if not renew and key.claims.is_expired(skew_seconds=EXPIRY_SKEW_SECONDS + PAUSE_S):
+        raise BridgeError(
+            "The login of this profile is due for its renewal.",
+            code="upstream_unavailable",
+            details={"reason": "login_renewal_due"},
+        )
+    tokens = dict(id_token=key.access_token, access_token=key.access_token, refresh_token="", account_id=key.account_id)
+    # Without `last_refresh` or with no `refresh_token` at all the program takes this for no login. The time has to be
+    # the same one at each login, or each of them would write the file again.
+    renewed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(key.last_refresh_at or key.claims.iat or 0))
+    login = {"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None, "tokens": tokens, "last_refresh": renewed}
+    data = json.dumps(login).encode()
+    path = home.resolve() / ".dot_bridge" / "tunnel" / "auth.json"
+    if not holds(path, data):
+        try:
+            atomic_write_bytes(path, data, require_private=True)
+        except OSError as exc:
+            if not holds(path, data):  # Else another login of this moment wrote the same.
+                raise unreachable(f"The login for the tunnels could not be written ({type(exc).__name__}).") from exc
+    return path.parent
+
+
+def holds(path, data):
+    try:
+        return path.read_bytes() == data
+    except OSError:
+        return False  # Not there yet, or another login replaces it at this moment.
 
 
 def program_argv(home):
@@ -174,7 +226,9 @@ class Stream:
         if self.late:
             return unreachable(f"No answer over the platform's tunnel in {limit:.0f} s.")
         detail = stderr_detail(self.said)[:200]
-        return unreachable("The platform's tunnel did not open." + (f" {detail}" if detail else ""))
+        fault = unreachable("The platform's tunnel did not open." + (f" {detail}" if detail else ""))
+        fault.dropped = True  # As far as we can see: no answer of the service, and no silence.
+        return fault
 
     def recv(self):
         data, self.first = self.first or self.proc.stdout.read1(compute_transport.CHUNK), b""
@@ -226,8 +280,8 @@ class Stream:
 
 
 @contextmanager
-def opening(manager, worker, wait_until):
-    """One of a few places for unfinished logins to one machine. A login that finds none takes the portal."""
+def opening(manager, worker, wait_until, check):
+    """One of a few places for unfinished logins to one machine. The others wait, and `check` ends that."""
     while True:
         for n in random.sample(range(OPENINGS), OPENINGS):
             lock = manager._lease_lock(worker, f"tunnel{n}")
@@ -246,10 +300,14 @@ def opening(manager, worker, wait_until):
                 code="upstream_unavailable",
                 details={"reason": "platform_crowded"},
             )
-        time.sleep(0.1)
+        check()
+        time.sleep(random.uniform(0.05, 0.2))
 
 
-def connect(manager, worker, row, deadline, wait_until=0, started=lambda stream: None):
+TRIES = 3
+
+
+def connect(manager, worker, row, deadline, started=lambda stream=None: None, renew=True):
     """An open Stream to the lease's SSH server, or why there is none. `started` gets it before it is open."""
     program = program_argv(manager.home)
     if program is None:
@@ -258,58 +316,77 @@ def connect(manager, worker, row, deadline, wait_until=0, started=lambda stream:
             code="environment_unverified",
             details={"reason": "tunnel_program_missing"},
         )
-    manager.asb.auth.read()  # Renews a login that ended, so the program does not use the refresh token beside us.
-    with opening(manager, worker, wait_until):
-        limit = max(1, min(OPEN_S, deadline - time.monotonic()))
-        return Stream(server_argv(program, row), environment(manager.home), limit, started)
+    home = tunnel_home(manager.asb.auth, manager.home, renew)
+    for left in reversed(range(TRIES)):
+        try:
+            with opening(manager, worker, deadline - OPEN_S, started):
+                begun = time.monotonic()
+                limit = max(1, min(OPEN_S, deadline - begun))
+                return Stream(server_argv(program, row), environment(home), limit, started)
+        except BridgeError as exc:
+            # OpenSSH servers drop some of many logins that begin at once. Those come back spread out.
+            if not left or not getattr(exc, "dropped", False) or time.monotonic() - begun >= DROPPED_S:
+                raise
+        time.sleep(random.uniform(0.5, 2))
 
 
-def dialed(manager, worker, row, deadline):
-    """`connect`, and its result is kept: a failure starts or doubles the pause, a success ends it."""
+def dialed(manager, worker, row, deadline, because=None):
+    """`connect`, and its result is kept: a failure starts or doubles the pause, a success ends it. `because` is the
+    reason of the portal that failed before."""
     try:
-        stream = connect(manager, worker, row, deadline, wait_until=time.monotonic() + OPEN_S)
+        stream = connect(manager, worker, row, deadline)
     except Exception as exc:
         failed(manager, worker, exc)
         raise
-    worked(manager, worker, row)
+    worked(manager, worker, row, because)
     return stream
+
+
+NO_FAULT = ("tunnel_program_missing", "platform_crowded", "login_renewal_due")
 
 
 def failed(manager, worker, exc):
     from .compute_session import failure
 
-    reason = reason_of(exc)
-    if reason not in ("tunnel_program_missing", "platform_crowded"):  # Neither is a fault of this route.
-        note(manager, worker, failure(exc)[0], for_long=reason == "platform_refused")
+    if reason_of(exc) not in NO_FAULT:  # Those say nothing about this route.
+        note(manager, worker, failure(exc)[0], for_long=reason_of(exc) == "platform_refused")
 
 
-def worked(manager, worker, row):
+def worked(manager, worker, row, because=None):
     before = row["compute"].get("platform") or {}
-    if not before.get("ok") or not 0 <= time.time() - before["at"] < NOTED_S:
-        note(manager, worker)
+    at = before.get("portal_failed_at", 0) if because else before.get("at", 0)
+    if not before.get("ok") or not 0 <= time.time() - at < NOTED_S:
+        note(manager, worker, because=because)
 
 
-def note(manager, worker, reason=None, for_long=False):
-    """How this route was last, for the next login, status and ls. `reason` names a failure."""
+def note(manager, worker, reason=None, because=None, for_long=False):
+    """How this route was last, for the next login, status and ls. `reason` names a failure, `because` the one of the
+    portal that this login had before."""
     try:
         with state(manager, worker, 2):
             row = manager.record(worker)
             local(manager, worker, row)
-            # A client that tries again and again within one pause counts once.
-            before = row["compute"].get("platform") or {}
-            now, fails = time.time(), before.get("fails", 0) + (not paused(row["compute"]))
+            before, now = row["compute"].get("platform") or {}, time.time()
             seen = {"ok": True, "at": now, "reason": "connected"}
             if reason:
+                ago = now - before.get("at", 0)
+                if before.get("ok") and 0 <= ago < PAUSE_S:
+                    return  # It worked a moment ago, so one login was dropped. That is no reason for a pause.
+                # A client that tries again and again within one pause counts once.
+                fails = (before.get("fails", 0) if 0 <= ago < AGED_S else 0) + (not paused(row["compute"]))
                 pause = LONGEST_PAUSE_S if for_long else min(LONGEST_PAUSE_S, PAUSE_S * 2 ** min(fails - 1, 10))
                 seen = {"ok": False, "at": now, "reason": reason, "fails": fails, "paused_until": now + pause}
-            row["compute"]["platform"] = seen
+            kept = {key: before[key] for key in ("portal_failed", "portal_failed_at") if key in before}
+            portal = {"portal_failed": because, "portal_failed_at": now} if because else kept
+            row["compute"]["platform"] = {**seen, **portal}
             manager._store(worker, row)
     except Exception:  # noqa: BLE001
         return  # A login never fails for its note.
 
 
 def paused(member):
-    return time.time() < (member.get("platform") or {}).get("paused_until", 0)
+    left = (member.get("platform") or {}).get("paused_until", 0) - time.time()
+    return 0 < left <= LONGEST_PAUSE_S  # More is another clock.
 
 
 class Superseded(Exception):
@@ -319,15 +396,17 @@ class Superseded(Exception):
 def quick(manager, worker, row, deadline, over_portal):
     """For one login or command: this route first. The portal starts as soon as this one failed, or as well if it is
     not open after QUICK_S. The first open one wins. `over_portal(check)` calls `check` before each of its tries."""
+    # A tunnel that only waits for its turn, or whose login is due, is still there if the portal fails.
+    after = functools.partial(instead, manager, worker, row, deadline)
     if paused(row["compute"]):
-        return over_portal(lambda: None)
+        return over_portal(instead=after)
     results, lock, winner, opening_now = queue.SimpleQueue(), threading.Lock(), [], []
 
     def check(stream=None):
         with lock:
             if winner:
                 raise Superseded
-            opening_now.extend([stream] if stream else [])
+            opening_now.extend([(stream, time.monotonic())] if stream else [])
 
     def enter(name, opener):
         def run():
@@ -353,11 +432,11 @@ def quick(manager, worker, row, deadline, over_portal):
                 return results.get(timeout=min(0.2, seconds))  # Short, so that Ctrl-C is heard on Windows.
         return None, None
 
-    enter(ROUTE, lambda: connect(manager, worker, row, deadline, started=check))
+    enter(ROUTE, lambda: connect(manager, worker, row, deadline, started=check, renew=False))
     name, found = result(QUICK_S)
     if isinstance(found, Exception):
         failed(manager, worker, found)
-        return over_portal(lambda: None)
+        return over_portal(instead=after)
     faults = {}
     if name is None:
         enter("portal", lambda: over_portal(check))
@@ -371,9 +450,10 @@ def quick(manager, worker, row, deadline, over_portal):
     if name == ROUTE:
         worked(manager, worker, row)
         return found
-    for stream in opening_now:  # OpenSSH has not read our side yet, so it would outlive a short command.
+    for stream, _ in opening_now:  # OpenSSH has not read our side yet, so it would outlive a short command.
         stream.abandon()
-    if ROUTE not in faults:  # Else each login of a network that swallows the tunnel waited QUICK_S again.
+    slow = any(time.monotonic() - begun >= QUICK_S for _, begun in opening_now[-1:])
+    if slow and ROUTE not in faults:  # Else each login of a network that swallows the tunnel waited QUICK_S again.
         note(manager, worker, "platform_slow")
     return found
 
@@ -385,7 +465,7 @@ def instead(manager, worker, row, deadline, exc):
     if paused((manager.record(worker) or row)["compute"]):
         raise exc
     try:
-        stream = dialed(manager, worker, row, deadline)
+        stream = dialed(manager, worker, row, deadline, failure(exc)[0])
     except Exception as second:
         code, what, _ = failure(second)
         if code != "tunnel_program_missing":  # Then this PC has no such route.
@@ -396,7 +476,47 @@ def instead(manager, worker, row, deadline, exc):
     return stream
 
 
+def helped(member):
+    """A login a moment ago came through here because the portal had failed."""
+    seen = member.get("platform") or {}
+    return bool(seen.get("portal_failed")) and 0 <= time.time() - seen.get("portal_failed_at", 0) < PAUSE_S
+
+
+def warnings(member, now):
+    """A portal that fails while the logins go on is still a fault that somebody has to see."""
+    seen = member.get("platform") or {}
+    if seen.get("portal_failed") and 0 <= now - seen.get("portal_failed_at", 0) < LONGEST_PAUSE_S:
+        yield f"The portal failed when a login last used it ({seen['portal_failed']}). Logins use the platform route."
+
+
+# `compute up` repeats an admission after a fault of the moment. Until its last try the portal gets that chance.
+PORTAL_COMES_BACK = contextvars.ContextVar("compute_portal_comes_back", default=False)
+
+
+def certify_instead(manager, worker, row, wrong, faults):
+    """No route of an admission passed. The same checks over this one, or None: then the others say what is wrong."""
+    from .compute_admission import certify, issue, observe
+    from .compute_session import ticket
+
+    passing = all(fault.get("error_class") == Outcome.TRANSIENT.value for fault in faults if "error_class" in fault)
+    if PORTAL_COMES_BACK.get() and passing or program_argv(manager.home) is None:
+        return None
+    local(manager, worker, row)
+    token = issue(row["compute"], "certify")  # A route that was refused has ended the ticket of this pass.
+    manager._store(worker, row)
+    with ticket(token):
+        verdict = observe(lambda: certify(manager, worker, row, ROUTE, wrong, lambda: None))
+    return verdict if verdict["ok"] else None
+
+
+def certified_alone(member):
+    """The last admission found the portal closed, and ran its checks over this route."""
+    routes = member.get("routes", {})
+    return bool(routes.get(ROUTE, {}).get("ok")) and not routes.get("portal", {}).get("ok")
+
+
 def shown_routes(member):
-    """The routes of a lease for status and ls. No admission checks this one: null says that nobody used it yet."""
+    """The routes of a lease for status and ls. Null says that nobody used this one yet."""
     routes = member.get("routes")
-    return {**routes, ROUTE: member.get("platform") or {"ok": None, "reason": "on_demand"}} if routes else {}
+    used = member.get("platform") or (routes or {}).get(ROUTE) or {"ok": None, "reason": "on_demand"}
+    return {**routes, ROUTE: used} if routes else {}

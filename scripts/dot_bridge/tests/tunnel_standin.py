@@ -29,6 +29,7 @@ def main():
         kind = "WebSocket upgrade" if words[-1] == "websocket" else "CONNECT"
         print(f"Error: {kind} rejected with status {says}", file=sys.stderr)
         return 1
+    time.sleep(float(os.environ.get("STANDIN_DELAY", "0")))  # A real one opens in 2 to 3 seconds.
     peer = socket.create_connection(("127.0.0.1", int(os.environ["STANDIN_PORT"])))
 
     def upload():
