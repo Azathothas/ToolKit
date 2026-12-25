@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=8e8c93b358db518118cb994fd9ded324c01deffd1b3b4aed77e9df9ab14688f5 -->
+<!-- bridge-sha256: PinnedSha256=c24ed4579aa0eb1088743616781299e4dbbd4f624e27d4805e5b30e3f739f6b0 -->
 
 # dot-bridge-operator
 
@@ -148,6 +148,10 @@ Keep the dot_bridge provider. Resend complete history only when requested for mi
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
+
+The bridge renews a sign-in on the last day of its access token, beside the command that uses the profile.
+To renew one profile earlier, run `dot_bridge renew-sign-in --profile demo`. Running work goes on.
+It shows when the access token ended before and ends after. After exit code 3, sign in again.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
@@ -709,6 +713,14 @@ dot_bridge replay resolve REF
 | --- | --- | --- |
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
+
+### renew-sign-in
+
+`Renew this profile's sign-in now, while its access token still works.`
+
+```sh
+dot_bridge renew-sign-in --profile demo
+```
 
 ### profiles
 
@@ -2495,6 +2507,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
 | `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
+| `DOT_BRIDGE_RENEWAL_COMMAND` | `renewal` | `Set by the bridge for one call that starts a renewal outside a Windows job` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |

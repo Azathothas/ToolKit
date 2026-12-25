@@ -2995,6 +2995,20 @@
       "handle",
       "size",
       "--at-restart"
+    ],
+    "renew-sign-in": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--address-family",
+      "--log-level",
+      "--log-file",
+      "--base-url",
+      "--asb-url"
     ]
   },
   "sources": {
@@ -3014,7 +3028,7 @@
     "claim worker_plane._history_allowed": "RG2yRVBAGfZEQalrdMBgRmGrBc2e+sk/7uPz7MrP/5E=",
     "claim worker_plane._inherited_turns": "6/Okq5IhSkIJuWQmxe5XNK+FwxdKuZmE6Pttxy37/7w=",
     "claim worker_plane._strategy_fork_full": "QtSxU+e3fg2ErZsubld08f5ffPIAMHSaG8zasBdiewM=",
-    "registry.ENVIRONMENT": "T7eoQbxy24UzK5UILvT3sROl73PGy3HC0ufz95URma8=",
+    "registry.ENVIRONMENT": "hj7kXxT8F0tZ+6ZlLOh/59ZdNs2MzFTtNPhrojwt/WQ=",
     "registry.FILES": "eDfSExrzaGQNuoAZjxejDfO+RGOJZdcZowQgMDyZxVU=",
     "registry.RPC_ERRORS": "6M93cpFm3qErxw0xqCz+n3c2N8s72TgNWsTVDy6BCjk=",
     "scripts/cg_profile/cg_profile.ps1 names": "51VLRdhf2FdjJd0Lu/olaPK02gjlJlMCG1q6u0rFpyw=",
@@ -3077,7 +3091,7 @@
     "scripts/dot_bridge/src/dot_bridge/auth.py environment": "UUxkG1ad6kBg+HIawAfJCawO3x1bPjZeaR8yuUklTnk=",
     "scripts/dot_bridge/src/dot_bridge/auth.py errors": "YCJScUD1/V1NF3Scb6Jz8ImfwkuC+qpOdbOyymY19NI=",
     "scripts/dot_bridge/src/dot_bridge/auth.py names": "xHo+kpLzmH4aStlrpqOFcbrmKzIqjQPrgs5vkXqeNEU=",
-    "scripts/dot_bridge/src/dot_bridge/auth.py state": "4sMHBUT+6w+iRV6LmaQFdvviucIshcqJ04Xym4B5Low=",
+    "scripts/dot_bridge/src/dot_bridge/auth.py state": "16EQ5gNuwdVnpG9ZZOi5YZERJtNlmNP+0pFoO4VfWiA=",
     "scripts/dot_bridge/src/dot_bridge/autostart.py state": "9jxKc5xt59WOGvjUFbyhgaJV+8/q8aoXof8/jUKhytU=",
     "scripts/dot_bridge/src/dot_bridge/backend.py environment": "NEVQwvm0kwuIHoPxTzZaSolknXhC267ZE7soFm9335U=",
     "scripts/dot_bridge/src/dot_bridge/backend.py errors": "BnUXTKxBa4wL6HBvBgOtKh6FWFKgG4Sz++EKhGMXFwM=",
@@ -3175,7 +3189,7 @@
     "scripts/dot_bridge/src/dot_bridge/desktop.py state": "WP6EuvVMWP/3tL4+PxqIKtJEMKUAI/6R39U2x+5jUL0=",
     "scripts/dot_bridge/src/dot_bridge/diagnostic_state.py environment": "kEdyAuWxvFRW04ez5S12pxwBBPaxgtqAvD3aKepXvVk=",
     "scripts/dot_bridge/src/dot_bridge/diagnostic_state.py names": "VhQx8BY88bs+YKwlkjb02EZHgWwY2u8CDh1z7Yn3DOQ=",
-    "scripts/dot_bridge/src/dot_bridge/diagnostic_state.py state": "we7o34vGqUO6wbHBE3ZSAP0MJm1sk4vR7EBsH1SO+mY=",
+    "scripts/dot_bridge/src/dot_bridge/diagnostic_state.py state": "A5VhjsZWgEZwk/I+tfT1a8DkGX2ScvDPFAy6kW/2f3A=",
     "scripts/dot_bridge/src/dot_bridge/direct_tailnet.py errors": "ApSAUWpBYzKqYXI9Q0XFyqvBz8BE//6JxARUon/3hoM=",
     "scripts/dot_bridge/src/dot_bridge/direct_tailnet.py state": "3W7egZ9Hq7wJwvSxTXKOG5tveeya9jaQ8UXjxiMLERc=",
     "scripts/dot_bridge/src/dot_bridge/distribution.py state": "rDDP7ys87LfhorFnGRsNF7soroijnSkQYjjfhot0qaE=",
@@ -3393,7 +3407,11 @@
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "G7zF/bQZmJHYzpPxHbQ0jbZbBcgPUQBIWyLCEpn2xZ0=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
     "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0=",
-    "scripts/dot_bridge/src/dot_bridge/compute_maintenance.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE="
+    "scripts/dot_bridge/src/dot_bridge/compute_maintenance.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE=",
+    "scripts/dot_bridge/src/dot_bridge/diagnostic_state.py errors": "8co1pQEPSSitvswkonFTu1xitHHTGZ33pCLm0shj8rM=",
+    "scripts/dot_bridge/src/dot_bridge/renewal.py environment": "8xGnVGACPufXYAftSELWZpYimRAGOKH7pO2vmrjN3KY=",
+    "scripts/dot_bridge/src/dot_bridge/renewal.py errors": "0E+TscbJA5ri9e9nzTKfSFVuTHbYQt+YKlPc2VejQn4=",
+    "scripts/dot_bridge/src/dot_bridge/renewal.py names": "LPZrjMLdFJSsxPrvmgLVu3wVnofTjH55AJJNSbBF91s="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
