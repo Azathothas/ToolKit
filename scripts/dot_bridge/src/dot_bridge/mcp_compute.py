@@ -131,6 +131,12 @@ HTTP_NESTED = {
         "kernel",
         "observed_at",
         "observed_seconds_ago",
+        "load",
+        "cpu_percent",
+        "memory_used_percent",
+        "disk_free_bytes",
+        "disk_full_in_seconds",
+        "missed_looks",
     ),
     "restarted": ("at", "count", "detail"),
 }

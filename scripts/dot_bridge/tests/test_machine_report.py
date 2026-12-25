@@ -90,12 +90,12 @@ def test_the_gateways_short_check_does_not_observe(machine, monkeypatch):  # noq
 @pytest.mark.parametrize(
     "change,words",
     [
-        (dict(disk_used_bytes=91 * GB, disk_free_bytes=9 * GB), "The disk is 91 percent full"),
+        (dict(disk_used_bytes=85 * GB, disk_free_bytes=15 * GB), "The disk is 85 percent full"),
         (dict(processes=19_200), "19200 of about 32000 processes exist"),
-        (dict(disk_used_bytes=90 * GB, disk_free_bytes=10 * GB, processes=19_100), None),
+        (dict(disk_used_bytes=84 * GB, disk_free_bytes=16 * GB, processes=19_100), None),
     ],
 )
-def test_warnings_start_above_90_percent_disk_and_at_60_percent_processes(machine, monkeypatch, change, words):  # noqa: F811
+def test_warnings_start_at_85_percent_disk_and_at_60_percent_processes(machine, monkeypatch, change, words):  # noqa: F811
     watched(machine.m, monkeypatch, **change)
     machine.visit()
     warning = listing(machine.m)[1]["compute"].get("warning")

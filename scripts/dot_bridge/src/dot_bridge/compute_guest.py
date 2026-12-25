@@ -376,16 +376,37 @@ os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking
 """
 
 
-def direct(manager, row, argv, **kwargs):
+# The disk of the guest is a file with holes on the disk of its container. Asked in the same call, before the login.
+ROOM = """
+import json
+disk,room=(root/"vm/root.ext4").stat(),os.statvfs(root)
+print(json.dumps(dict(host_free_bytes=room.f_bavail*room.f_frsize,image_bytes=disk.st_size,
+    image_used_bytes=disk.st_blocks*512)),flush=True)
+"""
+
+
+def room_of(output, mark):
+    """What ROOM printed, before the mark of the guest's own output."""
+    line = (output or "").partition(mark + "\n")[0].partition("\n")[0]
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def direct(manager, row, argv, *, room=False, **kwargs):
     worker = row["compute"]["generation"]
     local(manager, worker, row)
     host = row["compute"]["uml_identity"]["host_key"]
     compute_keys.fingerprint(host)
     mark = secrets.token_hex(16)
+    program = DIRECT.replace("os.execv(", ROOM + "os.execv(", 1) if room else DIRECT
     reply = manager.service.execute(
-        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, mark, *argv], **kwargs
+        row["environment_id"], ["python3", "-IB", "-c", program, worker, host, mark, *argv], **kwargs
     )
     if isinstance(reply.get("stdout"), str):
+        if room:
+            reply["room"] = room_of(reply["stdout"], mark)
         reply["stdout"] = after_mark(reply["stdout"], mark)
     return reply
 

@@ -712,6 +712,23 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
+    top = compute_actions.add_parser(
+        "top",
+        parents=[sub_globals],
+        help="Show load, memory, disk, processes and network of every leased machine of every profile on this PC, with "
+        "the reasons to act before one fails.",
+        description="It shows what the lease timers saw at their last look, with its age, and asks no machine. They "
+        "look every 4 minutes, and every minute at a machine that has a warning.",
+    )
+    top.add_argument(
+        "--watch",
+        nargs="?",
+        type=float,
+        const=10,
+        metavar="SECONDS",
+        help="Show it again and again until Ctrl-C (default: every 10 seconds). With --json one line for each.",
+    )
+    top.add_argument("--this-profile", action="store_true", help="Only the leases of the selected profile.")
     for verb, description in (
         ("extend", "Extend an owned compute lease and verify the service deadline."),
         ("status", "Inspect the creation receipt and service deadline for an owned compute draft."),
@@ -3370,6 +3387,13 @@ def main(argv: list[str] | None = None) -> int:
             report = autostart_command(pctx.codex_home, args.autostart_action, dry_run=args.dry_run, say=tell)
             _emit(report, as_json=args.as_json)
             return int(bool(report.get("refused")))
+
+        if args.command == "compute" and args.compute_action == "top":
+            from .compute_top import show
+
+            if args.watch is not None and not 1 <= args.watch <= 3600:
+                raise ValidationError("--watch takes 1 to 3600 seconds.")
+            return show(pctx.codex_home, only=args.this_profile, as_json=args.as_json, every=args.watch)
 
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)

@@ -881,7 +881,7 @@ def projection(home, worker, row):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     out["autostart"] = compute_autostart.state(home)
-    if found := compute_machine.warnings(out["machine"]):
+    if found := compute_machine.warnings(out["machine"], out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}

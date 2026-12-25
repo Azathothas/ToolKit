@@ -2159,8 +2159,22 @@ Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 
 In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
 profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
-column SEEN tells how long ago, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60
-percent of the process limit.
+column SEEN tells how long ago, so ls opens no connection.
+
+`dot_bridge compute top` shows every lease of every profile on this PC: processors, load, memory, disk, processes and
+network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
+sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
+the same keys for each lease, with `null` for an unknown value.
+
+The timer looks every 4 minutes, and every minute if there is a warning. A value older than 15 minutes has a `?`, and
+its warning says "was". CPU and network are the mean between the last two looks.
+
+Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls show the texts of the first group too:
+- `disk_high` and `memory_high` from 85 percent, `processes_high` from 60 percent of the limit
+- `disk_filling`, full within 45 minutes if the disk goes on to fill as in the last minutes
+- `host_disk_high`, less than 2 GB left in the container below a guest
+- `busy`, `no_answer` and `relay_down`
+- only in top: `ends_soon`, `timer_silent` and `timer_hindered`
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
