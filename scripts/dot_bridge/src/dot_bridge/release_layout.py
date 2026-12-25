@@ -43,6 +43,13 @@ def selected(versions):
     return tag
 
 
+def has_module(versions, name):
+    """The selected release can predate a command."""
+    tag = selected(versions)
+    pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
+    return bool(tag) and any((versions / tag / "tools/dot-bridge").glob(f"{pattern}/dot_bridge/{name}"))
+
+
 @contextmanager
 def reader(folder):
     # Windows denies directory rename while a descendant is open. POSIX uses flock.
@@ -107,21 +114,18 @@ def forward(name):
 
         options, _ = _build_parser().parse_known_args(args)
         if options.command == "gateway" and options.action == "autostart":
+            # This installation keeps the registration, also when another release is selected or selected no more.
+            # Only the scheduled check starts a gateway, so the selected release answers it.
             if "--dry-run" not in args:
                 reconcile_releases(versions)
-            return
+            if options.registration != "check" or not has_module(versions, "autostart.py"):
+                return
     if name == "dot_bridge" and "update" in args:
         from .cli import _build_parser
 
         options, _ = _build_parser().parse_known_args(args)
-        if options.command == "update":
-            tag = selected(versions)
-            if tag is None or (versions / "previous").exists():
-                return
-            package = versions / tag / "tools/dot-bridge"
-            pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
-            if not any(package.glob(pattern + "/dot_bridge/updater.py")):
-                return
+        if options.command == "update" and ((versions / "previous").exists() or not has_module(versions, "updater.py")):
+            return
     if "--dry-run" not in args and "update" not in args:
         reconcile_releases(versions)
     for _ in range(3):

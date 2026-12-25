@@ -100,6 +100,33 @@ def test_pinned_autostart_uses_stable_management(layout, monkeypatch, action):
     release_layout.forward("dot_bridge")
 
 
+@pytest.mark.parametrize("action", ["enable", "status", "disable", "check"])
+def test_selected_release_starts_the_scheduled_gateway(layout, monkeypatch, action):
+    """The registration stays with the installation. The gateway of a scheduled check has the selected version."""
+    root, bins = layout
+    versions = root / release_layout.VERSIONS
+    tag = "dot-bridge-v2.0.0"
+    site = "Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages"
+    package = versions / tag / "tools/dot-bridge" / site / "dot_bridge"
+    package.mkdir(parents=True)
+    (package / "autostart.py").touch()
+    (versions / tag / "lease").touch()
+    updater.point(versions, tag)
+    argv = ["dot_bridge", "--codex-home", str(root), "gateway", "autostart", action, "--json"]
+    monkeypatch.setattr(sys, "prefix", str(root))
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _: bins / "dot_bridge.exe")
+    calls = []
+    monkeypatch.setattr(subprocess, "call", lambda cmd: calls.append(list(map(str, cmd))) or 0)
+    if action == "check":
+        with pytest.raises(SystemExit) as code:
+            release_layout.forward("dot_bridge")
+        assert code.value.code == 0 and tag in calls[0][0] and calls[0][-len(argv) + 1 :] == argv[1:]
+    else:
+        release_layout.forward("dot_bridge")
+        assert not calls
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows bootstrap receipt fixture")
 def test_old_config_writer_sees_public_identity(layout, tmp_path, monkeypatch):
     root, bins = layout

@@ -22,7 +22,8 @@ def registration(home, action, *, dry_run=False):
         if saved and (saved.get("name") != spec["name"] or saved.get("home") != spec["home"]):
             raise ValidationError("Registration receipt belongs to another profile.")
         if action == "check":
-            if dry_run or saved != spec:
+            # The installation that registered the task can use another Python than the selected release.
+            if dry_run or not saved or any(saved.get(key) != spec[key] for key in ("home", "launcher")):
                 return {"refused": True, "reason": "Registration does not match this installation."}
             port = _saved_settings(home).get("port")
             if not port or not _wired(home, port):
