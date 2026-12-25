@@ -467,6 +467,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
                 "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
+                "These times count after the owner process ended. A later bridge process does the work.\n\n"
                 "Direct forks expire after an idle hour. "
                 "Direct forks of unclosed agent workers expire after 24 idle hours. "
                 "Managed forks expire after 30 minutes. "
@@ -856,6 +857,7 @@ def worker_help(name):
 
 
 def mcp_text(spec, owner=None):
+    every = {mode for tool in spec.tools.values() for modes in tool.variants.values() for mode in modes}
     out = [
         "## Negotiated MCP tools",
         "Replace HANDLE with the worker value from env_start." if not owner or owner == "dot-bridge-cloud" else "",
@@ -904,7 +906,7 @@ def mcp_text(spec, owner=None):
             out.append("Check availability for " + literal(", ".join(keys) or "no input fields") + ".")
             continue
         for ad, modes in sorted(t.variants.items()):
-            out.append("Available with " + literal(", ".join(sorted(modes))) + ".")
+            out.append("Available with " + available(modes, every) + ".")
             out.append("```json\n" + ad + "\n```")
     return "\n\n".join(out)
 
@@ -1195,10 +1197,74 @@ def setup_text(known):
     )
 
 
+def available(modes, every):
+    """The tool sets of a variant. A set that has it with each of its options is named once."""
+    parts = []
+    for name in sorted({mode.split()[0] for mode in modes}):
+        own = {mode for mode in modes if mode.split()[0] == name}
+        whole = own == {mode for mode in every if mode.split()[0] == name}
+        parts.append(f"`{name}` (any options)" if whole else literal(", ".join(sorted(own))))
+    return ", ".join(parts)
+
+
+def people_text(known):
+    """The first page of the README. It is for a person who has never seen a Dot."""
+    source = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
+    install = f'uv tool install --python 3.13 "{source}"'
+    return f"""A **Dot** is a personal assistant inside ChatGPT that stays. It has its own chat room and can have a
+computer in the cloud. `dot_bridge` lets the programs on your computer use it. Codex, Claude Code, ChatGPT Desktop and
+any program that speaks the OpenAI or Anthropic API can give work to **Dot workers**. These are separate helpers. They
+use the credits of your Dot, not your Codex credits.
+
+**You need** a ChatGPT account that has a Dot. Without one, nothing here works. You also need Windows, macOS or Linux,
+[uv](https://docs.astral.sh/uv/) and Git.
+
+### First success in five steps
+
+1. Install it.
+
+   ```sh
+   {install}
+   ```
+
+2. Set it up. This adds the tools to Codex and installs a private copy of Codex CLI if you have none.
+
+   ```sh
+   dot_bridge post-install
+   ```
+
+3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command. Run that command.
+4. Check it. A list of models means that the sign-in works. Without one, this prints the command of step 3.
+
+   ```sh
+   dot_bridge models --workers
+   ```
+
+5. Restart Codex and ask it for a first worker, for example with this text.
+
+   > Start a Dot worker named hello and let it say what it can do.
+
+The answer takes 10 to 30 seconds and uses Dot credits.
+
+For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
+
+### Where to go next
+
+| You want to | Read |
+| --- | --- |
+| See your use and what is left | `dot_bridge usage`, `dot_bridge quota` and [Usage and quota](#usage-and-quota) |
+| Use a Dot as the model of a program | [Gateway](#gateway) |
+| Give work to several workers at once | [MCP agents](#mcp-agents) |
+| Get a Linux machine in the cloud | [Cloud environments](#cloud-environments) |
+| Repair something | `dot_bridge doctor`, then [Diagnostics and resilience](#diagnostics-and-resilience) |
+| Update or remove it | [Install](#install) |
+
+The rest of this file is the full reference, written for operators and for the agents that use these tools."""
+
+
 def requirements_text(known):
     return "\n\n".join(
         [
-            "Install [uv](https://docs.astral.sh/uv/). For a Git URL, install Git.",
             release_install(known),
             f"For the bootstrap scripts below, use `--ref {known['bridge.tag']}` on Unix "
             f"or `-Ref {known['bridge.tag']}` on Windows.",
@@ -1232,7 +1298,8 @@ def toolsets_text(known):
         f"Rooted stdio adds `dot_supervise` ({known['tools.full_rooted']} in all). The HTTP `legacy` set serves "
         f"{known['tools.legacy']}. The `compute` set serves only the {known['tools.compute']} `env_*` and `compute_*` "
         "tools, for compute with no Dot worker, with its own server instructions. Run "
-        "`dot_bridge doctor --probe-mcp --json` for a live count and handshake."
+        "`dot_bridge doctor --probe-mcp --json` for a live count and handshake, after "
+        "`dot_bridge install-mcp` made the entry."
     )
 
 
@@ -1259,6 +1326,7 @@ def manuals(spec):
     yield (
         BRIDGE / "README.md",
         {
+            "people": people_text(known),
             "requirements": requirements_text(known),
             "toolsets": toolsets_text(known),
             "toolgroups": toolgroups_text(known),

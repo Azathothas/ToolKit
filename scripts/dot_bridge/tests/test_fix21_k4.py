@@ -30,7 +30,7 @@ def test_spawn_limits():
     for mode, listing in doc_spec.listings():
         if "/agents" in mode:
             ad = next(t for t in listing if t["name"] == "agent_spawn")
-            assert "4/spawn, 8 running/session, 2 forking/profile" in ad["description"]
+            assert "4 per spawn, 8 running per session, 2 starting per profile" in ad["description"]
             assert len(json.dumps({"tools": listing}).encode()) < 8192, mode
     guide = spec.server_instructions(allow_codex_credits=False, max_wait=30, page_chars=6000)
     assert "starts up to 8 workers" not in guide
@@ -177,7 +177,9 @@ def test_purposes():
         if "/agents" in mode:
             for ad in listing:
                 purpose = ad["description"].splitlines()[0].split(".")[0]
-                assert purpose.startswith(("Start", "Send", "List", "Collect", "Read", "Take", "Close", "Check"))
+                assert purpose.startswith(
+                    ("Start", "Send", "List", "Collect", "Read", "Take", "Close", "Check", "Wait", "Archive")
+                )
 
 
 def test_timeout_wording(guides):

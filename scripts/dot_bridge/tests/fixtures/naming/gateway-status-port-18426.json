@@ -34,6 +34,7 @@
   },
   "wired": false,
   "running": false,
+  "serving": null,
   "healthy": false,
   "backend": "codex",
   "explicit_openai": false,

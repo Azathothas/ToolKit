@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e0cb2b83d7fd983509494162fedbe6c6e7d6a878e3fe414f62af961067bdf9ec -->
+<!-- bridge-sha256: PinnedSha256=8f633e4ff87127f8a961f6be5713d97a2aa819cfd9bc92fbaa14a39731ff10a5 -->
 
 # dot-bridge-cloud
 
@@ -1095,6 +1095,8 @@ dot_bridge workers list
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 
 Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
+
+These times count after the owner process ended. A later bridge process does the work.
 
 Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 

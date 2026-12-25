@@ -16,6 +16,7 @@ from .errors import (
     AuthError,
     BackendError,
     BridgeError,
+    SignInMissing,
     UpstreamClientError,
     WorkspaceOfflineError,
     _key_kind,
@@ -65,7 +66,7 @@ def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, 
         message = "Thread creation failed or is unconfirmed. Check existing threads before retrying."
     elif code == "cloud_env_offline" and name.startswith("env_"):
         message = "The workspace service reports an offline Dot. Call dot_environment_status to check its state."
-    elif isinstance(exc, (UpstreamClientError, WorkspaceOfflineError)):
+    elif isinstance(exc, (UpstreamClientError, WorkspaceOfflineError, SignInMissing)):
         # classify_upstream wrote it: it names the argument and never quotes the response.
         message = str(exc)
     elif isinstance(exc, (BackendError, AsbRpcError, AuthError)) or code in (

@@ -244,7 +244,7 @@ def test_budget_and_flags():
             assert len(json.dumps({"tools": listing}).encode()) < 8192
             for t in listing:
                 if t["name"] in ("agent_spawn", "agent_send"):
-                    assert t["inputSchema"]["properties"]["force"] == {"type": "boolean"}
+                    assert t["inputSchema"]["properties"]["force"]["type"] == "boolean"
     for cmd in ("workers probe", "doctor --live --probe-worker"):
         assert cli._build_parser().parse_args([*cmd.split(), "--force"]).force
 

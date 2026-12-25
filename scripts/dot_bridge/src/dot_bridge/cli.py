@@ -32,7 +32,7 @@ from .backend import DotsBackendClient, dot_display_label
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
 from .delegate import DelegationManager
-from .errors import BridgeError, ValidationError, redact_text
+from .errors import BridgeError, ValidationError, redact_text, require_sign_in
 from .exec_proxy import ExecWsProxy
 from .exec_recorder import ExecPolicyGuard, default_exec_log_dir
 from .exec_store import (
@@ -2147,7 +2147,9 @@ def _requested_checks(args, checks, issues):
             "probe_mcp",
             any(v is not None for v in probes),
             all(v is True for v in probes),
-            "MCP probe lacks a pass. Check the pinned launcher and run dot_bridge doctor --probe-mcp.",
+            "MCP probe lacks a pass. Check the pinned launcher and run dot_bridge doctor --probe-mcp."
+            if probes
+            else "This home has no MCP entry to probe. Run dot_bridge install-mcp first.",
         )
     if results:
         checks["requested_checks"] = results
@@ -2506,6 +2508,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     fork = checks["environments"].get("managed_slot", {})
     if fork.get("recovery") and fork["owner_liveness"] != "alive":
         issues.append(f"Managed fork owner status is {fork['owner_liveness']}. Run {fork['recovery']}.")
+    elif checks["environments"].get("pending") is True:
+        # The check itself failed. Without a sign-in that is one of the issues above, and nothing is known to be left.
+        if (code := checks["environments"].get("error_code")) not in ("auth_error", "reauth_required"):
+            issues.append(f"The check of leases and cloud machines failed ({code}). Run dot_bridge doctor again.")
     elif checks["environments"].get("pending"):
         issues.append(checks["environments"].get("recovery", "Environment cleanup pending. Retry dot_bridge env gc."))
     from .analytics import start_failure_advisory
@@ -4045,6 +4051,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.command == "models":
                 from .model_cli import login_command, login_hints, render_models, worker_view
+                from .model_health import refused_last
 
                 worker_rows = [] if args.workers else None
                 view = discover_unified_models(
@@ -4056,6 +4063,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if view.get("next_command") == login_command(pctx.codex_home):
                     view.update(login_hints(pctx.codex_home))
+                view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)
                 _emit(view if args.as_json else render_models(view), as_json=args.as_json)
@@ -4063,6 +4071,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.command == "quota":
                 ledger = AnalyticsLedger(pctx.codex_home)
+                require_sign_in(backend, pctx.codex_home)
                 inspector = QuotaInspector(backend, asb, ledger)
                 snap = inspector.snapshot(
                     include_history=args.history,

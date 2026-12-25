@@ -513,6 +513,32 @@ class SignInRevoked(AuthError):
         self.reason = service_code
 
 
+class SignInMissing(BridgeError):
+    """This profile has no usable sign-in on disk. Found before anything is sent."""
+
+    code = AuthError.code
+
+
+def require_sign_in(client: Any, home: Any, *, local: bool = True) -> None:
+    """Read the sign-in from disk and refuse at once if there is none. `local`: the caller works on this computer."""
+    from .auth import AuthManager
+
+    auth = getattr(client, "auth", None)
+    if not isinstance(auth, AuthManager):
+        return
+    try:
+        auth.read(refresh_if_expired=False)
+    except AuthError as exc:
+        text = "Nobody is signed in to this profile. "
+        if local:
+            from .model_cli import login_command
+
+            action = f"Sign in: {login_command(home)}"
+        else:
+            action = "Ask the person who runs this bridge to run `dot_bridge doctor` on that computer."
+        raise SignInMissing(text + action, details={"suggested_action": action}) from exc
+
+
 class BackendError(BridgeError):
     code = "backend_error"
 

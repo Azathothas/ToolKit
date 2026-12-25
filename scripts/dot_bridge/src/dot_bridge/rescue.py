@@ -182,6 +182,27 @@ def model_never_ran(turn, member):
     )
 
 
+def never_remote(row, names):
+    """Every turn of these members proves that the service got nothing for them, so a close needs no service."""
+    kept = ("thread_id", "slot_owner", "container_started_s", "released", "cancel_archive", "dot_receipt", "tailnet")
+    if row.get("backend") != "dots" or not row.get("turns") or row.get("inflight") or any(row.get(k) for k in kept):
+        return False
+    if any((row.get(k) or {}).get(name) for k in ("threads", "workers") for name in names):
+        return False
+    for turn in row["turns"]:
+        for name in set(names).intersection(members(row, turn)):
+            info = ((turn.get("settings") or {}).get("confirmed") or {}).get(name, {})
+            data = info.get("diagnostics") or ({} if turn.get("parts") else turn.get("diagnostics")) or {}
+            left = ("uncertain_forks", "fork_cleanup_pending", "thread_reused", "helper_diagnostics", "cleanup")
+            if (
+                data.get("remote_thread_created") is not False
+                or data.get("remote_archive") != "not_needed"
+                or any(data.get(k) for k in left)
+            ):
+                return False
+    return True
+
+
 def rejected(turn, member):
     evidence = turn.get("submission_evidence", {}).get(member, {})
     info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member, {})
