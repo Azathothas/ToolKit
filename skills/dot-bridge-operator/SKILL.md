@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=0ca99bf1eb17d05d5dcfde7ce11b8bd3b5d6db75c7ded650d98a378b610f5b8a -->
+<!-- bridge-sha256: PinnedSha256=a1fbdedef4c8026c11b562519423b3753b61f38caae86093a39e0eafcc9b0153 -->
 
 # dot-bridge-operator
 
@@ -2409,6 +2409,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/sudoers.d/90-dot-bridge-agent` | `Worker installation` | `install.sh` | `Root branch` |
+| `/opt/dot-bridge-cloud-worker/{program}` | `Worker installation` | `install.sh` | `Root branch: the bridge's own programs, linked from the home` |
 | `/tmp/.dtn-id-helper` | `Tailnet` | `tailnet_worker` | `Compatibility staging` |
 | `/tmp/dot-bridge-cw-{run}.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
 | `/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head` | `Workers and cloud` | `env_access` | `Split and bounded read scratch` |
@@ -2590,14 +2591,16 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}` | `Profile` | `PS` | `Discovery markers` |
 | `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
 | `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
-| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, attested read-only, never written or deleted by this version` |
+| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, never written or deleted by this version` |
 | `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
 | `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
 | `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
 | `W/.local/share/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
 | `W/.local/share/dot-bridge-cloud-worker/isolate.sh` | `Worker installation` | `userland.sh` | `Runs tools with their config, caches and data outside the platform's dot directories` |
+| `W/.local/state/dot-bridge-cloud-worker/replaced/{file}` | `Worker installation` | `compute repair` | `Changed programs that a repair replaced` |
 | `W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}` | `Worker installation` | `userland.sh, compute-manifest.py, compute admission` | `Isolated tool state for the bake and for each lease's version checks` |
 | `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
+| `W/.local/{share,state}/dot-bridge-cloud-worker/compute-manifest.json` | `Worker installation` | `compute-manifest.py` | `Attested record of the bake and its copy for compute repair` |
 | `W/.profile and W/.bashrc` | `Worker installation` | `userland.sh` | `Startup hooks` |
 | `scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT` | `Setup and client` | `dot_bridge` | `Local sync state, isolated preview on Windows` |
 | `scripts/dot_bridge/cloud_worker/AGENTS.md` | `Package` | `distribution` | `Checkout source` |

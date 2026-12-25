@@ -2759,6 +2759,19 @@ dot_bridge compute down HANDLE --json
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 
+### compute repair
+
+`Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.`
+
+```sh
+dot_bridge compute repair HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--apply` | `optional` | `Restore the programs. Default: only show them.` |
+
 ### models
 
 `List unified Codex Cloud models (ASB + /wham/models context windows).`
@@ -5834,6 +5847,14 @@ for up to six minutes for deletion and by-ID absence. A pending result includes 
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 
+The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
+affect admission. The bridge attests only its own programs, sshd and the CA files. If one of them changed,
+connections are refused with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply`
+restores it from the installer of that lease. It works while SSH refuses and keeps a replaced file.
+Status of a direct host counts its processes and warns from 60 percent of the limit of about 32,000.
+For port forwarding, use the stanza of `dot_bridge compute ssh-config` with
+`ssh -o ClearAllForwardings=no -L 8080:127.0.0.1:8080 HANDLE.dbr`. `-R` works the same way. Forwards listen on loopback.
+
 Check the selected slot before you start. Export results before you stop the worker.
 
 Run `dot_bridge env start --json` and use the returned worker handle.
@@ -6426,6 +6447,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/sudoers.d/90-dot-bridge-agent` | `Worker installation` | `install.sh` | `Root branch` |
+| `/opt/dot-bridge-cloud-worker/{program}` | `Worker installation` | `install.sh` | `Root branch: the bridge's own programs, linked from the home` |
 | `/tmp/.dtn-id-helper` | `Tailnet` | `tailnet_worker` | `Compatibility staging` |
 | `/tmp/dot-bridge-cw-{run}.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
 | `/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head` | `Workers and cloud` | `env_access` | `Split and bounded read scratch` |
@@ -6607,14 +6629,16 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}` | `Profile` | `PS` | `Discovery markers` |
 | `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
 | `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
-| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, attested read-only, never written or deleted by this version` |
+| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, never written or deleted by this version` |
 | `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
 | `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
 | `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
 | `W/.local/share/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
 | `W/.local/share/dot-bridge-cloud-worker/isolate.sh` | `Worker installation` | `userland.sh` | `Runs tools with their config, caches and data outside the platform's dot directories` |
+| `W/.local/state/dot-bridge-cloud-worker/replaced/{file}` | `Worker installation` | `compute repair` | `Changed programs that a repair replaced` |
 | `W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}` | `Worker installation` | `userland.sh, compute-manifest.py, compute admission` | `Isolated tool state for the bake and for each lease's version checks` |
 | `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
+| `W/.local/{share,state}/dot-bridge-cloud-worker/compute-manifest.json` | `Worker installation` | `compute-manifest.py` | `Attested record of the bake and its copy for compute repair` |
 | `W/.profile and W/.bashrc` | `Worker installation` | `userland.sh` | `Startup hooks` |
 | `scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT` | `Setup and client` | `dot_bridge` | `Local sync state, isolated preview on Windows` |
 | `scripts/dot_bridge/cloud_worker/AGENTS.md` | `Package` | `distribution` | `Checkout source` |
