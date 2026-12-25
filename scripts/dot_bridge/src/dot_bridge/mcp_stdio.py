@@ -437,10 +437,28 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
-            def compact(field):
+            def compact(field, new=spec.name == "agent_spawn"):
+                # A bound of 0 or 1 says nothing about a count or an index, and 32 files are rarely reached.
+                bound = {
+                    "minimum": (0, 1),
+                    "minItems": (1,),
+                    "minLength": (1,),
+                    "maxItems": (agent_spec.MAX_INPUT_FILES,),
+                }
+                field = {k: v for k, v in field.items() if v not in bound.get(k, ())}
+                if field == NAME and not new:
+                    return {"type": "string"}
                 if field == NAME:
                     # In the regular expressions of JSON Schema, \w is exactly A-Za-z0-9_.
                     return {**field, "pattern": field["pattern"].replace("A-Za-z0-9._-", r"\w.-")}
+                if field == INLINE_FILE:
+                    # Every part but resource is text. The bytes say more in the descriptions.
+                    return {
+                        "type": "object",
+                        "properties": {k: {} if k != "resource" else v for k, v in field["properties"].items()},
+                    }
+                if "anyOf" in field:
+                    return {**field, "anyOf": [compact(one) for one in field["anyOf"]]}
                 if field == {"type": "string", "minLength": 1}:
                     return {"type": "string"}
                 if field.get("type") == "string" and field.get("enum"):

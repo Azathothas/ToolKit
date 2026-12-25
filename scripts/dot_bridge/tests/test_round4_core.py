@@ -469,7 +469,7 @@ def test_dot_reset_unknown_and_null_config_is_pending(dispatcher, monkeypatch):
     assert "Dot reset time is unknown" in error and "upstream" not in error
     instructions = agent_spec.server_instructions(allow_codex_credits=False, max_wait=30, page_chars=6000)
     assert "--allow-codex-credits" in instructions and agent_spec.CODEX_OPT_IN_HOW not in instructions
-    assert "pending" in agent_spec.wait_description() and "hashes" in agent_spec.RESULT_DESCRIPTION
+    assert "Wait" in agent_spec.wait_description() and "eof" in agent_spec.RESULT_DESCRIPTION
 
 
 def test_partial_wait_and_roster_follow_batch_turn_numbers(dispatcher):
