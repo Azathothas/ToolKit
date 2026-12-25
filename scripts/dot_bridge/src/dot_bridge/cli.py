@@ -568,6 +568,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     # Tailnet requires a certified guest enrollment. Exec-tunnel remains reserved.
     routes = ("auto", "portal", "tailnet")
     lease_help = "The name or the handle of a compute lease."
+    raw_id_help = "Add the raw environment id, for tools that open their own connection to it."
     up = compute_actions.add_parser(
         "up",
         parents=[deepcopy(sub_globals)],
@@ -708,6 +709,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             **({"nargs": "?"} if verb == "reap" else {}),
             help=lease_help,
         )
+        if verb == "status":
+            action.add_argument("--show-ids", action="store_true", help=raw_id_help)
         if verb in ("extend", "reap", "down"):
             action.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
         if verb == "extend":
@@ -1032,7 +1035,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         type=int,
         help=f"Bytes of stdout/stderr or file data returned (default {DEFAULT_OUTPUT_CAP}).",
     )
-    envsub.add_parser("status", help="Connection status and phase.", parents=[sub_globals, env_target])
+    env_status = envsub.add_parser("status", help="Connection status and phase.", parents=[sub_globals, env_target])
+    env_status.add_argument("--show-ids", action="store_true", help=raw_id_help)
     info = envsub.add_parser("info", help="Shell and working directory.", parents=[sub_globals, env_target])
     info.add_argument(
         "--docker", action="store_true", help="Probe daemon driver, disk usage and available workspace space."
@@ -2358,6 +2362,8 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
     verb = args.env_verb
     if verb == "status":
         res = access.status()
+        if args.show_ids:
+            res["environment_id"] = access.target.env_id
     elif verb == "info":
         res = access.info(docker=args.docker)
     elif verb == "exec":
@@ -3416,6 +3422,9 @@ def main(argv: list[str] | None = None) -> int:
                     report, code = command(
                         manager, args.compute_action, args.handle, dry_run=getattr(args, "dry_run", False)
                     )
+                    if getattr(args, "show_ids", False):
+                        row = manager.record(report["handle"]) if report["handle"] else None
+                        report["environment_id"] = (row or {}).get("environment_id")
                 if report is not None:
                     _emit(report, as_json=args.as_json)
                 return code

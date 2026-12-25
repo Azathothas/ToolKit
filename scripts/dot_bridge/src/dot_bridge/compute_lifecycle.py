@@ -32,6 +32,7 @@ from .compute_record import clock_text, describe, holder, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
+from .runtime_env import server_clock_offset
 
 CLOCK_CHECK_SCOPE = (
     "Checks for clock jumps and known skew. A missing or stale offset sample leaves clock accuracy unverified."
@@ -149,7 +150,8 @@ def lifetime(allocated, ttl, grant, now):
             service_expires_at=utc(grant),
             # Only the service ends a machine. The requested lifetime says how long the timer renews its grant.
             expires_at=utc(grant),
-            remaining_seconds=max(0, math.floor(grant - now)),
+            # The service judges by its own clock. A PC whose clock is wrong still counts right.
+            remaining_seconds=max(0, math.floor(grant - now - server_clock_offset())),
             short_grant=grant < requested,
         )
     except (ValueError, OverflowError, OSError) as exc:
@@ -338,7 +340,6 @@ def compute_extend(manager, lease, ttl):
     from .compute_draft import LeaseRowChanged
     from .compute_errors import stderr_detail
     from .compute_session import Replaced, resolve_handle
-    from .runtime_env import server_clock_offset
 
     out = result(manager.home)
     started = time.time()
@@ -414,6 +415,7 @@ def compute_extend(manager, lease, ttl):
             check_time(grant)
             evidence.apply(manager, worker, row)
 
+        previous = grant
         if grant < target:
             check_time(grant)
             grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
@@ -424,7 +426,7 @@ def compute_extend(manager, lease, ttl):
         member["ttl_seconds"] = max(requested_ttl, member["ttl_seconds"])
         manager._store(worker, row)
         out = projection(manager.home, worker, row)
-        out["clock_check_scope"] = CLOCK_CHECK_SCOPE
+        out.update(clock_check_scope=CLOCK_CHECK_SCOPE, previous_expires_at=utc(previous))
         if note:
             out["guest"] = note[:400]
         if out["short_grant"]:

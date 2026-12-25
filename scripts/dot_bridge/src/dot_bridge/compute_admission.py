@@ -1827,6 +1827,9 @@ def launch(manager, args):
             ssh_argv=None,
             attach_argv=None,
         )
+        cause = (getattr(exc, "details", None) or {}).get("reason")
+        if cause and cause != reason:
+            out["cause"] = cause  # A code that tells this fault from others with the same reason.
         if tries := getattr(exc, "compute_tries", None):
             out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. Tried {tries} times."
         if isinstance(exc, LeaseRowChanged):
