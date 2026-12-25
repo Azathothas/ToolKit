@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=2058ba4bb1bd96cbee8599046a6e6df338e3c6e02406ff9303fc86b802e4651e -->
+<!-- bridge-sha256: PinnedSha256=d5804a1fa9735ad1ff5444252aeb1daba7ba19b69d8c5586754fa3c00fda3b17 -->
 
 # dot-bridge-operator
 
@@ -88,7 +88,15 @@ After a restart of the machine it reports `interrupted`. Its files stay and `age
 
 One supervisor process keeps the tunnels of all machines. Run `dot_bridge gateway autostart enable` once,
 so that the tunnels come back after sign-in. The gateway runs 16 model turns at once unless you raise `--worker-max`.
+The PC also lets 10 model requests of one machine run at once and 200 start in a minute. More of them wait.
+
 Use `dot_bridge machine remove build1` to revoke the machine's token.
+A copy of this profile cannot use the machines of the first one. Register them anew there with `machine add`.
+
+Machines are for the owner of this profile. Other people reach them only through a shared HTTP server with
+`--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
+Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
+So give that access only to people who may have a shell on your machines.
 
 ## Fleet sessions
 
@@ -2932,7 +2940,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `machine_client_missing` | `agent_spec` | `The coding client or its companion codex-code-mode-host is missing on the machine. Run dot_bridge machine check NAME --install-client.` |
 | `machine_not_ready` | `agent_spec` | `Something on the PC or the machine prevents the start. Nothing ran. Run dot_bridge machine check NAME.` |
 | `machine_tunnel_down` | `agent_spec` | `The machine cannot reach the gateway on the PC. Nothing ran. The tunnel reconnects by itself. Run dot_bridge machine check NAME if it stays down.` |
-| `machine_unknown` | `agent_spec` | `No machine has that name. Run dot_bridge machine list or machine add on the PC.` |
+| `machine_unknown` | `agent_spec` | `This PC registered no machine with that name. Run dot_bridge machine list or machine add.` |
 | `machine_unreachable` | `agent_spec` | `The machine does not answer over SSH. Its running work goes on. Call agent_wait again or run dot_bridge machine check NAME.` |
 | `media_busy` | `media` | `Wait for a free decoder and retry.` |
 | `media_timeout` | `media` | `Check encoding and format or convert the attachment locally.` |

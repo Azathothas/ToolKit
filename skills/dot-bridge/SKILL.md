@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=2a2c341bd291cfac414e7a8e0d9850cfb14006ec2b0aeedd48878a2b3367ac51 -->
+<!-- bridge-sha256: PinnedSha256=72fc78e1d45651cc87c1ec052efc74a4c76c8a2c37531f03adaa03a5b7d1e800 -->
 
 # dot-bridge
 
@@ -462,7 +462,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
 | `input_upload_failed` | Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. Never resend an admitted turn. |
-| `machine_unknown` | No machine has that name. Run dot_bridge machine list or machine add on the PC. |
+| `machine_unknown` | This PC registered no machine with that name. Run dot_bridge machine list or machine add. |
 | `machine_unreachable` | The machine does not answer over SSH. Its running work goes on. Call agent_wait again or run dot_bridge machine check NAME. |
 | `machine_client_missing` | The coding client or its companion codex-code-mode-host is missing on the machine. Run dot_bridge machine check NAME --install-client. |
 | `machine_not_ready` | Something on the PC or the machine prevents the start. Nothing ran. Run dot_bridge machine check NAME. |
@@ -516,7 +516,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `8be097495769`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `652db57f3fc7`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -585,7 +585,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`List roots & models refresh=true`
+`List roots & models (refresh=true)`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -615,7 +615,7 @@ Check availability for `refresh, slot_only`.
 
 ### agent_close
 
-`Close by name & archive`
+`Close by name to archive`
 
 Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
 
@@ -639,7 +639,7 @@ Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_ge
 
 ### agent_list
 
-`List workers & new turns`
+`List workers & unread turns`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -669,7 +669,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch/member turn last_completed=finished last_successful all ack=delivery full_answer/page_only eof/hashes
+Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes
 
     === FILE: hello.py ===
     print(1)
@@ -761,7 +761,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send a batch turn request_key`
+`Send a batch turn [request_key]`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -788,7 +788,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt/assignments <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Same key`
+`Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -826,7 +826,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Read pending text pages UTF-8 total_bytes`
+`Read pending text pages. UTF-8 total_bytes`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
