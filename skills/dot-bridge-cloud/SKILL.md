@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=27a138f73da2693497796117598564374f0fa89b43f9239ce5991ffc07ef7813 -->
+<!-- bridge-sha256: PinnedSha256=1498e331b4221d7be007e2f0009ffaeddf143e22e61fbcfb1d03a3509f909188 -->
 
 # dot-bridge-cloud
 
@@ -648,7 +648,7 @@ dot_bridge workers list
 
 Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
 
-Direct forks expire after an idle hour. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
+Direct forks expire after an idle hour. A direct fork of an agent worker that is not closed is kept for 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 
 ### tailnet
 

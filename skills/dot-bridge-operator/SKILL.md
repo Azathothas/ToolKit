@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=6e29719ddecad8be99aec22d19cc4ab6b576e82c4957ea8341e6b3dde34f7c79 -->
+<!-- bridge-sha256: PinnedSha256=b0674d8b79a0e4a6e6e7a80c906017ba4a56aa44caa5cbd98e96fe1923cbb3e3 -->
 
 # dot-bridge-operator
 
@@ -2740,7 +2740,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
-| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
+| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
