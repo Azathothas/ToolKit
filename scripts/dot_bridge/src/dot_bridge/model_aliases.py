@@ -102,8 +102,12 @@ def resolve_model(aliases, requested, effort, window):
     return requested, effort, window, None
 
 
-def choices(slugs, aliases) -> str:
-    models = ", ".join(sorted(set(slugs))) or "(catalog unavailable)"
+def choices(slugs, aliases, home=None) -> str:
+    """The models to choose from. With a home, without those that the service refuses for Dot workers now."""
+    from .model_health import refused_models
+
+    offered = set(slugs).difference(refused_models(home) if home else ())
+    models = ", ".join(sorted(offered or set(slugs))) or "(catalog unavailable)"
     return f"Models in this profile's catalog: {models}. Configured aliases: {', '.join(sorted(aliases)) or '(none)'}."
 
 

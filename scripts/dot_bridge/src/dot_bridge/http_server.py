@@ -122,6 +122,7 @@ from .model_aliases import (
     recommended_aliases,
     resolve_model,
 )
+from .model_health import refused_last
 from .profiles import ProfileContext, load_dot_pool
 from .provider_bridge import (
     DEFAULT_TRANSCRIPT_WINDOW_SHARE,
@@ -2618,6 +2619,7 @@ def create_http_server(
                     default=state.config.default_model,
                 )
                 models_out = filter_dot_tiers(models_out, state.config.force_plane or state.config.default_plane)
+                models_out = refused_last(pctx.codex_home, models_out, lambda row: row.get("alias_of") or row["id"])
                 for item in models_out:
                     if item.get("dot_bridge_alias"):
                         item.update(object="model", created=now_ts, owned_by="dot-bridge")
@@ -2975,7 +2977,7 @@ def create_http_server(
                 row_sets.append(cached_models(pctx.codex_home))
             return row_sets
 
-        def _validate_generation(self, row_sets, req, aliases):
+        def _validate_generation(self, row_sets, req, aliases, home=None):
             from .analytics import model_hidden
             from .asb import _validate_context_window
 
@@ -2983,7 +2985,9 @@ def create_http_server(
             hidden = {r["slug"] for rows in real for r in rows if model_hidden(r)}
             slugs = {r["slug"] for r in merged_rows(real)} - hidden
             if (aliases or slugs or hidden) and req.model not in slugs:
-                raise ValidationError(f"Unknown model {req.model!r}. {choices(slugs, aliases)}", code="model_not_found")
+                raise ValidationError(
+                    f"Unknown model {req.model!r}. {choices(slugs, aliases, home)}", code="model_not_found"
+                )
             if req.model in slugs:
                 self._known_models.add(req.model)
                 if self._model_alias:
@@ -3227,7 +3231,7 @@ def create_http_server(
                     row_sets = row_sets or self._catalog_rows(
                         principal, pctx, state.dispatcher._get_clients(pctx), req.model
                     )
-                    target = self._validate_generation(row_sets, req, aliases)
+                    target = self._validate_generation(row_sets, req, aliases, pctx.codex_home)
                     if not alias_eligible(target, req.effort, req.context_window):
                         raise ValidationError(
                             "The alias target or its settings are unavailable.", code="model_not_found"
@@ -3288,7 +3292,7 @@ def create_http_server(
                             row_sets = self._catalog_rows(
                                 principal, pctx, state.dispatcher._get_clients(pctx), req.model
                             )
-                        self._validate_generation(row_sets, req, aliases)
+                        self._validate_generation(row_sets, req, aliases, pctx.codex_home)
                 except BridgeError as exc:
                     self._generation_error(exc, log, started)
                     return
@@ -3860,7 +3864,7 @@ def create_http_server(
                     raise ValidationError("model is required (or start the gateway with --default-model).")
                 if row_sets is None:
                     row_sets = self._catalog_rows(principal, pctx, bundle, req.model)
-                row = self._validate_generation(row_sets, req, aliases)
+                row = self._validate_generation(row_sets, req, aliases, pctx.codex_home)
                 if req.context_window is None:
                     req.context_window = worker_window(
                         row, standard=config.default_context_window == "default", dot=plane == "worker"
