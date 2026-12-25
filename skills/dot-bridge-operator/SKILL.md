@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=fc63e8e204291b671049b4fb7f78a904de19b2d7d435fa6448f0f861a1ffa148 -->
+<!-- bridge-sha256: PinnedSha256=98ba1540e298d8663a380272452d8349a99f22387e14c6a105bfedbe8fffcac2 -->
 
 # dot-bridge-operator
 
@@ -148,6 +148,10 @@ Keep the dot_bridge provider. Resend complete history only when requested for mi
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
+
+The bridge renews a sign-in on the last day of its access token, beside the command that uses the profile.
+To renew one profile earlier, run `dot_bridge renew-sign-in --profile demo`. Running work goes on.
+It shows when the access token ended before and ends after. After exit code 3, sign in again.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
@@ -710,6 +714,14 @@ dot_bridge replay resolve REF
 | --- | --- | --- |
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
+
+### renew-sign-in
+
+`Renew this profile's sign-in now, while its access token still works.`
+
+```sh
+dot_bridge renew-sign-in --profile demo
+```
 
 ### profiles
 
@@ -2409,6 +2421,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_RUN` | `distribution` | `Carry the command of cg_profile run to the profile manager` | `False` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
 | `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
@@ -2497,6 +2510,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
 | `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
+| `DOT_BRIDGE_RENEWAL_COMMAND` | `renewal` | `Set by the bridge for one call that starts a renewal outside a Windows job` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
@@ -2592,6 +2606,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
 | `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
+| `%LOCALAPPDATA%/DotBridge/renewal-start-open` | `Setup and client` | `renewal` | `Last start of a renewal by Windows that brought no process` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
@@ -3030,7 +3045,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
-| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `reauth_required` | `agent_spec` | `The sign-in was revoked. Run dot_bridge doctor on this profile's computer for the command.` |
 | `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |
