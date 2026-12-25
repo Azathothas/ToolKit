@@ -37,6 +37,7 @@ import stat
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy
 from dataclasses import dataclass
@@ -766,10 +767,47 @@ def _fence_path(info):
     return name, False, "A file fence needs exactly one complete, nonempty path label."
 
 
+def _complete_blocks(text, pos, stop):
+    """Where each complete FILE block from pos on ends, by the position of its opening line.
+
+    A marker without its own END line opens nothing. pos is outside every fence."""
+    ends, stack, names = {}, [], Counter()
+    fence = None
+    while pos < stop:
+        start = pos
+        end = text.find("\n", pos)
+        pos = len(text) if end < 0 else end + 1
+        bare = _bare(text[start:pos].removesuffix("\n"))
+        if fence:
+            if _closes(bare, fence):
+                fence = None
+            continue
+        if opened := FENCE_OPEN.match(bare):
+            fence = opened["fence"]
+            continue
+        marker = _marker_body(bare)
+        if marker is None:
+            continue
+        if marker.startswith(("FILE:", "FILE (base64):")):
+            name = _quoted_path(marker.split(":", 1)[1].strip())
+            stack.append((start, name))
+            names[name] += 1
+        elif stack and (closing := _end_parts(marker)):
+            name = stack[-1][1] if closing[0] is None else _quoted_path(closing[0].strip())
+            while names[name]:
+                start, opener = stack.pop()
+                names[opener] -= 1
+                if opener == name:
+                    ends[start] = pos
+                    break
+    return ends
+
+
 def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=None):
     """Yield clean top-level blocks. Once damaged, a frame cannot publish a span.
 
-    With declared paths, a marker for any other path is quoted text: it opens no frame and reports no issue."""
+    With declared paths, a marker for any other path is quoted text: it opens no frame and reports no issue.
+    A complete block for another path is quoted as a whole, so an example inside it is not the declared file."""
 
     def issue(path, message):
         if declared is not None and path not in declared:
@@ -791,6 +829,7 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=N
     fence = path = None
     binary = publish = False
     start = pos = lineno = 0
+    others = None
     while pos < parse_end:
         line_start = pos
         end = text.find("\n", pos)
@@ -838,6 +877,11 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=N
         if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
             label = marker.split(":", 1)[1].strip()
             if declared is not None and not frames and _quoted_path(label) not in declared:
+                if others is None:
+                    others = _complete_blocks(text, line_start, parse_end)
+                after = others.get(line_start, pos)
+                lineno += text.count("\n", pos, after)
+                pos = after
                 continue
             if frames and publish:
                 issue(
