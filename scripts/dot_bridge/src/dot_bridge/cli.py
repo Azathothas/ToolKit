@@ -631,6 +631,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     up.add_argument("--route", choices=routes, default="auto", help="Preferred SSH route.")
     up.add_argument("--resume", metavar="HANDLE", help="Verify an existing compute allocation again.")
+    up.add_argument(
+        "--no-autostart",
+        action="store_true",
+        help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
+        "profile until compute autostart enable.",
+    )
     guest = compute_actions.add_parser(
         "guest-up", parents=[sub_globals], help="Manage the UML guest of an owned draft."
     )
@@ -733,12 +739,27 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     repair_parser.add_argument("handle", help=lease_help)
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
+    autostart_parser = compute_actions.add_parser(
+        "autostart",
+        parents=[sub_globals],
+        help="Show, turn off or turn on the start of the lease timer after a sign-in or a crash.",
+        description="The first compute up in a terminal registers a check in your user's scheduler: at every sign-in "
+        "and every 5 minutes it starts the lease timer if it is missing. It opens no window and needs no "
+        "administrator. The end of the last lease removes it. disable removes it now and for good.",
+    )
+    autostart_parser.add_argument(
+        "autostart_action",
+        choices=("enable", "disable", "status", "check"),
+        help="check is what the scheduler runs.",
+    )
+    autostart_parser.add_argument("--dry-run", action="store_true", help="Show the registration and change nothing.")
     keep = compute_actions.add_parser(
         "keep",
         parents=[sub_globals],
         help="Renew a lease until a time you name, or until you turn it off.",
-        description="The lease timer renews the service grant. It runs without this terminal. After a restart of the "
-        "PC, any compute up, keep, extend or ssh command starts it again.",
+        description="The lease timer renews the service grant. It runs without this terminal, and comes back by "
+        "itself after a restart of the PC (see compute autostart). Any compute up, keep, extend or ssh command starts "
+        "it, too.",
     )
     keep.add_argument("handle", help=lease_help)
     span = keep.add_mutually_exclusive_group()
@@ -3265,6 +3286,16 @@ def main(argv: list[str] | None = None) -> int:
         ):
             return _run_tailnet(args, pctx, None)
 
+        if args.command == "compute" and args.compute_action == "autostart":
+            from .compute_autostart import command as autostart_command
+
+            def tell(text):
+                print(text, file=sys.stderr, flush=True)
+
+            report = autostart_command(pctx.codex_home, args.autostart_action, dry_run=args.dry_run, say=tell)
+            _emit(report, as_json=args.as_json)
+            return int(bool(report.get("refused")))
+
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         # A watch, a session and the OpenSSH helpers write to stdout while they run. Everything else prints one result.
@@ -3292,8 +3323,10 @@ def main(argv: list[str] | None = None) -> int:
                     ensure_for_leases(manager)
                 if args.compute_action == "up":
                     from .compute_admission import launch
+                    from .compute_autostart import register
 
                     args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
+                    args.on_lease = lambda: register(manager.home, args.progress, off=args.no_autostart)
                     report, code = launch(manager, args)
                     if not args.as_json and report.get("state") == "ready":
                         from .compute_admission import ready_line
@@ -3321,6 +3354,10 @@ def main(argv: list[str] | None = None) -> int:
                     refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say)
                     options = {"skip_copy": True} if args.skip_copy else {}
                     report, code = refused or down(manager, args.handle, say, **options)
+                    if not code:
+                        from .compute_autostart import settle_quietly
+
+                        settle_quietly(manager.home)
                 elif args.compute_action == "repair":
                     from .compute_host import repair
 

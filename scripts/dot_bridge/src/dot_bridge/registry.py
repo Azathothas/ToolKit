@@ -944,6 +944,21 @@ FILES = {
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
     ),
     "D/env/audit.lock": FileFamily("D/env/audit.lock", "Workers and cloud", "env_access", "Audit lock"),
+    "D/env/autostart.{off|lock}": FileFamily(
+        "D/env/autostart.{off|lock}",
+        "Workers and cloud",
+        "compute_autostart",
+        "The user turned the start of the lease timer off; one registration at a time",
+    ),
+    "D/env/compute-configuration.lock": FileFamily(
+        "D/env/compute-configuration.lock",
+        "Workers and cloud",
+        "compute_configurations",
+        "One added configuration at a time",
+    ),
+    "D/compute-ssh/names.conf": FileFamily(
+        "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"
+    ),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
     ),

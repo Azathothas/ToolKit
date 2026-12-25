@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from . import compute_machine
+from . import compute_autostart, compute_machine
 from .compute_draft import (
     check_row,
     field,
@@ -78,6 +78,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "machine": None,
         "restarted": None,
         "timer": None,
+        "autostart": None,
         "checkpoint": None,
         "worker": None,
         "retry_after_s": None,
@@ -848,6 +849,7 @@ def projection(home, worker, row):
     if isinstance(row.get("create_at"), (int, float)):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
+    out["autostart"] = compute_autostart.state(home)
     if found := compute_machine.warnings(out["machine"]):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

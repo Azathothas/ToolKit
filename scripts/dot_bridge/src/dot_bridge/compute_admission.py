@@ -1769,6 +1769,8 @@ def launch(manager, args):
                 publish_names(manager)
         from .compute_maintenance import spawn
 
+        if (hook := getattr(args, "on_lease", None)) is not None and manager.record(worker) is not None:
+            hook()
         if args.resume is not None:
             joined = resume(manager, worker, args, kept, say)
             if joined is not None:
