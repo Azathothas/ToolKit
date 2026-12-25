@@ -735,25 +735,15 @@ class AuthManager:
             if checked is not None and 0 <= time.time() - checked < REVOKED_RECHECK_SECONDS:
                 raise SignInRevoked(self.codex_home, mark["code"])
             # Ask the service again. Nobody says "revoked" until it repeats the refusal.
-            self._save_report({**(load_refresh_report(self.codex_home) or {}), "revoked": {**mark, "asking": True}})
+            self._save_report(
+                {**(load_refresh_report(self.codex_home) or {}), "revoked": {**mark, "asking": time.time()}}
+            )
         now = self._now()
         if not creds.claims.is_expired(now=now, skew_seconds=self.proactive_window):
             return creds
         self._pin.check(creds)
         if creds.claims.is_expired(now=now, skew_seconds=0.0):
-            key = hashlib.sha256(creds.access_token.encode()).digest()
-            with _FLIGHTS_LOCK:
-                failed = _EXPIRED_FAILURES.get(self._key)
-            if failed and failed[0] == key and self._monotonic() < failed[1]:
-                raise failed[2]
-            try:
-                return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
-            except AuthError as exc:
-                if exc.code == "refresh_failed":
-                    until = self._monotonic() + EXPIRED_REFRESH_COOLDOWN_SECONDS
-                    with _FLIGHTS_LOCK:
-                        _EXPIRED_FAILURES[self._key] = (key, until, exc)
-                raise
+            return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
         with _FLIGHTS_LOCK:
             if self._cooling(creds):
                 return creds
@@ -797,6 +787,26 @@ class AuthManager:
         unless that result is the very token this caller was refused with.
         """
         self._note_use()
+        key = hashlib.sha256(previous_access_token.encode()).digest() if previous_access_token else None
+        with _FLIGHTS_LOCK:
+            failed = _EXPIRED_FAILURES.get(self._key)
+        if (
+            failed
+            and failed[0] == key
+            and self._monotonic() < failed[1]
+            and self._published_successor(previous_access_token) is None
+        ):
+            raise failed[2]
+        try:
+            return self._refresh_shared(previous_access_token, refresh_reason)
+        except AuthError as exc:
+            if key and exc.code == "refresh_failed" and refresh_reason != "forced":
+                until = self._monotonic() + EXPIRED_REFRESH_COOLDOWN_SECONDS
+                with _FLIGHTS_LOCK:
+                    _EXPIRED_FAILURES[self._key] = (key, until, exc)
+            raise
+
+    def _refresh_shared(self, previous_access_token, refresh_reason) -> AuthCredentials:
         deadline = current_deadline()
         for _ in range(2):
             if deadline is not None and deadline <= time.monotonic():
@@ -999,6 +1009,8 @@ class AuthManager:
         # Direct OAuth requires explicit opt-in even if `codex` is absent, preventing
         # accidental consumption of Codex CLI's rotating refresh_token.
         if not self.allow_direct_refresh:
+            if revoked and previous_access_token and (found := self._rotated(previous_access_token, None)):
+                return self._succeeded(found, "already_rotated", None, attempts)
             self._report("failed", None, None, attempts, revoked=(revoked, current) if revoked else None)
             if revoked:
                 raise SignInRevoked(self.codex_home, revoked)

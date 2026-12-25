@@ -92,6 +92,7 @@ from .dot_limits import snapshot as dot_snapshot
 from .errors import (
     GATEWAY_SIGN_IN,
     GATEWAY_SIGN_IN_FAILED,
+    GATEWAY_SIGN_IN_TEXT,
     GRPC_NAMES,
     AsbRpcError,
     AuthError,
@@ -352,8 +353,8 @@ def _worker_failure(ex, code, message, headers, *, pooled=False):
         return message, {}
     if code == "model_unavailable":
         return message, {"retryable": False}
-    if code == "reauth_required":
-        return GATEWAY_SIGN_IN, {"retryable": False}
+    if code in GATEWAY_SIGN_IN_TEXT:
+        return GATEWAY_SIGN_IN_TEXT[code], {"retryable": False}
     cause = getattr(getattr(ex, "handle", None), "upstream_error", None)
     rpc = _rpc_fields(cause)
     suffix = " " + _rpc_summary(rpc) if rpc else ""
@@ -4439,8 +4440,8 @@ def create_http_server(
                             event["error"]["message"] = worker_timeout_message(config.worker_turn_timeout_s)
                         elif enc.error_code == "model_unavailable":
                             event["error"].update(type="invalid_request_error", code=enc.error_code, retryable=False)
-                        elif enc.error_code == "reauth_required":
-                            event["error"]["message"] = GATEWAY_SIGN_IN
+                        elif enc.error_code in GATEWAY_SIGN_IN_TEXT:
+                            event["error"]["message"] = GATEWAY_SIGN_IN_TEXT[enc.error_code]
                         elif rpc := _rpc_fields(getattr(ex.handle, "upstream_error", None)):
                             event["error"]["message"] = _rpc_message(rpc)
                     if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):

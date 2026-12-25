@@ -122,6 +122,7 @@ $script:BridgeCommand = $env:CG_PROFILE_BRIDGE
 if ($script:BridgeCommand) { Remove-Item Env:CG_PROFILE_BRIDGE -WhatIf:$false }
 # The command of 'run', word for word. pwsh -File refuses '--', so the entry points pass it this way.
 $script:CommandWords = @()
+$script:HasCommand = [bool]$env:CG_PROFILE_RUN
 if ($env:CG_PROFILE_RUN) {
     $script:CommandWords = @([Text.Json.JsonSerializer]::Deserialize($env:CG_PROFILE_RUN, [string[]]))
     Remove-Item Env:CG_PROFILE_RUN -WhatIf:$false
@@ -4681,7 +4682,11 @@ function Invoke-Main {
     if (-not $script:CommandSpec.Contains($verb)) { throw "Missing command specification for $verb" }
     if ($verb -eq 'run') {
         if (-not $script:CommandWords.Count) { $script:CommandWords = @($Rest | Where-Object { $null -ne $_ }) }
-        if (-not $script:CommandWords.Count) { $verb = 'launch' }
+        if (-not $script:CommandWords.Count -or -not $script:CommandWords[0]) {
+            if ($script:HasCommand) { throw 'Name a command after --. Nothing was started.' }
+            $verb = 'launch'
+        }
+        else { $script:MachineOutput = $true }
     }
     elseif ($script:CommandWords.Count) { throw "Only 'run' takes a command after --." }
     if ($verb -in 'login', 'check') {

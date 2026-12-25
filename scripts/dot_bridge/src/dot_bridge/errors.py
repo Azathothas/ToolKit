@@ -490,6 +490,10 @@ GATEWAY_SIGN_IN = (
 GATEWAY_SIGN_IN_FAILED = (
     "This gateway cannot use its sign-in. Ask the person who runs it to run `dot_bridge doctor` on that computer."
 )
+GATEWAY_SIGN_IN_TEXT = {
+    "reauth_required": GATEWAY_SIGN_IN,
+    **dict.fromkeys(("auth_error", "refresh_failed", "refresh_unavailable"), GATEWAY_SIGN_IN_FAILED),
+}
 
 
 class SignInRevoked(AuthError):

@@ -59,7 +59,11 @@ def revoked_sign_in(home, *, asking=False):
 
     A new sign-in writes auth.json, and with that the record ends. `asking`: also a refusal that is being checked."""
     mark = (load_refresh_report(home) or {}).get("revoked")
-    if not isinstance(mark, dict) or not isinstance(mark.get("code"), str) or (mark.get("asking") and not asking):
+    if not isinstance(mark, dict) or not isinstance(mark.get("code"), str):
+        return None
+    # The service had time to repeat the refusal. If it did not, the key works again.
+    asked = mark.get("asking")
+    if asked and not (asking and isinstance(asked, float) and 0 <= time.time() - asked < INTERVAL):
         return None
     stamp = auth_stamp(home)
     return mark if stamp is not None and mark.get("auth_stamp") == list(stamp) else None
