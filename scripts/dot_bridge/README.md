@@ -328,7 +328,7 @@ Targets resolve once and must pass catalog validation. Use visible models and su
 
 `GET /v1/models` and `GET /v1/codex/models` identify aliases with `dot_bridge_alias` and `alias_of`. Responses and Chat report `x-dot-bridge-model-alias: requested->resolved` and log `model_alias`. The lists and `agent_capabilities` publish wildcard rules under `alias_patterns`. Send a concrete matching name.
 
-<!--fact:agents.alias_rule--><!--/fact-->
+<!--fact:agents.alias_rule-->For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Without such a file, no name changes.<!--/fact-->
 
 Check `helper_settings` on spawn and `settings.confirmed.<name>.model_alias` on the completed worker. The room route carries its own Dot label and has no selectable worker model.
 
@@ -1268,7 +1268,7 @@ ASB uses `medium` as a fallback.
 
 <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
 
-<!--fact:agents.model_rule--><!--/fact-->
+<!--fact:agents.model_rule-->The catalog can list a model that the service does not take for Dot workers. `worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. A refused model that you name fails with `model_unavailable`. The bridge never replaces it. After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one small turn. The checks come 1, 3 and 6 hours apart, then 12. `dot_bridge workers probe --model MODEL` asks at once. Check `returned_models` for a model that works again. The default stays the same.<!--/fact-->
 
 Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 
