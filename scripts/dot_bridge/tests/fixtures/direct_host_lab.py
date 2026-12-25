@@ -8,6 +8,7 @@ Prints one JSON line with the process counts and the forwarding results.
 
 import json
 import os
+import pwd
 import signal
 import socket
 import subprocess
@@ -18,6 +19,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HANDLE = "env-" + "e" * 32
+# The daemon's state stays in the lab's home, also where the account has another one.
+START = """
+import os, pwd, runpy, sys, types
+user = types.SimpleNamespace(pw_name=pwd.getpwuid(os.getuid()).pw_name, pw_dir=os.environ["HOME"])
+pwd.getpwuid = lambda uid: user
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 def outer(folder, sessions):
@@ -28,9 +37,11 @@ def outer(folder, sessions):
 def init(folder, sessions):
     home = Path(folder) / "home"
     home.mkdir()
+    named = pwd.getpwuid(1000).pw_name == "agent"
     for name, line in (("passwd", f"agent:x:1000:1000::{home}:/bin/sh"), ("group", "agent:x:1000:")):
         (Path(folder) / name).write_text(line + "\n")
-        subprocess.run(["mount", "--bind", f"{folder}/{name}", f"/etc/{name}"], check=True)
+        # A lease container refuses the mount, and its own login user has the right name already.
+        subprocess.run(["mount", "--bind", f"{folder}/{name}", f"/etc/{name}"], check=not named, capture_output=True)
     os.environ["HOME"] = str(home)
     login = ["unshare", "--user", "--map-user=1000", "--map-group=1000"]
     child = os.spawnvp(os.P_NOWAIT, login[0], [*login, sys.executable, "-IB", __file__, "check", folder, sessions])
@@ -88,10 +99,13 @@ def check(folder, sessions):
     if b"Bad configuration" in subprocess.run(["/usr/sbin/sshd", "-T", "-f", probe], capture_output=True).stderr:
         # OpenSSH before 9.8 has neither the penalties nor this option.
         config = "".join(line for line in config.splitlines(True) if not line.startswith("PerSourcePenalty"))
+    if pwd.getpwuid(os.getuid()).pw_dir != str(home):
+        # sshd checks the owners up to the account's own home, and these namespaces hide who owns /.
+        config = config.replace("StrictModes yes", "StrictModes no")
     (share / "lease-sshd.conf").write_text(config)
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-C", "", "-N", "", "-f", home / "client"], check=True)
     public = (home / "client.pub").read_text().strip()
-    start = [sys.executable, "-IB", str(share / "lease-sshd.py"), HANDLE, public]
+    start = [sys.executable, "-IB", "-c", START, str(share / "lease-sshd.py"), HANDLE, public]
     receipt = json.loads(subprocess.check_output(start))
     assert json.loads(subprocess.check_output(start)) == receipt  # a second start keeps the daemon
     (home / "known").write_text(f"[127.0.0.1]:{receipt['port']} {receipt['host_key']}\n")

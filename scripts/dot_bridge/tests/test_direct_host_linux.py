@@ -19,8 +19,10 @@ SESSIONS = int(os.environ.get("DOT_BRIDGE_TEST_SESSIONS", "200"))
 def seen(tmp_path_factory):
     if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
         pytest.skip("Needs Linux with an OpenSSH server.")
-    if subprocess.run(["unshare", "--user", "--map-root-user", "--pid", "--fork", "true"]).returncode:
-        pytest.skip("Needs unprivileged user namespaces.")
+    init = ["unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork", "--mount-proc"]
+    login = ["unshare", "--user", "--map-user=1000", "--map-group=1000"]
+    if subprocess.run([*init, *login, "true"]).returncode:
+        pytest.skip("Needs nested unprivileged user namespaces with their own /proc.")
     folder = tmp_path_factory.mktemp("lab")
     for name in ("lease-sshd.py", "lease-sshd.conf"):
         shutil.copy(SOURCE_DIR / name, folder)
