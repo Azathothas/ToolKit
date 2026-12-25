@@ -2342,8 +2342,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     elif discovery["severity"] == "warning" and discovery["source"] == "cache":
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     from .env_access import doctor_cleanup
+    from .model_health import notices, overview
     from .tailnet_worker import TailnetConfig
 
+    checks["worker_models"] = overview(pctx.codex_home)
+    advisories.extend(notices(checks["worker_models"]))
     checks["tailnet"] = {"credential_kind": TailnetConfig(TailnetConfig.credential_path()).credential_kind()}
 
     checks["environments"] = doctor_cleanup(pctx.codex_home, args)

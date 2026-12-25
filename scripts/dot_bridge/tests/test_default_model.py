@@ -440,7 +440,8 @@ def test_the_shipped_texts_name_the_built_in_default():
     package = Path(agent_spec.__file__).parents[2]
     texts = [package / "README.md", *(package.parents[1] / "skills").glob("dot-bridge*/SKILL.md")]
     assert len(texts) > 3
-    measured = ("| 272,000 | 258,400 |", "overhead_input_tokens.measured")
+    # Measurements, and the alias for clients that still name a refused model.
+    measured = ("| 272,000 | 258,400 |", "overhead_input_tokens.measured", '{"gpt-6.3-astra":"')
     other = [
         f"{path.parent.name}/{path.name}: {line[:120]}"
         for path in texts

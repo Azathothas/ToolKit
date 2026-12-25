@@ -165,6 +165,12 @@ def _codex_summary(home):
     return result
 
 
+def _model_summary(home):
+    from .model_health import overview
+
+    return overview(home)
+
+
 def _dot_summary(home):
     root = home / ".dot_bridge"
     from . import dot_limits
@@ -361,6 +367,7 @@ def status_screen(home, *, live=False):
         ),
         "replay": read(lambda: _count_records(pending_paths(root), "state", ("submitting", "active"))),
         "managed_compute": compute,
+        "worker_models": read(lambda: _model_summary(home)),
     }
 
 
@@ -391,6 +398,9 @@ def status_text(screen):
     if turns is not None and dot.get("partial"):
         turns = f"{turns}+"
     holders = "".join(f", {h['kind']} {h['handle'] or '?'} ({h['profile'] or '?'})" for h in managed.get("holders", []))
+    from .model_health import notices
+
+    models = screen["worker_models"]
     return "\n".join(
         [
             "Partial local snapshot. Gateway health and account capacity remain unverified. "
@@ -409,5 +419,7 @@ def status_text(screen):
             f"Managed        slot {managed.get('profile_slot', '?')}, {managed.get('active_forks', '?')} forks, "
             f"{managed.get('leases', '?')} leases, {managed.get('cleanup_pending', '?')} pending{holders}"
             "  [env preflight]",
+            f"Worker model   default {models.get('default', 'unknown')}  [models --workers]",
+            *(notices(models) if "refused" in models else ()),
         ]
     )

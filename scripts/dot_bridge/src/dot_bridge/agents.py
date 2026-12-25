@@ -2092,6 +2092,11 @@ class AgentTeam:
             page["settings"] = {**(page.get("settings") or {}), **provenance}
             if refused := provenance.get("default_substituted_from"):
                 page.update(requested_model=refused, effective_model=provenance["default_substituted_to"])
+        own = row.get("helper_settings") or {}
+        aliases = {own.get(h, {}).get("model_alias") for h in ([member] if member else row.get("helpers", ()))}
+        if len(aliases) == 1 and (alias := aliases.pop()):
+            requested, _, effective = alias.partition("->")
+            page.update(requested_model=requested, effective_model=effective)
         facts = self._facts(row, member, collected=collected)
         if not page.get("outputs_incomplete"):
             # Damaged blocks that nobody declared concern only the page that shows them.
@@ -9662,9 +9667,13 @@ class AgentTeam:
             live = self._models.live_rows(home)
             rows, model_source = (live[0], "memory") if live else (cached_models(home), "local_cache")
         model_age = self._models.cache_age(home)
-        from .model_health import worker_catalog
+        checked = None
+        if refresh and model_health.due_check(home) is not None:
+            from .worker_plane import recheck_model
 
-        models, patterns, health, refused = worker_catalog(home, rows, default=self.default_model)
+            checked = recheck_model(self._worker_pool(bundle))
+        models, patterns, health, refused = model_health.worker_catalog(home, rows, default=self.default_model)
+        returned = model_health.returned_models(home)
         if self.default_effort:
             effort = {"value": self.default_effort, "source": self.effort_source}
         else:
@@ -9746,6 +9755,8 @@ class AgentTeam:
                 if refused
                 else {}
             ),
+            **({"returned_models": returned} if returned else {}),
+            **({"model_check": checked} if checked else {}),
             "models_source": model_source if models else "none",
             "models_age_s": model_age,
             "limits": {

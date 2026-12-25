@@ -328,6 +328,8 @@ Targets resolve once and must pass catalog validation. Use visible models and su
 
 `GET /v1/models` and `GET /v1/codex/models` identify aliases with `dot_bridge_alias` and `alias_of`. Responses and Chat report `x-dot-bridge-model-alias: requested->resolved` and log `model_alias`. The lists and `agent_capabilities` publish wildcard rules under `alias_patterns`. Send a concrete matching name.
 
+<!--fact:agents.alias_rule--><!--/fact-->
+
 Check `helper_settings` on spawn and `settings.confirmed.<name>.model_alias` on the completed worker. The room route carries its own Dot label and has no selectable worker model.
 
 The picker lists `SLUG-max` when the model offers Max, plus `SLUG-cloud` and `SLUG-max-cloud` when cloud entries are enabled. Upstream model names win collisions. Legacy `@max`, `@cloud` and combined requests still work. Explicit `@effort` overrides the client's default. Tool follow-ups log `effort_evidence=carried` when the worker's last confirmation still applies.
@@ -1265,6 +1267,8 @@ Fanout returns aggregate counts for completed, failed, cancelled and timed-out t
 ASB uses `medium` as a fallback.
 
 <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
+
+<!--fact:agents.model_rule--><!--/fact-->
 
 Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 

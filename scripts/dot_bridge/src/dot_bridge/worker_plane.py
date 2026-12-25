@@ -6236,6 +6236,55 @@ def probe_worker(
     return report
 
 
+# A check with its fork, its turn and the archive of its worker. The turn gets the first number.
+CHECK_TURN_S, CHECK_TIMEOUT_S = 30.0, 60.0
+
+
+def recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
+    """Ask the service with one small turn whether it takes a refused model again. None when no check is due.
+
+    Only a completed turn that ran on the model itself counts as a return. The default never changes, and a
+    check that fails never fails the view that asked for it."""
+    try:
+        return _recheck_model(pool)
+    except (BridgeError, OSError) as exc:
+        _log.warning("The check of a refused model failed: %s", getattr(exc, "code", type(exc).__name__))
+        return {"outcome": "unknown"}
+
+
+def _recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
+    from . import model_health
+
+    home = pool.home
+    due = model_health.due_check(home)
+    if due is None:
+        return None
+    limit = dot_limits.health(home)
+    if dot_limits.blocked(limit) or limit.get("probe_due"):
+        return {"model": due, "outcome": "postponed", "reason": dot_limits.WORKER}
+    model = model_health.claim_check(home)
+    if model is None:
+        return None  # Another process has it.
+    with request_deadline(time.monotonic() + CHECK_TIMEOUT_S):
+        report = probe_worker(pool, model=model, effort="low", context_window=None, timeout=CHECK_TURN_S)
+    ran = report.confirmed.get("model")
+    result = {"model": model, "outcome": "unknown"}
+    if report.error_code == "model_unavailable":
+        result["outcome"] = "refused"
+    elif report.checks.get("completed") and ran == model:
+        result["outcome"] = "taken"
+    elif report.checks.get("completed"):
+        result.update(outcome="rerouted", rerouted_to=ran)
+    elif report.error_code in (dot_limits.WORKER, dot_limits.DAILY) and "turn" in report.timings_ms:
+        # A refused model ended its turn with the model code also while the account was at its limit.
+        # So this code points to a return. Only a completed turn proves one.
+        result["outcome"] = "limit"
+    if report.error_code and result["outcome"] != "refused":
+        result["error_code"] = report.error_code
+    model_health.note_check(home, model, result["outcome"])
+    return result
+
+
 # --- operator surfaces (CLI `workers`, doctor) ---
 
 
@@ -6368,6 +6417,8 @@ def doctor_section(pool: WorkerPool, *, probe: bool = False) -> tuple[dict[str, 
     section["drift"] = read_drift(pool.root)
     if section["drift"]:
         advisories.append("ASB or room wire drift seen (unknown event or field names); see worker_plane.drift.")
+    if checked := recheck_model(pool):
+        section["model_check"] = checked
     if probe:
         report = probe_worker(pool, model="gpt-6.2-sol", effort="low", context_window=None).to_dict()
         section["probe"] = report
