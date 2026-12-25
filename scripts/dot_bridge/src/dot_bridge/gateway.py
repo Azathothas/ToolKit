@@ -1183,7 +1183,8 @@ def _warn_occupied(out, port, home):
     if not _port_free(port):
         listener = _occupied(port, home)
         if listener.pop("own_serve", False):
-            out["own_serve"] = listener
+            # "running" is only about the managed gateway. This field says who answers on the port.
+            out.update(own_serve=listener, serving="serve")
         else:
             out.update(foreign_listener=listener, error=listener["message"], error_code="port_in_use")
         out["advisories"].append(listener["message"])
@@ -1924,6 +1925,7 @@ def manage(
             settings=requested,
             wired=wired,
             running=False,
+            serving=None,
             healthy=False,
             # dots (the bridge is the default provider) or codex (`dot_bridge use codex`): cg_profile skips
             # the gateway for a codex profile instead of refusing to launch it.
@@ -1990,7 +1992,7 @@ def manage(
             proof = _probe(record["port"], token, record["instance"])
             if proof is None and action == "start":
                 raise BridgeError("Gateway is busy. Retry shortly.", code="gateway_busy")
-            out["healthy"] = bool(proof)
+            out.update(healthy=bool(proof), serving="gateway" if proof else None)
             if action == "status":
                 out.update(_activity(proof))
             if isinstance(proof, dict):
