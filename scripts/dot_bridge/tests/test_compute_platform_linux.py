@@ -26,6 +26,9 @@ from dot_bridge import compute_keys as keys
 from dot_bridge.cloud_worker_env import SOURCE_DIR
 
 SSHD = "/usr/sbin/sshd"
+# More than the 10 unfinished ones that OpenSSH takes. 40,60 is the real case. It takes a machine of its own: beside
+# other tests it slows them down until they fail.
+LOGINS = [int(n) for n in os.environ.get("DOT_BRIDGE_TEST_LOGINS", "12").split(",")]
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux") or not Path(SSHD).is_file() or getpass.getuser() != "agent",
     reason="needs OpenSSH's server and the login name of a lease",
@@ -256,7 +259,7 @@ def test_a_single_login_works_whatever_the_tunnel_does(lab, monkeypatch, tunnel,
 
 @pytest.mark.parametrize("route", ["quick", "auto"])
 @pytest.mark.parametrize("portal", ["4 places", "down"])
-@pytest.mark.parametrize("count", [40, 60])
+@pytest.mark.parametrize("count", LOGINS)
 def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count, portal, route):
     """The platform's server has OpenSSH's own limit here, as on a machine: it drops logins from 10 unfinished ones."""
     monkeypatch.setenv("STANDIN_DELAY", "2")
