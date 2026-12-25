@@ -1,4 +1,4 @@
-"""One local maintenance process for the profile's compute leases, exiting with the last lease.
+"""One local maintenance process for the profile's compute leases, exiting with the last lease or with its home.
 
 Every lease has its own visit in its own thread, with a deadline, so a dead lease delays no other. A visit first renews
 the service grant, which needs no lock, and then checks, repairs, copies or retires the lease under its work lock. A
@@ -31,6 +31,7 @@ VISIT_BUDGET_S = 300
 REPAIR_BUDGET_S = 2700
 BACKOFF_S = 300
 UNREADABLE_S = 600
+GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
 _in_timer = False
 
 
@@ -214,8 +215,33 @@ def problem_text(timer):
     return f"failed at {clock_text(last['at'])}: {last.get('detail') or last.get('reason')}"
 
 
+class Home:
+    """The folder that this timer serves. It can be deleted, or replaced by another one, during a long visit."""
+
+    def __init__(self, lock):
+        self.lock = Path(lock.lock_file)
+        self.own = self.lock.stat()
+        self.leases = self.lock.with_name("leases.json")
+        self.had_leases = self.leases.exists()
+        self.missed = 0
+
+    def gone(self):
+        try:
+            if self.had_leases:  # Windows keeps the open lock file when the rest of the folder is deleted.
+                self.leases.stat()
+            here = os.path.samestat(self.own, self.lock.stat())
+        except (FileNotFoundError, NotADirectoryError):
+            here = False
+        except OSError:
+            return False  # Unreadable is not deleted.
+        self.missed = 0 if here else self.missed + 1
+        return self.missed >= GONE_LOOKS
+
+
 def run(home):
     global _in_timer
+    if not (home / ".dot_bridge/env").is_dir():
+        return  # Taking the lock would create the folder of a deleted home again.
     lock = timer_lock(home)
     try:
         lock.acquire()
@@ -227,7 +253,8 @@ def run(home):
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
             readable = time.monotonic()
-            while True:
+            files = Home(lock)
+            while not files.gone():
                 try:
                     if not visits.look():
                         return

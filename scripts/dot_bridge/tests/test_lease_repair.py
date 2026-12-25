@@ -135,6 +135,62 @@ def test_the_timer_process_ends_without_a_lease(tmp_path):
     assert not maintenance.alive(tmp_path)
 
 
+def test_the_timer_ends_when_its_home_is_deleted_during_a_visit(lease, monkeypatch):  # noqa: F811
+    m, visiting, released = lease.m, threading.Event(), threading.Event()
+    admitted_row(lease)
+    monkeypatch.setattr(maintenance, "PASS_S", 0.05)
+    monkeypatch.setattr(lifecycle, "renew", lambda *a: False)
+    monkeypatch.setattr(m, "_check_lease", lambda *a, **k: visiting.set() or released.wait(60))
+    thread = run_timer(monkeypatch, m)
+    try:
+        assert visiting.wait(20)
+        shutil.rmtree(m.home / ".dot_bridge", ignore_errors=True)  # Windows keeps the open lock file
+        thread.join(10)
+        assert not thread.is_alive()
+    finally:
+        released.set()
+        thread.join(20)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps an open lock file in its place")
+def test_the_timer_of_a_deleted_home_does_not_serve_the_new_one(lease, monkeypatch):  # noqa: F811
+    m, looks = lease.m, []
+    admitted_row(lease)
+    folder, leases = m.path.parent, m.path.read_bytes()
+
+    def look(visits):
+        looks.append(1)
+        if len(looks) == 3:
+            shutil.rmtree(folder)
+            folder.mkdir()
+            m.path.write_bytes(leases)
+            (folder / "compute-timer.lock").touch()
+        return len(looks) < 100
+
+    monkeypatch.setattr(maintenance, "PASS_S", 0.05)
+    monkeypatch.setattr(maintenance.Visits, "look", look)
+    thread = run_timer(monkeypatch, m)
+    thread.join(20)
+    assert not thread.is_alive() and len(looks) < 10
+
+
+def test_a_timer_that_starts_after_its_home_was_deleted_leaves_no_folder(tmp_path, monkeypatch):
+    home = tmp_path / "deleted"
+    thread = run_timer(monkeypatch, SimpleNamespace(home=home, records=lambda errors=None: {}))
+    thread.join(10)
+    assert not thread.is_alive() and not home.exists()
+
+
+def test_no_test_can_start_a_timer_that_outlives_it(tmp_path):
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="lease timer"):
+        maintenance.spawn(tmp_path)
+    child = f"import sys; sys.path.insert(0, {SRC!r})\nfrom pathlib import Path\n"
+    child += "from dot_bridge.compute_maintenance import spawn; spawn(Path(sys.argv[1]))"
+    ran = subprocess.run([sys.executable, "-c", child, str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert ran.returncode and "lease timer" in ran.stderr
+
+
 def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     (tmp_path / ".dot_bridge/env").mkdir(parents=True)
     replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}]
