@@ -40,7 +40,7 @@ from .analytics import (
     refusal_count,
 )
 from .credits import workspace_credits, workspace_exhausted, workspace_text
-from .errors import BridgeError, ValidationError, redact_mapping
+from .errors import BridgeError, SignInMissing, ValidationError, redact_mapping, require_sign_in
 from .pricing import PriceBook, load_pricebook
 from .profiles import ProfileContext, discover_profiles
 from .usage_sources import (
@@ -1715,6 +1715,12 @@ def _default_backend_factory(pctx: ProfileContext, args: argparse.Namespace) -> 
 
 def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
     sd = ServerData()
+    try:
+        require_sign_in(backend, getattr(getattr(backend, "auth", None), "codex_home", None))
+    except SignInMissing:
+        # One screen line, so the long command is left to the other report.
+        sd.errors.append("Nobody is signed in to this profile. dot_bridge models prints the command.")
+        return sd
 
     def call(label: str, fn: Callable[[], Any]) -> Any:
         try:

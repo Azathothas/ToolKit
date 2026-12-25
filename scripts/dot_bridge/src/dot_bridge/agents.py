@@ -68,7 +68,8 @@ from .dots_workers import (
     validate_environment,
     worker_key,
 )
-from .errors import CLOUD_ENV_BUSY_RETRY_S, BridgeError, ValidationError, redact_text
+from .errors import CLOUD_ENV_BUSY_RETRY_S, BridgeError, SignInMissing, ValidationError, redact_text, require_sign_in
+from .fileio import read_shared
 from .input_files import member_files
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json, _utc_now_iso, validate_project_id
@@ -285,11 +286,15 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
             lambda args, ctx: handler(action, args, ctx),
         )
 
+    def told(field, text):
+        """What a model gets wrong without a word. The tool list has a byte budget, so names speak for the rest."""
+        return {**field, "description": text}
+
     common = {"name": NAME}
     generation = {"expected_generation_id": {"type": "string"}}
     pinned = {**common, **generation}
-    ephemeral = {"type": "boolean", "default": True}
-    member_ephemeral = ephemeral
+    member_ephemeral = {"type": "boolean", "default": True}
+    ephemeral = told(member_ephemeral, "Omit for Dot workers.")
     if allow_codex_credits:
         ephemeral = {**BOOL, "description": "Default true unless Codex worker"}
         member_ephemeral = BOOL
@@ -301,8 +306,8 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
         }
     root_index = {"type": "integer", "minimum": 0}
     request = {
-        "force": BOOL,
-        "request_key": TEXT,
+        "force": told(BOOL, "Try once despite a known limit."),
+        "request_key": told(TEXT, "A repeat starts nothing new."),
         "queue_timeout_s": {"type": "number", "minimum": 1, "maximum": spec_mod.SPAWN_TIMEOUT_MAX_S},
         "root_index": root_index,
     }
@@ -314,7 +319,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 **pinned,
                 **request,
                 "prompt": TEXT,
-                "expect_input": BOOL,
+                "expect_input": told(BOOL, "The worker may ask you a question."),
                 "backend": {
                     "type": "string",
                     "enum": list(spec_mod.BACKENDS),
@@ -341,8 +346,8 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                     },
                 },
                 "files": FILES,
-                "outputs": OUTPUTS,
-                "require_fresh": BOOL,
+                "outputs": told(OUTPUTS, "Files the worker must return."),
+                "require_fresh": told(BOOL, "Refuse outputs unchanged since the last turn."),
                 "ephemeral": ephemeral,
                 "workspace": {
                     "type": "string",
@@ -374,13 +379,14 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
             {
                 **pinned,
                 **request,
+                "force": BOOL,
                 "message": TEXT,
                 "require_fresh": BOOL,
-                "interrupt": BOOL,
-                "steer": BOOL,
+                "interrupt": told(BOOL, "Stop the running turn first."),
+                "steer": told(BOOL, "Add to the running turn."),
                 "files": FILES,
                 "outputs": {k: v for k, v in OUTPUTS.items() if k != "description"},
-                "timeout_s": dict(TIMEOUT_S, description="From admission"),
+                "timeout_s": {k: v for k, v in TIMEOUT_S.items() if k != "description"},
             },
             ("name", "message"),
         ),
@@ -415,7 +421,8 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
             "result",
             spec_mod.RESULT_DESCRIPTION,
             {
-                **pinned,
+                **common,
+                "expected_generation_id": told(generation["expected_generation_id"], "Refuse a replaced worker."),
                 "expected_completion_id": TEXT,
                 "expected_files": {
                     "type": "array",
@@ -426,22 +433,22 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "allow_partial": BOOL,
                 "last_completed": BOOL,
                 "last_successful": BOOL,
-                "ack": BOOL,
+                "ack": told(BOOL, "Mark as read."),
                 "all": BOOL,
-                "turn": {"type": "integer", "minimum": 1},
+                "turn": {"type": "integer", "minimum": 1, "description": "Default: latest."},
                 "member_turn": {"type": "integer", "minimum": 1},
-                "offset": {"type": "integer", "minimum": 0},
+                "offset": {"type": "integer", "minimum": 0, "description": "next_offset of the last page."},
                 "limit": {"type": "integer", "minimum": 1},
-                "save_to": TEXT,
+                "save_to": told(TEXT, "New file for the answer."),
                 "root_index": root_index,
-                "extract_files": BOOL,
-                "export_artifacts": BOOL,
+                "extract_files": told(BOOL, "Write its FILE blocks to dest."),
+                "export_artifacts": told(BOOL, "Save the worker's files to dest."),
                 "unpublished_only": BOOL,
                 "snapshot": BOOL,
                 "inline_artifacts": BOOL,
                 "require_fresh": BOOL,
                 "strip_prefix": TEXT,
-                "dest": dict(TEXT, description="Relative."),
+                "dest": told(TEXT, "Relative folder."),
                 "overwrite": BOOL,
                 "verbose": VERBOSE,
             },
@@ -455,7 +462,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 **pinned,
                 "clear_fork_cleanup": BOOL,
                 "release_rejected": BOOL,
-                "discard_unread": BOOL,
+                "discard_unread": told(BOOL, "Close with unread answers."),
                 "abandon": {"type": "array", "items": TEXT},
             },
             ("name",),
@@ -989,7 +996,7 @@ def require_inputs_ready(access):
     with FileLock(str(directory / "team.lock"), timeout=5):
         for path in directory.glob("*.json"):
             try:
-                row = json.loads(path.read_text(encoding="utf-8"))
+                row = json.loads(read_shared(path))
             except (OSError, ValueError) as exc:
                 raise BridgeError("Cannot verify input staging.", code="invalid_registry") from exc
             if not isinstance(row, dict) or row.get("inputs_ready") is not False:
@@ -1510,7 +1517,7 @@ class AgentTeam:
 
     def _load(self, path, *, scheduling=False):
         try:
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(read_shared(path))
             if (
                 isinstance(row, dict)
                 and row.get("v") == 1
@@ -3356,7 +3363,7 @@ class AgentTeam:
     def _ledger_ids(self, row):
         """The remote thread and turn of a single-member turn. The ledger stores short hashes only."""
         try:
-            saved = json.loads(self._path(row["name"]).read_text(encoding="utf-8"))
+            saved = json.loads(read_shared(self._path(row["name"])))
             (entry,) = saved["submissions"][str(row["turn"])].values()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
@@ -9177,6 +9184,13 @@ class AgentTeam:
         self.close_receipts[name] = dict(receipt, status="closed", remote_archive=archive)
         return receipt
 
+    @staticmethod
+    def _name_taken(row):
+        return (
+            f"Name in use by {row['owner_host']} since {row['created_at']} ({row['status']}). "
+            "Send it more work with agent_send, close it with agent_close, or choose another name."
+        )
+
     def _close_member(self, batch, name, args, *, exited=None):
         """`exited` names an owner whose requested close this session finishes after it is gone."""
         path = self._path(batch)
@@ -9239,8 +9253,10 @@ class AgentTeam:
             self._archiving_members.add((row["id"], name))
         archive, settled = "failed", False
         try:
-            bundle = self.clients()
-            if row.get("backend") == "dots":
+            bundle = None if (local := rescue.never_remote(row, [name])) else self.clients()
+            if local:
+                archive = "not_needed"
+            elif row.get("backend") == "dots":
                 result = release_dot_workers(self._worker_pool(bundle), {**row, "helpers": [name]})
                 archive = result["remote_archive"]
             else:
@@ -9570,7 +9586,7 @@ class AgentTeam:
             # Legacy close receipts used a name-only filename. Still verify custody below.
             path = self.root / (hashlib.sha256(name.encode()).hexdigest() + ".closed")
         try:
-            mark = json.loads(path.read_text(encoding="utf-8"))
+            mark = json.loads(read_shared(path))
             if (
                 mark["name"] == name
                 and (mark["owner_transport"], mark["owner_principal"]) == self._custody()
@@ -9619,6 +9635,14 @@ class AgentTeam:
         """agent_capabilities: backends and credits, models, limits and the managed slot."""
         refresh = args.get("refresh") is True
         bundle = self.clients()
+        client, home, local = getattr(bundle, "backend", None), self.root.parent.parent, not self.http
+        sign_in = {}
+        try:
+            require_sign_in(client, home, local=local)
+        except SignInMissing as exc:
+            if refresh:
+                raise
+            sign_in = {"sign_in": "missing", **exc.details}
         from .capability_cache import capability_snapshot
 
         with self._pool_lock:
@@ -9709,6 +9733,7 @@ class AgentTeam:
             else ((seed.get("last") or {}).get("outcome") or "not_started")
         )
         report = {
+            **sign_in,
             "credits": (
                 "Dot credits are the default. Codex credits require explicit server opt-in and backend=codex, "
                 "never a fallback."
@@ -9859,7 +9884,7 @@ class AgentTeam:
                 report["suggested_action"] = "Checks lack current data. Call agent_capabilities with refresh=true."
                 report["next_call"] = {"tool": "agent_capabilities", "arguments": {"refresh": True}}
         if not refresh:
-            return spec_mod.capability_summary(report)
+            return spec_mod.capability_summary({**report, **sign_in})
 
         spec_mod.catalog_views(report)
         return {
@@ -10296,7 +10321,7 @@ class AgentTeam:
                     and not (key and current.get("retry_spawn") == key)
                 ):
                     raise BridgeError(
-                        f"Name in use by {current['owner_host']} since {current['created_at']} ({current['status']}).",
+                        self._name_taken(current),
                         code="name_in_use",
                     )
                 if action == "spawn" and current and key and args.get("expected_generation_id"):
@@ -10413,6 +10438,7 @@ class AgentTeam:
                     common_only=len(private) < len(tasks),
                 )
             bundle = self.clients()
+            require_sign_in(getattr(bundle, "backend", None), self.root.parent.parent, local=not self.http)
             if action == "spawn":
                 root = self._workspace(args)
                 environment = validate_environment({**args, "backend": backend})
@@ -10786,7 +10812,7 @@ class AgentTeam:
                     )
                 if row:
                     raise BridgeError(
-                        f"Name in use by {row['owner_host']} since {row['created_at']} ({row['status']}).",
+                        self._name_taken(row),
                         code="name_in_use",
                     )
                 self._check_names(name, [a["name"] for a in args.get("assignments") or []])
@@ -11386,9 +11412,12 @@ class AgentTeam:
         missing_target = False
         settled = {}
         try:
-            bundle = self.clients()
+            # Without a sign-in a worker of a failed first turn must still close.
+            bundle = None if (local := rescue.never_remote(row, row["helpers"])) else self.clients()
             # Forks may exist even when the first turn failed, so release by key whenever workers were tried.
-            if row.get("backend") == "dots" and row.get("route") != ROUTE_COORDINATOR and not row.get("dot_receipt"):
+            if local:
+                archive = "not_needed"
+            elif row.get("backend") == "dots" and row.get("route") != ROUTE_COORDINATOR and not row.get("dot_receipt"):
                 managed = (row.get("environment") or {}).get("mode") == "managed"
                 released = release_dot_workers(
                     self._worker_pool(bundle), row, verify_container_s=CONTAINER_STOP_WAIT_S if managed else 0.0

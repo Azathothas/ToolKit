@@ -44,6 +44,13 @@ def retry_sharing_violation(operation: Callable[[], None], *, attempts: int = RE
             time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
 
 
+def read_shared(path: Path) -> str:
+    """The text of a file that another process may replace at this moment."""
+    read: list[str] = []
+    retry_sharing_violation(lambda: read.append(path.read_text(encoding="utf-8")))
+    return read[0]
+
+
 def atomic_replace(
     src: Path | str,
     dst: Path | str,
