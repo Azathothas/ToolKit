@@ -5807,8 +5807,13 @@ the name and the configuration are free again.
 
 If it has one, the bridge looks into it first, because another computer of yours can have started it. The lease of
 another computer is left alone, and this start is over. A container with programs or new files, or one that does not
-answer, is left alone too, and the start stays open until that container ends. Only a container from the time of the
-request that nobody marked or used within 10 minutes is ended.
+answer, is left alone too, and the start stays open until that container ends. A stopped container can come back with
+its files, so it counts as ended only when its grant is over. Only a container from the time of the request that nobody
+marked or used within 10 minutes is ended.
+
+That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
+not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the
+bridge do not mark an `env start --draft`. Update the bridge on all your computers, or keep work in /workspace.
 
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
 affect admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
