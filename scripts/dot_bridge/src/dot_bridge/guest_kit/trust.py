@@ -218,7 +218,9 @@ def main():
         b"AuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\n"
         b"KbdInteractiveAuthentication no\nGatewayPorts no\n"
         # A dead session gives its forwarded port back. With 10 s in place of 15, idle connections of some clients end.
-        b"ClientAliveInterval 15\nClientAliveCountMax 2\n",
+        b"ClientAliveInterval 15\nClientAliveCountMax 2\n"
+        # Many logins at the same moment, as on a machine without a guest (cloud_worker/lease-sshd.conf).
+        b"MaxStartups 100\nMaxSessions 100\n",
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
