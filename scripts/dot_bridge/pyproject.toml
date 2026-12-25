@@ -9,7 +9,10 @@ dependencies = [
     "av>=17",
     "filelock>=3.20",
     "h2>=4.1,<5",
-    "httpx>=0.28",
+    # The bridge wraps the connection pool of these two (network.py, rpc_log.py) and uses private parts of it.
+    # Run test_shared_connection.py and test_log_levels.py before you allow a newer one.
+    "httpcore>=1.0.9,<1.1",
+    "httpx>=0.28,<0.30",
     "pillow>=12.2",
     "psutil>=7.2",
     "pypdfium2>=5.7",
