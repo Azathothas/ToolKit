@@ -1021,6 +1021,9 @@ FILES = {
     "D/tunnel/auth.json": FileFamily(
         "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
     ),
+    "D/tunnel/program.json": FileFamily(
+        "D/tunnel/program.json", "Workers and cloud", "compute_platform", "The client program that was new enough"
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),

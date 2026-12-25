@@ -34,7 +34,7 @@ from .auth import EXPIRY_SKEW_SECONDS
 from .compute_draft import local, require, state
 from .compute_errors import Outcome, classify_failure, reason_of, stderr_detail
 from .errors import AuthError, BridgeError
-from .fileio import atomic_write_bytes
+from .fileio import atomic_write_bytes, atomic_write_text
 from .runtime_env import (
     _owned_windows_child,
     codex_candidates,
@@ -128,21 +128,35 @@ def holds(path, data):
         return False  # Not there yet, or another login replaces it at this moment.
 
 
+def mark(path):
+    """The file as it is now. An unpacked package can have an old date, but never the old time of its change."""
+    seen = os.stat(path)
+    return [path, seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns]
+
+
 def program_argv(home):
-    """The first client program of this PC that is new enough, or None."""
+    """The first client program of this PC that is new enough, or None. One that was asked before is not asked again."""
     try:
         found = codex_candidates(reject_batch_shims=True)
         tunnel_folder(home).mkdir(parents=True, exist_ok=True)
     except (AuthError, OSError):
         return None  # The program that the user selected is not there, or its folder cannot be made.
+    known = tunnel_folder(home) / "program.json"
+    for candidate in found:
+        with suppress(OSError, ValueError):
+            if json.loads(known.read_text(encoding="utf-8")) == mark(candidate.path):
+                return [candidate.path]
     env = environment(tunnel_folder(home))  # No program that this route starts ever sees the complete login.
     for candidate in found:
         with suppress(OSError, subprocess.SubprocessError):
             if windows_image_problem(candidate.path):
                 continue
+            asked = mark(candidate.path)
             shown = run_subprocess_tree_safe([candidate.path, "--version"], env=env, timeout=OPEN_S)
             version = re.match(r"codex(?:-cli)?\s+(\d+)\.(\d+)\.(\d+)", shown.stdout or "")
             if version and tuple(map(int, version.groups())) >= OLDEST:
+                with suppress(OSError):
+                    atomic_write_text(known, json.dumps(asked))
                 return [candidate.path]
     return None
 

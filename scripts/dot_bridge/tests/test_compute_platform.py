@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from contextlib import nullcontext, suppress
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -769,16 +770,25 @@ def test_openssh_gets_no_note_about_the_handles_of_its_parent(tmp_path, monkeypa
     ],
 )
 def test_the_program_is_found_by_its_version(tmp_path, monkeypatch, said, good):
-    versions = {"old": "codex-cli 0.150.0", "this": said}
+    versions, asked = {"old": "codex-cli 0.150.0", "this": said}, []
+    for name in versions:
+        (tmp_path / name).write_text("program")
 
     def run(argv, env, timeout):
         assert argv[1:] == ["--version"] and env["CODEX_HOME"] == str(tmp_path.resolve() / ".dot_bridge" / "tunnel")
-        return SimpleNamespace(returncode=0, stdout=versions[argv[0]])
+        asked.append(Path(argv[0]).name)
+        return SimpleNamespace(returncode=0, stdout=versions[Path(argv[0]).name])
 
-    monkeypatch.setattr(platform, "codex_candidates", lambda **k: [CodexCandidate(name, "path") for name in versions])
+    found = [CodexCandidate(str(tmp_path / name), "path") for name in versions]
+    monkeypatch.setattr(platform, "codex_candidates", lambda **k: found)
     monkeypatch.setattr(platform, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(platform, "run_subprocess_tree_safe", run)
-    assert platform.program_argv(tmp_path) == (["this"] if good else None)
+    this = [str(tmp_path / "this")] if good else None
+    assert platform.program_argv(tmp_path) == this and asked == ["old", "this"]
+    # A program that was new enough is not started again to ask for its version, until its file changes.
+    assert platform.program_argv(tmp_path) == this and len(asked) == (2 if good else 4)
+    (tmp_path / "this").write_text("another program")
+    assert platform.program_argv(tmp_path) == this and len(asked) == (4 if good else 6)
 
 
 def test_an_ended_login_stops_before_the_program_starts(dialer):
