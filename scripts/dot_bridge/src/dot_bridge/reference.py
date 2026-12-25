@@ -1931,6 +1931,14 @@ for up to six minutes for deletion and by-ID absence. A pending result includes 
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 
+The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
+affect admission. The bridge attests only its own programs, sshd and the CA files. If one of them changed,
+connections are refused with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply`
+restores it from the installer of that lease. It works while SSH refuses and keeps a replaced file.
+Status of a direct host counts its processes and warns from 60 percent of the limit of about 32,000.
+For port forwarding, use the stanza of `dot_bridge compute ssh-config` with
+`ssh -o ClearAllForwardings=no -L 8080:127.0.0.1:8080 HANDLE.dbr`. `-R` works the same way. Forwards listen on loopback.
+
 Check the selected slot before you start. Export results before you stop the worker.
 
 Run `dot_bridge env start --json` and use the returned worker handle.

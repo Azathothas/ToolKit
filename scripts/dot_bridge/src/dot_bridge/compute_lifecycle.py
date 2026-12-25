@@ -654,8 +654,11 @@ def status_observation(manager, worker, row):
 
 def admission_status(manager, worker, row):
     from .compute_admission import derive
+    from .compute_host import observe_processes
 
-    return derive(manager, worker, status_observation(manager, worker, row))
+    out = derive(manager, worker, status_observation(manager, worker, row))
+    observe_processes(manager, row, out)
+    return out
 
 
 LEASE_BUSY_RETRY_S = 15

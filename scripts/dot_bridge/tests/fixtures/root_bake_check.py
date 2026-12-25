@@ -1,5 +1,7 @@
 """Independent comparison of a root install's persistent writes inside its disposable filesystem."""
 
+import base64
+import gzip
 import hashlib
 import json
 import os
@@ -170,4 +172,17 @@ if as_root:
     relay.symlink_to(destination)
     os.chown(relay, 1000, 1000, follow_symlinks=False)
     assert verified()
+    # Repair reaches the root-owned directory through sudo and leaves the owner and the link as baked.
+    moved = Path("/opt/dot-bridge-cloud-worker/rootbox")
+    text = moved.read_text()
+    moved.write_text("changed\n")
+    assert not verified()
+    path = str(home / ".local/bin/rootbox")
+    item = {"path": path, "target": str(moved), "link": str(moved), "mode": 0o755, "text": text}
+    item["digest"] = hashlib.sha256(text.encode()).hexdigest()
+    request = gzip.compress(json.dumps({"files": [item], "relay": {}}).encode())
+    repair = ["/usr/bin/python3", "-IB", "/fixture/repair.py", argv[-1], argv[-2], base64.b64encode(request).decode()]
+    done = user(*repair, text=True, capture_output=True)
+    assert done.returncode == 0 and json.loads(done.stdout) == {path: None}, done.stdout + done.stderr
+    assert verified() and moved.stat().st_uid == 0
 print(f"verified {len(programs)} attested programs and the user's freedom beside them")

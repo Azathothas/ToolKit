@@ -193,6 +193,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute attach",
                 "dot_bridge compute status",
                 "dot_bridge compute reap",
+                "dot_bridge compute repair",
                 "dot_bridge compute down",
                 "dot_bridge compute checkpoint",
                 "dot_bridge compute extend",
@@ -638,6 +639,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
+    repair_parser = compute_actions.add_parser(
+        "repair",
+        parents=[sub_globals],
+        help="Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.",
+    )
+    repair_parser.add_argument("handle", help="Exact handle from this profile's compute inventory.")
+    repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
     p_models.add_argument(
         "--workers",
@@ -3058,6 +3066,10 @@ def main(argv: list[str] | None = None) -> int:
                     report, code = down(
                         manager, args.handle, lambda message: print(message, file=sys.stderr, flush=True)
                     )
+                elif args.compute_action == "repair":
+                    from .compute_host import repair
+
+                    report, code = repair(manager, args.handle, apply=args.apply)
                 elif args.compute_action == "guest-up":
                     from .compute_guest import command as guest_command
 

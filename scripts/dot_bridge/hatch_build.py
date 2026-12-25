@@ -69,6 +69,7 @@ class ResourceHook(BuildHookInterface):
             "relay/go.mod",
             "compute-packages.tsv",
             "compute-manifest.py",
+            "compute-repair.py",
             "isolate.sh",
             "userland.sh",
         ):

@@ -202,6 +202,7 @@ OWNERS = {
             "compute checkpoint": "compute checkpoint HANDLE --json",
             "compute status": "compute status HANDLE --json",
             "compute reap": "compute reap HANDLE --json",
+            "compute repair": "compute repair HANDLE --json",
             "compute down": "compute down HANDLE --json",
             "compute extend": "compute extend HANDLE --ttl 90m --json",
             "compute list": "compute list --offline",
