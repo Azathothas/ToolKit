@@ -270,7 +270,7 @@ def test_compute_guest_programs_never_name_platform_state():
     [
         ["rm", "-rf", "~/.codex"],
         ["sh", "-c", 'rm -rf "$HOME/.config/x"'],
-        ["find", "/home/agent/.docker", "-delete"],
+        ["find", "/home/user/.docker", "-delete"],
         ["rm", "-rf", "/tmp/codex-exec-1"],
         ["rm", "-rf", "./codex-_fixture"],
         ["cp", "x", "${HOME}/.codex/skills/y"],

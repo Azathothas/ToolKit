@@ -47,7 +47,7 @@ def test_unenrolled_export(lease, monkeypatch, lost_at, guest_mode, state):
 
     def answer(name):
         return {
-            "discover": "/home/agent",
+            "discover": "/home/user",
             "collect": json.dumps({"bytes": len(payload), "files": 1, "sha256": hashlib.sha256(payload).hexdigest()}),
             "read": base64.b64encode(payload).decode(),
             "cleanup": "",
@@ -446,7 +446,7 @@ def test_export_survives_offline_enrolled_peer(lease, monkeypatch, preferred):
 
     def answer(argv):
         if argv == checkpoint.HOME_PROBE:
-            return "/home/agent"
+            return "/home/user"
         if argv[0] == "rm":
             return ""
         if argv[-1] == HANDLE:

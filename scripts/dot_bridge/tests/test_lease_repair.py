@@ -390,7 +390,7 @@ def machine(lease, monkeypatch):  # noqa: F811
         (session, "shell", shell),
         (session, "identity", identity),
         (session, "origin", lambda *a: ORIGIN),
-        (session, "guest_home", lambda *a: "/home/agent"),
+        (session, "guest_home", lambda *a: "/home/user"),
         (session, "write_guest", lambda *a: None),
         (session, "ssh", Mock(return_value=subprocess.CompletedProcess([], 0, b"", b""))),
         (compute_checkpoint, "copy_outputs", lambda *a, **k: {"verified_at": time.time(), "files": 1}),
