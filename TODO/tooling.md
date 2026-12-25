@@ -8274,3 +8274,55 @@ Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 
 - MEASURED on 2026-12-25: update from 0.1.17, way back and update again with open conversations, 13 of 13 state checks each on Windows and Linux.
 - MEASURED on 2026-12-25 on Windows, script suites: StormWatch 61 of 61 in PowerShell 7 and 5.1, the four Pester files 22 of 22, the ChatGPT, Claude and Antigravity profile suites 80, 62 and 67 passed and 17 live cases skipped, the changed Colab profile files passed.
 - MEASURED on 2026-12-25: 24 of 24 repository rules passed. The Go tests run in the push proof.
+
+## TOOL-108. Repair what the live check of 0.1.18 found
+
+**Source** Issues #188 and #189 and a live check of the stamped 0.1.18 on 2026-12-25.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A worker without a named model failed at its first try. The service refuses the built-in default `gpt-6.3-astra` for Dot workers since 2026-12-17. The change to the next model sent the work again on the same thread, and the second turn was reported as refused too.
+
+Two older faults came up in the same night. The bridge could end the official program in the middle of a renewal of the sign-in and lose the new key. All threads shared one HTTP/2 connection without a lock.
+
+## Premise
+
+MEASURED on 2026-12-25 against the service with commit 4523c30a: 4 of 4 single workers without a model failed, and 1 of 2 in a batch. The second model completed when it was named. The tests with stand-ins had not shown this.
+
+## Approach
+
+Make `gpt-6.2-astra` the built-in default for Dot workers. Give the second model its own worker thread. Count an error only for the turn that it names, and store no refusal that belongs to another turn. Keep the libraries' debug records out of the shared HTTP/2 connection, because `--log-level trace` broke parallel calls. Run the official program outside of the process tree of the bridge, note it before it is asked, never end it, and let everybody else wait for it. Lend each HTTP connection to one call at a time.
+
+## Consumers
+
+The agent tools, the CLI, the gateway, each user of `AuthManager` and the skills. A script that relied on the earlier default sees another `effective_model`. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree released
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_second_submission.py tests/test_default_model.py tests/test_log_levels.py tests/test_renewal_reuse.py tests/test_shared_connection.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-25 19:44 UTC.** Repaired and checked live.
+
+```text
+Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 179 inputs, 253 files, 226 codes, 991 examples
+124 released fixtures verified
+120 passed
+```
+
+- MEASURED on 2026-12-25 against the service: 15 of 15 workers without a named model completed, 10 of them through the change after a refusal.
+- MEASURED on 2026-12-25 against the service, 8 workers at once, two alternating runs each: the last answer after 78.3 s, before 78.4 s. The longest short call took 1.8 s, before 7.9 s. 32 of 32 turns of 8 parallel conversations were right.
+- MEASURED on 2026-12-25 with the full suite on six Linux machines: 7,649 tests, 7,489 passed, 112 skipped. The other 48 need PowerShell and passed on Windows. After that run only documents changed.
+- MEASURED on 2026-12-25 on Windows: the files that need PowerShell, the files of this entry and the pool files passed.
