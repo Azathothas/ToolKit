@@ -40,7 +40,7 @@ from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient, archive_after_turn
-from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
+from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label, request_id_for_token
 from .credits import require_codex_credits
 from .errors import (
     FORBIDDEN_MESSAGES,
@@ -52,6 +52,7 @@ from .errors import (
     redact_text,
 )
 from .registry import process as bridge_env
+from .room_outcome import TurnEvidence
 from .room_protocol import RoomUploads, correction_candidate, verify_correction
 from .upstream import request_deadline
 from .ws import (
@@ -502,11 +503,6 @@ class _ReplyJournal:
     def replay_count(self) -> int | None:
         return (self.row["count"] or None) if self.replaying else None
 
-    @property
-    def refused(self) -> bool:
-        """Dot refused this post. That is final for the key: a retry returns it without another read."""
-        return self.replaying and self.row.get("refused") is True
-
     def save(self, message_id: str, messages: list[dict] | None = None, *, refused: bool = False) -> None:
         if self.path is None:
             return
@@ -529,6 +525,15 @@ class _ReplyJournal:
         except OSError:
             raise RoomSendUncertainError("Could not save the room reply receipt.") from None
         self.row = row
+
+
+def _saved_refusal(folder: Path | None, room_id: str, token: str) -> bool:
+    """Dot provably refused this post. That is final for the key: a retry returns it without a read."""
+    try:
+        row = _read_receipt(folder, room_id, token) if folder else None
+    except RoomSendUncertainError:
+        return False  # The journal reports a damaged receipt.
+    return bool(row and row.get("refused") is True)
 
 
 def _reply_still_stands(home: Any, room_id: str, idempotency_key: str) -> bool:
@@ -569,8 +574,6 @@ def send_room_message(
     A keyed send first looks for an earlier post with the same token. An uncertain post is reconciled by
     request_id. Only verified non-dispatch permits another post.
     """
-    from .backend import request_id_for_token
-
     request_id = request_id_for_token(token)
 
     def check_time(delay: float = 0) -> None:
@@ -711,6 +714,20 @@ def run_room_turn(
         watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
 
         def exchange(prompt: str, post_token: str, *, correcting: RoomTurnResult | None = None) -> RoomTurnResult:
+            if idempotency_key and _saved_refusal(abandoned.folder, room_id, post_token):
+                # Nothing is posted or read, so neither a busy room nor a post that left the page matters.
+                return RoomTurnResult(
+                    status="failed",
+                    complete=False,
+                    message_id="",
+                    request_id=request_id_for_token(post_token),
+                    reconciled=True,
+                    replayed=True,
+                    settled=True,
+                    server_notice=dot_limits.DAILY,
+                    error_code=dot_limits.DAILY,
+                    error=dot_limits.DAILY_MESSAGE,
+                )
             pending = abandoned.get(room_id)
             pre_turns, pre_known, busy = settle_room(
                 watcher,
@@ -769,19 +786,9 @@ def run_room_turn(
                     abandoned.clear(room_id)
                 if on_sent is not None:
                     on_sent(message_id)
-                if journal and journal.refused:
-                    return RoomTurnResult(
-                        status="failed",
-                        complete=False,
-                        message_id=message_id,
-                        request_id=request_id,
-                        reconciled=reconciled,
-                        replayed=True,
-                        server_notice=dot_limits.DAILY,
-                        error_code=dot_limits.DAILY,
-                        error=dot_limits.DAILY_MESSAGE,
-                    )
                 ignore = frozenset(turn.turn_hash for turn in (pending, correcting) if turn and turn.turn_hash)
+                evidence = TurnEvidence(message_id)
+                saved_range = journal.replay_count if journal else None
                 result = wait_for_room_turn(
                     backend,
                     dot=dot_obj,
@@ -791,11 +798,12 @@ def run_room_turn(
                     pre_turns=pre_turns,
                     pre_known=pre_known,
                     ignore_turn_hashes=ignore,
-                    replay_count=journal.replay_count if journal else None,
+                    replay_count=saved_range,
                     deadline=deadline,
                     cancel_event=cancel_event,
                     timing=t,
                     on_progress=on_progress,
+                    evidence=evidence,
                 )
                 refused = result.server_notice == dot_limits.DAILY
                 if journal and journal.replaying and journal.replay_count is None:
@@ -804,8 +812,11 @@ def run_room_turn(
                     found = backend.find_message_by_request_id(room_id, request_id)
                     journal.check(found.get("id") if isinstance(found, dict) else None)
                 if journal and (refused or result.complete):
-                    journal.save(message_id, result.messages, refused=refused)
+                    if evidence.proven or not refused:
+                        journal.save(message_id, result.messages, refused=refused)
+                    # Without proof the receipt stays open: the retry judges the stored messages again.
                     result.replayed = journal.replaying
+                    result.settled = saved_range is not None and result.complete
             except RoomSendUncertainError:
                 # A key whose old post could not be verified started no turn. It must not hold up the room.
                 if not journal or journal.posting:
@@ -1703,9 +1714,11 @@ class DelegationManager:
             elif final_status == "failed":
                 rec.error_code = result.error_code or "room_turn_failed"
                 rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
-        if result is not None and result.server_notice == dot_limits.DAILY:
+        if result.settled:
+            pass  # An old outcome is no news about the account's limit.
+        elif result.server_notice == dot_limits.DAILY:
             dot_limits.remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
-        elif final_status == "completed" and result and result.complete and not result.server_notice:
+        elif final_status == "completed" and result.complete and not result.server_notice:
             dot_limits.room_success(getattr(self.ledger, "codex_home", None))
         fields = dict(
             profile=self.profile_name,

@@ -447,7 +447,9 @@ class ProjectSessionManager:
             status = turn.status
         usage_est = correction_cost.usage(labeled_prompt, reply_text)
 
-        if turn is not None and turn.server_notice == "orbit_daily_limit":
+        if turn is not None and turn.settled:
+            pass  # An old outcome is no news about the account's limit.
+        elif turn is not None and turn.server_notice == "orbit_daily_limit":
             from .dot_limits import remember
 
             remember(getattr(self.ledger, "codex_home", None), turn.server_notice, turn.text)

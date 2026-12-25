@@ -1168,7 +1168,7 @@ The room route and the Dot messaging commands share one transport.
 
 - To retry a room request through Responses or Chat, repeat its `Idempotency-Key` header or Codex turn metadata `turn_id`. The same principal, room and effective request share one submission. Reordering tools preserves the key. A cache hint, thread or session alone starts fresh work.
 - Completion comes from the room's live state. When the live view never shows the turn, a quiet period (6 s default) without a new or edited Dot message ends the wait.
-- A typed daily refusal that belongs to the turn fails it, whatever answer or other notice came first. A message belongs to the turn when it replies to our post or to a reply of this turn. A keyed receipt keeps the refusal: a retry with the same key returns it without another post.
+- A typed daily refusal that belongs to the turn fails it, whatever answer or other notice came first. A message belongs to the turn when it replies to our post or to a reply of this turn. A keyed receipt keeps a refusal that a message of the turn or a linked push proves: a retry with the same key returns it without a post or a read. A pushed refusal that names no message fails the turn too, but a retry reads the room again and can still return the answer.
 - One room turn runs at a time (`room_turn_lock`). A background request that cannot get the lock in time fails fast with `room_busy` (HTTP 429 with a retry hint).
 - If delivery is uncertain, the bridge checks the request reference before retrying with the same key. An unresolved send returns `room_send_uncertain`.
 - The WebSocket (`/celsius/ws/user`) is preferred. Polling with jitter takes over when push drops. Page limits are capped at 32.

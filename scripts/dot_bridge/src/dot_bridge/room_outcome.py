@@ -141,3 +141,11 @@ class TurnEvidence:
     @property
     def refused(self) -> bool:
         return self.notice == DAILY
+
+    @property
+    def proven(self) -> bool:
+        """The refusal is this turn's for sure: a stored message of the turn or a linked push carries it.
+
+        A push that names no target may belong to another turn. It refuses the turn, but it is not final.
+        """
+        return DAILY in self._codes or any(code == DAILY and self.linked(refs) for code, refs in self._pushed)

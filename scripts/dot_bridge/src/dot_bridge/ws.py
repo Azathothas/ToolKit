@@ -1029,6 +1029,8 @@ class RoomTurnResult:
     is_throttled: bool = False
     server_notice: str | None = None
     replayed: bool = False
+    # The key's receipt already held this outcome, so it says nothing about what Dot accepts now.
+    settled: bool = False
 
     @property
     def text(self) -> str:
@@ -1089,6 +1091,7 @@ def wait_for_room_turn(
     on_progress: Callable[[str, dict[str, Any]], None] | None = None,
     clock: Callable[[], float] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
+    evidence: TurnEvidence | None = None,
 ) -> RoomTurnResult:
     """Wait for the Dot turn started by `message_id` and return only that turn's messages.
 
@@ -1113,7 +1116,7 @@ def wait_for_room_turn(
     next_poll = now_fn()
     our_turn: str | None = None
     last_status: str | None = None
-    evidence = TurnEvidence(message_id)
+    evidence = evidence or TurnEvidence(message_id)
 
     def live() -> LiveSnapshot:
         # A replay belongs to the historical message range. Current live

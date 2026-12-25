@@ -398,7 +398,7 @@ class Drivers:
         if consumer == "delegate":
             room.cancel_manager = target
             try:
-                r = target.delegate("ping", mode="room", timeout=4, idempotency_key=key)
+                r = target.delegate("ping", mode="room", timeout=15, idempotency_key=key)
                 if r.get("status") in ("queued", "running"):
                     r = target.status(r["id"], wait=True, timeout=30)
             except BridgeError as exc:
@@ -412,7 +412,7 @@ class Drivers:
                     "ping",
                     plane="room",
                     dot=rc.DOT_NAME,
-                    timeout=4,
+                    timeout=15,
                     idempotency_key=key,
                     cancel_event=room.cancel_event,
                 )

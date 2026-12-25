@@ -19,7 +19,7 @@ from provider_harness import CATALOG, Harness
 from test_r17_p7 import BROKEN, SINGLE, protocol
 from test_room_transport import FAST, ROOM, FakeRoom, ScriptedWs, _backend, _manager
 
-from dot_bridge import dots_workers, sessions, ws
+from dot_bridge import dot_limits, dots_workers, sessions, ws
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.errors import BackendError, BridgeError
 from dot_bridge.messages import notice_code
@@ -401,6 +401,90 @@ def test_a_pushed_refusal_without_a_reply_survives_a_retry(tmp_path, path):
     assert [turn.call(0), turn.call(1)] == [DAILY, DAILY]
     _dot(turn.room, turn.post, "a late answer")
     assert turn.call(2) == DAILY and len(turn.room.posts) == 1
+
+
+@pytest.mark.parametrize("path", MANAGERS)
+@pytest.mark.parametrize("stored", ["no-row", "reply-to-another-post", "after-another-question"])
+def test_an_unlinked_pushed_refusal_is_not_final_for_the_key(tmp_path, path, stored):
+    """Nothing ties the push to our post, so a retry judges the history and can still return the answer."""
+    turn = Keyed(tmp_path, path)
+    respond = turn.room.on_post
+
+    def refused_elsewhere(post):
+        for event in _events(_push(None, DAILY)):
+            turn.socks[0].q.put(event)
+        respond(post)
+        if stored == "after-another-question":
+            turn.room.add("u-me", "another question")
+        if stored != "no-row":
+            _dot(turn.room, "other-post" if stored == "reply-to-another-post" else None, "refused", DAILY)
+
+    turn.room.on_post = refused_elsewhere
+    assert [turn.call(0), turn.call(1), turn.call(0), turn.call(2)] == [DAILY, None, None, None]
+    assert len(turn.room.posts) == 1
+
+
+@pytest.mark.parametrize("path", MANAGERS)
+def test_a_retry_finds_the_stored_row_of_an_unlinked_push(tmp_path, path):
+    """The push came first and named no target. The stored notice then makes the refusal final."""
+    turn = Keyed(tmp_path, path)
+    respond, turn.answers = turn.room.on_post, []
+
+    def refuse(post):
+        for event in _events(_push(None, DAILY)):
+            turn.socks[0].q.put(event)
+        respond(post)
+
+    turn.room.on_post = refuse
+    assert turn.call(0) == DAILY and "refused" not in json.loads(turn.receipt.read_text())["row"]
+    _dot(turn.room, turn.post, "refused", DAILY)
+    assert turn.call(1) == DAILY and json.loads(turn.receipt.read_text())["row"]["refused"] is True
+    turn.room.messages.pop()
+    assert turn.call(2) == DAILY and len(turn.room.posts) == 1
+
+
+@pytest.mark.parametrize("path", MANAGERS)
+@pytest.mark.parametrize("gone", ["not-on-the-page", "lookup-fails", "room-busy"])
+def test_a_saved_refusal_needs_no_read(tmp_path, path, gone):
+    turn = Keyed(tmp_path, path)
+    turn.answers, turn.pushes = [], [DAILY]
+    assert turn.call(0) == DAILY
+    if gone == "room-busy":
+        turn.socks[1].ready()
+        turn.socks[1].live("someone else's turn", "in_progress", True)
+        assert _call(tmp_path, path, turn.room, turn.socks[1], key="key", manager=turn.managers[1]) == DAILY
+    else:
+        failed = BackendError("history unavailable", status_code=502)
+        turn.room.find_message_by_request_id = Mock(
+            return_value=None, side_effect=failed if gone == "lookup-fails" else None
+        )
+        assert turn.call(1) == DAILY
+    assert len(turn.room.posts) == 1
+
+
+@pytest.mark.parametrize("path", MANAGERS)
+@pytest.mark.parametrize("old", ["refusal", "answer"])
+def test_a_saved_outcome_does_not_change_the_limit_state(tmp_path, monkeypatch, path, old):
+    """The receipt repeats what Dot said then. Only what Dot says now may change the reported limit."""
+    seen = []
+    monkeypatch.setattr(dot_limits, "remember", lambda *_, **__: seen.append("refused"))
+    monkeypatch.setattr(dot_limits, "room_success", lambda *_: seen.append("served"))
+    turn = Keyed(tmp_path, path)
+    if old == "refusal":
+        turn.answers, turn.pushes = [], [DAILY]
+    first, state = (DAILY, "refused") if old == "refusal" else (None, "served")
+    assert turn.call(0) == first and seen == [state]
+    assert turn.call(1) == first and seen == [state]
+
+
+def test_a_refusal_first_seen_by_a_retry_changes_the_limit_state(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(dot_limits, "remember", lambda *_, **__: seen.append("refused"))
+    monkeypatch.setattr(dot_limits, "room_success", lambda *_: seen.append("served"))
+    turn = Keyed(tmp_path, "delegate")
+    assert turn.call(0) is None
+    _dot(turn.room, turn.post, "refused", DAILY)
+    assert [turn.call(1), turn.call(2)] == [DAILY, DAILY] and seen == ["served", "refused"]
 
 
 def test_a_refused_correction_withdraws_the_cached_answer(tmp_path):

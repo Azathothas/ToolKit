@@ -84,6 +84,14 @@ def _push(row: dict[str, Any], *, room: str = ROOM, event: str = MESSAGE_ADD) ->
 
 def _frames(rng: random.Random, rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     events = [_push(r) for r in rows if rng.random() < 0.6]
+    for event in events:
+        if rng.random() < 0.15:
+            # A push may name no target although the stored row does.
+            message = event["payload"]["message"]
+            event["payload"]["message"] = {k: message[k] for k in ("id", "message_metadata") if k in message}
+    if rng.random() < 0.15:
+        unlinked = {"id": "s3", "message_metadata": {"server_notice": DAILY}}
+        events.insert(rng.randint(0, len(events)), _push(unlinked))
     if rng.random() < 0.3:
         stranger = _link(rng, {"id": "s1", "message_metadata": {"server_notice": DAILY}}, OTHER)
         events.insert(rng.randint(0, len(events)), _push(stranger, event=rng.choice([MESSAGE_ADD, HEARTBEAT])))
@@ -198,6 +206,8 @@ class Turn:
     def __init__(self, frames: list[list[dict[str, Any]]] = ()) -> None:
         self.ours = {POST}
         self.refused = False
+        # A stored row of this turn or a linked push shows the refusal. Only then is it final for the key.
+        self.proven = False
         self.pushed = [
             body["message"]
             for frame in frames
@@ -216,7 +226,7 @@ class Turn:
             parent = _parent(row)
             linked = parent in self.ours
             if row["role"] == "system":
-                self.refused |= linked and _code(row) == DAILY
+                self.proven |= linked and _code(row) == DAILY
                 continue
             mine = linked or (window and (parent is None or any(parent == r["id"] for r in text)))
             if not mine and not (coordinator and not text):
@@ -226,8 +236,9 @@ class Turn:
                 text.append(row)
             if linked or (mine and not replay):
                 self.ours.add(row["id"])
-                self.refused |= _code(row) == DAILY
-        self.refused |= any(_parent(m) is None or _parent(m) in self.ours for m in self.pushed)
+                self.proven |= _code(row) == DAILY
+        self.proven |= any(_parent(m) in self.ours for m in self.pushed)
+        self.refused |= self.proven or any(_parent(m) is None for m in self.pushed)
         return text
 
 
@@ -272,7 +283,7 @@ def expect(case: dict[str, Any], consumer: str) -> list[tuple[str, ...]]:
         turn = Turn([] if n else case["frames"])
         text = turn.read(step["rows"], replay=replay)
         if turn.refused:
-            receipt, out = "refused", ("daily",)
+            receipt, out = "refused" if turn.proven else receipt, ("daily",)
         elif replay:
             same = [(r["id"], r["content"], _code(r)) for r in text[: len(receipt)]]
             saved = [(r["id"], r["content"], _code(r)) for r in receipt]
@@ -310,8 +321,13 @@ def coverage(cases: list[dict[str, Any]]) -> dict[str, int]:
         add("pushes", case["frames"])
         add("retry on another manager", len({s["run"] for s in case["steps"]}) > 1)
         add("answer, then a refusal on retry", _turned(expect(case, "delegate")))
+        add("unproven refusal, then an answer on retry", _recovered(expect(case, "delegate")))
     return out
 
 
 def _turned(results: list[tuple[str, ...]]) -> bool:
     return results[0][0] == "completed" and ("daily",) in results
+
+
+def _recovered(results: list[tuple[str, ...]]) -> bool:
+    return results[0] == ("daily",) and any(r[0] == "completed" for r in results)
