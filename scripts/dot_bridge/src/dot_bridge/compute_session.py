@@ -847,7 +847,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
         f"ConnectTimeout={BULK_CONNECT_SECONDS if route == 'rendezvous' else 30}",
+        # A guest can stand still for minutes while its disk is busy, and then goes on. A dead network ends the
+        # ProxyCommand after 60 s (compute_socket), so this only bounds a machine that answers nothing for 13 minutes.
         "ServerAliveInterval=20",
+        "ServerAliveCountMax=40",
         # Only what the user asked for on this command line is forwarded, and a forwarding that fails is an error.
         "ExitOnForwardFailure=yes" if forwards else "ClearAllForwardings=yes",
         "ControlMaster=no",

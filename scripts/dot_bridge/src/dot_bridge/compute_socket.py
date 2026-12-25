@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: 0BSD
+"""One WebSocket to the owner portal, on an event loop in a thread of its own.
+
+The keepalive has to work while a send is blocked: the other side can stand still for minutes, and only its pings
+and pongs tell it from a dead network. Any byte of the peer counts as a sign of life, so a peer that takes no data
+is kept as long as it answers, and a silent network ends the connection after SILENCE_S.
+"""
+
+import asyncio
+import threading
+import time
+from concurrent.futures import CancelledError
+from contextlib import suppress
+
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
+
+PING_S = 20
+SILENCE_S = 60
+LOOK_S = 1
+# Closed without a word about a fault: normal, or a frame without a code.
+DONE = (1000, 1005)
+
+
+class Heard(ClientConnection):
+    """Notes when the last byte of the peer came."""
+
+    heard = 0.0
+
+    def data_received(self, data):
+        self.heard = time.monotonic()
+        super().data_received(data)
+
+
+class Dial(connect):
+    def process_redirect(self, exc):
+        """A redirect is a refusal. Following it would send the lease token to another address."""
+        return exc
+
+
+class PortalSocket:
+    """Blocking send, recv and close for the threads that copy stdio."""
+
+    def __init__(self, uri, **options):
+        self.receiving = None  # Since when a recv waits. Without one, silence is our own.
+        self.silent = False
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="portal")
+        self.thread.start()
+        try:
+            self.ws = self._wait(self._open(uri, options))
+        except BaseException:
+            self.stop()
+            raise
+
+    def _wait(self, coroutine):
+        if not self.thread.is_alive():
+            coroutine.close()
+            raise ConnectionError("The connection has ended.")
+        try:
+            return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result()
+        except CancelledError as exc:
+            raise ConnectionError("The connection has ended.") from exc
+
+    def stop(self):
+        """End the event loop. Only for the thread that receives: a recv of a stopped loop never returns."""
+        with suppress(Exception):
+            self._wait(self._settle())  # A task that is left behind would write its own message to stderr.
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(2)
+        if not self.thread.is_alive():
+            self.loop.close()
+
+    async def _settle(self):
+        rest = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in rest:
+            task.cancel()
+        await asyncio.gather(*rest, return_exceptions=True)
+
+    async def _open(self, uri, options):
+        ws = await Dial(
+            uri, create_connection=Heard, ping_interval=PING_S, ping_timeout=None, happy_eyeballs_delay=0.25, **options
+        )
+        ws.heard = time.monotonic()
+        self.watcher = asyncio.create_task(self._watch(ws))
+        return ws
+
+    async def _watch(self, ws):
+        looked = time.monotonic()
+        while True:
+            await asyncio.sleep(LOOK_S)
+            now = time.monotonic()
+            if now - looked > 5 * LOOK_S:
+                ws.heard = now  # This PC slept. The peer gets the whole time again.
+            looked = now
+            if self.receiving is not None and now - max(ws.heard, self.receiving) > SILENCE_S:
+                self.silent = True
+                ws.transport.abort()
+                return
+
+    async def _recv(self):
+        self.receiving = time.monotonic()
+        try:
+            return await self.ws.recv()
+        finally:
+            self.receiving = None
+
+    def recv(self):
+        return self._wait(self._recv())
+
+    def send(self, data):
+        self._wait(self.ws.send(data))
+
+    def close(self):
+        with suppress(Exception):
+            self._wait(self.ws.close())
+
+    @property
+    def lost(self):
+        """Why the connection ended although neither side finished, or None."""
+        if self.silent:
+            return f"the portal was silent for {SILENCE_S} s"
+        received = self.ws.protocol.close_rcvd
+        if received is None:
+            return "the connection to the portal broke"
+        return None if received.code in DONE else f"the portal ended the connection ({int(received.code)})"
+
+
+def pump(ws, source, sink, chunk):
+    """Copy source -> ws in coalesced frames and ws -> sink until either side ends. Returns why it was lost, if so."""
+    finished = threading.Event()
+
+    def upload():
+        try:
+            while data := source.read(chunk):
+                ws.send(data)
+            finished.set()
+        except (ConnectionClosed, OSError, ValueError):
+            return
+        ws.close()
+
+    threading.Thread(target=upload, daemon=True).start()
+    lost = None
+    try:
+        while True:
+            data = ws.recv()
+            if not isinstance(data, bytes):
+                lost = "the portal sent text"
+                break
+            sink.write(data)
+            sink.flush()
+    except ConnectionClosed:
+        lost = None if finished.is_set() else ws.lost
+    except (OSError, ValueError):
+        pass  # The SSH client is gone.
+    finally:
+        ws.close()
+        ws.stop()
+    return lost

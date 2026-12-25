@@ -1,0 +1,116 @@
+"""A stand-in for the owner portal and the relay behind it, on the loopback. Speaks just enough of both."""
+
+import base64
+import hashlib
+import socket
+import struct
+import threading
+
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def frame(opcode, payload):
+    n = len(payload)
+    size = bytes([n]) if n < 126 else b"\x7e" + struct.pack(">H", n) if n < 65536 else b"\x7f" + struct.pack(">Q", n)
+    return bytes([0x80 | opcode]) + size + payload
+
+
+class Peer:
+    """`session(peer, sock)` plays the machine after the upgrade. `answer(peer, head)` can refuse the upgrade."""
+
+    def __init__(self, session, answer=None, cookie=b"Path=/; Secure; HttpOnly; Max-Age=7200"):
+        self.session, self.answer, self.cookie = session, answer, cookie
+        self.logins, self.upgrades, self.stop = 0, [], threading.Event()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                sock, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(sock,), daemon=True).start()
+
+    def serve(self, sock):
+        with sock:
+            try:
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    head += sock.recv(1)
+                if head.startswith(b"POST"):
+                    self.logins += 1
+                    cookie = b"__Host-portals_native_0=session-%d; %s" % (self.logins, self.cookie)
+                    sock.sendall(b"HTTP/1.1 204 No Content\r\nSet-Cookie: " + cookie + b"\r\n\r\n")
+                    return
+                rows = (line.split(b": ", 1) for line in head.split(b"\r\n")[1:] if b": " in line)
+                headers = {name.lower().decode(): value.decode() for name, value in rows}
+                self.upgrades.append(headers)
+                if self.answer and (refusal := self.answer(self, headers)):
+                    sock.sendall(refusal)
+                    return
+                accept = base64.b64encode(hashlib.sha1(headers["sec-websocket-key"].encode() + GUID).digest())
+                sock.sendall(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+                )
+                self.session(self, sock)
+            except OSError:
+                pass
+
+    def close(self):
+        self.stop.set()
+        self.listener.close()
+
+
+def read_frame(sock):
+    """(opcode, payload) of one client frame."""
+
+    def exactly(n):
+        data = bytearray()
+        while len(data) < n:
+            part = sock.recv(min(1 << 20, n - len(data)))
+            if not part:
+                raise ConnectionError
+            data += part
+        return bytes(data)
+
+    first, second = exactly(2)
+    n = second & 0x7F
+    n = struct.unpack(">H", exactly(2))[0] if n == 126 else struct.unpack(">Q", exactly(8))[0] if n == 127 else n
+    mask, data = exactly(4), exactly(n)
+    whole = int.from_bytes(data, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")
+    return first & 15, whole.to_bytes(n, "big")
+
+
+def main():
+    """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS..."""
+    import sys
+
+    import db_offline_guard
+    import httpx
+
+    from dot_bridge import compute_portal, compute_socket
+    from dot_bridge.__main__ import run
+
+    db_offline_guard.install()  # Nothing here leaves the loopback.
+    port = int(sys.argv.pop(1))
+    dial, client = compute_socket.PortalSocket.__init__, httpx.Client
+
+    class Local(httpx.HTTPTransport):
+        def handle_request(self, request):
+            request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=port)
+            return super().handle_request(request)
+
+    compute_portal.httpx = type(
+        "Local", (), {"Client": lambda **k: client(**{**k, "transport": Local()}), "Request": httpx.Request}
+    )
+    compute_socket.PortalSocket.__init__ = lambda self, uri, **options: dial(
+        self, f"ws://127.0.0.1:{port}/ws", **options
+    )
+    run()
+
+
+if __name__ == "__main__":
+    main()
