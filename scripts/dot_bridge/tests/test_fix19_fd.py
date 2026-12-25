@@ -175,6 +175,8 @@ def test_setup_local(binaries, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "load_auth_file", Mock(side_effect=AuthError("Sign in.")))
 
     def doctor(args, **kw):
+        if args[0] == "git":  # The nested doctor asks for the commit of this checkout.
+            return subprocess.CompletedProcess(args, 1, "", "")
         capsys.readouterr()
         status = cli.main(args[4:])
         report = capsys.readouterr().out
