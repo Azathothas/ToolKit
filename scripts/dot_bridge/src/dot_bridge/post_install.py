@@ -131,7 +131,7 @@ def plan_codex(yes: bool) -> _CodexPlan:
             else:
                 out["message"] += (
                     f" Keep the older private copy {private['path']}. Run dot_bridge post-install --yes to remove it."
-                    " This also accepts an offered cloud worker update."
+                    " It leaves the cloud worker configuration alone."
                 )
         elif private and not private["version"]:
             out["message"] += f" Keep the unverified private copy {private['path']}."

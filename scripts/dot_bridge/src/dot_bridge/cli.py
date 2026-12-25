@@ -376,8 +376,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     post.add_argument(
         "--yes",
         action="store_true",
-        help="Accept the private Codex CLI install or cleanup, and an offered worker configuration update "
-        "(80 to 140 seconds).",
+        help="Accept the private Codex CLI install or cleanup. The cloud worker configuration stays as it is.",
     )
     post.add_argument(
         "--dry-run",
