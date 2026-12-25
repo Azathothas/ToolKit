@@ -2873,7 +2873,9 @@ class WorkerBridge:
         rebuilds = int(saved.get("rebuilt", 0))
         if rebuilds >= MAX_REBUILDS:
             raise _rebuild_limit(rebuilds)
-        self._drop_turn(st, binding, over=over, prior=saved)
+        # Another gateway on this home can hold the worker, so the thread comes from the registry.
+        thread = replay.saved_thread(st.pool.home, saved) if saved else None
+        self._drop_turn(st, binding, over=over, prior=saved, thread=thread)
         if receipt:
             # The old submission is closed. A crash from here on proves that the new one was not sent.
             receipt.data = {}
@@ -3085,7 +3087,12 @@ class WorkerBridge:
             if replay.transport_failure(exc):
                 raise
             receipt.answered()
-            raise receipt.unresolved() from exc
+            if exc.code != "busy":
+                raise receipt.unresolved() from exc
+            # Another gateway on this home holds the worker. Nobody asked about the turn, so no check has failed.
+            if receipt.uncertain_age() < UNCERTAIN_S:
+                raise receipt.unresolved(schedule=False) from exc
+            raise TurnLost(over=False) from exc
 
         result = receipt.evidence(session.pool.asb, session.thread_id)
         if result.outcome == "incomplete":
