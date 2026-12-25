@@ -134,7 +134,7 @@ def update(asb, home, names=(), *, backend=None, every=False, dry_run=False, tim
         )
     if others and not names:
         report["not_included"] = (
-            f"Not made by this profile: {_some(others)}. They can belong to other computers of the account. "
+            f"Not made by this profile: {_some(others)}. They can belong to other computers. "
             f"Run {UPDATE} with a name, or with --all for every one of them."
         )
     if dry_run:
@@ -227,7 +227,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
     for name in names:
         if name == CONFIG_NAME and not default:
             raise ValidationError(
-                f"{name!r} is the default for managed workers and drafts. Add --default-configuration to delete it."
+                f"{name!r} is the default worker configuration. Add --default-configuration to delete it."
             )
         if not (name in (CONFIG_NAME, OFFLINE_CONFIG_NAME) or numbered_config_name(name) or compute_config_name(name)):
             raise ValidationError(f"{name!r} is no configuration of this program. Nothing was deleted.")

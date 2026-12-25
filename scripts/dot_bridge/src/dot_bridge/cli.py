@@ -1313,20 +1313,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_renew.add_argument(
         "--all",
         action="store_true",
-        help="Every numbered configuration of the account, also those of other profiles and computers.",
+        help="Every numbered configuration that you own, also those of other profiles and computers.",
     )
     ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
     ce_delete = cesub.add_parser(
         "delete",
         parents=[sub_globals],
-        help="Delete worker configurations of your account for good. One that has a draft, a lease or a selection "
+        help="Delete worker configurations that you own for good. One that has a draft, a lease or a selection "
         "stays, and then none is deleted.",
     )
     ce_delete.add_argument("names", nargs="+", metavar="NAME", help="The full name, such as 'dot-bridge vm-pool 2'.")
     ce_delete.add_argument(
         "--default-configuration",
         action="store_true",
-        help="Allow the name of the default configuration of managed workers and drafts.",
+        help="Allow the name of the default worker configuration.",
     )
     ce_delete.add_argument("--dry-run", action="store_true", help="Show what would be deleted. Delete nothing.")
     ce_delete.add_argument("--yes", action="store_true", help="Delete without a question.")
