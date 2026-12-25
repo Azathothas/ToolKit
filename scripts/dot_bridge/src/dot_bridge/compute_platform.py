@@ -12,6 +12,7 @@ The platform can change all this without notice. So it is the last route that `a
 longer and longer, and no failure here says anything about the lease.
 """
 
+import json
 import os
 import random
 import re
@@ -28,6 +29,7 @@ from . import compute_keys, compute_transport
 from .compute_draft import local, require, state
 from .compute_errors import stderr_detail
 from .errors import AuthError, BridgeError
+from .fileio import atomic_write_bytes
 from .runtime_env import (
     _owned_windows_child,
     codex_candidates,
@@ -59,7 +61,7 @@ def unreachable(what):
 
 
 def environment(home):
-    """The program signs in with the login of this profile. It gets nothing that belongs to the bridge or a lease."""
+    """What the program gets: its home, and nothing that belongs to the bridge or a lease."""
     env = {
         name: value
         for name, value in codex_child_env().items()
@@ -67,6 +69,24 @@ def environment(home):
         and not name.upper().endswith(HANDLE_NOTE)
     }
     return {**env, "CODEX_HOME": str(home.resolve())}
+
+
+def tunnel_home(auth, home):
+    """A home for the tunnels of this profile: its access key, without the key that renews it.
+
+    With the complete login each program renews by itself in the last 5 minutes of the access key. Many tunnels that
+    start together would all do that with the same key, and the service can end the whole login for it. So only the
+    bridge renews, one at a time for each profile (`auth.read`). This kind of login is one that its owner renews."""
+    key = auth.read()
+    tokens = dict(id_token=key.access_token, access_token=key.access_token, refresh_token="", account_id=key.account_id)
+    # Without `last_refresh` or with no `refresh_token` at all the program takes this for no login.
+    renewed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(key.last_refresh_at or time.time()))
+    login = {"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None, "tokens": tokens, "last_refresh": renewed}
+    data = json.dumps(login).encode()
+    path = home.resolve() / ".dot_bridge" / "tunnel" / "auth.json"
+    if not path.is_file() or path.read_bytes() != data:
+        atomic_write_bytes(path, data, require_private=True)
+    return path.parent
 
 
 def program_argv(home):
@@ -230,14 +250,14 @@ def connect(manager, worker, row, deadline, because=None):
             code="environment_unverified",
             details={"reason": "tunnel_program_missing"},
         )
-    manager.asb.auth.read()  # Renews a login that ended, so the program does not use the refresh token beside us.
+    home = tunnel_home(manager.asb.auth, manager.home)
     try:
         for transport in (*TRANSPORTS, None):
             begun = time.monotonic()
             try:
                 limit = max(1, min(OPEN_S, deadline - begun))
                 argv = server_argv(program, row, transport or TRANSPORTS[0])
-                stream = Stream(argv, environment(manager.home), limit)
+                stream = Stream(argv, environment(home), limit)
                 break
             except BridgeError as exc:
                 quick = time.monotonic() - begun < QUICK_S

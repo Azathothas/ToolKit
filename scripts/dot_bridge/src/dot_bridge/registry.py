@@ -1015,6 +1015,9 @@ FILES = {
         "compute_configurations",
         "One added configuration at a time",
     ),
+    "D/tunnel/auth.json": FileFamily(
+        "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
+    ),
     "D/compute-ssh/names.conf": FileFamily(
         "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"
     ),

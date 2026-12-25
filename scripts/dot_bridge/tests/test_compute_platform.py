@@ -1,5 +1,6 @@
 """The platform's own tunnel as one more way to a lease: when it is used, what it never does, and how it looks."""
 
+import json
 import os
 import subprocess
 import sys
@@ -208,6 +209,7 @@ def dialer(lease, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(platform, "Stream", stream)
     monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
+    monkeypatch.setattr(platform, "tunnel_home", lambda auth, home: (auth.read(), home)[1])
     fake = SimpleNamespace(time=lambda: seen.now, monotonic=time.monotonic, sleep=lambda s: None)
     monkeypatch.setattr(platform, "time", fake)
     seen.row = proven(lease, 5)
@@ -314,6 +316,28 @@ def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkey
     env = platform.environment(lease.m.home)
     assert env["CODEX_HOME"] == str(lease.m.home.resolve()) and session.TICKET_ENV not in env
     assert "CODEX_ACCESS_TOKEN" not in env
+
+
+def test_a_tunnel_never_gets_the_key_that_renews_the_login(tmp_path):
+    """Forty tunnels at once would be forty renewals with one key, and the service can end the login for that."""
+    home = tmp_path / "profile"
+    key = SimpleNamespace(access_token="access-1", refresh_token="renews", account_id="me", last_refresh_at=1.0)
+    auth = Mock(read=Mock(return_value=key))
+    for word in ("access-1", "access-2"):
+        key.access_token = word
+        folder = platform.tunnel_home(auth, home)
+        text = (folder / "auth.json").read_text()
+        assert json.loads(text)["tokens"]["access_token"] == word and "renews" not in text
+        # What the program (0.177.4 and 0.180) needs for a login that it never renews. Each one was left out once.
+        login = json.loads(text)
+        assert login["auth_mode"] == "chatgptAuthTokens" and login["last_refresh"] == "1970-01-01T00:00:01Z"
+        assert login["tokens"] == dict(access_token=word, id_token=word, account_id="me", refresh_token="")
+        assert platform.environment(folder)["CODEX_HOME"] == str(folder) != str(home)
+    if os.name != "nt":
+        assert (folder / "auth.json").stat().st_mode & 0o777 == 0o600
+    auth.read.side_effect = AuthError("Sign in again.", code="reauth_required")
+    with pytest.raises(AuthError):
+        platform.tunnel_home(auth, home)
 
 
 @pytest.mark.parametrize("name", ["env & calc", "env;id", "--help", "env\nid", "", None])

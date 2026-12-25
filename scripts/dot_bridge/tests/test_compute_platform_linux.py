@@ -167,7 +167,10 @@ def test_a_stock_login_goes_on_when_the_portal_is_down(lab, portal):
     assert b"Using the platform route." in done.stderr
     tunnel = lab.tunnels()[-1]
     assert tunnel["argv"][:4] == ["tcp-tunnel", "--environment-id", "env", "--port"]
-    assert tunnel["env"]["CODEX_HOME"] == str(lab.home.resolve())
+    folder, login_of_profile = Path(tunnel["env"]["CODEX_HOME"]), json.loads((lab.home / "auth.json").read_text())
+    given = json.loads((folder / "auth.json").read_text())["tokens"]
+    assert folder == lab.home.resolve() / ".dot_bridge/tunnel" and not given["refresh_token"]
+    assert given["access_token"] == login_of_profile["tokens"]["access_token"]
 
 
 def test_every_byte_arrives_in_both_directions(lab):
