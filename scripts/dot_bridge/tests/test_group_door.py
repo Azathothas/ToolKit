@@ -111,7 +111,7 @@ def team(monkeypatch):
 
     def machine(label):
         handle = "env-" + (label.encode().hex() * 32)[:32]
-        (top / label / ".local/state/dot-bridge-cloud-handle/leases" / handle).mkdir(parents=True, mode=0o700)
+        (top / label / ".local/state/dot-bridge-cloud-worker/leases" / handle).mkdir(parents=True, mode=0o700)
         (top / label).chmod(0o700)
         (top / label / ".ssh").mkdir(mode=0o700)
         (top / label / ".ssh/config").write_bytes(OWN_CONFIG)

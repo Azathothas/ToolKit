@@ -138,8 +138,11 @@ def accepted(log):
 
 
 def serve(peer, number):
+    """A login finds the same settings as one of the owner: the way out of the machine, and a PATH from its shell."""
     log = TOP / "run" / f"{number}.log"
-    argv = [door.SSHD, "-i", "-f", str(TOP / "sshd_config"), "-E", str(log), "-o", "SetEnv=" + door.environment()]
+    words = [f"{name}={value}" for name, value in stored("proxy").items() if door.VALUE.fullmatch(value)]
+    argv = [door.SSHD, "-i", "-f", str(TOP / "sshd_config"), "-E", str(log)]
+    argv += ["-o", "SetEnv=" + " ".join(words)] if words else []
     with peer:
         return subprocess.Popen(argv, stdin=peer, stdout=peer, stderr=subprocess.DEVNULL), log
 
@@ -258,7 +261,7 @@ def apply(spec):
     with alone():
         if (known := door.revision(TOP / "revision")) > spec["revision"]:
             return {"older": known}
-        proxy = {k: v for k, v in os.environ.items() if door.PASSED.fullmatch(k) and k != "PATH"}
+        proxy = {k: v for k, v in os.environ.items() if door.PASSED.fullmatch(k) and k.upper() != "PATH"}
         door.write(TOP / "proxy", json.dumps(proxy))
         for name in ("authorized_keys", "known_hosts", "name"):
             door.write(TOP / name, spec[name])

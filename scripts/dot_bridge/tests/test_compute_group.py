@@ -1,6 +1,7 @@
 """`compute group`: who is in the list, what each machine is told, and who is kept out. The machine's part with real
 OpenSSH is in test_group_door.py."""
 
+import contextlib
 import json
 import time
 from types import SimpleNamespace
@@ -16,7 +17,9 @@ from dot_bridge import (
     compute_admission,
     compute_calls,
     compute_group,
+    compute_guest,
     compute_keys,
+    compute_machine,
     compute_share,
     compute_top,
     mcp_compute,
@@ -45,7 +48,7 @@ class Machine:
         self.calls.append(argv)
         if self.away:
             raise AWAY
-        return "/home/agent/private/" + argv[-1]
+        return "/private/" + argv[-1]
 
     def write(self, manager, row, path, data):
         self.files[path] = json.loads(data)
@@ -192,6 +195,20 @@ def test_the_new_machine_of_a_name_takes_its_place(owner):
     assert visit(owner)
     assert owner.machine.list["known_hosts"].startswith(f"box2 {host_key('hostnew')}\n")
     assert host_key("clienttwo") not in json.dumps(owner.machine.list)
+
+
+def test_a_whole_visit_of_the_timer_looks_after_the_group(owner, monkeypatch):
+    owner.member()
+    owner.run("group", "dev", "--join", "team")
+    owner.extra.clear()
+    monkeypatch.setattr(compute_machine, "observe", lambda *a: None)
+    monkeypatch.setattr("dot_bridge.compute_checkpoint.copy_outputs", lambda *a: None)
+    row = owner.m.record(HANDLE)
+    row["compute"]["proof"] = {"wall": time.time()}
+    owner.m._store(HANDLE, row)
+    with contextlib.suppress(Exception):  # What comes after it in a visit is not part of this test.
+        lifecycle.maintain(owner.m, HANDLE, owner.m.record(HANDLE))
+    assert "box2" not in owner.machine.list["pairs"] and owner.note()["others"] == []
 
 
 def test_a_look_starts_what_ended_and_learns_a_new_pair(owner):
@@ -368,3 +385,25 @@ def test_the_list_of_the_owner(owner):
     assert code == 0 and [one["machine"] for one in report["members"]] == ["dev"]
     assert compute_group.table(report) == "dev (current): In the group team."
     assert owner.run("group", "other")[0]["members"] == []
+
+
+def test_a_guest_reads_the_list_from_a_private_file_of_its_container(monkeypatch):
+    calls = []
+
+    def execute(ident, argv, **options):
+        calls.append(argv)
+        return {"exit_code": 0, "stdout": "/workspace/env-x/group-1" if argv[0] == "sh" else argv[6] + "\n[]\n"}
+
+    written = {}
+    service = SimpleNamespace(execute=execute, write_file=lambda ident, path, data: written.update({path: data}))
+    monkeypatch.setattr(compute_guest, "local", lambda *a: None)
+    member = {"generation": OTHER, "guest_options": {}, "uml_identity": {"host_key": host_key("guest")}}
+    row = {"environment_id": "env", "compute": member}
+    said = compute_group.send(
+        SimpleNamespace(service=service), OTHER, row, {"pairs": {"box2": {"token": "secret-of-it"}}}
+    )
+    assert said.strip() == "[]" and list(written) == ["/workspace/env-x/group-1"]
+    assert calls[0][4:6] == [f"/workspace/{OTHER}", f"{session.LEASE_DIR}/{OTHER}"]
+    program = calls[1][3]  # It opens the file, deletes it, and gives it to the ssh into the guest.
+    compile(program, "direct", "exec")
+    assert program.index("os.dup2(f,0)") < program.index("os.execv(") and "secret-of-it" not in str(calls)
