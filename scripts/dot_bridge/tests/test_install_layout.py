@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -88,6 +89,19 @@ def test_failed_update_keeps_the_previous_version_selected(earlier):
     assert upgrade_install.current(root) == (OLD, folder / "tools/dot-bridge")
     assert (folder / "tools/dot-bridge/Lib/held").read_bytes() == b"working"
     assert all((bins / name).read_text() == name for name in upgrade_install.NAMES)
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/shm"), reason="needs a second volume")
+def test_tools_folder_on_another_volume_keeps_the_generations_beside_it(earlier):
+    root, bins, _ = earlier
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as data:
+        if os.stat(data).st_dev == root.parent.stat().st_dev:
+            pytest.skip("needs a second volume")
+        upgrade_install.open_store(root, bins, data)
+        assert os.listdir(data) == []
+    upgrade_install.replace(root, bins, install, lambda *_: None)
+    assert upgrade_install.store(root).parent == root.parent.parent / "DotBridge/installs"
+    assert (upgrade_install.current(root)[1]).is_dir()
 
 
 def test_transactions_of_an_earlier_installer_are_finished(earlier, monkeypatch):
