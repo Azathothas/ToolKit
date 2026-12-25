@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e01fefef19318605e554485d72086067d4633f36ff40790707e36a1570f80745 -->
+<!-- bridge-sha256: PinnedSha256=870535f16771c6b7cedd3a490ef23dcfd2f1f2bff2aa392ff74dafa6dd00df5b -->
 
 # dot-bridge-cloud
 
@@ -573,7 +573,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.` |
 
 ### compute attach
 
@@ -586,11 +586,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
+`OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -599,7 +599,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto uses the portal, and the platform's own tunnel if the portal fails.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
@@ -624,7 +624,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute ls
