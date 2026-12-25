@@ -333,11 +333,11 @@ def test_managed_spawn_queues_while_another_is_starting_or_recently_closed(tmp_p
 
 
 def test_default_effort_comes_from_the_catalog_else_medium(tmp_path, dots):
-    write_catalog(tmp_path, [{"slug": "gpt-6.3-astra", "default_reasoning_level": "low"}])
+    write_catalog(tmp_path, [{"slug": "gpt-6.2-astra", "default_reasoning_level": "low"}])
     a = client(tmp_path, "host", dots)
     assert call(a, "spawn", name="cat", prompt="x", backend="dots")["structuredContent"]["effort"] == "low"
     page = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
-    assert page["requested"] == "gpt-6.3-astra/low (catalog default)"
+    assert page["requested"] == "gpt-6.2-astra/low (catalog default)"
     assert dots.asb.added[0]["effort"] == "low"
     call(a, "close", name="cat")
     a.close()
@@ -356,14 +356,14 @@ def test_unknown_model_and_effort_are_refused_at_spawn_with_the_valid_values(tmp
     write_catalog(
         tmp_path,
         [
-            {"slug": "gpt-6.3-astra", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
+            {"slug": "gpt-6.2-astra", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
             {"slug": "gpt-6.2-sol"},
         ],
     )
     a = client(tmp_path, "host", dots)
     bad = call(a, "spawn", name="x", prompt="p", backend="dots", model="gpt-0-nonexistent")
     assert bad["isError"] and "Unknown model 'gpt-0-nonexistent'" in bad["structuredContent"]["error"]
-    assert "gpt-6.2-sol, gpt-6.3-astra" in bad["structuredContent"]["error"]
+    assert "gpt-6.2-astra, gpt-6.2-sol" in bad["structuredContent"]["error"]
     bad = call(a, "spawn", name="x", prompt="p", backend="dots", effort="turbo")
     assert bad["isError"] and "Valid: low, high" in bad["structuredContent"]["error"]
     bad = call(
@@ -387,7 +387,7 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
     write_catalog(
         tmp_path,
         [
-            {"slug": "gpt-6.3-astra", "default_reasoning_level": "low"},
+            {"slug": "gpt-6.2-astra", "default_reasoning_level": "low"},
             {"slug": "gpt-6.2-sol", "default_reasoning_level": "medium"},
         ],
     )
@@ -399,9 +399,9 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
     ]
     spawned = call(a, "spawn", name="team", prompt="common", backend="dots", assignments=tasks)["structuredContent"]
     assert spawned["helper_settings"] == {
-        "alpha": {"model": "gpt-6.3-astra", "effort": "high", "context_window": 872000},
+        "alpha": {"model": "gpt-6.2-astra", "effort": "high", "context_window": 872000},
         "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 272000},
-        "charlie": {"model": "gpt-6.3-astra", "effort": "low", "context_window": 872000},
+        "charlie": {"model": "gpt-6.2-astra", "effort": "low", "context_window": 872000},
     }
     ready = call(a, "wait", timeout=2, all=True, verbose=True)["structuredContent"]["ready"][0]
     settings = ready["settings"]
@@ -412,13 +412,13 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
         settings["selected_effort"]["charlie"],
         settings["resolved_window"]["charlie"],
     ) == (
-        "gpt-6.3-astra",
+        "gpt-6.2-astra",
         "low",
         872000,
     )
     by_thread = {x["thread"]: x for x in dots.asb.added}
     sent = {x["text"].splitlines()[-1]: x for x in by_thread.values()}
-    assert sent["a"]["effort"] == "high" and sent["a"]["model"] == "gpt-6.3-astra"
+    assert sent["a"]["effort"] == "high" and sent["a"]["model"] == "gpt-6.2-astra"
     assert sent["b"]["effort"] == "medium" and sent["b"]["model"] == "gpt-6.2-sol"
     assert sent["c"]["effort"] == "low"
     windows = sorted(str(f["config"]) for f in dots.asb.forks)
@@ -453,17 +453,17 @@ def test_full_settings_once_then_a_compact_line_with_timings(tmp_path, dots):
     call(a, "spawn", name="solo", prompt="one", backend="dots", effort="high")
     first = call(a, "wait", timeout=2, verbose=True)["structuredContent"]["ready"][0]
     assert first["settings"]["confirmed"]["solo"]["effort_evidence"] == "configuration_update"
-    assert first["confirmed"] == "gpt-6.3-astra/high ok window 828400"
+    assert first["confirmed"] == "gpt-6.2-astra/high ok window 828400"
     assert first["duration_ms"] >= 0 and first["completed_at"].endswith("Z")
     call(a, "send", name="solo", message="two")
     second = call(a, "wait", timeout=2)["structuredContent"]["ready"][0]
-    assert "settings" not in second and second["confirmed"] == "gpt-6.3-astra/high ok window 828400"
+    assert "settings" not in second and second["confirmed"] == "gpt-6.2-astra/high ok window 828400"
     assert "duration_ms" in second and "completed_at" in second
     # Reading turn 1 again still gives its full block; the roster never carries it.
     assert "settings" in call(a, "result", name="solo", turn=1)["structuredContent"]
     roster = call(a, "list")["structuredContent"]["agents"][0]
     assert "settings" not in roster and "reported_settings" not in roster
-    assert roster["confirmed"] == "gpt-6.3-astra/high ok window 828400"
+    assert roster["confirmed"] == "gpt-6.2-astra/high ok window 828400"
     assert len(json.dumps(roster)) < 700
     call(a, "close", name="solo")
     a.close()

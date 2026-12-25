@@ -41,7 +41,7 @@ def bundle(monkeypatch):
 
 MIXED = [
     {"name": "fast", "prompt": "task fast", "effort": "low"},
-    {"name": "tests", "prompt": "task tests", "model": "gpt-6.3-astra", "effort": "medium"},
+    {"name": "tests", "prompt": "task tests", "model": "gpt-6.2-astra", "effort": "medium"},
 ]
 
 
@@ -60,7 +60,7 @@ def _refuse_next_start(asb):
 
 def test_failed_member_follow_up_reports_the_member_settings_not_the_server_default(tmp_path, bundle, monkeypatch):
     # qa5: a helper spawned at medium, with the server default at xhigh, failed its follow-up at start and the
-    # receipt said "requested gpt-6.3-astra/xhigh (requested)".
+    # receipt said "requested gpt-6.2-astra/xhigh (requested)".
     monkeypatch.setenv("DOT_BRIDGE_DEFAULT_EFFORT", "xhigh")
     a = client(tmp_path, "host", bundle)
     _team(a)
@@ -69,7 +69,7 @@ def test_failed_member_follow_up_reports_the_member_settings_not_the_server_defa
     assert not call(a, "send", name="tests", message="again")["isError"]
     page = _wait(a, names=("tests",))["structuredContent"]["ready"][0]
     assert page["status"] == "failed" and page["error_code"] == "upstream_unavailable", page
-    assert page["requested"] == "gpt-6.3-astra/medium (requested)", page
+    assert page["requested"] == "gpt-6.2-astra/medium (requested)", page
     record = json.loads(a.team._path("team").read_text())
     assert record["turns"][-1]["settings"]["requested"]["tests"]["effort"] == "medium"
     # The ledger books the member's own settings too.
@@ -93,7 +93,7 @@ def test_broadcast_follow_up_keeps_each_members_settings(tmp_path, bundle, monke
     _wait(a)
     before = len(bundle.asb.added)
     sent = call(a, "send", name="team", message="all again")["structuredContent"]
-    assert sent["assignments"] == {"fast": "gpt-6.3-astra/low", "tests": "gpt-6.3-astra/medium"}
+    assert sent["assignments"] == {"fast": "gpt-6.2-astra/low", "tests": "gpt-6.2-astra/medium"}
     page = _wait(a)["structuredContent"]["ready"][0]
     assert page["requested"] == "mixed (see assignments)"
     asked = sorted((x["effort"], x["config"]["model_context_window"]) for x in bundle.asb.added[before:])
@@ -110,7 +110,7 @@ def test_single_worker_follow_up_keeps_its_spawn_settings(tmp_path, bundle, monk
     _refuse_next_start(bundle.asb)
     call(a, "send", name="solo", message="second")
     failed = _wait(a, names=("solo",))["structuredContent"]["ready"][0]
-    assert failed["requested"].startswith("gpt-6.3-astra/medium"), failed
+    assert failed["requested"].startswith("gpt-6.2-astra/medium"), failed
     bundle.asb.add_error = None
     call(a, "send", name="solo", message="third")
     _wait(a, names=("solo",))

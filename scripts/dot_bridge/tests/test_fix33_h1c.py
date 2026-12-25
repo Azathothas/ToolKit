@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import BODY, PAIR, call
 from test_fix21_k3 import until
 from test_fix32_f5 import ALT, ERROR, MODEL
@@ -19,6 +19,7 @@ from test_w3_a import picture
 from test_worker_plane import notif
 
 from dot_bridge import result_files
+from dot_bridge.agent_spec import FORMER_DEFAULT_MODEL
 from dot_bridge.agents import wait_delivery
 
 
@@ -61,7 +62,7 @@ def test_key_preserves_omission_after_refusal(dispatcher, tmp_path, pinned_first
 
 @pytest.mark.parametrize("legacy_default_inserted", [True, False])
 def test_unversioned_fingerprint_still_replays(dispatcher, legacy_default_inserted):
-    original = dict(model=MODEL) if legacy_default_inserted else {}
+    original = dict(model=FORMER_DEFAULT_MODEL) if legacy_default_inserted else {}
     d = start(dispatcher, "ok", request_key="old", **original)
     with d.team.lock:
         row = d.team._load(d.team._path("one"))
@@ -72,7 +73,7 @@ def test_unversioned_fingerprint_still_replays(dispatcher, legacy_default_insert
         d.team._save(row)
     args = dict(name="one", prompt="work", request_key="old")
     assert call(d, "spawn", **args)["replayed"]
-    pinned = tool(d, "spawn", **args, model=MODEL)["structuredContent"]
+    pinned = tool(d, "spawn", **args, model=FORMER_DEFAULT_MODEL)["structuredContent"]
     if legacy_default_inserted:
         assert pinned["replayed"]
     else:

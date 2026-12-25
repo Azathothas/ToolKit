@@ -29,7 +29,9 @@ from .distribution import resource
 
 DEFAULT_BACKEND = "dots"
 BACKENDS = ("dots", "codex")
-DEFAULT_MODEL = "gpt-6.3-astra"
+DEFAULT_MODEL = "gpt-6.2-astra"
+# Workers that an earlier version started without a model still run on its default.
+FORMER_DEFAULT_MODEL = "gpt-6.3-astra"
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = "medium"
 CODEX_OPT_IN = "--allow-codex-credits"
@@ -777,6 +779,27 @@ EFFORT_RULE = (
 )
 
 
+MODEL_RULE = (
+    "The catalog can list a model that the service does not take for Dot workers. "
+    "`worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. "
+    "A refused model that you name fails with `model_unavailable`. The bridge never replaces it."
+)
+RETURN_RULE = (
+    "After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one "
+    "small turn. The checks come 1, 3 and 6 hours apart, then 12. "
+    "`dot_bridge workers probe --model MODEL` asks at once. "
+    "Check `returned_models` for a model that works again. The default stays the same."
+)
+# The option for clients that cannot change the name they send.
+ALIAS_RULE = (
+    "For a client that still names a refused model, you can map it, for example "
+    f'`{{"{FORMER_DEFAULT_MODEL}":"{DEFAULT_MODEL}"}}`. '
+    "Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. "
+    "An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. "
+    "Without such a file, no name changes."
+)
+
+
 def _backends_block() -> str:
     return "\n".join(
         [
@@ -799,6 +822,10 @@ def _backends_block() -> str:
             "",
             EFFORT_RULE,
             "",
+            MODEL_RULE,
+            "",
+            RETURN_RULE,
+            "",
             WINDOW_POLICY,
             "",
             f"If the catalog lacks a maximum, Dot uses {CONTEXT_WINDOW_FALLBACK} tokens.",
@@ -815,10 +842,12 @@ def _backends_block() -> str:
             "",
             "The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing "
             "`*` patterns to a catalog model, for example "
-            '`{"claude-*":{"model":"gpt-6.3-astra","effort":"high","context_window":128000}}`. '
+            f'`{{"claude-*":{{"model":"{DEFAULT_MODEL}","effort":"high","context_window":128000}}}}`. '
             "The longest matching prefix wins after exact names. Alias settings override defaults. "
             "See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. "
             "Check each worker's `settings.confirmed` for `model_alias`.",
+            "",
+            ALIAS_RULE,
             "",
             "A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends "
             "and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. "

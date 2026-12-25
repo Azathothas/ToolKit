@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import tomli_w
 from conftest import write_auth_json
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 
 TESTS = Path(__file__).resolve().parent
 

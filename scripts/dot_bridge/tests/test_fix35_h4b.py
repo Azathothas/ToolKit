@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import call
 from test_fix32_f5 import ALT, MODEL
 from test_fix34_h3b import invoke
@@ -124,6 +124,7 @@ def test_gateway_standard_submission(tmp_path):
     args = serve_argv(settings, tmp_path)
     assert args[args.index("--default-context-window") + 1] == "default"
     h = Harness(tmp_path, default_context_window=settings.default_context_window)
+    h.bundle.backend.get_wham_models.return_value = {"models": CATALOG}
     try:
         response = h.post("/v1/responses", {"model": MODEL, "input": "ok"})
         assert response.status_code == 200

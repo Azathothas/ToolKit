@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import httpx
 from test_worker_plane import FakeAsb, FakeBackend, make_pool
 
+from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
 from dot_bridge.profiles import ProfileContext
 
@@ -35,6 +36,10 @@ CATALOG = [
         "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")],
     },
 ]
+
+
+# The same catalog with the built-in default of Dot workers in front.
+WORKER_CATALOG = [dict(CATALOG[0], slug=DEFAULT_MODEL), CATALOG[1]]
 
 
 def fixture(name: str) -> dict[str, Any]:

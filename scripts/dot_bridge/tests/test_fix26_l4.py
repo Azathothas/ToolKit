@@ -78,12 +78,14 @@ def test_review_backups(tmp_path):
 
 
 def test_gateway_opt_ins(tmp_path):
-    from provider_harness import CATALOG, Harness
+    from provider_harness import WORKER_CATALOG as CATALOG
+    from provider_harness import Harness
     from test_fix22_g4 import BODY, COUNT, MESSAGES, VERSION, rows
 
     from dot_bridge.model_aliases import project_aliases
 
     h = Harness(tmp_path, log_model_names=("test-missing",), claude_aliases="recommended")
+    h.bundle.backend.get_wham_models.return_value = {"models": CATALOG}
     try:
         for path in (MESSAGES, COUNT):
             for label in ("test-missing", "private-value"):
@@ -100,9 +102,9 @@ def test_gateway_opt_ins(tmp_path):
         assert patterns["claude-opus*"]["effort"] == "high"
         assert cli._build_parser().parse_args(["use", "claude", "--claude-aliases", "recommended"]).claude_aliases
         (h.home / ".dot_bridge").mkdir(exist_ok=True)
-        (h.home / ".dot_bridge/model-aliases.json").write_text('{"claude-*":"gpt-6.3-astra"}')
+        (h.home / ".dot_bridge/model-aliases.json").write_text('{"claude-*":"gpt-6.2-astra"}')
         response = h.post(COUNT, dict(BODY, model="claude-haiku-4-5"), VERSION)
-        assert response.headers["x-dot-bridge-model-alias"].endswith("->gpt-6.3-astra")
+        assert response.headers["x-dot-bridge-model-alias"].endswith("->gpt-6.2-astra")
     finally:
         h.stop()
 

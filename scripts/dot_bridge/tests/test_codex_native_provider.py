@@ -43,7 +43,7 @@ def _make_fake_dispatcher(codex_home: Path, *, wham_models: list[dict[str, Any]]
     if wham_models is None:
         wham_models = [
             {
-                "slug": "gpt-6.3-astra",
+                "slug": "gpt-6.2-astra",
                 "display_name": "GPT-6.3-Astra",
                 "visibility": "list",
                 "default_reasoning_level": "low",
@@ -109,7 +109,7 @@ def test_codex_models_catalog_serves_live_and_promotes_hidden(tmp_path: Path) ->
             assert r.status_code == 200
             data = r.json()
             assert len(data["models"]) == 2
-            assert data["models"][0]["slug"] == "gpt-6.3-astra"
+            assert data["models"][0]["slug"] == "gpt-6.2-astra"
             assert data["models"][0]["context_window"] == 872000
             assert data["models"][0]["supported_reasoning_levels"][-1]["effort"] == "persistent"
             assert data["models"][1]["visibility"] == "hide"
@@ -184,11 +184,11 @@ def test_force_plane_room_routes_codex_responses_to_dots_and_logs_zero_pii(tmp_p
             "thread_id": "thr-123",
             "turn_id": "turn-456",
             "agent_name": "/root/explorer",
-            "model": "gpt-6.3-astra",
+            "model": "gpt-6.2-astra",
             "reasoning_effort": "high",
         }
         body = {
-            "model": "gpt-6.3-astra",
+            "model": "gpt-6.2-astra",
             "stream": True,
             "reasoning": {"effort": "high"},
             "tools": [{"type": "function", "name": "exec_command"}],
@@ -227,7 +227,7 @@ def test_force_plane_room_routes_codex_responses_to_dots_and_logs_zero_pii(tmp_p
             assert "event: response.completed" in r.text
             assert "DOT_REPLY_TEXT" in r.text
             # The room cannot honour a picker model: the reply names the Dot that answered.
-            assert '"model": "dot:Dot"' in r.text and '"model": "gpt-6.3-astra"' not in r.text
+            assert '"model": "dot:Dot"' in r.text and '"model": "gpt-6.2-astra"' not in r.text
             assert r.headers["x-dot-bridge-route"] == "room"
             assert '"cached_tokens"' not in r.text and '"input_tokens_details"' not in r.text
             assert r.headers["x-dot-bridge-usage"] == "estimated"
@@ -251,7 +251,7 @@ def test_force_plane_room_routes_codex_responses_to_dots_and_logs_zero_pii(tmp_p
         assert rec["path"] == "/v1/responses"
         assert rec["status"] == 200
         assert rec["plane"] == "room"
-        assert rec["model"] == "gpt-6.3-astra"
+        assert rec["model"] == "gpt-6.2-astra"
         assert rec["effort"] == "high"
         assert rec["agent_name"] == "/root/explorer"
         assert "thr-123" not in log_text and "turn-456" not in log_text
@@ -367,7 +367,7 @@ def test_usage_normalization() -> None:
 def test_install_provider_preserves_comments_redacts_token_and_uninstalls(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        '# Top comment\nmodel = "gpt-6.3-astra"\n\n[mcp_servers.dot_bridge]\ncommand = "dot_bridge.cmd"\n',
+        '# Top comment\nmodel = "gpt-6.2-astra"\n\n[mcp_servers.dot_bridge]\ncommand = "dot_bridge.cmd"\n',
         encoding="utf-8",
     )
 

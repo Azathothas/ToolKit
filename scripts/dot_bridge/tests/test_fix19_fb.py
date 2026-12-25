@@ -371,13 +371,13 @@ def test_worker_defaults(tmp_path, bundle, value):
 
     catalog = [
         dict(
-            slug="gpt-6.3-astra",
+            slug="gpt-6.2-astra",
             default_reasoning_level=value,
             supported_reasoning_levels=[{"effort": "low"}, {"effort": value}],
         )
     ]
     write_catalog(tmp_path, catalog)
-    assert dw.catalog_default_effort(tmp_path, "gpt-6.3-astra") == "low"
+    assert dw.catalog_default_effort(tmp_path, "gpt-6.2-astra") == "low"
     with pytest.raises(BridgeError, match="effort|Effort"):
         agents.AgentTeam(tmp_path, lambda: bundle, default_effort=value)
     a = client(tmp_path, "host", bundle)

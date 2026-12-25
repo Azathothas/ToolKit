@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from provider_harness import Harness
+from provider_harness import WORKER_CATALOG, Harness
 from test_operator_helpers import worker_result
 
 from dot_bridge import acceptance, http_server, log_review, mcp_probe, remote_mcp, watch_codex
@@ -175,6 +175,7 @@ def test_remote_install_tunnel_repeat_and_conflict(tmp_path, monkeypatch, capsys
 
     token = "a" * 64
     h = Harness(tmp_path, principals=http_server.parse_token_specs([token]))
+    h.bundle.backend.get_wham_models.return_value = {"models": WORKER_CATALOG}
     import ssl
 
     tls_dir = tmp_path / "tls"

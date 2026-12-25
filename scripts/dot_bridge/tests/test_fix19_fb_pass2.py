@@ -31,7 +31,7 @@ def test_issue68_rejected_bicycle_followup(tmp_path, bundle):
     name = "sololetters"
     try:
         bundle.asb.script = respond("BCHPSS")
-        first = call(a, "spawn", name=name, backend="dots", model="gpt-6.3-astra", effort="xhigh", prompt=prompt)[
+        first = call(a, "spawn", name=name, backend="dots", model="gpt-6.2-astra", effort="xhigh", prompt=prompt)[
             "structuredContent"
         ]
         assert _wait(a, (name,))["structuredContent"]["ready"][0]["text"] == "BCHPSS"
@@ -96,7 +96,7 @@ def test_generation_and_field_conflicts(tmp_path, bundle):
 
 
 def test_resolved_windows(tmp_path, bundle):
-    write_catalog(tmp_path, [dict(slug="gpt-6.3-astra", context_window=272000, max_context_window=872000)])
+    write_catalog(tmp_path, [dict(slug="gpt-6.2-astra", context_window=272000, max_context_window=872000)])
     d = client(tmp_path, "host", bundle)
     try:
         view = _team(d, [dict(name="cli", prompt="hi", context_window="default"), dict(name="max", prompt="p")])
