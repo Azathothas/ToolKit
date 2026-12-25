@@ -430,11 +430,11 @@ One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with 
 | 3 | The same handshake with every other discovered codex binary. Not while the access token still counts and step 1 got no answer. |
 | 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
-A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. For 20 seconds the same expired token gets the same answer without another ladder. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+A failed early refresh changes nothing for the caller, because the token still works. An expired token always raises. For 20 seconds the same expired token gets the same answer without another ladder. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
 
 ### Revoked sign-in
 
-The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary and does not wait for ChatGPT Desktop. Bridge limit (fixed): 10 seconds. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
+The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary and does not wait for ChatGPT Desktop. A command waits 10 seconds for it (Bridge limit, fixed). The try goes on beside it, and a new key that comes later ends the refusal. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
 
 `refresh-last.json` records the refusal for the `auth.json` that is on the disk. `status` and `doctor` read it without a network call. Other commands answer from it for 300 seconds and then ask the service again. A new sign-in writes `auth.json` and ends the record at once.
 
@@ -450,19 +450,32 @@ A client of the gateway gets HTTP 401 with the state and the advice to ask the p
 
 ### One renewal per refresh token
 
-A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun.
+A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun, and it renews early and alone.
 
+- **Early.** The bridge renews on the last day of an access token, or in the last quarter of a shorter one. A command that uses the profile starts this and does not wait for it. It uses the token that still works. A try without a new token is repeated after one hour at the earliest.
+- **The last 5 minutes.** All codex programs renew then, without a lock for the request. The bridge starts nothing in that time if one of them runs.
+- **After expiry or HTTP 401.** If a codex program or ChatGPT Desktop runs, the bridge gives it 3 seconds and then reads `auth.json` before it asks. A token younger than 10 minutes that gets HTTP 401 is refused for another reason. The error says so.
 - The codex program runs outside the process tree of the bridge. A command can end before it. The program then stores the new token by itself.
+- On Windows, a job of the app that started the bridge can hold every program. Then a service of Windows starts the renewal outside that job. It gets the same environment, such as proxy settings.
 - The file `$CODEX_HOME/.dot_bridge/refresh-open.json` names the process of that program. It holds no token. Every other bridge process waits for the program and then reads `auth.json`.
 - The program has 60 seconds to start and 60 seconds to answer. Then the bridge ends it.
+
+Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. It shows when the access token ended before and ends after. If another program renews at the same time, it waits and asks nothing.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Renewed, by this command or by another program |
+| 1 | Not renewed. The old token still works. The message has the reason. |
+| 3 | Sign in again. The message has the command. |
 
 Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into two homes. Each home renews by itself, so the second one sends a used refresh token.
 
 Known limits:
 
-- On Windows, an app can start the bridge inside a job that the codex program cannot leave. If that job ends during a renewal, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
+- Some companies forbid a start by that service of Windows. Then the renewal runs inside the job. If the job ends during it, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
 - A stopped service and a stopped container also end the codex program.
-- Codex CLI, ChatGPT Desktop and the bridge can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start several codex programs of one home one after the other.
+- Several codex programs that start at the same moment can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start them one after the other. The bridge cannot prevent that.
+- If no command uses the profile on the last day of a token, nobody renews it early.
 - `--allow-direct-refresh` asks inside the bridge process. If that process ends before the answer, the new token is lost.
 - dot_bridge 0.1.17 and older do not read `refresh-open.json`. Update every copy that uses the same home.
 
@@ -1950,6 +1963,14 @@ dot_bridge replay resolve REF
 | --- | --- | --- |
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
+
+### renew-sign-in
+
+`Renew this profile's sign-in now, while its access token still works.`
+
+```sh
+dot_bridge renew-sign-in --profile demo
+```
 
 ### update
 
@@ -6716,6 +6737,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
 | `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
+| `DOT_BRIDGE_RENEWAL_COMMAND` | `renewal` | `Set by the bridge for one call that starts a renewal outside a Windows job` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
