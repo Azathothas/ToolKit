@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -140,3 +141,17 @@ def test_the_ssh_config_reaches_a_lease_that_was_named_later(live, tmp_path, cap
         text = settings(ssh, HANDLE + ".dbr")
         assert "user agent" in text.splitlines() and "compute-ssh/%n/client" in text.replace(HANDLE + ".dbr", "%n")
         assert "compute proxy" not in settings(ssh, "example.com")
+
+
+def test_a_session_does_not_learn_whose_lease_holds_the_name(live):  # noqa: F811
+    """An MCP session that may not see the holder gets the refusal without its handle."""
+    from dot_bridge import mcp_compute
+
+    named(live)
+    out, _ = up(live.m, plain=True, name="dev")
+    assert out["holder"]["handle"] == HANDLE
+    dispatcher = SimpleNamespace(_team_lock=nullcontext(), _standalone={}, _stdio_owner="second")
+    ctx = SimpleNamespace(http_client=("client", "1"), profile_ctx=SimpleNamespace(codex_home=live.m.home))
+    dispatcher._env_owner = lambda ctx: json.dumps(["first", "session"])
+    mcp_compute.scope_slot_refusal(dispatcher, ctx, live.m, out)
+    assert HANDLE not in json.dumps(out) and "does not manage" in out["detail"] and out["next_argv"][-1] == "ls"

@@ -20,7 +20,7 @@ from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge.compute_unsaved import LOOK, guard
 from dot_bridge.errors import AsbRpcError, BridgeError
 
-EMPTY = dict(looked_in=["/workspace", "/home/agent"], complete=True, unfinished=[], repositories=[], data=[])
+EMPTY = dict(looked_in=["/workspace", "/user"], complete=True, unfinished=[], repositories=[], data=[])
 WORK = {
     **EMPTY,
     "repositories": [
