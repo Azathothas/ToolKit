@@ -18,7 +18,14 @@ from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import __version__, http_server, provider_bridge, replay, worker_plane
 from dot_bridge.asb import RPC_METHODS
-from dot_bridge.errors import AsbRpcError, BridgeError, ThreadNotFoundError, refusal_reason
+from dot_bridge.errors import (
+    AsbRpcError,
+    AuthError,
+    BridgeError,
+    ThreadNotFoundError,
+    UsageLimitExceededError,
+    refusal_reason,
+)
 
 PATH = "/v1/responses"
 CAP = fixture("codex_turn_request.json")
@@ -756,6 +763,109 @@ def test_open_call_that_shows_late_gets_its_result(h, rid):
     assert status == 200 and events[-1]["response"]["output_text"] == "both"
     assert [(r, text) for r, _, text in h.asb.responses] == [(rid, "parallel 1")]
     assert threads(h.asb) == {old} and not h.asb.interrupts
+
+
+def batch_with_closed_call(h, headers, names, last, refuse=lambda rid: None):
+    """A pause on parallel calls. The service has closed the first one and still waits for the others."""
+    h.asb.script = lambda t, u, _: [request(t, u, name) for name in names]
+    h.asb.on_tool = lambda t, u, rid, *_: (
+        [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="all"), done(t, u)] if rid == last else []
+    )
+    body = CAP["body"]
+    for index, call in enumerate(completed(h.post(PATH, body, headers))["output"]):
+        body = follow_up(body, call, f"parallel {index}")
+    old = h.asb.added[0]["thread"]
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    send = h.asb.respond_server_request
+
+    def deliver(t, rid, **kwargs):
+        if rid == names[0]:
+            raise not_found()
+        if error := refuse(rid):
+            raise error
+        return send(t, rid, **kwargs)
+
+    h.asb.respond_server_request = deliver
+    return body, old
+
+
+@pytest.mark.parametrize("rid", ["three", "three-again"])
+def test_open_call_that_shows_after_another_gets_its_result(h, rid):
+    """The new Attach shows one open call at once and the other one after the wait for a batch."""
+    headers = IDENTITY["header"]
+    body, old = batch_with_closed_call(h, headers, ["one", "two", "three"], rid)
+    late = request(old, "turn-1", rid)
+    late["result"]["serverRequest"]["itemToolCall"]["params"]["callId"] = "c-three"
+    send = h.asb.respond_server_request
+
+    def deliver(t, request_id, **kwargs):
+        reply = send(t, request_id, **kwargs)
+        if request_id == "two":
+            timer.start()
+        return reply
+
+    timer = threading.Timer(0.5, lambda: h.asb.feed(old).put(late))
+    h.asb.respond_server_request = deliver
+    show_open_calls(h.asb, old, "two")
+    try:
+        status, events = post_within(h, body, headers)
+    finally:
+        timer.cancel()
+    assert status == 200 and events[-1]["response"]["output_text"] == "all"
+    assert [(r, ok, text) for r, ok, text in h.asb.responses] == [
+        ("two", True, "parallel 1"),
+        (rid, True, "parallel 2"),
+    ]
+    assert threads(h.asb) == {old} and not h.asb.interrupts
+
+
+@pytest.mark.parametrize(("error", "status"), [(UsageLimitExceededError, 429), (AuthError, 401)])
+def test_refusal_of_an_open_call_keeps_its_own_error(h, error, status):
+    """The account refuses the second delivery. This is no unknown outcome."""
+    headers, refusals = IDENTITY["header"], [error("no")]
+    body, old = batch_with_closed_call(
+        h, headers, ["one", "two"], "two", lambda rid: refusals.pop() if refusals else None
+    )
+    show_open_calls(h.asb, old, "two")
+    assert post_within(h, body, headers)[0] == status
+    code, events = post_within(h, body, headers)
+    assert code == 200 and events[-1]["response"]["output_text"] == "all"
+    assert [text for _, _, text in h.asb.responses] == ["parallel 1"] and threads(h.asb) == {old}
+
+
+@pytest.mark.parametrize("shown", ["before", "after"])
+def test_only_new_output_proves_that_the_turn_goes_on(h, monkeypatch, shown):
+    """An Attach first repeats what the turn already showed. A turn that shows more may be silent for long."""
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.5)
+    text = notif("itemAgentMessageDelta", threadId=old, turnId="turn-1", delta="working")
+    timers = [threading.Timer(provider_bridge.ATTACH_WAIT_S + 4, lambda: h.asb.feed(old).put(done(old, "turn-1")))]
+    if shown == "after":
+        timers.append(threading.Timer(provider_bridge.ATTACH_WAIT_S + 1, lambda: h.asb.feed(old).put(text)))
+    else:
+        attach = h.asb.attach
+
+        def repeat(t, **kwargs):
+            if t == old:
+                yield text
+            yield from attach(t, **kwargs)
+
+        h.asb.attach = repeat
+    for timer in timers:
+        timer.start()
+    try:
+        status, events = post_within(h, body, headers)
+    finally:
+        for timer in timers:
+            timer.cancel()
+    assert status == 200
+    if shown == "after":
+        assert events[-1]["response"]["output_text"] == "working" and not h.asb.interrupts
+    else:
+        assert events[-1]["type"] == "response.failed" and "turn-1" in h.asb.interrupts
 
 
 def test_late_call_that_takes_no_result_ends_the_stream(h):
