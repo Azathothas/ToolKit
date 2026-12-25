@@ -316,6 +316,11 @@ def router_message():
         return ""
 
 
+# vm-20261218-b1258e1 patches system calls in the programs of the guest, and that damages static musl programs after a
+# signal handler returned (PodUtils/podnet#1029). Empty this with the pin of the next vm release (vm/kit.pin).
+KERNEL_ARGUMENTS = "uml_patch=0"
+
+
 def boot(network, config):
     step(f"verify guest inputs ({network})")
     verify.verify_kit(INBOX, podnet=network in ROUTES)
@@ -329,6 +334,9 @@ def boot(network, config):
         "taskset",
         "-c",
         ",".join(map(str, aff[: allocation["cpus"]])),
+        "env",
+        # The installer keeps the last arguments, so none has to be said too.
+        "VM_CMDLINE=" + (KERNEL_ARGUMENTS or " "),
         "bash",
         str(INBOX / "setup.sh"),
         "up",
