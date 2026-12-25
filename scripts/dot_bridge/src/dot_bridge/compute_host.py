@@ -11,6 +11,7 @@ from filelock import Timeout
 from .cloud_worker_env import SOURCE_DIR, ConfigService, _read_text, manifest_argv
 from .compute_draft import FAILURES, field, lease_manifest, manifest_options, operation, proof, require
 from .compute_errors import NO_ACTIVE_RECORD, classify_failure
+from .compute_record import describe
 from .errors import BridgeError, redact_text
 
 # Measured: hosts stopped starting processes at 31,396 to 31,827, although pid_max reads 4,194,304 and pids.max
@@ -163,7 +164,7 @@ def repair(manager, handle, *, apply=False):
     try:
         worker = resolve_handle(manager, handle)
         out["handle"] = worker
-        with operation(manager, worker):
+        with operation(manager, worker, action="program repair"):
             row = manager.record(worker)
             if row is None:
                 raise BridgeError("No active compute lease.", code=NO_ACTIVE_RECORD)
@@ -201,11 +202,11 @@ def repair(manager, handle, *, apply=False):
         if out["state"] == "observed":
             out["next_argv"] = [*prefix(manager), "status", worker]
         return out, int(out["state"] != "observed")
-    except Timeout:
+    except Timeout as exc:
         out.update(
             state="pending",
             reason="lease_busy",
-            detail="The lease maintenance timer is working on this lease. Retry shortly.",
+            detail=f"The lease is busy: {describe(getattr(exc, 'work', None))}. Retry shortly.",
             error_class="transient",
             retry_after_s=LEASE_BUSY_RETRY_S,
         )

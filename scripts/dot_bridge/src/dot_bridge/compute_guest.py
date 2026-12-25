@@ -274,7 +274,8 @@ def command(manager, args):
     from .compute_session import resolve_handle
 
     worker = resolve_handle(manager, args.handle)
-    with warn_during_command(manager, worker), operation(manager, worker):
+    work = operation(manager, worker, action="guest " + args.guest_action)
+    with warn_during_command(manager, worker), work:
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
         member = row["compute"]

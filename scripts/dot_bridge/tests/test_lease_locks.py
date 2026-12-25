@@ -20,10 +20,10 @@ from test_compute_routes import args_for, with_pin
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
+from dot_bridge import compute_host, env_access
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
-from dot_bridge import env_access
 from dot_bridge.errors import BridgeError
 
 SRC = str(Path(admission.__file__).parents[1])
@@ -102,6 +102,20 @@ def test_a_refusal_names_the_holder_and_since_when(live, monkeypatch):
         assert f"admission (process {pid}) since 20" in out["detail"]
         assert lifecycle.command(live.m, "status", HANDLE)[0]["work"]["pid"] == pid
     assert live.m.work_holder(HANDLE) is None
+
+
+def test_the_repair_of_programs_names_itself_and_whoever_it_waits_for(live, monkeypatch):
+    m, seen = live.m, []
+    real = draft.operation
+    monkeypatch.setattr(compute_host, "operation", lambda m, w, wait=30, action="x": real(m, w, 0.2, action))
+    monkeypatch.setattr(compute_host, "proof", lambda *a, **k: seen.append(m.work_holder(HANDLE)))
+    monkeypatch.setattr(compute_host, "inspect", lambda *a: {"manifest": "ok", "differences": [], "contents": {}})
+    monkeypatch.setattr(compute_host, "installer", lambda *a: {})
+    out, code = compute_host.repair(m, HANDLE)
+    assert code == 0 and seen[0]["action"] == "program repair", (out, seen)
+    with work_lock_elsewhere(m.home, "admission") as pid:
+        out, code = compute_host.repair(m, HANDLE)
+    assert code == 1 and out["reason"] == "lease_busy" and f"admission (process {pid}) since 20" in out["detail"], out
 
 
 def test_a_note_of_a_dead_process_names_nobody(live):
