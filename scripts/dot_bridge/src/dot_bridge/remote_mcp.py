@@ -38,6 +38,7 @@ def _quote(value: str) -> str:
 
 _HOST = r"[a-zA-Z0-9][a-zA-Z0-9.-]*"
 _USER = r"[\w][\w.-]*"
+_PORT = r"\d{1,5}"
 # Options that cannot start a program or load a library on this PC. ProxyCommand, LocalCommand, Include, Match and
 # the provider options work only from the file that the user names with --ssh-config.
 _SSH_OPTIONS = """
@@ -57,7 +58,7 @@ _SSH_VALUES = {
     "HostName": _HOST,
     "HostKeyAlias": _HOST,
     "User": _USER,
-    "ProxyJump": rf"none|(?:{_USER}@)?{_HOST}(?::\d{{1,5}})?(?:,(?:{_USER}@)?{_HOST}(?::\d{{1,5}})?)*",
+    "ProxyJump": rf"none|(?:{_USER}@)?{_HOST}(?::{_PORT})?(?:,(?:{_USER}@)?{_HOST}(?::{_PORT})?)*",
 }
 
 
@@ -528,7 +529,7 @@ def plan(
     ssh_options=(),
     connect_timeout: int | None = None,
 ) -> dict:
-    match = re.fullmatch(rf"((?:{_USER}@)?{_HOST})(?::(\d{{1,5}}))?", target)
+    match = re.fullmatch(rf"((?:{_USER}@)?{_HOST})(?::({_PORT}))?", target)
     if not match:
         raise ValidationError("Use an SSH host alias or [user@]hostname[:port].")
     target = match[1]
