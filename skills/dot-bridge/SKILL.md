@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=9cb0cf3fde016d725fe955622fdb50eb94bbd2980f85c8520f7f74797154a1a2 -->
+<!-- bridge-sha256: PinnedSha256=d12d5c27beaa4e47f5a5b187c042985c3f6c08433856b5dbca597fea4ed86f12 -->
 
 # dot-bridge
 
@@ -618,7 +618,7 @@ Collect outstanding results with `agent_wait` before closing the batch. For `unr
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation.
 
-A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record, frees the name and reports the last known state. It keeps a record that holds an unread answer.
+A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record, frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
 
 After close, `agent_list.fork_cleanup` shows direct fork checks. They stop after one hour or four attempts. The bridge archives only with a creation receipt. A source and timestamp alone leave candidates untouched. To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`.
 
