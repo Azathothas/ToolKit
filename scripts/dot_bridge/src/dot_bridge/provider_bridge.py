@@ -2561,14 +2561,15 @@ class WorkerBridge:
                     if exc.reason != "prior_request_open":
                         exc.turn_closed = "refused"
                         receipt.retire(stopped)
-                    elif evicted:
-                        st.store.forget(binding)
                     raise
                 receipt.retire(stopped)
                 return "dropped"
             fence = receipt.data
             if fence["phase"] == "not_admitted":
                 return "unsent"
+            if not news and (binding.environment != "none" or self.environment_for(req).mode != "none"):
+                # The commands of this input ran. The same input under another key must not run them again by itself.
+                raise _environment_effects(open_turn=True)
             if evicted:
                 # Status may record terminal proof before the binding is evicted. A
                 # cached worker can still own the exact old reader after that eviction.
@@ -2600,6 +2601,10 @@ class WorkerBridge:
             binding.last_response_id = None
             st.store.save(binding, required=True)
             return "ended"
+        except BridgeError:
+            if evicted:
+                st.store.forget(binding)
+            raise
         finally:
             binding.lock.release()
 
