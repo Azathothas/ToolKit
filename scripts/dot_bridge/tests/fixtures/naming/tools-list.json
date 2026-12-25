@@ -2460,7 +2460,7 @@
           },
           "request_key": {
             "type": "string",
-            "description": "After a lost reply repeat with the same key."
+            "description": "Repeat it after a lost reply."
           },
           "queue_timeout_s": {
             "type": "number",
@@ -2866,14 +2866,14 @@
           },
           "offset": {
             "type": "integer",
-            "description": "next_offset of the last page."
+            "description": "next_offset of a page."
           },
           "limit": {
             "type": "integer"
           },
           "save_to": {
             "type": "string",
-            "description": "New file for the answer."
+            "description": "New file. With offset or limit only that page."
           },
           "root_index": {
             "type": "integer"
@@ -2884,7 +2884,7 @@
           },
           "export_artifacts": {
             "type": "boolean",
-            "description": "Save the worker's files to dest."
+            "description": "Save its files to dest."
           },
           "unpublished_only": {
             "type": "boolean"
