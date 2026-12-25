@@ -10,6 +10,7 @@ SPDX-License-Identifier: 0BSD
 
 from __future__ import annotations
 
+import atexit
 import collections
 import datetime as dt
 import hashlib
@@ -71,6 +72,7 @@ DIAGNOSTICS = frozenset(
         "error_stage",
         "error_detail",
         "refusal_reason",
+        "repeats",
         "fault_code",
         "legacy_upstream",
         "phase",
@@ -569,11 +571,11 @@ def failure_summary(records):
                 upstream = safe_detail(item.get("upstream") or "unknown")[:64]
             detail = item.get("error_detail")
             cause = safe_detail(detail) if detail and detail != code else code
-            stages[stage] += 1
+            stages[stage] += refusal_count(item)
             action = ERROR_CODES.get(code)
             if code == "turn_timeout" and item.get("remote_turn_created") is False:
                 action = action_for(item)
-            causes[(stage, code, upstream, cause, action)] += 1
+            causes[(stage, code, upstream, cause, action)] += refusal_count(item)
     return {
         "by_stage": dict(stages),
         "top_causes": [
@@ -595,6 +597,41 @@ def refusal_reason(exc) -> str:
     return reason
 
 
+REFUSAL_WINDOW_S = 60
+_refusals: dict[tuple, dict[str, Any]] = {}
+_refusals_lock = threading.Lock()
+
+
+def _write_refusal(entry):
+    profile, code, data = entry["profile"], entry["code"], entry["data"]
+    try:
+        AnalyticsLedger(profile.codex_home).record_turn(
+            profile=profile.name, plane="agent", status="refused", error_code=code, diagnostics=data
+        )
+    except Exception:
+        log.warning("Could not record tool refusal correlation_id=%s", data["correlation_id"])
+
+
+def refusal_count(record) -> int:
+    """A row can stand for several identical refusals."""
+    repeats = record.get("repeats")
+    return repeats if type(repeats) is int and repeats > 0 else 1
+
+
+def flush_refusals(*, now=None):
+    """Write the repeats of each refusal whose window ended as one row. Without `now`, write all of them."""
+    with _refusals_lock:
+        ended = [key for key, entry in _refusals.items() if now is None or now >= entry["until"]]
+        rows = [_refusals.pop(key) for key in ended]
+    for entry in rows:
+        if entry["repeats"]:
+            entry["data"] = dict(entry["data"], repeats=entry["repeats"])
+            _write_refusal(entry)
+
+
+atexit.register(flush_refusals)
+
+
 def record_refusal(profile, tool, arguments, exc):
     if tool not in (
         "agent_spawn",
@@ -612,6 +649,15 @@ def record_refusal(profile, tool, arguments, exc):
     stage = "validation" if isinstance(exc, ValidationError) else "queue"
     if tool == "agent_close" and stage != "validation":
         stage = "close"
+    now = time.monotonic()
+    flush_refusals(now=now)
+    # A client that repeats a refused call in a loop gets one row at first and one row for each window.
+    member = worker_label(args.get("name"))
+    same = (str(profile.codex_home), profile.name, kind, member, exc.code, refusal_reason(exc), str(exc))
+    with _refusals_lock:
+        if known := _refusals.get(same):
+            known["repeats"] += 1
+            return {key: known["data"][key] for key in ("correlation_id", "error_stage")}
     data = diagnosis(exc, stage, exc.code, attempts=0)
     data.update(
         worker=worker_label(args.get("name")),
@@ -622,12 +668,10 @@ def record_refusal(profile, tool, arguments, exc):
         refusal_reason=refusal_reason(exc),
     )
     data["suggested_action"] = action_for(data)
-    try:
-        AnalyticsLedger(profile.codex_home).record_turn(
-            profile=profile.name, plane="agent", status="refused", error_code=exc.code, diagnostics=data
-        )
-    except Exception:
-        log.warning("Could not record tool refusal correlation_id=%s", data["correlation_id"])
+    entry = dict(profile=profile, code=exc.code, data=data, repeats=0, until=now + REFUSAL_WINDOW_S)
+    with _refusals_lock:
+        _refusals[same] = entry
+    _write_refusal(entry)
     return {"correlation_id": data["correlation_id"], "error_stage": data["error_stage"]}
 
 
@@ -1371,7 +1415,7 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
     attempts = [r for r in records if bool(r.get("probe")) == probes]
     outcomes = [r for r in attempts if probes or r.get("winner") is not False]
     exchanges = [r for r in outcomes if r.get("response_digest")]
-    refusals = sum(r.get("status") == "refused" for r in outcomes)
+    refusals = sum(refusal_count(r) for r in outcomes if r.get("status") == "refused")
     outcomes = [r for r in outcomes if r.get("status") != "refused"]
     records = [
         r

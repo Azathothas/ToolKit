@@ -9529,8 +9529,6 @@ class AgentTeam:
     def _not_owner(self, row):
         facts = self._facts(row)
         guidance = decisions.guidance(dict(facts, peer=not facts["lost"]))
-        if not facts["lost"]:
-            guidance["retry_after_ms"] = 1000
         return BridgeError(guidance["suggested_action"], code="not_owner", details=guidance)
 
     def _catalog(self, bundle):

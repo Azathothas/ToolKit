@@ -260,7 +260,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         if bound:
             attempt_row.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
         else:
-            attempt_row["reason"] = "Ownership is unresolved. Run dot_bridge recovery status before cleanup."
+            attempt_row["reason"] = (
+                "Nobody confirmed this fork. dot_bridge workers gc checks it again. Add --dry-run to list it there."
+            )
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]

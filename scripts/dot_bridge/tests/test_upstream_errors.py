@@ -329,7 +329,11 @@ def test_a_draft_lease_without_a_receipt_keeps_its_error_and_is_released_once_se
     assert failure.value.code == "environment_unverified"
     (worker,) = leases.records()
     cleanup = failure.value.details["cleanup"]
-    assert (cleanup["worker"], cleanup["state"], cleanup["error_code"]) == (worker, "cleanup_pending", "cleanup_pending")
+    assert (cleanup["worker"], cleanup["state"], cleanup["error_code"]) == (
+        worker,
+        "cleanup_pending",
+        "cleanup_pending",
+    )
     assert cleanup["outcome"] == "unknown" and cleanup["next_call"] == f"dot_bridge env gc --recheck {worker}"
     # A create that timed out could still land, so the lease is judged only after the settle window.
     assert leases.gc()["pending"] == [worker]

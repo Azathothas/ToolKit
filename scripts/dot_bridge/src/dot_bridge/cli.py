@@ -27,7 +27,7 @@ from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
-from .auth import AuthManager, load_auth_file
+from .auth import AuthManager, hide_identity, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
@@ -349,7 +349,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     post.add_argument("--force", action="store_true", help="Back up and replace edited managed documents during setup.")
-    _add("profiles", "List discovered cg_profile entries.")
+    p_profiles = _add("profiles", "List discovered cg_profile entries.")
+    p_profiles.add_argument("--show-ids", action="store_true", help="Print e-mail addresses in full.")
 
     watch = _add("watch-codex", "Follow codex exec --json files.")
     watch.add_argument("log_file", type=Path, nargs="+", metavar="FILE")
@@ -760,6 +761,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Also inspect ~/.claude and every ~/claude-profiles/*/.claude.",
     )
+    p_doc.add_argument("--show-ids", action="store_true", help="Print the e-mail address and account IDs in full.")
     p_doc.add_argument("--docs-only", action="store_true", help="Inspect installed documents without login or probes.")
     p_doc.add_argument(
         "--live",
@@ -1766,6 +1768,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
+
+    def shown(data):
+        return data if getattr(args, "show_ids", False) else hide_identity(data)
+
     checks: dict[str, Any] = {
         "version": __version__,
         **({"commit": commit} if (commit := build_commit()) else {}),
@@ -1785,7 +1791,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "codex_desktop_version": desktop_info["version"],
             "iana_timezone": resolve_iana_timezone(),
         },
-        "discovered_profiles": [p.to_dict() for p in pctx.discovered],
+        "discovered_profiles": shown([p.to_dict() for p in pctx.discovered]),
         "codex_binary": find_codex_binary() if cli_info["source"] == "env" else cli_info["path"],
     }
     from .dot_limits import snapshot as dot_snapshot
@@ -1838,7 +1844,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     try:
         creds = load_auth_file(pctx.codex_home)
-        checks["auth"] = creds.to_safe_dict()
+        checks["auth"] = shown(creds.to_safe_dict())
         advisories.append(creds.last_refresh_advisory)
         if creds.claims.is_expired():
             issues.append("access_token is expired (run `codex login` or let refresh run)")
@@ -2422,7 +2428,7 @@ def main(argv: list[str] | None = None) -> int:
             profs = [
                 p.to_dict() for p in discover_profiles(args.cg_config, require_config_exists=args.cg_config is not None)
             ]
-            _emit({"profiles": profs}, as_json=args.as_json)
+            _emit({"profiles": profs if args.show_ids else hide_identity(profs)}, as_json=args.as_json)
             return 0
 
         if args.command == "watch-codex":

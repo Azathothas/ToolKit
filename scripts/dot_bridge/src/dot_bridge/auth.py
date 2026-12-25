@@ -182,6 +182,25 @@ class AuthCredentials:
         }
 
 
+_ACCOUNT_KEYS = frozenset({"account_id", "chatgpt_account_id", "chatgpt_user_id"})
+
+
+def hide_identity(data: Any) -> Any:
+    """People paste command output into issues. An alias still tells two accounts apart."""
+    if isinstance(data, list):
+        return [hide_identity(item) for item in data]
+    if not isinstance(data, dict):
+        return data
+    out = {}
+    for key, value in data.items():
+        if key == "email" and isinstance(value, str) and value:
+            value = value[0] + "***@***"
+        elif key in _ACCOUNT_KEYS and isinstance(value, str) and value:
+            value = "hidden-" + hashlib.sha256(value.encode()).hexdigest()[:8]
+        out[key] = hide_identity(value)
+    return out
+
+
 def decode_jwt_payload(token: str) -> dict[str, Any]:
     """Decode the unverified JWT payload segment for metadata and expiry inspection."""
     parts = token.split(".")

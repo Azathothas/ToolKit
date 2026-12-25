@@ -397,3 +397,86 @@ def test_provider_preview_works_while_a_server_runs(tmp_path, capsys):
         assert "needs this port free" in capsys.readouterr().out
         assert cli.main(["--codex-home", str(tmp_path / "home"), "install-provider", "--port", port]) == 1
     assert "in use" in capsys.readouterr().err
+
+
+# --- Small findings ---
+
+
+@pytest.fixture
+def agent(tmp_path):
+    d = server(tmp_path, make_bundle(FakeAsb()))
+    analytics._refusals.clear()
+    yield d, tmp_path / "home" / ".dot_bridge" / "analytics.jsonl"
+    d.close()
+    analytics._refusals.clear()
+
+
+def test_repeated_refusals_share_one_row(agent, monkeypatch, caplog):
+    d, ledger = agent
+    clock = [time.monotonic()]
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: clock[0])
+    pages = [tool(d, "result", name="nobody")["structuredContent"] for _ in range(50)]
+    rows = lambda: [json.loads(line) for line in ledger.read_text().splitlines()]  # noqa: E731
+    assert {page["code"] for page in pages} == {"unknown_id"} and len(rows()) == 1
+    # The client can look up its reference in the ledger.
+    assert {page["correlation_id"] for page in pages} == {rows()[0]["correlation_id"]}
+    assert sum("worker failure" in r.getMessage() for r in caplog.records) == 1
+    tool(d, "result", name="somebody")
+    assert len(rows()) == 2
+    clock[0] += analytics.REFUSAL_WINDOW_S + 1
+    tool(d, "result", name="nobody")
+    assert [r.get("repeats") for r in rows()] == [None, None, 49, None]
+    assert sum(analytics.refusal_count(r) for r in rows()) == 52
+    tool(d, "result", name="nobody")
+    analytics.flush_refusals()
+    assert rows()[-1]["repeats"] == 1
+
+
+def test_foreign_worker_is_no_reason_to_retry(tmp_path):
+    bundle = make_bundle(FakeAsb())
+    answer_script(bundle.asb)
+    first, second = server(tmp_path, bundle), server(tmp_path, bundle)
+    try:
+        tool(first, "spawn", name="mine", prompt="a")
+        wait_ready(first, ["mine"])
+        page = tool(second, "send", name="mine", message="b")
+        assert page["structuredContent"]["code"] == "not_owner" and not page["structuredContent"]["retryable"]
+        assert "retry_after" not in json.dumps(page)
+    finally:
+        first.close()
+        second.close()
+
+
+def test_doctor_and_profiles_hide_the_account(tmp_path, capsys):
+    from dot_bridge.auth import hide_identity
+
+    home = tmp_path / "home"
+    ids = dict(email="tester@example.com", account_id="acct-secret-1", user_id="user-secret-1")
+    write_auth_json(home, **ids)
+    entry = {"profiles": {"one": {"codex_home": str(home), "email": ids["email"]}}}
+    known = tmp_path / "profiles.json"
+    known.write_text(json.dumps(entry))
+    base = ["--json", "--config", str(known), "--codex-home", str(home)]
+    for command in (["doctor", "--local-only"], ["profiles"]):
+        cli.main([*base, *command])
+        text = capsys.readouterr().out
+        assert json.loads(text) and not any(value in text for value in ids.values())
+        cli.main([*base, *command, "--show-ids"])
+        assert ids["email"] in capsys.readouterr().out
+    alias = hide_identity({"account_id": "a", "claims": {"chatgpt_account_id": "a", "chatgpt_user_id": "b"}})
+    assert alias["account_id"] == alias["claims"]["chatgpt_account_id"] != alias["claims"]["chatgpt_user_id"]
+
+
+def test_unconfirmed_fork_names_a_command_that_shows_it(tmp_path):
+    clock = [1000.0]
+    ledger = ForkLedger(tmp_path / ".dot_bridge" / "workers", lambda: clock[0])
+    ref = ledger.open("source", 1000, 1001)
+    ledger.record(ref, [], state="ambiguous", reason="incomplete_listing")
+    report = owned_compute.inventory(tmp_path, FakeBackend(), FakeAsb(), offline=True)
+    (row,) = [r for r in report["resources"] if r["kind"] == "fork_attempt"]
+    assert "dot_bridge workers gc" in row["reason"] and "recovery status" not in row["reason"]
+    pool = make_pool(tmp_path, FakeBackend(), FakeAsb(), clock=lambda: clock[0])
+    try:
+        assert ref in pool.gc(older_than_s=3600, dry_run=True)["would_reconcile"]
+    finally:
+        pool.close()
