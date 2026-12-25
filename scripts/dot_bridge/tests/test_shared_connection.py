@@ -3,6 +3,7 @@
 encode/httpcore pull request 1118, encode/httpx issues 3566 and 3895."""
 
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ from unittest.mock import Mock
 import h2.config
 import h2.connection
 import h2.events
+import httpcore
 import httpx
 import pytest
 from conftest import write_auth_json
@@ -80,7 +82,7 @@ class Server:
 def lab():
     remote = Server()
     # Without TLS the client must be told that the server speaks HTTP/2. The limits are those of the bridge.
-    limits = httpx.Limits(max_connections=200, max_keepalive_connections=64)
+    limits = httpx.Limits(max_connections=200, max_keepalive_connections=200)
     plain = httpx.Client(http1=False, http2=True, base_url=remote.url, timeout=10, trust_env=False, limits=limits)
     with rpc_log.configure_client(plain) as client:
         yield remote, client
@@ -158,10 +160,31 @@ def test_connections_are_used_again_but_never_after_an_unread_answer(lab):
     assert not any(connection._spent for connection in pool.connections)
 
 
+def test_a_lost_connection_retires_the_idle_ones_beside_it(lab):
+    """A network change ends all of them. Only one call may pay for it."""
+    remote, client = lab
+    assert set(parallel(client, 8, 8)) == {"ok"}
+    pool = client._transport.inner._pool
+    warm = len(pool.connections)
+    for connection in pool.connections:
+        connection._inner._connection._network_stream._sock.shutdown(socket.SHUT_RDWR)
+    assert warm > 1 and [one(client) == "ok" for _ in range(4)] == [False, True, True, True]
+
+
+def test_a_connection_that_the_pool_gives_up_serves_no_call(lab):
+    _, client = lab
+    assert one(client) == "ok"
+    [connection] = client._transport.inner._pool.connections
+    connection._inner._connection._expire_at = 0
+    assert connection.has_expired() and not connection.is_available()
+    with pytest.raises(httpcore.ConnectionNotAvailable):
+        connection.handle_request(Mock())
+
+
 def test_the_client_of_the_bridge_has_room_for_parallel_workers():
     with runtime_env.make_httpx_client() as client:
         pool = client._transport.inner._pool
-        assert (pool._max_connections, pool._max_keepalive_connections) == (200, 64)
+        assert (pool._max_connections, pool._max_keepalive_connections) == (200, 200)
         assert type(pool.create_connection(httpx.URL("https://x.test").host)).__name__ == "OneCall"
 
 
@@ -202,3 +225,20 @@ def test_a_transport_fault_counts_as_unsent_only_with_proof(tmp_path, monkeypatc
         assert submit.call_count == 1 or evidence == "rejected"
     finally:
         d.close()
+
+
+def test_the_tls_settings_of_a_client_are_written_once(monkeypatch):
+    """The library writes the protocol list for each connection, while other handshakes read it."""
+    writes = []
+    real = ssl.SSLContext.set_alpn_protocols
+    monkeypatch.setattr(
+        ssl.SSLContext, "set_alpn_protocols", lambda self, names: writes.append(names) or real(self, names)
+    )
+    with runtime_env.make_httpx_client() as client:
+        context = client._transport.inner._pool._ssl_context
+        for _ in range(3):
+            context.set_alpn_protocols(["http/1.1", "h2"])
+        hello = ssl.MemoryBIO()
+        with pytest.raises(ssl.SSLWantReadError):
+            context.wrap_bio(ssl.MemoryBIO(), hello, server_hostname="x.test").do_handshake()
+        assert writes == [["http/1.1", "h2"]] and b"\x08http/1.1\x02h2" in hello.read()
