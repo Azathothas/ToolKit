@@ -305,6 +305,38 @@ print(json.dumps({"type":"turn.completed"}),flush=True)
     assert not (tmp_path / "escaped").exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="The subreaper exists on Linux only.")
+def test_reaper_stops_only_its_descendants(tmp_path):
+    import subprocess
+
+    # The names imitate the fields of /proc/<pid>/stat. A stranger with the same name must survive.
+    sleeper = "import ctypes,time;ctypes.CDLL(None).prctl(15,b'x) S 1 (y',0,0,0);print(flush=True);time.sleep(60)"
+    parent = f"""import subprocess,sys
+child=subprocess.Popen([sys.executable,"-c",{sleeper!r}],stdout=subprocess.PIPE,start_new_session=True)
+child.stdout.readline()
+print(child.pid,flush=True)
+"""
+    reaper = f"""import ctypes,os,subprocess,sys
+sys.path.insert(0,{str(Path(fleet.__file__).parents[1])!r})
+from dot_bridge import fleet
+assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
+pid=int(subprocess.run([sys.executable,"-c",{parent!r}],stdout=subprocess.PIPE,check=True).stdout)
+os.kill(pid,0)
+fleet._reap_orphans()
+print(pid,flush=True)
+"""
+    stranger = subprocess.Popen([sys.executable, "-c", sleeper], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        stranger.stdout.readline()
+        done = subprocess.run([sys.executable, "-c", reaper], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        assert not Path("/proc", done.stdout.strip()).exists()
+        assert stranger.poll() is None
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
 @pytest.mark.parametrize("rejected", [True, False])
 def test_only_rejected_steer_can_fall_back(tmp_path, monkeypatch, rejected):
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")

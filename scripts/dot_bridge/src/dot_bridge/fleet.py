@@ -263,10 +263,25 @@ def _start(argv, cwd, home, guard, source):
     return proc
 
 
+def _children():
+    """Read direct children from the parent field. Some kernels omit /proc/<pid>/task/<tid>/children."""
+    me = os.getpid()
+    if os.readlink("/proc/self") != str(me):
+        raise OSError("Process list belongs to another namespace")
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # The command name can contain spaces and brackets. The fields start after its last bracket.
+            parent = path.read_bytes().rsplit(b")", 1)[1].split()[1]
+        except OSError:
+            continue
+        if int(parent) == me:
+            yield int(path.parent.name)
+
+
 def _reap_orphans():
     # Called only inside a dedicated Linux subreaper. A detached grandchild may
     # have created a new session. Once its parent exits it belongs to us.
-    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    # Only this thread reaps, so a child keeps its process ID until the next pass.
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
@@ -274,9 +289,9 @@ def _reap_orphans():
                 pass
         except ChildProcessError:
             return
-        for child in children.read_text().split():
+        for child in _children():
             try:
-                os.kill(int(child), signal.SIGKILL)
+                os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         time.sleep(0.02)
