@@ -1,4 +1,8 @@
-"""Run on the container as its login user. Rebind only this lease's certified relay."""
+"""Run on the container as its login user. Starts the relay of this lease behind the owner portal, and no other one.
+
+Two programs can be the relay. dbrelay knows the listener of the machine only from its start, so it starts again with
+each new listener. podportal reads the listener from an owner file for each connection: a keeper beside it writes that
+file anew when the router of the guest started again, and starts podportal again if it dies."""
 
 import hashlib
 import json
@@ -11,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -63,9 +68,17 @@ def listening(proc):
     for table in ("tcp", "tcp6"):
         for line in (proc / "net" / table).read_text().splitlines()[1:]:
             f = line.split()
-            if f[3] == "0A" and int(f[1].split(":")[1], 16) == 8080 and f"socket:[{f[9]}]" in held:
+            if (
+                f[3] == "0A"
+                and int(f[1].split(":")[1], 16) == int(LISTEN.rpartition(":")[2])
+                and f"socket:[{f[9]}]" in held
+            ):
                 return True
     return False
+
+
+LISTEN = "0.0.0.0:8080"
+RECORD = "guest-portal.json"
 
 
 class MissingLegacyCredential(FileNotFoundError):
@@ -111,12 +124,238 @@ def relay_credentials(root, verifier, legacy):
     return {"DBRELAY_LEASE_TOKEN": raw.decode(), "DBRELAY_TOKEN_SHA256": ""}
 
 
-def start(lease, origin, pid, birth, verifier, *host):
+# The platform sets variables for its own programs, for example RUST_LOG, and they would change ours.
+KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR")
+
+
+def environment(**extra):
+    return {**{key: os.environ[key] for key in KEPT if key in os.environ}, **extra}
+
+
+def birth_of(pid):
+    """The start time of a process, or None when there is none."""
+    try:
+        return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def put(path, data):
+    """Replace a small private file in one step. What it says is gone after a restart, so it is not synced."""
+    fd, stage = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(stage, path)
+    except BaseException:
+        Path(stage).unlink(missing_ok=True)
+        raise
+
+
+def portal_program():
+    return Path.home() / ".local/bin/podportal"
+
+
+def is_pinned(digest):
+    try:
+        with portal_program().open("rb") as stream:
+            return bool(digest) and hashlib.file_digest(stream, "sha256").hexdigest() == digest
+    except OSError:
+        return False  # Baked before podportal was part of a machine.
+
+
+def owner_file(root, target):
+    return root / f"portal-{target}.json"
+
+
+def own(root, target, port, pid, birth):
+    data = json.dumps({"port": int(port), "pid": int(pid), "start": str(birth)}).encode()
+    path = owner_file(root, target)
+    if not path.is_file() or path.read_bytes() != data:
+        put(path, data)
+
+
+def portal_argv(root, origin, targets):
+    """The first target is the machine of the user. A guest can stand still for 10 minutes while its disk is busy."""
+    argv = [str(portal_program()), "serve", "--listen", LISTEN, "--path", "/ws"]
+    for target in targets:
+        argv += ["--target", f"{target}=@{owner_file(root, target)}"]
+    argv += ["--target-header", "X-Dot-Plane", "--token-header", "X-Dot-Lease-Token", "--token-form", "hex"]
+    argv += ["--token-sha256-file", str(root / "portal-token.sha256"), "--origin", origin]
+    argv += ["--max-connections", "32", "--stall-after", "600s", "--drain", "7d"]
+    # A running one hands its open port over and ends by itself when its last connection does.
+    # Relative to the folder it runs in: the whole path is too long for the address of a socket on a plain machine.
+    argv += ["--status-socket", "portal.sock", "--replace", "--wait-port", "10s"]
+    return [*argv, "--log-file", str(root / "portal.log")]
+
+
+@contextmanager
+def alone(root, name, *, wait=True):
+    """Only one process at a time starts the relay of a lease, and only one is its keeper. Yields False if taken."""
+    import fcntl
+
+    with os.fdopen(os.open(root / name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def recorded(root):
+    try:
+        found = json.loads((root / RECORD).read_bytes())
+        return found if isinstance(found, dict) and isinstance(found.get("argv"), list) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def runs(record):
+    return bool(record) and birth_of(record.get("pid")) == record.get("birth")
+
+
+def launch(root, argv, facts, env=None):
+    """Start the relay and return once it has the port. The caller holds the lock of the lease."""
+    with open_log(root, "portal.log") as log:
+        child = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            cwd=root,
+            start_new_session=True,
+            env=env or environment(),
+        )
+    try:
+        proc = Path("/proc") / str(child.pid)
+        started = birth_of(child.pid)
+        for _ in range(150):
+            if child.poll() is not None:
+                raise RuntimeError("portal relay exited before readiness")
+            if listening(proc):
+                put(root / RECORD, json.dumps(dict(pid=child.pid, birth=started, argv=argv, **facts)).encode())
+                return
+            time.sleep(0.1)
+        raise RuntimeError("portal relay did not bind its listener")
+    except BaseException:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=10)
+        raise
+
+
+def serve(root, origin, verifier, digest, targets):
+    """podportal for these targets {name: (port, pid, birth)}. A running one with the same settings goes on."""
+    if not re.fullmatch("[a-f0-9]{64}", verifier):
+        raise ValueError("invalid portal verifier")
+    argv = portal_argv(root, origin, targets)
+    with alone(root, "portal.lock"):
+        for target, endpoint in targets.items():
+            own(root, target, *endpoint)
+        put(root / "portal-token.sha256", verifier.encode())
+        previous = recorded(root)
+        facts = {"verifier": verifier, "digest": digest}
+        same = previous.get("argv") == argv and all(previous.get(k) == v for k, v in facts.items())
+        if not (same and runs(previous) and listening(Path("/proc") / str(previous["pid"]))):
+            if runs(previous) and previous.get("digest") is None:
+                retire(previous)  # A dbrelay of this lease has the port. It cannot hand it over.
+            launch(root, argv, facts)
+    detach(lambda: keep(root))
+
+
+def retire(record):
+    fd = os.pidfd_open(int(record["pid"]))
+    try:
+        if runs(record):
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            if not select.select([fd], [], [], 10)[0]:
+                raise RuntimeError("portal relay did not exit")
+    finally:
+        os.close(fd)
+
+
+LOOK_S = 1
+AGAIN_S = 10
+
+
+def keep(root):
+    """One for each lease, for as long as its folder and its relay's record exist."""
+    router = guest_router(root)
+    tried = 0.0
+    with alone(root, "portal-keeper.lock", wait=False) as mine:
+        while mine and (record := recorded(root)) and record.get("digest"):
+            time.sleep(LOOK_S)
+            try:
+                if router is not None:
+                    known = json.loads(owner_file(root, "guest").read_bytes())
+                    if birth_of(known["pid"]) != known["start"]:
+                        found = router()  # Raises until the new router has the port and is one of ours.
+                        own(root, "guest", found["port"], found["pid"], found["birth"])
+                if not runs(record) and time.monotonic() - tried >= AGAIN_S:
+                    tried = time.monotonic()
+                    with alone(root, "portal.lock"):
+                        if recorded(root) == record:  # Nobody else replaced it meanwhile.
+                            launch(root, record["argv"], {k: record[k] for k in ("verifier", "digest")})
+            except (OSError, ValueError, KeyError, RuntimeError):
+                continue
+
+
+def guest_router(root):
+    """The kit's own proof of the router: its program, its mount and its listener. None on a plain machine."""
+    kit = root / "kit"
+    if not (kit / "endpoint.py").is_file():
+        return None
+    import runpy
+
+    prove = runpy.run_path(str(kit / "endpoint.py"))["router"]
+    rows = (kit / "pins.env").read_text().splitlines()
+    pins = dict(row.split("=", 1) for row in rows if row and not row.startswith("#"))
+    return lambda: prove(root, pins)
+
+
+def detach(run):
+    """Go on in a process of its own. The caller's session ends without waiting for it."""
+    if child := os.fork():
+        os.waitpid(child, 0)
+        return
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in range(3):
+            os.dup2(null, fd)
+        os.closerange(3, 1024)
+        run()
+    finally:
+        os._exit(0)
+
+
+def plain(lease, origin, port, pid, birth, verifier, digest):
+    """The relay of a machine without a guest. Its sshd was certified a moment ago."""
+    if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
+        raise ValueError("invalid lease portal")
+    root = Path.home() / ".local/state/dot-bridge-cloud-worker/leases" / lease
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022:
+        raise ValueError("unsafe lease root")
+    if not is_pinned(digest):
+        return False
+    serve(root, origin, verifier, digest, {"lease": (port, pid, birth)})
+    return True
+
+
+def start(lease, origin, pid, birth, verifier, *host, digest=""):
     if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValueError("invalid guest portal")
     root = Path("/workspace") / lease
     if root.resolve(strict=True) != root or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("unsafe guest lease root")
+    if host and is_pinned(digest):
+        targets = {"guest": (2022, pid, birth)}
+        if host != ("--guest-only",):
+            targets["host"] = host
+        return serve(root, origin, verifier, digest, targets)
     relay = Path.home() / ".local/bin/dbrelay"
     argv = [
         str(relay),
@@ -169,7 +408,7 @@ def start(lease, origin, pid, birth, verifier, *host):
             stderr=log,
             cwd=root,
             start_new_session=True,
-            env={**os.environ, **credentials},
+            env=environment(**credentials),
         )
     try:
         proc = Path("/proc") / str(child.pid)
@@ -190,7 +429,12 @@ def start(lease, origin, pid, birth, verifier, *host):
 
 
 if __name__ == "__main__":
+    words = sys.argv[1:]
+    pin = words.pop().partition("=")[2] if words[-1].startswith("podportal=") else ""
     try:
-        start(*sys.argv[1:])
+        if words[0] == "plain":
+            print("" if plain(*words[1:], digest=pin) else "no-podportal", end="")
+        else:
+            start(*words, digest=pin)
     except MissingLegacyCredential:
         print("legacy-first-use")

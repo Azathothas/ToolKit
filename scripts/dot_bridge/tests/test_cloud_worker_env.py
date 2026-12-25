@@ -103,7 +103,7 @@ def test_shipped_pins_parse_and_cover_every_download():
     rows = {r["name"]: r for r in cwe.parse_pins((SRC / "pins.tsv").read_text(encoding="utf-8"))}
     assert {"tailbridge", "tailbridge-fallback", "go", "rustup", "rust", "rootbox-image"} <= set(rows)
     for row in rows.values():
-        if row["kind"] in ("toolchain",):
+        if row["kind"] in ("toolchain",) or (row["name"] == "podportal" and cwe.portal_pin() is None):
             continue
         assert re.fullmatch(r"[0-9a-f]{64}", row["sha256"]), row["name"]
         if row["kind"] != "image":

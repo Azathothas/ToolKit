@@ -1925,7 +1925,8 @@ and grant. A complete proof that the timer or another login made in the last 3 m
 limit (fixed): 180 s. A refusal, a restart or a replacement that anybody saw ends it. If the portal does not take the
 connection, the lease is proven again before the next try, so a replaced machine is named. Programs (`--json`, MCP)
 always make a new proof. The pinned host key is checked on every connection. The portal's session is kept beside the
-keys of the lease for at most an hour, readable by you alone. Each call starts a fresh OpenSSH process whose ProxyCommand is
+keys of the lease for at most an hour, readable by you alone. Each call starts a fresh OpenSSH process, whose
+ProxyCommand is
 `dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
 the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
 a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the

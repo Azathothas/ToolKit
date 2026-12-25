@@ -174,6 +174,10 @@ compute_tools() {
   cp "$CW_DIR"/main.go "$CW_DIR"/session.go "$CW_DIR"/ws_dial.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
   (cd "$build" && sh "$CW_DIR/build-relay.sh")
   install -m 755 "$build/dbrelay" "$BIN/dbrelay"
+  if [ "$(pin podportal 2)" != - ]; then # an open pin: dbrelay serves the portal
+    fetch "$(pin podportal 3)" "$(pin podportal 4)" "$build/podportal"
+    install -m 755 "$build/podportal" "$BIN/podportal"
+  fi
   install -m 644 "$CW_DIR/lease-sshd.conf" "$CW_DIR/lease-sshd.py" "$CW_DIR/isolate.sh" "$SHARE/"
   prefix=$OPT/compute-packages
   mkdir -p "$prefix"

@@ -46,6 +46,7 @@ PROGRAMS = {
     "rootbox": ("rootbox", 0o755),
     "cw-session-start": ("session-start.sh", 0o755),
     "dbrelay": (None, 0o755),
+    "podportal": (None, 0o755),
 }
 
 
@@ -113,6 +114,8 @@ def plan(found, files):
         text, action = None, None
         if expected and key == "dbrelay" and all(source in files for source in RELAY_SOURCES):
             action = "build"
+        elif expected and key == "podportal" and "pins.tsv" in files:
+            action = "fetch"
         elif expected and item["path"] in found["contents"]:
             action, text = "restore", found["contents"][item["path"]]
         elif expected and name in files:
@@ -122,7 +125,8 @@ def plan(found, files):
             path, (target, digest, _, link, recorded) = item["path"], expected[:5]
             # The bake recorded the mode of the link itself when it had root and moved the program.
             mode = recorded & 0o777 if link is None else mode
-            writes.append({"path": path, "target": target, "link": link, "digest": digest, "mode": mode, "text": text})
+            item = {"path": path, "target": target, "link": link, "digest": digest, "mode": mode, "text": text}
+            writes.append({**item, "fetch": key} if action == "fetch" else item)
     return rows, writes
 
 

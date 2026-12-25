@@ -120,6 +120,8 @@ test -d "$dir"
 umask 077
 DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
+# The platform sets these for its own programs. The relay gets none of them.
+for name in $(env | sed -n 's/^\\(RUST_[A-Z_]*\\|CODEX_[A-Z_]*\\)=.*/\\1/p'); do unset "$name"; done
 setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" -pid "$4" -birth "$5" \
   </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
@@ -442,6 +444,25 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     manager._store(worker, row)
 
 
+def relay_pin():
+    """The program that serves the portal: podportal with this digest, or dbrelay while its pin is open."""
+    from .cloud_worker_env import portal_pin
+
+    digest = portal_pin()
+    return ["podportal=" + digest] if digest else []
+
+
+def plain_podportal(manager, row, endpoint, token):
+    """Start podportal on a machine without a guest. False: its pin is open, or the machine was baked without it."""
+    if not (pin := relay_pin()):
+        return False
+    from .compute_guest import KIT
+
+    program = (KIT / "portal.py").read_text(encoding="utf8")
+    verifier = hashlib.sha256(bytes.fromhex(token)).hexdigest()
+    return shell(manager, row, ["python3", "-IB", "-c", program, "plain", *endpoint, verifier, *pin]) == ""
+
+
 def start_portal(manager, worker, row):
     url = origin(manager, row)
     identity(manager, row)
@@ -480,13 +501,14 @@ def start_portal(manager, worker, row):
             info["birth"],
             hashlib.sha256(bytes.fromhex(token)).hexdigest(),
             *host_options,
+            *relay_pin(),
         ]
         response = execute(manager, row, argv, 30)
         if legacy and response == "legacy-first-use":
             local(manager, worker, row)
             response = execute(manager, row, argv, 30, environment={"DBRELAY_FIRST_USE": token})
         require(not response, "Guest portal did not start.")
-    else:
+    elif not plain_podportal(manager, row, [worker, url, str(port), str(info["pid"]), info["birth"]], token):
         shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url

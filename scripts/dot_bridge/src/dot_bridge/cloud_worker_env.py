@@ -306,6 +306,9 @@ def parse_pins(text: str) -> list[dict[str, str]]:
         if row["kind"] == "toolchain":
             rows.append(row)
             continue
+        if row["name"] == "podportal" and (row["version"], row["url"], row["sha256"]) == ("-", "-", "-"):
+            rows.append(row)  # The open pin: see pins.tsv.
+            continue
         row["sha256"] = row["sha256"].removeprefix("PINNED_SHA256=")
         if not _HEX64.fullmatch(row["sha256"]):
             raise CloudEnvConfigError(f"pins.tsv line {n}: {row['name']} has no SHA-256.")
@@ -321,6 +324,12 @@ def parse_pins(text: str) -> list[dict[str, str]]:
         if required not in seen:
             raise CloudEnvConfigError(f"pins.tsv has no {required} row.")
     return rows
+
+
+def portal_pin() -> str | None:
+    """The SHA-256 of podportal, or None while its pin is open and dbrelay serves the portal."""
+    row = next((r for r in parse_pins(_read_text(SOURCE_DIR / "pins.tsv")) if r["name"] == "podportal"), None)
+    return row["sha256"] if row and row["sha256"] != "-" else None
 
 
 def load_sources(source_dir: Path | None = None) -> Sources:

@@ -463,3 +463,59 @@ def test_generated_ssh_config_says_how_to_forward_a_port(tmp_path):
 
     text = ssh_config(tmp_path)
     assert "ssh -L 8080:127.0.0.1:80 NAME.dbr" in text and "ClearAllForwardings" not in text
+
+
+# --- podportal, the relay whose pin can still be open ---------------------------------------------------------
+
+
+@pytest.fixture
+def with_podportal(lease, monkeypatch):
+    """The same machine, baked by an installer whose pin of podportal is set."""
+    from dot_bridge import compute_draft
+
+    lease.download = b"podportal"
+    text = (cwe.SOURCE_DIR / "pins.tsv").read_text(encoding="utf8")
+    row = next(line for line in text.splitlines() if line.startswith("podportal\t"))
+    digest = hashlib.sha256(lease.download).hexdigest()
+    pins = text.replace(
+        row, f"podportal\t1.0\thttps://x/1.0/podportal\tPINNED_SHA256={digest}\tbin\t-\talways"
+    ).encode()
+    lease.write(f"{SHARE}/pins.tsv", pins)
+    lines = [line for line in lease.script.splitlines(keepends=True) if not line.startswith("cw_file pins.tsv ")]
+    body = base64.b64encode(pins).decode()
+    lease.script = "".join([*lines, f"cw_file pins.tsv 644 {hashlib.sha256(pins).hexdigest()} {body}\n"])
+    lease.podportal = lease.write(".local/bin/podportal", lease.download)
+    lease.manifest = cwe.guest_manifest(lease, "env", relay_digest=lease.pin)
+    recipe = hashlib.sha256(lease.script.encode()).hexdigest()
+    lease.row["compute"]["publication"].update(manifest=lease.manifest, recipe=recipe)
+    monkeypatch.setitem(compute_draft.BOUND_RECIPES, recipe, ("0" * 16, lease.pin))
+    return lease
+
+
+def test_podportal_is_attested_and_fetched_again(with_podportal, monkeypatch):
+    lease, run = with_podportal, subprocess.run
+
+    def fetch(argv, **kw):
+        if argv[0] == "curl":
+            Path(argv[argv.index("-o") + 1]).write_bytes(lease.download)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        return run(argv, **kw)
+
+    monkeypatch.setattr(subprocess, "run", fetch)
+    assert lease.verify() == lease.manifest
+    lease.podportal.write_bytes(b"another one")
+    with pytest.raises(cwe.CloudEnvConfigError, match="podportal"):
+        lease.verify()
+    lease.download = b"not what the pin says"
+    out, code = lease.repair(apply=True)
+    assert code == 1 and "does not match its pin" in out["programs"][0]["detail"]
+    assert lease.podportal.read_bytes() == b"another one"
+    lease.download = b"podportal"
+    out, code = lease.repair(apply=True)
+    assert code == 0 and lease.podportal.read_bytes() == b"podportal" and lease.verify() == lease.manifest
+
+
+def test_a_podportal_of_the_user_never_refuses_a_machine_baked_without_one(host):
+    assert host.verify() == host.manifest
+    host.write(".local/bin/podportal", b"the user's own")
+    assert host.verify() == host.manifest

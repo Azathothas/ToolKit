@@ -123,7 +123,8 @@ own_programs() { # root: the attested programs move out of the home, where the a
   install -d -m 755 "$p"
   for f in share/dot-bridge-cloud-worker/lease-sshd.py share/dot-bridge-cloud-worker/lease-sshd.conf \
     share/dot-bridge-cloud-worker/isolate.sh share/dot-bridge-cloud-worker/env.sh \
-    share/dot-bridge-cloud-worker/pins.tsv bin/dbrelay bin/rootbox bin/cw-session-start; do
+    share/dot-bridge-cloud-worker/pins.tsv bin/dbrelay bin/rootbox bin/cw-session-start bin/podportal; do
+    [ "$f" != bin/podportal ] || [ -e "$CW_HOME/.local/$f" ] || continue # its pin is open
     mode=644
     case $f in bin/*) mode=755 ;; esac
     install -m "$mode" "$CW_HOME/.local/$f" "$p/${f##*/}"

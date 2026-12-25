@@ -1,9 +1,10 @@
 """Put the bridge's own programs back on a lease (`compute repair --apply`). Runs as the login user.
 
 argv: manifest digest, relay digest, base64 of gzip of JSON
-{"files": [{path, target, link, digest, mode, text}], "relay": {name: text}}.
-A file with no text is the relay, which is built from the pinned sources. Nothing is written unless the bytes match
-the recorded digest. A replaced file is kept in the state directory. Prints JSON {path: null or the failure}.
+{"files": [{path, target, link, digest, mode, text, fetch}], "relay": {name: text}}.
+A file with no text is the relay, which is built from the pinned sources. `fetch` names a row of the pins instead.
+Nothing is written unless the bytes match the recorded digest. A replaced file is kept in the state directory.
+Prints JSON {path: null or the failure}.
 """
 
 import base64
@@ -39,17 +40,27 @@ def build(sources, pin):
 
         if data := compiled(home / ".local/opt/go"):
             return data
-        row = next(line.split("\t") for line in sources["pins.tsv"].splitlines() if line.startswith("go\t"))
-        archive = folder / "go.tar.gz"
-        fetch = ["curl", "-fsSL", "--retry", "3", "--max-time", "300", "-o", str(archive), row[2]]
-        subprocess.run(fetch, check=True, capture_output=True)
-        with archive.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != row[3].removeprefix("PINNED_SHA256="):
-                raise ValueError("The downloaded Go release does not match its pin.")
+        archive = download(sources, "go", folder / "go.tar.gz")
         subprocess.run(["tar", "-xzf", str(archive), "-C", str(folder)], check=True, capture_output=True)
         if data := compiled(folder / "go"):
             return data
         raise ValueError("The rebuilt relay does not match its pin.")
+
+
+def download(sources, name, path):
+    """Fetch the file of one pins.tsv row and check it."""
+    row = next(line.split("\t") for line in sources["pins.tsv"].splitlines() if line.startswith(name + "\t"))
+    fetch = ["curl", "-fsSL", "--retry", "3", "--max-time", "300", "-o", str(path), row[2]]
+    subprocess.run(fetch, check=True, capture_output=True)
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != row[3].removeprefix("PINNED_SHA256="):
+            raise ValueError(f"The downloaded file of {name} does not match its pin.")
+    return path
+
+
+def fetched(sources, name):
+    with tempfile.TemporaryDirectory(dir=state) as folder:
+        return download(sources, name, Path(folder) / name).read_bytes()
 
 
 def privileged(*argv):
@@ -76,7 +87,10 @@ def install(target, data, mode):
 
 def restore(item, sources, pin):
     path, target = Path(item["path"]), Path(item["target"])
-    data = build(sources, pin) if item["text"] is None else item["text"].encode()
+    if item.get("fetch"):
+        data = fetched(sources, item["fetch"])
+    else:
+        data = build(sources, pin) if item["text"] is None else item["text"].encode()
     if hashlib.sha256(data).hexdigest() != item["digest"]:
         raise ValueError("The approved installer holds other bytes than the bake recorded.")
     kept = state / "replaced"
