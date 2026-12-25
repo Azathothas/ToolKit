@@ -40,7 +40,9 @@ for key in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",Pat
 def left(): return until-time.monotonic()
 def missed(path,why): unfinished.append(str(path)+" ("+why+")")
 def run(path,*argv):
+    # A damaged repository must not be answered for by the one around it.
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
+    env["GIT_CEILING_DIRECTORIES"]=str(Path(path).parent)
     done=subprocess.run([git,"-c","safe.directory=*","-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
         stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="replace",timeout=max(0.1,left()))
     if done.returncode: raise ValueError((done.stderr.strip().splitlines() or ["git failed"])[-1][:200])
@@ -59,6 +61,13 @@ def check(path,bare=False):
         # The user's own settings can hide new files or changed submodules. They do not count here.
         asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--ignore-submodules=none")
         files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
+        # Files that the user told git to skip: git status never compares them.
+        flags=[] if bare else [item for item in run(path,"ls-files","-v","-z").split("\0") if item]
+        quiet=[item[2:] for item in flags if (item[0]=="S" or item[0].islower()) and (path/item[2:]).is_file()]
+        if quiet:
+            kept=[item.split()[1] for item in run(path,"ls-files","-s","-z","--",*quiet).split("\0") if item]
+            now=run(path,"hash-object","--",*quiet).split()
+            files+=[name for name,old,new in zip(quiet,kept,now) if old!=new]
         row.update(uncommitted=len(files),files=files[:10])
         try: row["branch"]=run(path,"symbolic-ref","--short","-q","HEAD").strip()
         except ValueError: pass
@@ -69,6 +78,11 @@ def check(path,bare=False):
         if tips:
             commits=run(path,"log","--format=%h %s",*tips,"--not","--remotes",*(["--branches"] if linked else []))
             commits=commits.splitlines()
+            if not linked and run(path,"for-each-ref","--count=1","refs/tags"):
+                # A clone brings tags that are on no branch. Only a commit that was made since the start counts.
+                made=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(since))
+                others=("--not",*tips,"--remotes")
+                commits+=run(path,"log","--format=%h %s","--since="+made,"--tags",*others).splitlines()
             row.update(unpushed=len(commits),commits=[line[:100] for line in commits[:5]])
         if not linked and run(path,"for-each-ref","refs/stash"):
             row["stashes"]=int(run(path,"rev-list","--walk-reflogs","--count","refs/stash"))
@@ -119,8 +133,10 @@ while queue:
     check(*queue.pop())
 lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
-print(json.dumps(dict(looked_in=[str(work),str(home)],complete=not unfinished,unfinished=unfinished[:10],
-    repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))))
+found=dict(looked_in=[str(work),str(home)],complete=not unfinished,unfinished=unfinished[:10],
+    repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
+# A file name need not be UTF-8, but the report is.
+print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
 """
 
 

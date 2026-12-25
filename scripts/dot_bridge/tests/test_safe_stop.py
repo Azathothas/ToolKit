@@ -478,6 +478,55 @@ def test_a_new_branch_without_a_commit_does_not_hide_the_others(work, tmp_path):
     assert row["unpushed"] == 1 and row["commits"][0].endswith("only here") and "problem" not in row
 
 
+def test_a_damaged_repository_inside_another_one_is_not_called_clean(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("vendor/\n")
+    (app / "vendor").mkdir()
+    inner = repository(app / "vendor/tool")
+    (inner / ".git/HEAD").unlink()
+    rows = by_path(work.look())
+    assert set(rows) == {str(inner)} and rows[str(inner)]["problem"]
+
+
+def test_a_commit_that_only_a_tag_keeps_is_found_and_the_tags_of_a_clone_are_not(work, tmp_path):
+    remote = tmp_path / "remote.git"
+    app = repository(work.folder / "app", remote)
+    old = {**os.environ, "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2001-01-01T00:00:00Z"}
+    git(app, "checkout", "-q", "--detach")
+    argv = ["git", "-C", str(app), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q"]
+    subprocess.run([*argv, "--allow-empty", "-m", "an old release"], env=old, check=True)
+    git(app, "tag", "v1")
+    git(app, "checkout", "-q", "-")
+    os.utime(work.key, (time.time() - 3600,) * 2)
+    assert str(app) not in by_path(work.look())
+    git(app, "checkout", "-q", "--detach")
+    git(app, "commit", "-q", "--allow-empty", "-m", "only here")
+    git(app, "tag", "mine")
+    git(app, "checkout", "-q", "-")
+    row = by_path(work.look())[str(app)]
+    assert row["unpushed"] == 1 and row["commits"][0].endswith("only here")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_change_that_git_was_told_to_skip_is_found(work, tmp_path, flag):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "update-index", flag, "a")
+    assert str(app) not in by_path(work.look())
+    (app / "a").write_text("changed quietly")
+    assert by_path(work.look())[str(app)]["files"] == ["a"]
+    (app / "a").unlink()  # as in a sparse checkout
+    assert str(app) not in by_path(work.look())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs names that are not UTF-8")
+def test_a_name_that_is_not_utf8_does_not_break_the_report(work):
+    with open(os.fsencode(work.folder) + b"/caf\xe9", "w") as file:
+        file.write("x")
+    found = work.look()
+    json.dumps(found, ensure_ascii=False).encode("utf-8")
+    assert found["data"][0]["path"].endswith("/caf?") and found["data"][0]["files"] == 1
+
+
 def test_an_empty_repository_is_no_loss(work):
     (work.folder / "new").mkdir()
     git(work.folder / "new", "init", "-q")
