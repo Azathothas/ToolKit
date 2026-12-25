@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=8c075be35fea09e2e5dc1f7f0e1e9bd4fb2c0cb8b0d1f8770586278868fad701 -->
+<!-- bridge-sha256: PinnedSha256=3b67a5272c28aec8f648e792aa2c7579e64f90ba7dd24bcd93291dd167a90593 -->
 
 # dot-bridge-operator
 
@@ -1234,7 +1234,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, the next server retries the archive for a day. `cleanup_retry_at` shows the next attempt.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
