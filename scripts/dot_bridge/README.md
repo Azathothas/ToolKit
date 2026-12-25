@@ -2490,7 +2490,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute attach
 
@@ -2503,7 +2503,7 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute proxy
 
@@ -2516,7 +2516,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {auto,quick,portal,platform,rendezvous}` | `optional, default auto` | `auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or command: the platform's own tunnel, then the portal.` |
+| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
@@ -5810,12 +5810,12 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens the
-platform route or one owner-portal WebSocket with the per-lease token. The relay behind the portal accepts at most four
-connections at once. A new boot
-with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
-`restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
-`compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
+owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
+four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
+lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
+reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says that the new container has none,
+and frees the configuration.
 
 After a restart status shows `lease_restarted` until all checks passed again. The timer repeats a pass that failed, at
 first after about 2 minutes and then after longer waits. Bridge limit (fixed): 30 minutes. `compute up --resume`
@@ -5867,7 +5867,7 @@ the timer checks again after 30 s.
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-Routes: `platform`, the portal, `tailnet` for an enrolled guest, and rendezvous by name.
+Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
@@ -5878,12 +5878,14 @@ on this PC, and neither the portal nor the relay. The platform's SSH server on p
 the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
 route.
 
-`compute ssh` and the stanza of `compute ssh-config` try this route first, because it needs neither the portal nor the
-relay. If it fails, the portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the
-first open one is used.
+A login starts with the portal. If the portal is not open after 3 seconds, this route starts beside it, and it starts
+at once if the portal refuses or cannot be reached. The first open one is used, and one line on stderr names the fault
+of the portal. The next logins to that lease start with this route for 5 minutes, or until the portal opens again.
 
-A connection that lasts, with `compute proxy NAME`, and a copy over MCP take the portal first, and this route if the
-portal refuses or stays away for about 8 seconds. One line on stderr then names the reason.
+A login takes as long as over the portal. Choose this route yourself for one large upload: 64 MB went up with 46
+Mbit/s, and with 25 over the portal (median of 3 each, and some uploads ran at 10 to 15). Several uploads at once were
+faster over the portal, and downloads were the same. `dot_bridge compute ssh-config --route platform --output up.conf`
+makes a file for it, and then `scp -F up.conf FILE dev.dbr:/workspace/` uses it.
 
 After a failure this route is left out for 1 minute, and for twice as long after each further one. Bridge limit
 (fixed): 10 minutes. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls

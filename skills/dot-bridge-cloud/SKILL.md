@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=c1c280110313c707d923a0a99d71427ef76427d411e9b05ea5b93c171e16dc1f -->
+<!-- bridge-sha256: PinnedSha256=4a8b6534c308298313e6db4c8d70001a57a95539aadf343efd43e4af76e512ea -->
 
 # dot-bridge-cloud
 
@@ -596,7 +596,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute attach
 
@@ -609,7 +609,7 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute proxy
 
@@ -622,7 +622,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {auto,quick,portal,platform,rendezvous}` | `optional, default auto` | `auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or command: the platform's own tunnel, then the portal.` |
+| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
