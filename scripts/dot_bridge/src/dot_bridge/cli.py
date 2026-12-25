@@ -931,7 +931,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
-    cesub.add_parser("list", parents=[sub_globals], help="List configurations linked to this profile.")
+    cesub.add_parser(
+        "list",
+        parents=[sub_globals],
+        help="List every configuration that you own and mark those linked to this profile.",
+    )
     pool_warning = (
         "Create N numbered worker configurations, each with its own draft slot. This CLI never "
         "deletes configurations. Use cloudenv select default to clear a selection and env stop to "

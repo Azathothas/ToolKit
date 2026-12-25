@@ -81,18 +81,25 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             selected_id = owned_matches[0].get("id")
         local_ids.add(selected_id)
         for cfg in configs:
-            if not cfg.get("id") or cfg["id"] not in local_ids or _field(cfg, "is_owner") is not True:
+            if _field(cfg, "is_owner") is not True:
+                continue
+            linked = bool(cfg.get("id")) and cfg["id"] in local_ids
+            if not linked and not configurations_only:
                 continue
             name = cfg.get("name") or "(unnamed)"
-            selected = cfg["id"] == selected_id
+            selected = linked and cfg["id"] == selected_id
             entry(
                 "configuration",
                 name,
                 "ready" if is_ready(cfg) else "present",
                 ["cloudenv", "select", "default"] if selected else None,
+                # An unreadable local record cannot prove that nothing links here.
+                linked=True if linked else None if errors else False,
                 selected=selected,
                 action_effect="Clear selection" if selected else None,
-                reason="The CLI supports deselecting persistent configurations. It has no deletion command.",
+                reason="The CLI supports deselecting persistent configurations. It has no deletion command."
+                if linked
+                else "No lease, selection or pending snapshot on record in this profile uses it.",
             )
 
     if configurations_only:
@@ -100,7 +107,22 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         for row in rows:
             if row["action_argv"]:
                 row.update(_display_command(row["action_argv"]))
-        return dict(status="partial" if errors else "complete", configurations=rows, count=len(rows), errors=errors)
+        linked = sum(row["linked"] is True for row in rows)
+        if "configurations" in errors:
+            summary = "The configuration listing of the service could not be read."
+        else:
+            summary = f"{linked} linked, {len(rows) - linked} more owned at the service."
+            if errors:
+                summary += " Some local records could not be read, so links can be missing."
+        return dict(
+            status="partial" if errors else "complete",
+            summary=summary,
+            configurations=rows,
+            count=len(rows),
+            linked_count=linked,
+            unlinked_count=len(rows) - linked,
+            errors=errors,
+        )
 
     bindings = {}
     agents = {}
