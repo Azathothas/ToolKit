@@ -200,15 +200,18 @@ def test_no_secret_in_a_command_line(farm):
     farm.spawn(prompt="SLEEP 2")
     farm.phase("w", "working")
     secret = next(host.rglob("client-home/token")).read_bytes()
-    lines = b""
+    lines, ours = b"", b""
     for entry in Path("/proc").glob("[0-9]*/cmdline"):
         try:
-            lines += entry.read_bytes()
+            lines += (line := entry.read_bytes())
+            # Programs of other people on this computer can have a digest in their command line.
+            if str(farm.folder).encode() in line + (entry.parent / "environ").read_bytes():
+                ours += line
         except OSError:
             continue
     log = (farm.home / ".dot_bridge/machines/machines.json").read_bytes()
-    assert b"exec" in lines and secret not in lines and secret not in log
-    assert not re.search(rb"[0-9a-f]{64}", lines)
+    assert b"exec" in ours and secret not in lines and secret not in log
+    assert not re.search(rb"[0-9a-f]{64}", ours)
 
 
 def test_wait_returns_when_any_worker_ends(farm):
