@@ -689,6 +689,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
     proxy.add_argument("--route", choices=("portal", "rendezvous"), default="portal")
+    proxy.add_argument("--share", metavar="WHO", help="Carry the login of a receiver of compute share.")
     proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
         "known-host",
@@ -768,6 +769,37 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
+    share_parser = compute_actions.add_parser(
+        "share",
+        parents=[sub_globals],
+        help="Hand machines to another agent, tool or person as ordinary SSH machines, and take them back.",
+        description="The receiver gets a folder with a key of its own and an ssh_config, and needs nothing else than "
+        "ssh. The key opens only these machines, until the end that you set. The receiver cannot move the end, reach "
+        "another lease or end this one. Without --to it lists what is shared. The same command again moves the end, "
+        "and after a machine was replaced it points the name at the new one.",
+    )
+    share_parser.add_argument("names", nargs="*", metavar="NAME", help="Names or handles of leases.")
+    share_parser.add_argument("--to", metavar="WHO", help="The receiver, for example bob. One key and folder for each.")
+    share_parser.add_argument(
+        "--for", dest="share_for", metavar="DURATION", help="Until when, from now (default: 24h, at most 30d)."
+    )
+    share_parser.add_argument("--as", dest="share_name", metavar="NAME", help="The machine's name for the receiver.")
+    share_parser.add_argument(
+        "--key",
+        metavar="FILE",
+        help="The receiver's own Ed25519 public key. Then no private key is made or handed over.",
+    )
+    share_parser.add_argument(
+        "--out", metavar="DIR", help="The folder for the receiver (default: dot-bridge-shares/WHO in your home)."
+    )
+    share_parser.add_argument(
+        "--tailnet",
+        action="store_true",
+        help="For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.",
+    )
+    share_parser.add_argument(
+        "--off", action="store_true", help="Take it back now, with all connections and programs of the receiver."
+    )
     grow_parser = compute_actions.add_parser(
         "grow",
         parents=[sub_globals],
@@ -3430,7 +3462,7 @@ def main(argv: list[str] | None = None) -> int:
                 manager = Environments(pctx.codex_home, backend, asb)
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
-                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow"):
+                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow", "share"):
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
@@ -3464,6 +3496,9 @@ def main(argv: list[str] | None = None) -> int:
                     def say(message):
                         print(message, file=sys.stderr, flush=True)
 
+                    from .compute_share import tell_before_end
+
+                    tell_before_end(manager, args.handle, say)
                     options = {"skip_copy": True} if args.skip_copy else {}
                     refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say, **options)
                     report, code = refused or down(manager, args.handle, say, **options)
@@ -3471,6 +3506,14 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_autostart import settle_quietly
 
                         settle_quietly(manager.home)
+                elif args.compute_action == "share":
+                    from .compute_machine import wants_table
+                    from .compute_share import command as share_command
+                    from .compute_share import table as share_table
+
+                    report, code = share_command(manager, args)
+                    if "shares" in report and "schema" in report and "handle" not in report and wants_table(args):
+                        report = share_table(report)
                 elif args.compute_action == "grow":
                     from .compute_grow import grow, tell
 
@@ -3487,7 +3530,14 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_session import run_proxy
 
                     chosen = args.handle, args.route
-                    code = run_proxy(manager, *chosen, host_plane=True) if args.host else run_proxy(manager, *chosen)
+                    if args.share:
+                        from .compute_share import run_carry
+
+                        code = run_carry(manager, args.handle, args.share)
+                    elif args.host:
+                        code = run_proxy(manager, *chosen, host_plane=True)
+                    else:
+                        code = run_proxy(manager, *chosen)
                     report = None
                 elif args.compute_action == "known-host":
                     from .compute_session import run_known_host

@@ -439,6 +439,12 @@ def silent_timer(lease):
     return f"The lease timer has not looked at it {since}. Any compute up, keep or extend command starts the timer."
 
 
+def shared(lease):
+    from .compute_share import line
+
+    return [line(view) for view in lease.get("shares") or ()]
+
+
 def table(report):
     """The leases as a table with one line for each thing to know, and how much else the listing has."""
     leases = [r for r in report["resources"] if r["kind"] == "lease" and r.get("compute")]
@@ -451,7 +457,7 @@ def table(report):
             lease = row["compute"]
             name = lease.get("name") or row["name"]
             restarted = (lease.get("restarted") or {}).get("detail")
-            for text in (restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
+            for text in (*shared(lease), restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
                 if text:
                     lines.append(f"{name}: {text}")
     else:

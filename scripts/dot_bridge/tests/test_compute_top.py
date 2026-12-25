@@ -60,6 +60,7 @@ KEYS = [
     "expires_at",
     "remaining_seconds",
     "kept_until",
+    "shares",
     "warnings",
 ]
 

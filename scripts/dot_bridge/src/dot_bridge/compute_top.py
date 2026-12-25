@@ -83,6 +83,7 @@ def machine(home, profile, handle, row, now):
         "expires_at": lease["expires_at"],
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
+        "shares": lease["shares"] or [],
         "warnings": found,
     }
 
@@ -153,7 +154,8 @@ def table(answer):
     else:
         lines = ["No compute lease on this PC. dot_bridge compute up NAME starts one."]
     for row in machines:
-        lines += [f"{row['name'] or row['handle']}: {found['text']}" for found in row["warnings"]]
+        told = [found["text"] for found in row["warnings"]] + compute_machine.shared(row)
+        lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 
 

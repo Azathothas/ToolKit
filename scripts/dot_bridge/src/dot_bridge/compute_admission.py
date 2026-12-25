@@ -1044,6 +1044,8 @@ PARALLEL = (
     "stopped_since",
     "host_route",
     "admission_revision",
+    "shares",
+    "shares_revision",
 )
 
 
@@ -2093,7 +2095,9 @@ def connect(manager, args, *, attempt=0):
         require(session_admitted(member), "Lease admission incomplete.")
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
-        program = getattr(args, "as_json", False) or getattr(args, "capture", None) is not None
+        # `standing`: the caller of a capture has just proven the lease (compute_share.carry).
+        captured = getattr(args, "capture", None) is not None and not getattr(args, "standing", False)
+        program = getattr(args, "as_json", False) or captured
         standing = not program and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
         with state(manager, worker):

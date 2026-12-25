@@ -1,0 +1,241 @@
+"""The door of a shared machine with a real OpenSSH server and client: `share_door` as it runs on a machine."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_share, share_door, share_folder
+
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not Path(share_door.SSHD).is_file(),
+    reason="Needs Linux with an OpenSSH server",
+)
+PYTHON = "/usr/bin/python3"  # as on a machine
+A, B = "a" * 16, "b" * 16
+
+
+@pytest.fixture
+def machine(tmp_path):
+    """A home folder with the program, and the keys of two receivers."""
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if k != share_door.MARK}
+    env.update(HOME=str(home), HTTPS_PROXY="http://proxy.test:3128", HTTP_PROXY="http://name:word@proxy.test:3128")
+    keys = {}
+    for who in ("bob", "eve"):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(tmp_path / who)], check=True)
+        keys[who] = share_folder.public_key((tmp_path / f"{who}.pub").read_text())
+    said, revision = {}, [0]
+
+    def apply(shares, rev=None):
+        revision[0] = rev or revision[0] + 1
+        spec = json.dumps({"revision": revision[0], "shares": shares})
+        argv = [PYTHON, "-IB", "-c", compute_share.PROGRAM.read_text(), "apply", spec]
+        done = subprocess.run(argv, env=env, cwd="/tmp", capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        out = json.loads(done.stdout)
+        said.update({ident: share["host_key"] for ident, share in out.get("shares", {}).items()})
+        return out
+
+    def door(who="bob", minutes=10, **more):
+        return {"key": keys[who], "until": time.time() + 60 * minutes, "port": None, **more}
+
+    def ssh(ident, who, *command, popen=False, port=None, **options):
+        known = tmp_path / f"known-{ident}"
+        known.write_text(f"box {said.get(ident, keys['eve'])}\n")
+        # The bytes of `serve` as they come through a login of the owner, whose shell can print something first.
+        carry = f"ProxyCommand=sh -c 'echo hello from a login file; {compute_share.SERVE}' _ {ident}"
+        way = ["-p", str(port)] if port else ["-o", carry]
+        argv = ["ssh", "-F", "none", *way, "-i", str(tmp_path / who)]
+        for option in ("HostKeyAlias=box", f"UserKnownHostsFile={known}", "StrictHostKeyChecking=yes", "BatchMode=yes"):
+            argv += ["-o", option]
+        argv += ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "127.0.0.1", *command]
+        run = subprocess.Popen if popen else subprocess.run
+        pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return run(argv, env=env, **pipes, **options)
+
+    yield SimpleNamespace(
+        home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=home / ".local/state/dot-bridge-shares"
+    )
+    apply({})
+
+
+def until(check, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def running(pid):
+    """A zombie has ended: on a test machine nobody may reap it."""
+    fields = share_door.read(Path(f"/proc/{pid}/stat")).rpartition(")")[2].split()
+    return bool(fields) and fields[0] != "Z"
+
+
+def test_the_receivers_key_opens_the_door_and_no_other_does(machine):
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    done = machine.ssh(A, "bob", "echo $DOT_BRIDGE_SHARE $HTTPS_PROXY [$HTTP_PROXY]; exit 3")
+    assert (done.returncode, done.stdout.split()) == (3, [A, "http://proxy.test:3128", "[]"]), done.stderr
+    assert "/usr/bin" in machine.ssh(A, "bob", "echo $PATH").stdout
+    refused = machine.ssh(A, "eve", "true")
+    assert refused.returncode == 255 and "Permission denied (publickey)" in refused.stderr
+    assert machine.ssh(B, "eve", "true").returncode == 0
+
+    def state():
+        return machine.apply({A: machine.door("bob"), B: machine.door("eve")})["shares"]
+
+    assert until(lambda: not state()[A]["sessions"])
+    seen = state()
+    assert (seen[A]["logins"], seen[A]["sessions"], seen[B]["logins"]) == (2, 0, 1)
+    assert abs(seen[A]["last_login"] - time.time()) < 60
+
+
+def test_files_and_forwards_work_as_on_any_machine(machine, tmp_path):
+    machine.apply({A: machine.door()})
+    big = tmp_path / "big"
+    big.write_bytes(os.urandom(3_000_000))
+    config = f"ProxyCommand=sh -c '{compute_share.SERVE}' _ {A}"
+    options = ["-F", "none", "-i", str(tmp_path / "bob"), "-o", config, "-o", "HostKeyAlias=box"]
+    options += ["-o", f"UserKnownHostsFile={tmp_path / f'known-{A}'}", "-o", "IdentityAgent=none"]
+    machine.ssh(A, "bob", "true")  # writes the pin file
+    env = {**os.environ, "HOME": str(machine.home)}
+    subprocess.run(["scp", "-q", *options, str(big), f"box:{tmp_path}/copy"], check=True, env=env, timeout=60)
+    assert (tmp_path / "copy").read_bytes() == big.read_bytes()
+
+
+def test_taking_it_back_ends_everything_of_this_receiver_and_nothing_else(machine):
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    owners = subprocess.Popen(["sleep", "300"])
+    busy = "setsid nohup sleep 301 >/dev/null 2>&1 & echo $!; trap '' TERM HUP; echo $$; while :; do sleep 1; done"
+    mine, other = machine.ssh(A, "bob", busy, popen=True), machine.ssh(B, "eve", busy, popen=True)
+    try:
+        bobs, eves = ([int(one.stdout.readline()) for _ in range(2)] for one in (mine, other))
+        assert all(map(running, bobs + eves))
+        assert machine.apply({A: machine.door("bob"), B: machine.door("eve")})["shares"][A]["sessions"] == 1
+        started = time.monotonic()
+        out = machine.apply({B: machine.door("eve")})
+        assert time.monotonic() - started < 10 and out["ended"] >= 3 and list(out["shares"]) == [B]
+        assert until(lambda: not any(map(running, bobs))) and mine.wait(15) != 0
+        assert all(map(running, eves)) and other.poll() is None and owners.poll() is None
+        assert machine.ssh(A, "bob", "true").returncode == 255 and not (machine.top / A).exists()
+    finally:
+        machine.apply({})
+        for one in (mine, other, owners):
+            one.kill()
+            one.communicate()
+    assert until(lambda: not any(map(running, eves)))
+
+
+def test_the_end_cuts_a_running_session_and_a_later_end_does_not(machine):
+    machine.apply({A: machine.door("bob", minutes=0.05), B: machine.door("eve", minutes=0.05)})
+    mine, other = (machine.ssh(i, who, "echo up; sleep 60", popen=True) for i, who in ((A, "bob"), (B, "eve")))
+    try:
+        assert mine.stdout.readline() == other.stdout.readline() == "up\n"
+        machine.apply({A: machine.door("bob", minutes=0.05), B: machine.door("eve")})  # the owner moved the end of eve
+        assert mine.wait(20) != 0 and "sleep" not in machine.ssh(A, "bob", "true").stdout
+        time.sleep(2)
+        assert other.poll() is None and machine.ssh(B, "eve", "true").returncode == 0
+    finally:
+        for one in (mine, other):
+            one.kill()
+            one.communicate()
+
+
+def test_an_older_list_is_ignored(machine):
+    machine.apply({A: machine.door()}, rev=5)
+    machine.apply({}, rev=6)
+    assert machine.apply({A: machine.door()}, rev=5) == {"older": 6} and not (machine.top / A).exists()
+    machine.apply({A: machine.door()}, rev=7)
+    assert machine.ssh(A, "bob", "true").returncode == 0
+
+
+def test_a_door_keeps_its_host_key_over_a_restart_of_the_machine(machine):
+    first = machine.apply({A: machine.door()})["shares"][A]["host_key"]
+    assert first == machine.apply({A: machine.door()})["shares"][A]["host_key"]
+    assert (machine.top.stat().st_mode & 0o777, (machine.top / A / "host").stat().st_mode & 0o777) == (0o700, 0o600)
+
+
+def test_the_way_over_the_tailnet_ends_by_itself(machine):
+    """A listener on the loopback, which the node of the guest serves. The owner's PC is off when the time is over."""
+    node = machine.home / ".dtn/bin/tailscale"
+    node.parent.mkdir(parents=True)
+    node.write_text(f'#!/bin/sh\necho "$@" >> {machine.home}/served\n')
+    node.chmod(0o755)
+    port = 20_000 + os.getpid() % 9_000
+    machine.apply({A: machine.door("bob", minutes=0.15, port=port), B: machine.door("eve")})
+    assert (machine.home / "served").read_text() == f"serve --bg --tcp={port} tcp://127.0.0.1:{port}\n"
+    listener = int((machine.top / A / "listener").read_text().split("-")[0])
+    machine.apply({A: machine.door("bob", minutes=0.15, port=port), B: machine.door("eve")})
+    assert listener == int((machine.top / A / "listener").read_text().split("-")[0])  # one listener, not two
+    assert machine.ssh(A, "bob", "id -un", port=port).returncode == 0
+    assert machine.ssh(A, "eve", "true", port=port).returncode == 255
+    session = machine.ssh(A, "bob", "setsid sleep 302 >/dev/null 2>&1 & echo $!; sleep 60", popen=True, port=port)
+    job = int(session.stdout.readline())
+    assert session.wait(30) != 0 and until(lambda: not running(job) and not running(listener))
+    machine.apply({B: machine.door("eve")})
+    assert f"serve --tcp={port} off" in (machine.home / "served").read_text()
+    # After a restart of the machine the listener is gone, and the next look of the lease timer brings it back.
+    machine.apply({A: machine.door("bob", port=port)})
+    os.kill(int((machine.top / A / "listener").read_text().split("-")[0]), signal.SIGKILL)
+    machine.apply({A: machine.door("bob", port=port)})
+    assert machine.ssh(A, "bob", "true", port=port).returncode == 0
+
+
+def test_a_failed_door_is_told_and_costs_no_other(machine):
+    out = machine.apply({A: machine.door("bob", port=20_000 + os.getpid() % 9_000), B: machine.door("eve")})
+    assert "tailscale" in out["failed"][A] and machine.ssh(B, "eve", "true").returncode == 0
+
+
+def test_the_whole_way_from_the_folder_to_the_machine(machine, tmp_path):
+    """The receiver's `ssh -F`, the proxy of the owner's PC with its record, the login, the door, and the end."""
+    folder, home = tmp_path / "bob-folder", tmp_path / "profile"
+    folder.mkdir()
+    shutil.copy(tmp_path / "bob", folder / "key")
+    record = tmp_path / "record.json"
+    machine.apply({A: machine.door()})
+    entry = {"id": A, "way": "this PC", "until": time.time() + 600, "ended": None}
+    record.write_text(json.dumps({"compute": {"shares": {"bob": entry}}}))
+    driver = tmp_path / "driver.py"
+    driver.write_text(f"""
+import json, sys
+sys.path.insert(0, {str(Path(compute_share.__file__).parents[1])!r})
+from dot_bridge import compute_admission, compute_session, compute_share
+class Manager:
+    home = None
+    def record(self, worker): return json.load(open({str(record)!r}))
+compute_session.resolve_handle = lambda manager, host: host
+compute_admission.authorize = lambda *a, **k: None
+# The login of the owner: the same command, with a shell of the machine in place of ssh.
+compute_admission.connect = lambda manager, args: (None, args.capture(args.remote_command, None).returncode)
+compute_share.WATCH_S = 0.3
+sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
+""")
+    where = [f"ProxyCommand {sys.executable} {driver} dev bob"]
+    host_key = " ".join((machine.top / A / "host.pub").read_text().split()[:2])
+    names = dict(key=str(folder / "key"), known=str(folder / "known_hosts"))
+    text = share_folder.block("dev", "0" * 12, "Linux. Yours until later.", where=where, **names)
+    share_folder.put(folder, "dev", "0" * 12, text, host_key)
+    argv = ["ssh", "-F", str(folder / "ssh_config"), "dev"]
+    env = {**os.environ, "HOME": str(machine.home)}
+    done = subprocess.run([*argv, "echo $DOT_BRIDGE_SHARE"], capture_output=True, text=True, env=env, timeout=60)
+    assert (done.returncode, done.stdout, done.stderr) == (0, A + "\n", ""), done
+    session = subprocess.Popen(
+        [*argv, "echo up; sleep 60"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+    )
+    assert session.stdout.readline() == "up\n"
+    # Taken back in the record alone: the machine was not told.
+    record.write_text(json.dumps({"compute": {"shares": {"bob": {**entry, "ended": time.time()}}}}))
+    assert session.wait(15) == 255 and "The owner ended this share" in session.communicate()[1]
+    done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
