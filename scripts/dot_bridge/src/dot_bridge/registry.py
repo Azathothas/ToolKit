@@ -49,6 +49,9 @@ ENVIRONMENT = {
     "BRIDGE_PROFILE_SCRIPT": Environment("acceptance", "Internal acceptance probe", False),
     "CG_PROFILES_CONFIG": Environment("profiles, PS", "Registry override", False),
     "CG_PROFILE_BRIDGE": Environment("distribution", "Pin the bridge launcher for the profile shim", False),
+    "DOT_BRIDGE_RENEWAL_COMMAND": Environment(
+        "renewal", "Set by the bridge for one call that starts a renewal outside a Windows job", False
+    ),
     "CG_PROFILE_RUN": Environment("distribution", "Carry the command of cg_profile run to the profile manager", False),
     "CG_PROFILE_PROBE_PIDS": Environment("PS", "Internal console probe", False),
     "CG_PROFILE_PROBE_SOURCE": Environment("PS", "Internal console probe", False),

@@ -130,6 +130,15 @@ CODEX_CREDITS_HELP = (
 )
 
 
+RENEW_SIGN_IN_HELP = "Renew this profile's sign-in now, while its access token still works."
+RENEW_SIGN_IN_TEXT = (
+    "Renew this profile's sign-in now and show when the access token ended before and ends after it. Running work goes "
+    "on. If another program renews the sign-in at the same time, this command waits for it and asks nothing. It shows "
+    "no token. Exit codes: 0 renewed, here or by another program. 1 not renewed, the old token still counts. "
+    "3 sign in again."
+)
+
+
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
@@ -357,6 +366,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Require verified non-admission. This flag cannot override uncertain evidence.",
     )
+    _add("renew-sign-in", RENEW_SIGN_IN_HELP).description = RENEW_SIGN_IN_TEXT
     update = _add("update", "Install a verified bridge release and refresh profile setup.")
     update.add_argument("--to", metavar="TAG", help="Pin a stable dot-bridge-vX.Y.Z release.")
     update.add_argument("--dry-run", action="store_true", help="Show the install and repair plan.")
@@ -2712,6 +2722,16 @@ def main(argv: list[str] | None = None) -> int:
                 result.get("status") in ("blocked", "stale", "still_fenced")
                 or bool(result.get("managed_recovery_error"))
             )
+        if args.command == "renew-sign-in":
+            from . import renewal
+
+            home = resolve_profile(
+                codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config
+            ).codex_home
+            report, code = renewal.renew_now(home)
+            _emit(report if args.as_json else renewal.words(report), as_json=args.as_json)
+            return code
+
         if args.command == "backups":
             from .install_mcp import backup_report, config_lock
 

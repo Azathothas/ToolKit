@@ -10,6 +10,7 @@ from .registry import process
 
 INTERVAL = 300
 REFRESH_REPORT_NAME = "refresh-last.json"
+OPEN_RENEWAL_NAME = "refresh-open.json"
 
 
 def log_path(home):
@@ -47,11 +48,36 @@ def auth_stamp(home):
 
 def load_refresh_report(home):
     """The last refresh outcome this home recorded (no secrets), or None."""
+    if stored := _stored_without_a_report(home):
+        return stored
     try:
         data = json.loads((home / ".dot_bridge" / REFRESH_REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _stored_without_a_report(home):
+    """A caller can end in the middle of a renewal. The program stores the new key, but nobody writes the report."""
+    folder = home / ".dot_bridge"
+    try:
+        asked = (folder / OPEN_RENEWAL_NAME).stat().st_mtime_ns
+        stored = (home / "auth.json").stat().st_mtime_ns
+        if stored < asked or "asked_at" not in json.loads((folder / OPEN_RENEWAL_NAME).read_text(encoding="utf-8")):
+            return None
+        if (folder / REFRESH_REPORT_NAME).exists() and (folder / REFRESH_REPORT_NAME).stat().st_mtime_ns >= asked:
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+    return {
+        "status": "ok",
+        "strategy": "app_server",
+        "binary_source": None,
+        "fallback_used": False,
+        "attempts": [{"strategy": "app_server", "outcome": "rotated"}],
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stored / 1e9)),
+        "caller_ended": True,
+    }
 
 
 def revoked_sign_in(home, *, asking=False):

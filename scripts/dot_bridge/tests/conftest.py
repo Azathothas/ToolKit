@@ -119,13 +119,17 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     """The refresh ladder tries every discovered codex binary; a test must never reach the host's
     real codex (it would refresh against auth.openai.com) nor wait for a Desktop rotation."""
-    from dot_bridge import auth, runtime_env
+    from dot_bridge import auth, renewal, runtime_env
 
     # Preserve synthetic explicit commands while blocking all automatic discovery.
     def isolated_candidates(explicit=None):
         return [runtime_env.CodexCandidate(explicit, "explicit")] if explicit else []
 
     monkeypatch.setattr(auth, "codex_candidates", isolated_candidates)
+    # Nor a process of its own for a renewal, which would not see any stand-in of the test.
+    monkeypatch.setattr(renewal, "held_by_job", lambda: False)
+    monkeypatch.setattr(renewal, "official_program_runs", lambda: False)
+    monkeypatch.setattr(renewal, "start", lambda *a, **kw: None)
     monkeypatch.setattr(auth, "DESKTOP_ROTATION_WAIT_SECONDS", 0.0)
     runtime_env.reset_clock_skew()
 
