@@ -734,7 +734,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 | `prompt` | Solo workers need a prompt. Batches can use a shared preamble. |
 | `backend` | `dots` (default, Dot credits) or `codex` (Codex credits). `codex` is refused with `codex_credits_disabled` unless the MCP server was started with `--allow-codex-credits`; the refusal says how to opt in. Both backends share a result shape, error codes and paging. On `codex`, `effort_evidence` is `requested`. |
 | `assignments` | 1 to <!--fact:agents.assignments-->4<!--/fact--> items of `{name, prompt}` with optional `files`, `model`, `effort`, `context_window` and `ephemeral` (only `true`; `false` is refused). Each item gets its own worker (on `codex`, its own thread), run in parallel except for managed containers. |
-| `model`, `effort` | <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models can use the latest accepted alternative. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact--> Check `agent_capabilities` for valid choices. |
+| `model`, `effort` | <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models use the next model of its class. A named model stays. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact--> Check `agent_capabilities` for valid choices. |
 | `files` | Up to <!--fact:agents.input_files-->32<!--/fact--> paths under the result root (no `..`, links or junctions) or inline UTF-8 objects with `path` and `content`. The same limits apply to `agent_send`. Use `data_base64` and `mimeType` for binary data. |
 | Assignment inputs | Top-level files go to all workers. Add `assignments[].files` for one worker. Check `assignment_files` in the receipt. Each worker needs unique paths. Private files exclude shared room fallback. |
 | `outputs` | Declare relative paths on spawn or send. Text workers return FILE blocks. Managed workers write files under `/workspace`. |
@@ -1251,7 +1251,7 @@ Fanout returns aggregate counts for completed, failed, cancelled and timed-out t
 
 ASB uses `medium` as a fallback.
 
-<!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models can use the latest accepted alternative. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
+<!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models use the next model of its class. A named model stays. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
 
 Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 
@@ -3085,6 +3085,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Default Dot worker model for agent_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
@@ -3333,6 +3334,7 @@ dot_bridge mcp
 | --- | --- | --- |
 | `--tool-set {agents,full}` | `optional, default agents` | `tool set` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
+| `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for agent_wait: accept 1 to 120 seconds, cap each wait at 30.` |
 | `--max-result-chars N` | `optional, default 6000` | `max result chars` |
@@ -5548,6 +5550,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
 | `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |
 | `DOT_BRIDGE_DEFAULT_EFFORT` | `agents, acceptance` | `Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.` | `False` |
+| `DOT_BRIDGE_DEFAULT_MODEL` | `agents` | `Dot worker model after --default-model and before the built-in default. A named model is never replaced.` | `False` |
 | `DOT_BRIDGE_ENV_SYNC_FAILED` | `dot_bridge.ps1, dot_bridge, dot_bridge.cmd` | `Internal saved and restored sentinel. Launchers set it on sync failure` | `False` |
 | `DOT_BRIDGE_EXEC_LOG_DIR` | `exec_recorder` | `Unpinned recorder only. A resolved home takes precedence` | `False` |
 | `DOT_BRIDGE_FANOUT_JITTER_MS` | `sessions` | `Fanout delay, 200 ms, constrained to 0..5000` | `False` |

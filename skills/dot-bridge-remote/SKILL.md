@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=ce2c026f370d0a764ecb9a6baa49fd6d9031b6d21f44bbc1b5dde7d4b5118e20 -->
+<!-- bridge-sha256: PinnedSha256=6bf309d06e24d9ad5d60447024b0a394a370634c59c643ddcfdf8855c9b76d74 -->
 
 # dot-bridge-remote
 
@@ -260,6 +260,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Default Dot worker model for agent_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
