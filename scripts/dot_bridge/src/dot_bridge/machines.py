@@ -413,6 +413,17 @@ def require_gateway(home):
     return settings
 
 
+def tunnel_returns(home, name, details):
+    """Whether a missing tunnel is only cut for the moment, so a start waits for it.
+
+    One that was up under this supervisor comes back. One that never was gets a few tries and then a clear refusal.
+    """
+    tunnel = supervisor(home).get("tunnels", {}).get(name, {})
+    if details.get("reason") != "no tunnel" or tunnel.get("reason") == "ssh_config_conflict":
+        return False
+    return "up_at" in tunnel or tunnel.get("attempts", 0) < 3
+
+
 def prepare(home, name, *, wait=20):
     """Make the machine ready to start work. Starts nothing there, so it is safe to repeat."""
     ensure_supervisor(home)

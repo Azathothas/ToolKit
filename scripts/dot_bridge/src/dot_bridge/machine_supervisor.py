@@ -310,6 +310,8 @@ class Supervisor:
     def set_state(self, name, state, **fields):
         old = self.states.get(name, {})
         since = old.get("since") if old.get("state") == state else time.time()
+        if up_at := time.time() if state == "up" else old.get("up_at"):
+            fields["up_at"] = up_at
         self.states[name] = dict(state=state, since=since, attempts=old.get("attempts", 0), **fields)
         if old.get("state") != state:
             log.info("tunnel machine=%s state=%s reason=%s", name, state, fields.get("reason", "none"))

@@ -289,7 +289,7 @@ def reach(root, seconds):
             if status == 200:
                 return True, None
             return False, "refused" if status in (401, 403) else f"status {status}"
-        except ssl.SSLError:
+        except ssl.SSLCertVerificationError:
             return False, "certificate"
         except (OSError, http.client.HTTPException, ValueError):
             if time.monotonic() >= end:
@@ -981,13 +981,15 @@ def op_prepare(request):
         version = client_version(client)
         try:
             status, body = ask(root, "/v1/codex/models" + (f"?client_version={version}" if version else ""), 60)
-            rows = json.loads(body).get("models") if status == 200 else None
-        except (OSError, ValueError, http.client.HTTPException):
-            rows = None
+            rows, reason = json.loads(body).get("models") if status == 200 else None, "catalog"
+        except (OSError, http.client.HTTPException):
+            rows, reason = None, "no tunnel"  # It was cut after the first question.
+        except ValueError:
+            rows, reason = None, "catalog"
         if rows:
             write(catalog, body)
         elif not catalog.is_file():
-            raise Refusal("machine_tunnel_down", "The gateway gave the machine no model list.", reason="catalog")
+            raise Refusal("machine_tunnel_down", "The gateway gave the machine no model list.", reason=reason)
     return dict(ready=True, client=client)
 
 

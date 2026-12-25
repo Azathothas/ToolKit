@@ -320,7 +320,7 @@ class MachineWorkers:
         sent = False
         try:
             end = time.monotonic() + SUBMIT_S
-            self._repeat(end, lambda: machines.prepare(self.home, row["machine"]))
+            self._repeat(end, lambda: machines.prepare(self.home, row["machine"]), self._cut_for_now(row["machine"]))
             if not self._update(row, turn, state="sending"):
                 return
             request = dict(
@@ -357,15 +357,20 @@ class MachineWorkers:
         except BridgeError:
             pass  # The worker was closed meanwhile.
 
-    def _repeat(self, end, action):
+    def _repeat(self, end, action, also=lambda exc: False):
         """Repeat what cannot do harm twice while the machine does not answer."""
         while True:
             try:
                 return action()
             except BridgeError as exc:
-                if exc.code != "machine_unreachable" or time.monotonic() + 5 > end or self.team._shutdown.is_set():
+                again = exc.code == "machine_unreachable" or also(exc)
+                if not again or time.monotonic() + 5 > end or self.team._shutdown.is_set():
                     raise
                 self.team._shutdown.wait(3)
+
+    def _cut_for_now(self, name):
+        """A cut tunnel comes back by itself, and every preparation wakes it. One that never worked does not."""
+        return lambda exc: exc.code == "machine_tunnel_down" and machines.tunnel_returns(self.home, name, exc.details)
 
     def _unsent(self, row, turn, exc):
         """A typed refusal before the start. Nothing ran for this turn."""
