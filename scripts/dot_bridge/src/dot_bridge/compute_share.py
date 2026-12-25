@@ -114,11 +114,11 @@ def on_machine(manager, row, argv, timeout=90):
     else:
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
     if reply.get("exit_code") is None:
-        raise BridgeError("The machine is busy and did not answer in time.", code="cloud_env_busy")
+        raise BridgeError("The lease is busy and did not answer in time.", code="cloud_env_busy")
     if reply["exit_code"] != 0:
         why = stderr_detail(reply.get("stderr"))
         raise BridgeError(
-            "The machine could not bring its shares in line. " + (why or "It needs python3 and an OpenSSH server."),
+            "The lease could not bring its shares in line. " + (why or "It needs python3 and an OpenSSH server."),
             code="environment_unverified",
             details={"reason": "check_unfinished"},
         )
@@ -290,7 +290,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
         entry = row["compute"]["shares"][to]
         if entry.get("failed") or not entry.get("host_key"):
             raise BridgeError(
-                f"The machine did not open its door: {entry.get('failed') or 'no answer'}.",
+                f"The lease did not open its door: {entry.get('failed') or 'no answer'}.",
                 code="environment_unverified",
             )
         out = projection(manager.home, worker, row)
@@ -410,36 +410,32 @@ def table(report):
 def command(manager, args):
     """`compute share`: list, hand over, or take back with --off."""
     if args.off:
-        names = args.names or [
+        names = args.leases or [
             handle
             for handle, row in manager.records(errors={}).items()
             if args.to and args.to in shares(row.get("compute") or {})
         ]
-        if not args.names and not args.to:
-            raise BridgeError(
-                "--off needs a machine, or --to WHO for all machines of one receiver.", code="invalid_input"
-            )
+        if not args.leases and not args.to:
+            raise BridgeError("--off needs a lease, or --to WHO for all leases of one receiver.", code="invalid_input")
         done = [take_back(manager, name, args.to) for name in names]
     elif args.to:
-        if not args.names:
-            raise BridgeError(
-                "Name the machine to share, for example compute share dev --to bob.", code="invalid_input"
-            )
-        if args.share_name and len(args.names) > 1:
-            raise BridgeError("--as names one machine. Share them one by one.", code="invalid_input")
+        if not args.leases:
+            raise BridgeError("Name the lease to share, for example compute share dev --to bob.", code="invalid_input")
+        if args.share_name and len(args.leases) > 1:
+            raise BridgeError("--as names one lease. Share them one by one.", code="invalid_input")
         options = dict(duration=args.share_for, key=args.key, folder=args.out, name=args.share_name)
-        done = [share(manager, name, args.to, **options, tailnet=args.tailnet) for name in args.names]
+        done = [share(manager, name, args.to, **options, tailnet=args.tailnet) for name in args.leases]
     else:
         report = listing(manager.home, manager.records(errors={}))
-        if args.names:
+        if args.leases:
             from .compute_session import resolve_handle
 
-            chosen = {resolve_handle(manager, name) for name in args.names}
+            chosen = {resolve_handle(manager, name) for name in args.leases}
             report["shares"] = [view for view in report["shares"] if view["handle"] in chosen]
         return report, 0
     if len(done) == 1:
         return done[0]
-    out = result(manager.home, reason="leases_shared")
+    out = result(manager.home, reason="lease_shares")
     out["results"] = [report for report, _ in done]
     return out, int(any(code for _, code in done))
 
@@ -514,5 +510,5 @@ def carry(manager, host, to):
         # The machine lost its list, for example with a new home folder.
         with suppress(Exception):
             sync(manager, worker)
-    print("dot_bridge compute proxy: connection_lost: The connection to the machine ended. Try again.", file=sys.stderr)
+    print("dot_bridge compute proxy: connection_lost: The connection to the lease ended. Try again.", file=sys.stderr)
     return RETRY

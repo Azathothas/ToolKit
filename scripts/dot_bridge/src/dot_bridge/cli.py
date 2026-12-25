@@ -716,10 +716,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     top = compute_actions.add_parser(
         "top",
         parents=[sub_globals],
-        help="Show load, memory, disk, processes and network of every leased machine of every profile on this PC, with "
-        "the reasons to act before one fails.",
-        description="It shows what the lease timers saw at their last look, with its age, and asks no machine. They "
-        "look every 4 minutes, and every minute at a machine that has a warning.",
+        help="Show load, memory, disk, processes and network of every lease of every profile on this PC, with the "
+        "reasons to act before one fails.",
+        description="It shows what the lease timers saw at their last look, with its age, and opens no connection. "
+        "They look every 4 minutes, and every minute at a lease that has a warning.",
     )
     top.add_argument(
         "--watch",
@@ -772,18 +772,21 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     share_parser = compute_actions.add_parser(
         "share",
         parents=[sub_globals],
-        help="Hand machines to another agent, tool or person as ordinary SSH machines, and take them back.",
+        help="Hand leases to another agent, tool or person for ordinary SSH, and take them back.",
         description="The receiver gets a folder with a key of its own and an ssh_config, and needs nothing else than "
-        "ssh. The key opens only these machines, until the end that you set. The receiver cannot move the end, reach "
+        "ssh. The key opens only these leases, until the end that you set. The receiver cannot move the end, reach "
         "another lease or end this one. Without --to it lists what is shared. The same command again moves the end, "
-        "and after a machine was replaced it points the name at the new one.",
+        "and after you replaced a lease it points the name at the new one.",
     )
-    share_parser.add_argument("names", nargs="*", metavar="NAME", help="Names or handles of leases.")
+    share_parser.add_argument("leases", nargs="*", metavar="NAME", help="Names or handles of leases.")
     share_parser.add_argument("--to", metavar="WHO", help="The receiver, for example bob. One key and folder for each.")
     share_parser.add_argument(
-        "--for", dest="share_for", metavar="DURATION", help="Until when, from now (default: 24h, at most 30d)."
+        "--for",
+        dest="share_for",
+        metavar="DURATION",
+        help="How long, from now (default: 24h). Bridge limit (fixed): 30 days.",
     )
-    share_parser.add_argument("--as", dest="share_name", metavar="NAME", help="The machine's name for the receiver.")
+    share_parser.add_argument("--as", dest="share_name", metavar="NAME", help="The name that the receiver uses.")
     share_parser.add_argument(
         "--key",
         metavar="FILE",

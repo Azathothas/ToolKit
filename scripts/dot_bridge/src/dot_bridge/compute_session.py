@@ -162,8 +162,7 @@ def shell(manager, row, argv):
         # The service ended the command at its time limit. A machine under load answers late, and that says nothing
         # about the lease (compute_guest.execute has the same rule for a guest).
         raise BridgeError(
-            "The machine is busy and did not answer in time. The lease keeps its admission and is checked again "
-            "shortly.",
+            "The lease is busy and did not answer in time. It keeps its admission and is checked again shortly.",
             code="cloud_env_busy",
             details={"reason": "machine_busy", "retry_after_s": 30},
         )

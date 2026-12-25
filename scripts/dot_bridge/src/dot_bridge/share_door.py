@@ -171,7 +171,7 @@ def leave(*_):
 def serve(ident):
     folder = root() / ident
     if seconds_left(folder) <= 0:
-        print("This machine is not shared with you any more.", file=sys.stderr)
+        print("This lease is not shared with you any more.", file=sys.stderr)
         return UNKNOWN
     os.umask(0o077)
     pid = os.getpid()
@@ -234,7 +234,7 @@ def open_listener(folder, port):
             child = subprocess.Popen(argv, pass_fds=[server.fileno()], start_new_session=True, **quiet)
         write(folder / "listener", f"{child.pid}-{birth(child.pid)}")
     if not tailnet(port, f"tcp://127.0.0.1:{port}"):
-        raise OSError("the tailnet node of this machine does not serve the port")
+        raise OSError("the tailnet node does not serve the port")
 
 
 def open_share(folder, share):

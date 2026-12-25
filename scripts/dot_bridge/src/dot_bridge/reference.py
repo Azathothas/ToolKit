@@ -2187,10 +2187,8 @@ Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls
 - `busy`, `no_answer` and `relay_down`
 - only in top: `ends_soon`, `timer_silent` and `timer_hindered`
 
-### Hand a lease to somebody else
-
-`dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person as an ordinary SSH
-machine. It writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
+`dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
+writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
 key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
 `ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
 of the lease or another lease.
@@ -2201,7 +2199,7 @@ at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a p
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
 too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started end on the machine. If the machine does not answer, the lease timer repeats that part.
+programs that bob started on the lease end. If it does not answer, the lease timer repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
 days.
 
@@ -2209,10 +2207,10 @@ Bob cannot move that end, extend or end the lease, log in to another lease or us
 over:
 - On a plain lease bob has everything on it, as you have. In a guest bob has the whole guest, with sudo, and the
   network keeps the guest away from the container around it.
-- Bob can change the machine, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
+- Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
-- On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. A program under your user
-  account can read your files, also without a share. Somebody whom you do not trust needs another account or PC.
+- On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
+  runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
 - The connections of bob count with yours for the limit of the relay.
 
 For a receiver on another PC of your tailnet add `--tailnet`. It needs a guest that has joined the tailnet, and the

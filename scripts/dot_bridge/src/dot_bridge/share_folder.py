@@ -129,7 +129,7 @@ def free_name(folder, wanted, mark):
         wanted = next(name for n in range(1, len(known) + 2) if (name := f"lease-{n}") not in known)
     if known.get(wanted, (mark, ""))[0] != mark:
         raise BridgeError(
-            f"The folder has a machine {wanted} of another profile already. Choose another name with --as.",
+            f"The folder has a {wanted} of another profile already. Choose another name with --as.",
             code="lease_share_name_taken",
         )
     return wanted

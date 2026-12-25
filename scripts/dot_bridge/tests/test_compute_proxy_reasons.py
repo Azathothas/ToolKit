@@ -48,7 +48,7 @@ PASSES = {
         Compute lease changed during observation.""",
     "cloud_env_busy": """
         The UML guest is busy and did not answer in time. *
-        The machine is busy and did not answer in time. *""",
+        The lease is busy and did not answer in time. *""",
     "guest_unavailable": "Guest kit operation failed. *",
     "container_stopped": "Compute draft is unavailable: the service reports the machine as *",
     "lease_starting": "Compute lease is unavailable.",
