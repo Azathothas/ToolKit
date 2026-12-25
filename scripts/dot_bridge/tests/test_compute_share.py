@@ -467,13 +467,14 @@ def test_the_bytes_of_the_stream_pass_unchanged_on_this_system(tmp_path):
     """The real process that OpenSSH starts, with pipes on both sides and a login that gives back what it gets."""
     echo = "import shutil, sys; shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)"
     entry = {"id": "x", "way": compute_share.PC, "until": time.time() + 600, "ended": None}
+    row = {"compute": {"shares": {"bob": entry}}}
     driver = tmp_path / "driver.py"
     driver.write_text(f"""
 import sys
 sys.path.insert(0, {str(Path(compute_share.__file__).parents[1])!r})
 from dot_bridge import compute_admission, compute_session, compute_share
 class Manager:
-    def record(self, worker): return {{"compute": {{"shares": {{"bob": {entry!r}}}}}}}
+    def record(self, worker): return {row!r}
 compute_session.resolve_handle = lambda manager, host: host
 compute_admission.authorize = lambda *a, **k: None
 compute_admission.connect = lambda m, args: (None, args.capture([sys.executable, "-c", {echo!r}], None).returncode)

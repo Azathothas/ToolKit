@@ -10,6 +10,7 @@ import sys
 import time
 
 from . import compute_machine
+from .compute_draft import other_build
 from .compute_lifecycle import expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
 from .errors import BridgeError
@@ -30,7 +31,7 @@ def homes(home):
     return {home: known.get(home) or "current", **{k: name or k.parent.name for k, name in known.items() if k != home}}
 
 
-def timer_findings(lease, name):
+def timer_findings(lease):
     """The lease timer renews the lease and looks at its machine. What keeps it from that is the first thing to know."""
     from .compute_maintenance import problem_text
 
@@ -48,7 +49,10 @@ def machine(home, profile, handle, row, now):
     seen = lease["machine"] or {}
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
-    found = [*timer_findings(lease, name), *compute_machine.findings(seen, name)]
+    found = [*timer_findings(lease), *compute_machine.findings(seen, name)]
+    if other_build(row):
+        text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
+        found = [{"reason": "other_build", "text": text}]
     grant = row["compute"].get("grant")
     if isinstance(grant, (int, float)) and (text := expiry_warning(row, grant, now)):
         found.insert(0, {"reason": "ends_soon", "text": text})

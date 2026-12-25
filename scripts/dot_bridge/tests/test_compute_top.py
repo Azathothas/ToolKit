@@ -243,6 +243,14 @@ def test_the_lease_itself_can_be_the_reason(live):  # noqa: F811
     assert "No answer from the service" in reasons(live.m)["timer_hindered"]
 
 
+def test_a_lease_of_another_build_says_who_looks_after_it(live):  # noqa: F811
+    row = facts(live.m)
+    row["compute"]["schema"] = 1
+    rows = json.loads(live.m.path.read_text())
+    live.m.path.write_text(json.dumps({**rows, HANDLE: row}))
+    assert list(reasons(live.m)) == ["other_build"]
+
+
 def test_a_machine_near_its_limit_is_looked_at_every_minute(machine, monkeypatch):  # noqa: F811
     for used, seconds, looks in ((50, 70, 0), (50, 250, 1), (90, 50, 0), (90, 70, 1)):
         watched(machine.m, monkeypatch, **{**FULL, "disk_used_bytes": used * GB, "disk_free_bytes": (100 - used) * GB})

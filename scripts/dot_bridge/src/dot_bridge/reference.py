@@ -2185,7 +2185,7 @@ Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls
 - `disk_filling`, full within 45 minutes if the disk goes on to fill as in the last minutes
 - `host_disk_high`, less than 2 GB left in the container below a guest
 - `busy`, `no_answer` and `relay_down`
-- only in top: `ends_soon`, `timer_silent` and `timer_hindered`
+- only in top: `ends_soon`, `timer_silent`, `timer_hindered` and `other_build`
 
 `dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
 writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
