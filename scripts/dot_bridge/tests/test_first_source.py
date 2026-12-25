@@ -39,3 +39,21 @@ def test_a_missing_first_source_is_explained(tmp_path, monkeypatch, capsys):
     assert source_discovery(home, {"scan": {}, "source_count": 0})["next_step"] == FIRST_SOURCE
     main(["doctor", "--codex-home", str(home), "--json"])
     assert json.loads(capsys.readouterr().out)["advisories"].count(FIRST_SOURCE) == 1
+
+
+def test_an_account_with_unusable_sources_is_not_told_to_make_a_first_one(tmp_path, monkeypatch):
+    from dot_bridge.worker_plane import FIRST_SOURCE, WorkerPool
+
+    bundle = make_bundle(FakeAsb())
+    monkeypatch.setattr(WorkerPool, "_history_allowed", lambda *a: False)
+    monkeypatch.setattr(WorkerPool, "_seed_sources", lambda *a, **k: [])
+    d = server(tmp_path, bundle)
+    try:
+        pool = d.team._worker_pool(bundle)
+        assert pool.discover_sources()
+        with pytest.raises(BridgeError) as refusal:
+            pool.acquire("probe", model=MODEL, effort="low", context_window=None, tools=[], developer_instructions=None)
+        assert FIRST_SOURCE not in str(refusal.value)
+        assert refusal.value.reasons[-1] == "fork:clean_seed_unavailable"
+    finally:
+        d.close()

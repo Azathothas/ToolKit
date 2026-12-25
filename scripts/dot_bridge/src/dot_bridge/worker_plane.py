@@ -3348,7 +3348,13 @@ class WorkerPool:
         except StrategyFailed as exc:
             if exc.code != "inherited_history" or self.fork_seed == "off" or not through_first_turn:
                 raise
+            reasons = exc.reasons
         clean = self._seed_sources(request.model, clean=True)
+        if not clean:
+            # Sources exist, so this is not the account without a first source.
+            raise StrategyFailed(
+                "No source has a usable history.", code="no_source", reasons=[*reasons, "clean_seed_unavailable"]
+            )
         with _gate_wait(self._fork_slot()):
             return self._fork_available(request, clean, strategy, through_first_turn)
 
