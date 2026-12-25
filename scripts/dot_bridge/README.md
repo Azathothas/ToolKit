@@ -6218,8 +6218,10 @@ What works while this PC is off or asleep, and what waits for it:
 
 A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place. A lease
 that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
-taken out. If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays
-there what it was.
+taken out.
+
+If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays there what it
+was.
 
 **Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
 with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the
