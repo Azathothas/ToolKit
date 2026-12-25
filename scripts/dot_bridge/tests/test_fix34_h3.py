@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import call
 from test_fix22_g3 import clients as clients
 from test_fix22_g3 import exit_at, snapshot, spawn

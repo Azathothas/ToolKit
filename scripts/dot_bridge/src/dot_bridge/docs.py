@@ -109,6 +109,7 @@ def facts(spec):
         "agents.fork_overhead_estimate": a.OVERHEAD["fork_input_tokens"],
         "agents.input_files": a.MAX_INPUT_FILES,
         "agents.spawn_rule": a.SPAWN_RULE,
+        "agents.default_model": a.DEFAULT_MODEL,
         "agents.effort_rule": a.EFFORT_RULE,
         "agents.turn_rule": a.TURN_RULE,
         "agents.turn_clock": a.TURN_CLOCK,

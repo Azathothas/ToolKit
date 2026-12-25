@@ -314,9 +314,9 @@ For a client with fixed model names, save a JSON object at `$CODEX_HOME/.dot_bri
 
 ```json
 {
-  "claude-*": {"model": "gpt-6.3-astra", "effort": "high", "context_window": 128000},
+  "claude-*": {"model": "gpt-6.2-astra", "effort": "high", "context_window": 128000},
   "gpt-5*": "gpt-6.2-sol",
-  "o3": "gpt-6.3-astra"
+  "o3": "gpt-6.2-astra"
 }
 ```
 
@@ -498,7 +498,7 @@ Installations from before this change used a plaintext forward. Stop the older f
 
 The remote block verifies TLS, the skill digest, gateway challenge, catalog, model and effort.
 It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
-It selects `gpt-6.3-astra` at `high` for Codex. Remote setup pins omitted MCP worker effort to `xhigh`.
+It selects `gpt-6.2-astra` at `high` for Codex. Remote setup pins omitted MCP worker effort to `xhigh`.
 
 The provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
 `mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
@@ -759,7 +759,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 A spawn receipt can show `route: null` while the worker starts. Verify settings after the turn finishes. Batch receipts show `turn_scope=batch`. <!--fact:agents.turn_rule-->Turn numbers count across the batch.<!--/fact--> The roster gives each worker's `billing` as `dot` or `codex`.
 
 - Use `verbose=true` with `agent_wait` or `agent_result` to check `settings.requested`, `settings.confirmed` and `settings.route`. <!--fact:agents.window_rule-->The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. A window of exactly 90% passes. An unconfirmed window remains unknown.<!--/fact-->
-- Compact answers show `confirmed`. With `timing: buffered`, treat missing durations as unknown. For example, `gpt-6.3-astra/high ok window 828400` confirms the effort. A rejected model gives `unconfirmed`. Missing effort evidence gives `? effort unverified`.
+- Compact answers show `confirmed`. With `timing: buffered`, treat missing durations as unknown. For example, `gpt-6.2-astra/high ok window 828400` confirms the effort. A rejected model gives `unconfirmed`. Missing effort evidence gives `? effort unverified`.
 - The `effort_evidence` field distinguishes a switch (`configuration_update`) from the original thread setting (`thread_default`). The bridge reads that setting with `ReadThread` when it creates the fork. Other values include `unchanged_since_confirmed` and `unverified`. The initial count in `fork_inherited_turns` stays fixed.
 
 Send to the batch with `agent_send` or address one worker with `agent_send name=NAME`. Use `agent_wait names=[NAME]` for that worker's answers. Check `assignments[].confirmed` for each helper. Each row reports status and available timing. For different efforts the roster shows `effort: mixed` and an `assignments` map.

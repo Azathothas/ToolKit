@@ -22,6 +22,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from .activity import preview
+from .agent_spec import DEFAULT_MODEL
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError
 from .exec_wrapper import _Win32JobGuard
@@ -74,7 +75,7 @@ def add_parser(parser, parent):
             p.add_argument(
                 "--effort", help="Reasoning effort, if the model offers it. Default xhigh; fleet send reuses it."
             )
-            p.add_argument("--model", help="Default gpt-6.3-astra, inherited on send.")
+            p.add_argument("--model", help=f"Default {DEFAULT_MODEL}, inherited on send.")
         if action == "run":
             p.add_argument(
                 "--out", type=Path, help="Checkpoint and report directory. Defaults to the working directory."
@@ -861,7 +862,7 @@ def submit(folder, args, home):
                 sandbox=args.sandbox,
                 skip_git_repo_check=args.skip_git_repo_check,
                 effort="xhigh",
-                model="gpt-6.3-astra",
+                model=DEFAULT_MODEL,
                 idle_seconds=args.idle_seconds,
                 command_seconds=args.command_seconds,
                 retries=args.retries,

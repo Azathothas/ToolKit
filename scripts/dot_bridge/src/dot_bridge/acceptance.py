@@ -1218,6 +1218,7 @@ def run_acceptance(
     timeout: float = 240.0,
     canary_only: bool = False,
 ) -> dict[str, Any]:
+    from .agent_spec import DEFAULT_MODEL
     from .catalog import read_home_config
     from .desktop import backend_state, describe
     from .errors import ValidationError
@@ -1229,7 +1230,7 @@ def run_acceptance(
         raise ValidationError(f"Unknown client(s) {', '.join(unknown) or '(none)'}; expected {', '.join(CLIENTS)}.")
     config = read_home_config(home)
     state = backend_state(home, config)
-    chosen_model = model or state.get("model") or "gpt-6.3-astra"
+    chosen_model = model or state.get("model") or DEFAULT_MODEL
     _, chosen_effort, _ = resolve_alias(
         chosen_model, effort or state.get("effort") or "low", read_local_catalog(local_catalog_path(home))
     )

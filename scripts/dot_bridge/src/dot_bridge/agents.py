@@ -756,7 +756,7 @@ def _compact_one(c: dict) -> str:
 
 
 def compact_settings(settings) -> str | None:
-    """One line for what the server confirmed, e.g. `gpt-6.3-astra/high ok window 828400`."""
+    """One line for what the server confirmed, e.g. `gpt-6.2-astra/high ok window 828400`."""
     if not isinstance(settings, dict):
         return None
     if settings.get("route") == ROUTE_COORDINATOR:

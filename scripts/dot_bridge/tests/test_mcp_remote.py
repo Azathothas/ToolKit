@@ -36,7 +36,7 @@ def remote(tmp_path, monkeypatch):
     bundle = make_bundle(FakeAsb())
     write_catalog(
         tmp_path,
-        [{"slug": "gpt-6.3-astra", "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "xhigh"]}],
+        [{"slug": "gpt-6.2-astra", "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "xhigh"]}],
     )
     dispatcher = McpDispatcher(
         resolve_profile(codex_home=tmp_path), tool_set="agents", default_effort="xhigh", client_factory=lambda _: bundle

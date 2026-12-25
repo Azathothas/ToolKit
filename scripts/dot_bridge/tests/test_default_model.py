@@ -2,14 +2,18 @@
 """The default worker model: an operator's choice and a refusal by the account (issue 185)."""
 
 import json
+import re
 import threading
 import time
 import tomllib
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import test_w3_f as pool_cases
 from conftest import write_auth_json
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import call
 from test_fix32_f5 import ALT, ERROR, MODEL
 from test_fix_f import finish_batch, server, tool, wait_ready
@@ -18,11 +22,16 @@ from test_round3_core import dispatcher as dispatcher
 from test_w3_c import managed as managed
 from test_worker_plane import FakeAsb, done, notif
 
-from dot_bridge import cli, dot_limits, hosts, install_mcp, model_health
-from dot_bridge.asb import AsbTurnDriver
+from dot_bridge import agent_spec, cli, dot_limits, hosts, install_mcp, model_health
+from dot_bridge.analytics import ModelCapabilityResolver
+from dot_bridge.asb import DEFAULT_ASB_MODEL, AsbTurnDriver
 from dot_bridge.cli import main
+from dot_bridge.pool import DotPool, ProbeResult
 
-SAME_CLASS = "gpt-6.2-astra"
+base = pool_cases.base
+config = pool_cases.config
+
+SAME_CLASS = "gpt-6.3-astra"
 # Another class stands first, as in a catalog in service order.
 ROWS = [*CATALOG, dict(CATALOG[0], slug=SAME_CLASS)]
 
@@ -407,3 +416,36 @@ def test_a_follow_up_with_files_succeeds_after_the_fallback(tmp_path, managed):
         assert models() == [MODEL, MODEL, SAME_CLASS]
     finally:
         d.close()
+
+
+def test_dot_workers_start_on_a_model_that_the_service_takes(config):
+    """The service refuses gpt-6.3-astra for Dot workers. Codex credits keep their own default."""
+    assert agent_spec.DEFAULT_MODEL == "gpt-6.2-astra"
+    seen = []
+
+    def probe(member, settings):
+        seen.append(settings["model"])
+        return ProbeResult("completed")
+
+    # A pool member that failed once returns only after its canary passed.
+    pool = DotPool(replace(config, probe=True, members=config.members[:1]), probe=probe)
+    assert pool_cases.run(pool, pool_cases.request())
+    assert seen == [agent_spec.DEFAULT_MODEL]
+    models = ModelCapabilityResolver.__new__(ModelCapabilityResolver)
+    models.get_catalog = Mock(return_value=[dict(id=r["slug"]) for r in ROWS])
+    assert models.resolve()[0] == ALT == DEFAULT_ASB_MODEL
+
+
+def test_the_shipped_texts_name_the_built_in_default():
+    package = Path(agent_spec.__file__).parents[2]
+    texts = [package / "README.md", *(package.parents[1] / "skills").glob("dot-bridge*/SKILL.md")]
+    assert len(texts) > 3
+    measured = ("| 272,000 | 258,400 |", "overhead_input_tokens.measured")
+    other = [
+        f"{path.parent.name}/{path.name}: {line[:120]}"
+        for path in texts
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if set(re.findall(r"gpt-[0-9.]+-astra", line)) - {agent_spec.DEFAULT_MODEL}
+        and not any(mark in line for mark in measured)
+    ]
+    assert not other

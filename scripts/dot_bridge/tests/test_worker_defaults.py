@@ -77,9 +77,9 @@ def test_live_model_maxima_beat_cache_and_follow_each_assignment(tmp_path):
     asb = FakeAsb()
     answer_script(asb)
     bundle = make_bundle(asb)
-    write_catalog(tmp_path / "home", [{"slug": "gpt-6.3-astra", "context_window": 272000}])
+    write_catalog(tmp_path / "home", [{"slug": "gpt-6.2-astra", "context_window": 272000}])
     rows = [
-        {"slug": "gpt-6.3-astra", "context_window": 272000, "max_context_window": 1200000},
+        {"slug": "gpt-6.2-astra", "context_window": 272000, "max_context_window": 1200000},
         {"slug": "small", "context_window": 64000, "max_context_window": 128000},
     ]
     bundle.backend.get_wham_models = Mock(return_value={"models": rows})
@@ -135,7 +135,7 @@ def test_explicit_large_window_on_cold_start_and_standard_opt_out(tmp_path):
     answer_script(asb)
     bundle = make_bundle(asb)
     bundle.backend.get_wham_models = Mock(
-        return_value={"models": [{"slug": "gpt-6.3-astra", "max_context_window": 1600000, "context_window": 272000}]}
+        return_value={"models": [{"slug": "gpt-6.2-astra", "max_context_window": 1600000, "context_window": 272000}]}
     )
     d = server(tmp_path, bundle)
     try:

@@ -2,6 +2,7 @@
 """Reviewed integration points outside argparse and MCP."""
 
 from . import wire
+from .agent_spec import DEFAULT_MODEL
 from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
 
 MUTATION_POLICY = (
@@ -1609,7 +1610,7 @@ Use hosts.claude_env and pin ANTHROPIC_MODEL plus the default Sonnet, Opus and H
 Keep keys out of arguments, logs and MCP configuration. Remove competing credentials.
 
 Choose an offered model or explicitly map it in .dot_bridge/model-aliases.json, for example
-`{"claude-sonnet-4-6":"gpt-6.3-astra"}`.
+`{"claude-sonnet-4-6":"DEFAULT_MODEL"}`.
 
 Try `claude --bare -p --model claude-sonnet-4-6 --tools Read --allowedTools Read -- "Read a.png"`.
 
@@ -1880,7 +1881,7 @@ one to 24 hours.
 
 Direct OAuth requires separate permission. Reauthentication stops maintenance until restart. Shutdown waits for issued
 rotations.
-"""
+""".replace("DEFAULT_MODEL", DEFAULT_MODEL)
 
 COMPUTE = (
     """## Standalone compute and checkpoints

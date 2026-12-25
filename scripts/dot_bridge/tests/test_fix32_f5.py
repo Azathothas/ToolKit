@@ -3,14 +3,15 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
-from provider_harness import CATALOG, Harness, sse_events
+from provider_harness import WORKER_CATALOG as CATALOG
+from provider_harness import Harness, sse_events
 from test_fix_f import tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_worker_plane import done, notif
 
-from dot_bridge import asb, gateway, hedge, model_health, recovery
+from dot_bridge import agent_spec, asb, gateway, hedge, model_health, recovery
 
-MODEL = "gpt-6.3-astra"
+MODEL = agent_spec.DEFAULT_MODEL
 ALT = "gpt-6.2-sol"
 ERROR = {
     "codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_OTHER"},
@@ -34,6 +35,7 @@ def test_turn_error_uses_code_only(method):
 @pytest.mark.parametrize("late", ["attach", "history", "after_output"])
 def test_gateway_and_observations(tmp_path, monkeypatch, late):
     h = Harness(tmp_path, sse_keepalive_seconds=10)
+    h.bundle.backend.get_wham_models.return_value = {"models": CATALOG}
     try:
         write_auth_json(h.home)
 

@@ -29,7 +29,7 @@ from .distribution import resource
 
 DEFAULT_BACKEND = "dots"
 BACKENDS = ("dots", "codex")
-DEFAULT_MODEL = "gpt-6.3-astra"
+DEFAULT_MODEL = "gpt-6.2-astra"
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = "medium"
 CODEX_OPT_IN = "--allow-codex-credits"
@@ -797,7 +797,7 @@ def _backends_block() -> str:
             "",
             "The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing "
             "`*` patterns to a catalog model, for example "
-            '`{"claude-*":{"model":"gpt-6.3-astra","effort":"high","context_window":128000}}`. '
+            f'`{{"claude-*":{{"model":"{DEFAULT_MODEL}","effort":"high","context_window":128000}}}}`. '
             "The longest matching prefix wins after exact names. Alias settings override defaults. "
             "See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. "
             "Check each worker's `settings.confirmed` for `model_alias`.",

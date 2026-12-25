@@ -21,6 +21,7 @@ from filelock import FileLock, Timeout
 
 from . import dot_limits, replay
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
+from .agent_spec import DEFAULT_MODEL
 from .errors import BridgeError, ProfileIsolationError, ValidationError, refusal_reason
 from .profiles import Member, PoolConfig
 from .provider_bridge import (
@@ -441,7 +442,7 @@ class DotPool:
                 return True
             request = dict(
                 plane="worker",
-                model="gpt-6.3-astra",
+                model=DEFAULT_MODEL,
                 effort="low",
                 conv_id=digest("probe", self.config.id, member.account),
                 input="Reply with the single word OK.",

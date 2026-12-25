@@ -275,7 +275,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 ## What a result proves
 
 - Pass `verbose=true` for full `settings`, diagnostics and timing. Spawn reports selected settings. The `settings_paths` map describes each operation. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
-- For example, `gpt-6.3-astra/high ok window {fact:agents.context_window_fallback_effective}` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
+- For example, `{fact:agents.default_model}/high ok window {fact:agents.context_window_fallback_effective}` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. Check `context_window_evidence` before interpreting `context_window_mismatch`.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
 - `fork_inherited_turns` is how many turns the worker's thread inherited from its source when it was forked (normally 1). It never changes.
