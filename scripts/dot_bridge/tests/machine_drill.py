@@ -53,7 +53,7 @@ class Drill:
         return subprocess.run(argv, capture_output=True, timeout=120, check=True, **kwargs).stdout.decode()
 
     def tool(self, tool, **args):
-        call = {"id": 2, "method": "tools/call", "params": {"name": "agent_" + tool, "arguments": args}}
+        call = {"id": uuid.uuid4().hex, "method": "tools/call", "params": {"name": "agent_" + tool, "arguments": args}}
         reply = self.server.handle_message(call)["result"]
         return reply["structuredContent"]
 

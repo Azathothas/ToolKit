@@ -271,8 +271,12 @@ def _await(check, seconds):
     return result
 
 
-def ensure_supervisor(home):
-    """One process keeps the tunnels of all machines. Start it, or replace one of another version."""
+def ensure_supervisor(home, *, replace=False):
+    """One process keeps the tunnels of all machines. Start it if none runs.
+
+    `replace` also ends one of another version. Only the command line and the scheduled check do that: they are the
+    installed version, while an old session would put an old supervisor back.
+    """
     if not load(home):
         return {}
     from .gateway import _code_version, _spawn_child, child_env
@@ -282,7 +286,7 @@ def ensure_supervisor(home):
     version = _code_version()
     with FileLock(str(root / "supervisor-start.lock"), timeout=60):
         state = supervisor(home)
-        if state.get("version") == version:
+        if state and (state.get("version") == version or not replace):
             return state
         if state:
             (root / f"supervisor.stop-{state['instance']}").touch()
@@ -304,7 +308,7 @@ def ensure_supervisor(home):
 def keep_supervisor(home):
     """For the scheduled gateway check: bring the tunnels back after sign-in. Never disturb that check."""
     try:
-        ensure_supervisor(home)
+        ensure_supervisor(home, replace=True)
     except (BridgeError, OSError, Timeout) as exc:
         sys.stderr.write(f"Machine supervisor: {exc}\n")
 
@@ -476,6 +480,7 @@ def check(home, name, *, install=False, wait=30):
     try:
         if install:
             report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
+        ensure_supervisor(home, replace=True)
         try:
             turns = require_gateway(home).get("worker_max") or turns
             prepare(home, name, wait=wait)

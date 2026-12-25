@@ -229,3 +229,55 @@ def test_work_outlives_a_long_outage_of_the_pc(farm):
     (host / "down").unlink()
     farm.supervisor = LocalSupervisor(farm.home)
     assert "model says late" in farm.one()["text"]
+
+
+def test_close_before_a_late_start_arrives(farm):
+    farm.add("m1")
+    machines.prepare(farm.home, "m1")
+    worker = "a" * 32
+    machines.call(farm.home, "m1", "stop", dict(worker=worker, close=True))
+    late = dict(worker=worker, turn="b" * 32, name="w", prompt=farm.count("w"), model="m", effort="low")
+    with pytest.raises(BridgeError) as refused:
+        machines.call(farm.home, "m1", "start", late)
+    assert refused.value.code == "worker_closing" and farm.runs("w") == 0
+
+
+def test_a_slow_answer_does_not_lose_a_newer_turn(farm):
+    """The look began before the second message. Its answer cannot say anything about that turn."""
+    farm.add("m1")
+    farm.spawn()
+    farm.one()
+    mine = machine_workers.MachineWorkers.of(farm.session.team)
+    row = mine.find("w")
+    old = machines.call(farm.home, "m1", "poll", dict(workers=[dict(id=row["id"])]))["workers"][0]
+    farm.good("send", name="w", message="SLEEP 3")
+    mine._merge("w", row["id"], old, asked=[row["turns"][0]["id"]])
+    assert farm.good("list", name="w")["agents"][0]["status"] in ("queued", "running")
+    assert farm.one()["status"] == "completed"
+
+
+def test_a_look_waits_for_a_start_that_is_under_way(tmp_path):
+    import fcntl
+    import threading
+
+    from dot_bridge import machine_agent as agent
+
+    folder = agent.worker_folder(tmp_path, "a" * 32, create=True)
+    seen = []
+    with open(folder / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        thread = threading.Thread(target=lambda: seen.append(agent.view(folder)))
+        thread.start()
+        time.sleep(0.3)
+        (folder / "turns" / ("0001-" + "b" * 32)).mkdir()
+        agent.write(folder / "runner.json", json.dumps(agent.proof(os.getpid())))
+    thread.join(5)
+    assert [turn["state"] for turn in seen[0]["turns"]] == ["queued"]
+
+
+def test_http_clients_need_the_command_opt_in(farm):
+    farm.add("m1")
+    args = dict(environment="machine", machine="m1", name="w", prompt="hello")
+    with pytest.raises(BridgeError) as refused:
+        machine_workers.call(farm.session.team, "spawn", args, None, commands=False)
+    assert refused.value.code == "destructive_tool_disabled"

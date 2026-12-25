@@ -474,9 +474,15 @@ def outcome(path, seq, name, running):
 
 
 def view(folder, known=(), cursor=None, want_events=False):
+    """One consistent look. Without the lock, a turn that starts meanwhile could seem to have no runner."""
     if not folder.is_dir():
         return dict(id=folder.name, exists=False, turns=[])
-    # One look at the runner before and none after: a turn that ends in between shows its final state from its file.
+    with locked(folder):
+        return snapshot(folder, known, cursor, want_events)
+
+
+def snapshot(folder, known=(), cursor=None, want_events=False):
+    """Caller holds the lock."""
     running = alive(read_json(folder / "runner.json"))
     result = dict(id=folder.name, exists=True, running=running, turns=[], files=str(folder))
     for seq, name, path in turns_of(folder):
@@ -551,7 +557,7 @@ def op_start(request):
 
     def replayed():
         if any(name == turn for _, name, _ in turns_of(folder)):
-            return dict(replayed=True, worker=view(folder))
+            return dict(replayed=True, worker=snapshot(folder))
         if (folder / "fenced" / turn).exists():
             raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
         if (folder / "closed").exists():
@@ -612,12 +618,15 @@ def op_start(request):
                 raise
     # A parser error or a missing library shows at once. A long or a queued turn does not hold up the caller.
     end = time.monotonic() + (1.5 if idle else 0)
-    now = view(folder)
-    while time.monotonic() < end:
-        now = view(folder, known=[name for _, name, _ in turns_of(folder) if name != turn])
-        if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
-            break
-        time.sleep(0.1)
+    now = dict(id=folder.name, exists=True, turns=[dict(id=turn, seq=seq, state="queued")])
+    # From here on the turn runs. A failed look must not turn the answer into a refusal.
+    with contextlib.suppress(Exception):
+        now = view(folder)
+        while time.monotonic() < end:
+            now = view(folder, known=[name for _, name, _ in turns_of(folder) if name != turn])
+            if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
+                break
+            time.sleep(0.1)
     return dict(replayed=False, workdir=str(workdir), worker=now)
 
 
@@ -659,7 +668,8 @@ def halt(folder, unless=None):
 
 def op_stop(request):
     root = root_of(request)
-    folder = worker_folder(root, request["worker"])
+    # Closing leaves a mark even before the first start arrived, so a late start finds a closed worker.
+    folder = worker_folder(root, request["worker"], create=bool(request.get("close")))
     if not folder.is_dir():
         return dict(stopped=False, worker=view(folder))
     if request.get("close"):

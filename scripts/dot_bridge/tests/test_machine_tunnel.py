@@ -157,6 +157,19 @@ def test_registration(place, capsys):
     assert gone.value.code == "machine_unknown"
 
 
+def test_a_compute_lease_as_a_machine(place):
+    """The lease's own SSH config with its pinned key and proxy. Forwards are allowed on the command line."""
+    lease = "env-" + "a" * 32
+    row = machines.add(place.home, "guest", lease=lease)
+    text = machines.Path(row["ssh_config"]).read_text(encoding="utf8")
+    assert row["host"] == lease + ".dbr" and row["lease"] == lease
+    assert "Host *.dbr" in text and "compute proxy" in text and "KnownHostsCommand" in text
+    with pytest.raises(ValidationError):
+        machines.add(place.home, "other", lease=lease, host="h")
+    with pytest.raises(BridgeError):
+        machines.add(place.home, "other", lease="unknown-name")
+
+
 def test_git_bash_paths_of_the_machine_commands():
     """Git Bash rewrites /workspace to a folder of its own installation before the program sees it."""
     from dot_bridge import msys_paths
@@ -194,7 +207,7 @@ def test_scheduled_check_brings_the_supervisor_back(place, monkeypatch):
 
 
 def test_a_broken_supervisor_never_breaks_the_scheduled_check(place, monkeypatch, capsys):
-    def fail(home):
+    def fail(home, **_):
         raise BridgeError("no openssl", code="machine_not_ready")
 
     monkeypatch.setattr(machines, "ensure_supervisor", fail)
@@ -210,7 +223,8 @@ def test_one_supervisor_process_and_replacement_of_an_old_one(place, monkeypatch
         first = machines.ensure_supervisor(place.home)
         assert machines.ensure_supervisor(place.home)["pid"] == first["pid"]
         monkeypatch.setattr(gateway, "_code_version", lambda: "newer")
-        second = machines.ensure_supervisor(place.home)
+        assert machines.ensure_supervisor(place.home)["pid"] == first["pid"]  # a session keeps what runs
+        second = machines.ensure_supervisor(place.home, replace=True)
         assert second["pid"] != first["pid"] and second["version"] == "newer"
     finally:
         machines.remove(place.home, "a")

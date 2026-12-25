@@ -538,6 +538,7 @@ Such a worker spends Dot credits and does not use the managed slot.
 It has all rights of the machine's user. Say in the prompt what it must not touch, and give each worker its own folder.
 
 The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
+A turn has no time limit unless you set `timeout_s`.
 After a restart of the machine it reports `interrupted`. Its files stay and `agent_send` continues it.
 `agent_close` stops a running job and keeps its files.
 

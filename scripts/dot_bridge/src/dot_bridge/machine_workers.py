@@ -23,6 +23,7 @@ import psutil
 from filelock import FileLock
 
 from . import agent_spec, dot_limits, machines
+from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
 
@@ -233,7 +234,10 @@ class MachineWorkers:
         machines.machine(self.home, args["machine"])
         key = _digest(args["request_key"]) if args.get("request_key") else None
         print_ = _digest({k: v for k, v in args.items() if k not in ("request_key", "force", "expected_generation_id")})
-        if self.team._path(name).exists() or self.team._batch_of(name) is not None:
+        _ensure_private_dir(self.team.root)
+        with self.team.lock:
+            taken = self.team._path(name).exists() or self.team._batch_of(name) is not None
+        if taken:
             raise BridgeError(agent_spec.error_text("name_in_use"), code="name_in_use")
         settings = None if self.find(name) else self._settings(args)
         with self.edit(name) as box:
@@ -294,18 +298,21 @@ class MachineWorkers:
         thread.start()
 
     def _update(self, row, turn, **fields):
+        """False if the worker was closed meanwhile."""
         with self.edit(row["name"], row["id"]) as box:
-            for item in box["row"]["turns"]:
-                if item["id"] == turn["id"]:
-                    item.update(fields)
+            found = [item for item in box["row"]["turns"] if item["id"] == turn["id"]]
+            for item in found:
+                item.update(fields)
         self.team._changes.wake()
+        return bool(found)
 
     def _send_turn(self, row, turn, text, interrupt, force):
         sent = False
         try:
             end = time.monotonic() + SUBMIT_S
             self._repeat(end, lambda: machines.prepare(self.home, row["machine"]))
-            self._update(row, turn, state="sending")
+            if not self._update(row, turn, state="sending"):
+                return
             request = dict(
                 worker=row["id"],
                 turn=turn["id"],
@@ -429,8 +436,12 @@ class MachineWorkers:
 
     # --- what the machine says
 
-    def _merge(self, name, generation, seen, workdir=None):
-        """Take over the state of every turn. A final state never changes again."""
+    def _merge(self, name, generation, seen, workdir=None, asked=()):
+        """Take over the state of every turn. A final state never changes again.
+
+        `asked` holds the turns that the machine had confirmed before this look began. Only such a turn can be lost: a
+        slow answer can be older than a turn that started meanwhile.
+        """
         try:
             with self.edit(name, generation) as box:
                 row = box["row"]
@@ -442,7 +453,7 @@ class MachineWorkers:
                 for turn in _active(row):
                     now = known.get(turn["id"])
                     if now is None:
-                        if turn["state"] in ("queued", "running"):
+                        if turn["id"] in asked:
                             self._finish(turn, "failed", "worker_lost", self._text("lost", row))
                         continue
                     row["workdir"] = now.get("workdir", row["workdir"])
@@ -569,11 +580,14 @@ class MachineWorkers:
                 reply = machines.call(self.home, machine, "poll", dict(workers=wanted, wait=wait), timeout=wait + 90)
                 for row, seen in zip(rows, reply["workers"], strict=True):
                     self._events(row, seen.pop("events", None))
-                    self._merge(row["name"], row["id"], seen)
+                    asked = [turn["id"] for turn in row["turns"] if turn["state"] in ("queued", "running")]
+                    self._merge(row["name"], row["id"], seen, asked=asked)
                     self._note_tunnel(row, reply["tunnel"])
             self.problems.pop(machine, None)
             self.pauses.pop(machine, None)
-        except BridgeError as exc:
+        except Exception as exc:
+            if not isinstance(exc, BridgeError):
+                exc = BridgeError(f"The look at {machine} failed: {type(exc).__name__}: {exc}", code="worker_failed")
             self.problems[machine] = exc
             pause = min(30, 2 * self.pauses.get(machine, (0, 1))[1])
             self.pauses[machine] = (time.monotonic() + pause, pause)
@@ -757,6 +771,10 @@ class MachineWorkers:
         start = getattr(ctx, "received_at", None)
         end = (start if isinstance(start, float) else time.monotonic()) + asked
         watch = bool(args.get("activity") or "cursor" in args)
+        if names and "expected_generation_id" in args:
+            for name in names:
+                if self.find(name):
+                    self._current(dict(args, name=name))
         others = [name for name in names if not self.find(name)] if names else None
         # Without names the caller waits for its own workers of both kinds.
         beside = others if names else [row for row in team._rows() if row["owner"] == team.session]
@@ -847,11 +865,9 @@ class MachineWorkers:
     def _fresh(self, rows):
         """Look at open workers again if the last look is old, but never hold up the caller for long."""
         old = [row for row in rows if time.time() - (row.get("observed_at") or 0) > 5]
-        self.refresh(old, 0)
-        with self.lock:
-            threads = [self.polls[row["machine"]] for row in old if row["machine"] in self.polls]
         end = time.monotonic() + LIST_S
-        for thread in threads:
+        # A long look that a wait has under way stores every change at once, so there is nothing to wait for.
+        for thread in self.refresh(old, 0):
             thread.join(max(0, end - time.monotonic()))
         return [now for row in rows if (now := self.find(row["name"]))]
 
@@ -993,11 +1009,20 @@ class MachineWorkers:
                 path.unlink(missing_ok=True)
 
 
-def call(team, action, args, ctx):
-    """The one entrance for agent_* calls. Unknown workers go to AgentTeam exactly as they came."""
+def call(team, action, args, ctx, *, commands=True):
+    """The one entrance for agent_* calls. Unknown workers go to AgentTeam exactly as they came.
+
+    `commands` says whether this server lets the caller run commands on machines, like compute_exec.
+    """
     mine = MachineWorkers.of(team)
     if action == "spawn":
         if args.get("environment") == "machine":
+            if not commands:
+                raise BridgeError(
+                    "This server does not start work on machines for HTTP clients. "
+                    "Restart it with --enable-destructive-tools, or use the local MCP server.",
+                    code="destructive_tool_disabled",
+                )
             args = dict(args)
             with dot_limits.request(force=args.pop("force", False) is True):
                 return mine.spawn(args, ctx)
