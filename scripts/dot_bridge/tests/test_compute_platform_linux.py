@@ -60,7 +60,7 @@ class Page(BaseHTTPRequestHandler):
 
 
 def listening(port):
-    for _ in range(100):
+    for _ in range(600):  # A login on a busy machine takes seconds.
         try:
             return socket.create_connection(("127.0.0.1", port), 1).close()
         except OSError:

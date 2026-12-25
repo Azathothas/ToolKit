@@ -13,6 +13,7 @@ longer and longer, and no failure here says anything about the lease.
 """
 
 import os
+import random
 import re
 import signal
 import subprocess
@@ -42,12 +43,15 @@ OLDEST = (0, 177, 0)  # 0.167 does not know --environment-id.
 TRANSPORTS = ("websocket", "connect")
 OPEN_S = 20
 END_S = 3
+QUICK_S = 5  # A failure after this time was no dropped login.
 # The portal gets this long before `auto` tries this route. A short fault is over by then.
 AFTER_PORTAL_S = 8
-PAUSE_S, LONGEST_PAUSE_S = 60, 3600
+PAUSE_S, LONGEST_PAUSE_S = 60, 600
 # OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
 # OpenSSH that it starts takes the note for its own handles, and then never answers.
 HANDLE_NOTE = "_POSIX_FD_STATE"
+# The program would take it in place of the login of the profile, and the tunnel refuses it.
+OTHER_LOGIN = "CODEX_ACCESS_TOKEN"
 
 
 def unreachable(what):
@@ -59,7 +63,8 @@ def environment(home):
     env = {
         name: value
         for name, value in codex_child_env().items()
-        if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG")) and not name.upper().endswith(HANDLE_NOTE)
+        if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG", OTHER_LOGIN))
+        and not name.upper().endswith(HANDLE_NOTE)
     }
     return {**env, "CODEX_HOME": str(home.resolve())}
 
@@ -213,8 +218,9 @@ class Stream:
                 pipe.close()
 
 
-def connect(manager, worker, row, deadline):
-    """An open Stream to the lease's SSH server, or why there is none. A failure starts or doubles the pause."""
+def connect(manager, worker, row, deadline, because=None):
+    """An open Stream to the lease's SSH server, or why there is none. A failure starts or doubles the pause.
+    `because` is the reason of the portal that failed before."""
     from .compute_session import failure
 
     program = program_argv(manager.home)
@@ -226,23 +232,32 @@ def connect(manager, worker, row, deadline):
         )
     manager.asb.auth.read()  # Renews a login that ended, so the program does not use the refresh token beside us.
     try:
-        for transport in TRANSPORTS:
+        for transport in (*TRANSPORTS, None):
+            begun = time.monotonic()
             try:
-                limit = max(1, min(OPEN_S, deadline - time.monotonic()))
-                stream = Stream(server_argv(program, row, transport), environment(manager.home), limit)
+                limit = max(1, min(OPEN_S, deadline - begun))
+                argv = server_argv(program, row, transport or TRANSPORTS[0])
+                stream = Stream(argv, environment(manager.home), limit)
                 break
             except BridgeError as exc:
-                if transport == TRANSPORTS[-1] or getattr(exc, "code", None) != "upstream_unavailable":
+                quick = time.monotonic() - begun < QUICK_S
+                if transport is None or getattr(exc, "code", None) != "upstream_unavailable":
                     raise
+                if transport == TRANSPORTS[-1]:
+                    if not quick:
+                        raise
+                    # OpenSSH servers drop some of many logins that begin at once. Those come back spread out.
+                    time.sleep(random.uniform(0.5, 2))
     except Exception as exc:
         note(manager, worker, failure(exc)[0])
         raise
-    note(manager, worker)
+    note(manager, worker, because=because)
     return stream
 
 
-def note(manager, worker, reason=None):
-    """How this route was last, for `auto`, status and ls. `reason` names a failure."""
+def note(manager, worker, reason=None, because=None):
+    """How this route was last, for `auto`, status and ls. `reason` names a failure, `because` the one of the portal
+    that this login had before."""
     try:
         with state(manager, worker, 2):
             row = manager.record(worker)
@@ -251,7 +266,11 @@ def note(manager, worker, reason=None):
             before = row["compute"].get("platform") or {}
             now, fails = time.time(), before.get("fails", 0) + (not paused(row["compute"]))
             seen = {"ok": True, "at": now, "reason": "connected"}
+            if because:
+                seen["portal_failed"] = because
             if reason:
+                if before.get("ok") and 0 <= now - before["at"] < PAUSE_S:
+                    return  # It worked a moment ago, so one login was dropped. That is no reason for a pause.
                 pause = min(LONGEST_PAUSE_S, PAUSE_S * 2 ** min(fails - 1, 10))
                 seen = {"ok": False, "at": now, "reason": reason, "fails": fails, "paused_until": now + pause}
             row["compute"]["platform"] = seen
@@ -261,7 +280,8 @@ def note(manager, worker, reason=None):
 
 
 def paused(member):
-    return time.time() < (member.get("platform") or {}).get("paused_until", 0)
+    left = (member.get("platform") or {}).get("paused_until", 0) - time.time()
+    return 0 < left <= LONGEST_PAUSE_S  # More is another clock.
 
 
 def instead(manager, worker, row, deadline, exc):
@@ -271,7 +291,7 @@ def instead(manager, worker, row, deadline, exc):
     if paused((manager.record(worker) or row)["compute"]):
         raise exc
     try:
-        stream = connect(manager, worker, row, deadline)
+        stream = connect(manager, worker, row, deadline, failure(exc)[0])
     except Exception as second:
         code, what, _ = failure(second)
         if code != "tunnel_program_missing":  # Then this PC has no such route.
@@ -290,6 +310,19 @@ def after_portal(manager, worker, row):
         if ssh(manager, worker, row, "tailnet", ["true"], timeout=OPEN_S, capture_output=True).returncode == 0:
             return "tailnet"
     return "tailnet" if paused(row["compute"]) or program_argv(manager.home) is None else ROUTE
+
+
+def helped(member):
+    """The last login, a moment ago, came through here because the portal had failed."""
+    seen = member.get("platform") or {}
+    return bool(seen.get("portal_failed")) and 0 <= time.time() - seen["at"] < PAUSE_S
+
+
+def warnings(member, now):
+    """A portal that fails while the logins go on is still a fault that somebody has to see."""
+    seen = member.get("platform") or {}
+    if seen.get("portal_failed") and 0 <= now - seen["at"] < LONGEST_PAUSE_S:
+        yield f"The portal failed at the last login ({seen['portal_failed']}). Logins use the platform route."
 
 
 def shown_routes(member):

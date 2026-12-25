@@ -101,6 +101,24 @@ def test_when_both_fail_the_portal_has_the_last_word(lease, tunnel, capsys, faul
     assert tunnel.pumped == []
 
 
+@pytest.mark.parametrize("why", ["silent", "failed a moment ago"])
+def test_a_portal_that_used_up_its_time_gets_no_second_try_before(lease, tunnel, why):  # noqa: F811
+    """A portal that takes the connection and never answers costs 15 to 20 s for each try."""
+    row = proven(lease, 5)
+    if why == "silent":
+
+        def fails(*args, **kwargs):
+            tunnel.clock.slept += 20
+            raise AWAY
+    else:
+        row["compute"]["platform"] = {"ok": True, "at": time.time() - 30, "portal_failed": "machine_offline"}
+        lease.m._store(HANDLE, row)
+        fails = AWAY
+    tunnel.portal.side_effect = fails
+    assert session.run_proxy(tunnel.m, HANDLE) == 0
+    assert tunnel.pumped == [OPENED] and tunnel.portal.call_count == 1
+
+
 def test_the_portal_gets_the_rest_of_the_time_after_a_failed_tunnel(lease, tunnel):  # noqa: F811
     proven(lease, 5)
     tunnel.portal.side_effect = lambda *a, **k: "socket" if tunnel.clock.slept > 30 else (_ for _ in ()).throw(AWAY)
@@ -190,7 +208,8 @@ def dialer(lease, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(platform, "Stream", stream)
     monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
-    monkeypatch.setattr(platform, "time", SimpleNamespace(time=lambda: seen.now, monotonic=time.monotonic))
+    fake = SimpleNamespace(time=lambda: seen.now, monotonic=time.monotonic, sleep=lambda s: None)
+    monkeypatch.setattr(platform, "time", fake)
     seen.row = proven(lease, 5)
     seen.member = lambda: lease.m.record(HANDLE)["compute"]
 
@@ -207,7 +226,8 @@ def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer
     pauses = []
     for _ in range(9):
         dialer.instead()
-        assert dialer.starts == ["websocket", "connect"]  # Each transport by its name, never `auto`.
+        # Each transport by its name, never `auto`. The third one is for a login that a busy server dropped.
+        assert dialer.starts == ["websocket", "connect", "websocket"]
         dialer.starts.clear()
         note = dialer.member()["platform"]
         pauses.append(round(note["paused_until"] - dialer.now))
@@ -215,7 +235,43 @@ def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer
         dialer.instead()
         assert dialer.starts == []  # Nothing is tried in the pause.
         dialer.now += 2
-    assert pauses == [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]
+    assert pauses == [60, 120, 240, 480, 600, 600, 600, 600, 600]
+
+
+def test_one_dropped_login_pauses_nothing(dialer):
+    """Many logins began at once, and the server dropped this one. The others came through."""
+    dialer.fault = None
+    platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
+    dialer.fault, good = platform.unreachable("Connection closed"), dialer.member()["platform"]
+    dialer.instead()
+    assert dialer.member()["platform"] == good and not platform.paused(dialer.member())
+    dialer.now += 61
+    dialer.instead()
+    assert platform.paused(dialer.member())
+
+
+def test_a_pause_of_another_clock_does_not_count(dialer):
+    dialer.now += 86400
+    dialer.instead()
+    dialer.now -= 86400
+    assert not platform.paused(dialer.member())
+
+
+def test_a_slow_failure_is_not_tried_a_third_time(dialer, monkeypatch):
+    monkeypatch.setattr(platform, "QUICK_S", 0)
+    dialer.instead()
+    assert dialer.starts == ["websocket", "connect"]
+
+
+def test_status_and_ls_name_a_portal_that_fails(dialer):
+    dialer.fault = None
+    platform.instead(dialer.m, HANDLE, dialer.row, time.monotonic() + 100, refusal(404))
+    row = dialer.m.record(HANDLE)
+    assert admission.derive(dialer.m, HANDLE, row)["routes"]["platform"]["portal_failed"] == "portal_missing"
+    text = "The portal failed at the last login (portal_missing). Logins use the platform route."
+    assert text in lifecycle.projection(dialer.m.home, HANDLE, row)["warning"]
+    row["compute"]["platform"]["at"] -= platform.LONGEST_PAUSE_S
+    assert "portal failed" not in (lifecycle.projection(dialer.m.home, HANDLE, row).get("warning") or "")
 
 
 def test_a_success_ends_the_pause(dialer):
@@ -246,6 +302,7 @@ def test_a_refused_account_is_not_asked_twice(dialer):
 def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkeypatch):  # noqa: F811
     monkeypatch.setenv(session.TICKET_ENV, "ticket")
     monkeypatch.setenv("CODEX_HOME", "C:/another/profile")
+    monkeypatch.setenv("CODEX_ACCESS_TOKEN", "another login")
     row = proven(lease, 5)
     argv = platform.server_argv(["client"], row, "websocket")
     options = [argv[i + 1] for i, word in enumerate(argv) if word == "-o"]
@@ -256,6 +313,7 @@ def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkey
         assert session.portal_token(folder) not in str(argv)
     env = platform.environment(lease.m.home)
     assert env["CODEX_HOME"] == str(lease.m.home.resolve()) and session.TICKET_ENV not in env
+    assert "CODEX_ACCESS_TOKEN" not in env
 
 
 @pytest.mark.parametrize("name", ["env & calc", "env;id", "--help", "env\nid", "", None])
@@ -460,6 +518,27 @@ def test_the_tailnet_comes_before_the_platform(client, monkeypatch, tailnet, pro
     client.codes.update(portal=255, tailnet=tailnet)
     admission.connect(client.m, arguments())
     assert [route for route, _ in client.ran] == ["portal", "tailnet", ends]
+
+
+@pytest.mark.parametrize("word", ["portal_missing: HTTP 404", "portal_refused: HTTP 403", "missing_package"])
+@pytest.mark.parametrize("tailnet, ends", [(0, "tailnet"), (255, "platform")])
+def test_an_enrolled_guest_goes_on_whatever_the_portal_said(client, monkeypatch, word, tailnet, ends):
+    """The line is the one of our own ProxyCommand. The portal says nothing about the guest, so its proof stays."""
+    row = client.m.record(HANDLE)
+    row["compute"]["routes"]["tailnet"] = {"ok": True}
+    row["compute"]["guest_node"] = {"node_sha": "x"}
+    client.m._store(HANDLE, row)
+    ran, codes = [], {"portal": 255, "tailnet": tailnet}
+
+    def ssh(manager, worker, row, route, command, **kwargs):
+        ran.append(route)
+        said = f"dot_bridge compute proxy: {word}. Trying again does not help.\nConnection closed by UNKNOWN port 65535"
+        return subprocess.CompletedProcess([], codes.get(route, 0), b"", said.encode())
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
+    assert admission.connect(client.m, arguments())[0] is None
+    assert ran == ["portal", "tailnet", ends] and "proof" in client.record()
 
 
 def test_status_and_ls_show_this_way_like_the_others(dialer):

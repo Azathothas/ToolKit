@@ -2138,10 +2138,7 @@ def connect(manager, args, *, attempt=0):
                         probe = compute_session.ssh(
                             manager, worker, row, chosen, ["true"], timeout=20, capture_output=True
                         )
-                        if probe.returncode == 255 and any(
-                            text in probe.stderr.lower()
-                            for text in (b"connection timed out", b"connection refused", b"connection reset")
-                        ):
+                        if probe.returncode == 255:  # OpenSSH got no login. Every route checks the same pinned key.
                             raise ConnectionError("Portal preflight unavailable.")
                         require(probe.returncode == 0, "Portal preflight refused.")
                 except FAILURES as exc:

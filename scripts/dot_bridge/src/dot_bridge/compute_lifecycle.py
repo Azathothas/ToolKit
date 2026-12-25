@@ -845,6 +845,7 @@ def reap_running(manager, worker, *, dry_run):
 
 def projection(home, worker, row):
     from .compute_platform import shown_routes
+    from .compute_platform import warnings as route_warnings
     from .compute_session import alias_of
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
@@ -883,7 +884,7 @@ def projection(home, worker, row):
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     out["autostart"] = compute_autostart.state(home)
     out["routes"] = shown_routes(member)
-    if found := compute_machine.warnings(out["machine"]):
+    if found := [*compute_machine.warnings(out["machine"]), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}

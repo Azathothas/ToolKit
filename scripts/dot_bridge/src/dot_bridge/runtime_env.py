@@ -1120,7 +1120,8 @@ def run_subprocess_tree_safe(
     if os.name != "nt":
         popen_kwargs["start_new_session"] = True
     else:
-        popen_kwargs["creationflags"] = 0x4  # CREATE_SUSPENDED: owned before it can start or exit
+        # Suspended (0x4): owned before it can start or exit. A caller without a console gets no window for it.
+        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | 0x4
     proc: subprocess.Popen[str] = subprocess.Popen(
         args,
         stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,

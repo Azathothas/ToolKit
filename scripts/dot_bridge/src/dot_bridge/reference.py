@@ -2061,8 +2061,9 @@ on every route.
 
 A login takes it by itself if the portal refuses the login or stays away for about 8 seconds. One line on stderr names
 the reason. After a failure `auto` leaves it out for 1 minute, and for twice as long after each further one. Bridge
-limit (fixed): 1 hour. `--route platform` of `compute ssh`, `compute proxy` and `compute ssh-config` selects it at any
-time. A route that you name never changes to another one. Status and ls show its last use under `routes`, or null.
+limit (fixed): 10 minutes. `--route platform` of `compute ssh`, `compute proxy` and `compute ssh-config` selects it at
+any time. A route that you name never changes to another one. Status and ls show its last use under `routes`, or null,
+and warn while logins use it because the portal fails.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
