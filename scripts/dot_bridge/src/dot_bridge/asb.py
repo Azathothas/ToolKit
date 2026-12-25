@@ -2602,6 +2602,12 @@ class AsbClient:
                             tool_out = tool_handler(unaliased, parsed_args)
                             content = _tool_output(tool_out)
                             success = True
+                        except CancelledError:
+                            # The turn ended during the call. A reply would resume the model.
+                            stream_cancel.set()
+                            status = "cancelled"
+                            self._safe_interrupt(active_thread_id, expected_turn_id)
+                            break
                         except Exception as exc:
                             success = False
                             content = input_values(f"Tool error: {redact_text(str(exc))}", tool=True)
