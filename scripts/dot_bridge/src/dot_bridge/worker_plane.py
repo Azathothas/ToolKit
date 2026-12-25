@@ -696,6 +696,13 @@ def _check_fork_publication(directory, threads, *, local=None, rows=None):
             raise ForkArchiving()
 
 
+def _same_archive(current, row):
+    """Both are the archived row of one container worker. The other check may only have added its result."""
+    return bool(current) and all(
+        current.get(k) == row.get(k) for k in ("status", "thread_id", "generation", "compute_owner")
+    )
+
+
 class WorkerRegistry:
     """`registry.json` with a schema version, written atomically under a file lock.
 
@@ -4944,16 +4951,18 @@ class WorkerPool:
         claim = _ForkReservation(ContainerLock.compute(root), khash, row["compute_owner"])
 
         def settle(current):
-            if current == row and (claim.slot.released(claim.owner, khash) or claim.release()):
+            if (
+                _same_archive(current, row)
+                and not current.get("compute_released")
+                and (claim.slot.released(claim.owner, khash) or claim.release())
+            ):
                 current["compute_released"] = True
             return current
 
         saved = self.registry.update(khash, settle)
-        return (
-            state
-            if saved and saved.get("compute_owner") == claim.owner and saved.get("compute_released")
-            else "unverified"
-        )
+        if saved is None:
+            return state  # The janitor returned the slot and forgot the row.
+        return state if _same_archive(saved, row) and saved.get("compute_released") else "unverified"
 
     def post_provision(self, key: str) -> dict[str, Any] | None:
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook, as a
@@ -5439,7 +5448,8 @@ class WorkerPool:
                 or saved.get("generation", 1) != session.generation
                 or saved.get("status") != status
             ):
-                return "unknown", "unverified"
+                # The registry changed, but the outcome of this archive request stands.
+                return outcome, "unverified"
             container = self._finish_reservation(session.key_hash, saved, container)
         return outcome, container
 
@@ -5622,6 +5632,7 @@ class WorkerPool:
             return self._sessions.get(key)
 
     def _recheck_stop(self, khash, row, timeout_s):
+        """The container of a row whose archive is already confirmed. The janitor can check it at the same time."""
         self._check_compute_owner(khash, row)
         state = row["container"]
         if state in ("stopping", "still_running", "unverified"):
@@ -5636,7 +5647,8 @@ class WorkerPool:
             state = wait_stopped(EnvService(self.asb), env_id, timeout_s=timeout_s) if env_id else "unverified"
 
             def record(current):
-                if current == row:
+                # A stop that the other check verified is final.
+                if _same_archive(current, row) and current.get("container") not in ("stopped", "not_provisioned"):
                     current["container"] = state
                     if state == "stopped":
                         current.pop("stop_environment_id", None)
@@ -5645,14 +5657,12 @@ class WorkerPool:
                 return current
 
             saved = self.registry.update(khash, record)
-            if (
-                not saved
-                or saved.get("generation") != row.get("generation")
-                or saved.get("thread_id") != row.get("thread_id")
-                or saved.get("container") != state
-            ):
-                return {"remote_archive": "unknown", "container": "unverified"}
-            row = saved
+            if saved is None:
+                # The janitor forgets a row only after it verified the stop and returned the slot.
+                return {"remote_archive": "confirmed", "container": "stopped" if row.get("compute_owner") else state}
+            if not _same_archive(saved, row):
+                return {"remote_archive": "confirmed", "container": "unverified"}
+            row, state = saved, saved["container"]
         state = self._finish_reservation(khash, row, state)
         return {"remote_archive": "confirmed", "container": state}
 
