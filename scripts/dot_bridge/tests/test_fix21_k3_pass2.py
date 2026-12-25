@@ -17,6 +17,7 @@ from test_w3_c import Compute, FakeBackend, make_bundle
 
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
+from dot_bridge import found_container
 from dot_bridge import worker_plane as wp
 from dot_bridge.errors import AsbRpcError, BridgeError
 from dot_bridge.mcp_stdio import McpDispatcher
@@ -29,7 +30,8 @@ def leases(tmp_path):
 
 
 # A found container is looked into before it is ended. This one is old, and nobody marked or used it.
-UNUSED = {"exit_code": 0, "stdout": json.dumps({"marks": [], "late": 0, "changed": 0, "age": 36_000.0}), "stderr": ""}
+UNUSED = dict(marks=[], older=0, late=0, changed=0, age=3590.0)
+UNUSED = {"exit_code": 0, "stdout": json.dumps(UNUSED), "stderr": ""}
 
 
 def lost(leases, monkeypatch):
@@ -105,7 +107,8 @@ def test_late_draft_read_requires_creation_window(leases, monkeypatch):
     (worker,) = leases.records()
     late = True
     now = time.time()
-    monkeypatch.setattr(env, "time", SimpleNamespace(time=lambda: now + 3600, monotonic=time.monotonic))
+    for module in (env, found_container):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now + 3600, monotonic=time.monotonic))
     created += 900
     assert leases.gc()["pending"] == [worker] and not leases.asb.discards
     created -= 900

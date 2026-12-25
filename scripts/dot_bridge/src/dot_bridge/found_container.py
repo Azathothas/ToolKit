@@ -6,6 +6,8 @@ the same minutes. The time alone therefore proves nothing. One command looks int
 - A lease folder that this container got since its start names the lease that owns it.
 - A program or a new file that the platform did not bring means that somebody uses it.
 - Every start marks its container within a few minutes. A container without a mark is judged only after that time.
+- A restart by the platform ends all programs and makes every file look old. A container that did not start at the
+  time of the request, or that has an older lease folder, is therefore never called unused.
 
 Only a container that nobody has marked or used, and that was made at the time of the request, is ended. If the look is
 not possible, the container is left alone. It ends with its own grant."""
@@ -46,9 +48,11 @@ for name in os.listdir("/proc"):
         try: late+=stat(name)[1]-first>ready
         except OSError: pass
 def new(path): info=os.lstat(path); return max(info.st_mtime,info.st_ctime)>began+ready
-marks=[]
+marks,older=[],0
 if (home/sys.argv[2]).is_dir():
-    marks=[e.name for e in os.scandir(home/sys.argv[2]) if e.stat(follow_symlinks=False).st_mtime>began-5]
+    for entry in os.scandir(home/sys.argv[2]):
+        if entry.stat(follow_symlinks=False).st_mtime>began-5: marks.append(entry.name)
+        else: older+=1
 used=[home/".ssh",home/".bash_history"]
 if (home/".local/state").is_dir(): used+=(home/".local/state").iterdir()
 changed=sum(new(path) for path in used if os.path.lexists(path) and path.name!="dot-bridge-cloud-worker")
@@ -60,7 +64,7 @@ while stack and not changed:
         changed+=new(path)
         if path.is_dir() and not path.is_symlink(): stack.extend(path.iterdir())
     except FileNotFoundError: pass
-print(json.dumps(dict(marks=marks,late=late,changed=changed,age=age)))
+print(json.dumps(dict(marks=marks,older=older,late=late,changed=changed,age=age)))
 """
 
 
@@ -84,7 +88,7 @@ def look(service, env, worker):
         reply = service.execute(env, argv, cwd="/tmp", timeout_ms=(LOOK_S + 10) * 1000)
         seen = json.loads(reply["stdout"]) if reply.get("exit_code") == 0 else None
         marks, age = [str(name) for name in seen["marks"]], float(seen["age"])
-        busy = int(seen["late"]) + int(seen["changed"])
+        busy = int(seen["older"]) + int(seen["late"]) + int(seen["changed"])
     except (*FAILURES, ValueError, KeyError, TypeError, AttributeError):
         return SILENT, None
     if worker in marks:
@@ -100,6 +104,10 @@ def examine(manager, worker, row, env):
     """Look into the container now and keep the verdict in the record."""
     verdict, age = look(manager.service, env, worker)
     now = time.time()
+    # Both are durations, so no clock has to be right. A container of this request started soon after it.
+    before = now - row.get("create_at", row.get("created", 0)) - age if verdict == UNUSED else 0
+    if not -FRESH_S <= before <= MARKED_S:
+        verdict = UNPROVEN
     row["create_look"] = {"at": now, "found": verdict}
     if verdict == YOUNG:
         row["create_look"]["due"] = now + MARKED_S - age
@@ -151,7 +159,7 @@ def text(row):
         )
     if found == UNPROVEN:
         return (
-            "The configuration has a container that this start did not make, so it is left alone. When it ends, the "
-            "name and the configuration are free again."
+            "The configuration has a container that is not proven to be from this start, so it is left alone. When it "
+            "ends, the name and the configuration are free again."
         )
     return None

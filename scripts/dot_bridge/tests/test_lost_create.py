@@ -41,7 +41,7 @@ def lost(start, lease, monkeypatch):  # noqa: F811
     )
     start.up = lambda: admission.launch(start.m, args)
     start.first = start.up()
-    start.later = lambda: clock.__setitem__(0, DRAFT_SETTLE_S + 60)
+    start.later = lambda seconds=DRAFT_SETTLE_S + 60: clock.__setitem__(0, seconds)
     start.lease = lease
     start.calls = lambda: [call.args[0] for call in start.service._call.call_args_list]
     inside(start.m)
@@ -61,9 +61,14 @@ def made(lost, at, ident="draft", env="env-id"):
 
 
 def inside(m, **facts):
-    """What the look into the container finds. Without facts: old, not marked and not used."""
-    seen = {"marks": [], "late": 0, "changed": 0, "age": 36_000.0, **facts}
-    m.service.execute = Mock(return_value={"exit_code": 0, "stdout": json.dumps(seen)})
+    """What the look into the container finds. Without facts: started with the request, not marked and not used."""
+
+    def answer(*args, **options):
+        (row,) = m.records().values()
+        seen = {"marks": [], "older": 0, "late": 0, "changed": 0, "age": time.time() - row["create_at"] - 5, **facts}
+        return {"exit_code": 0, "stdout": json.dumps(seen)}
+
+    m.service.execute = Mock(side_effect=answer)
     return m.service.execute
 
 
@@ -157,6 +162,9 @@ OTHER_PC = {
     "its lease, nothing running": dict(marks=["env-" + "b" * 32]),
     "a program": dict(late=1),
     "a new file": dict(changed=1),
+    "its lease, then a restart by the platform": dict(older=1, age=35_700.0),
+    "restarted, and its programs are gone": dict(age=20_000.0),
+    "older than the request": dict(age=40_000.0),
     "just started": dict(age=60.0),
     "no answer": BridgeError("offline", code="cloud_env_offline"),
     "a login text": {"exit_code": 0, "stdout": "motd"},
@@ -183,7 +191,7 @@ def test_the_machine_of_another_pc_is_never_ended(start_of, state):
         start_of.visit()
     assert not start_of.discarded() and asked.called
     left = start_of.m.record(start_of.worker)
-    if state.startswith("its lease"):
+    if "marks" in (found if isinstance(found, dict) else ()):
         assert left is None  # the one container of the configuration is not ours, so this start has none
         return
     text = env_access.cleanup_report(left, start_of.worker)["recovery"]
@@ -232,7 +240,7 @@ def test_a_container_that_was_taken_after_the_look_is_given_up(lost, monkeypatch
     """The discard fails, and the next try comes an hour later. Somebody can have used the container since then."""
     gone_after_discard(lost, monkeypatch)
     made(lost, lost.m.record(HANDLE)["create_at"] + 1)
-    lost.later()
+    lost.later(900)
     inside(lost.m)
     real = lost.service._call.side_effect
 
@@ -287,8 +295,8 @@ def test_the_look_on_linux(tmp_path):
     assert look()["late"]  # this test itself runs there
     run(["/bin/sh", "-c", found.MARK, "sh"], HANDLE)
     assert look()["marks"] == [HANDLE]
-    os.utime(home / found.LEASES / HANDLE, (1, 1))  # it came with the image
-    assert not look()["marks"]
+    os.utime(home / found.LEASES / HANDLE, (1, 1))  # from before a restart of the container
+    assert not look()["marks"] and look()["older"] == 1
     (work / "a").mkdir()
     (work / "a/file").write_text("x")
     assert look()["changed"]
@@ -327,7 +335,7 @@ def test_a_container_of_this_request_is_ended(lost, monkeypatch, way):
     gone_after_discard(lost, monkeypatch)
     made(lost, lost.m.record(HANDLE)["create_at"] + 0.001)
     lost.m._store(HANDLE, {**lost.m.record(HANDLE), "create_ended_at": lost.m.record(HANDLE)["create_at"] + 5})
-    lost.later()
+    lost.later(900)
     if way == "timer":
         assert lost.m._check_lease(HANDLE, lost.m.record(HANDLE))
     else:
