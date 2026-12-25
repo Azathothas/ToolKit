@@ -11,7 +11,7 @@ VM = Path(release_cache.__file__).with_name("vm")
 
 def test_packaged_releases():
     manifest = (VM / "kit.pin").read_text()
-    assert f"podnet={verify.read_pins()['PIN_PODNET']} {release_cache.PODNET_URL}" in manifest.splitlines()
+    assert f"podnet={verify.read_pins()['PIN_PODNET']} {release_cache.PODNET_URL} PinnedSha256" in manifest.splitlines()
     assert f"podnet-alt={release_cache.PODNET_ALTERNATE}" in manifest.splitlines()
     assets = release_cache.releases(manifest)
     assert len(assets) == 10

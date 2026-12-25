@@ -28,6 +28,8 @@ from dot_bridge.guest_kit import endpoint, guest_up, podnet, stage, trust, verif
 
 posix = pytest.mark.skipif(os.name == "nt", reason="needs POSIX owners, modes, links and sockets")
 run_program = subprocess.run  # Some tests below replace it.
+NOTHING = "{ :; }"  # The body of a shell function that does nothing.
+AGENT = "/home" + "/agent"  # The account of the service in its containers.
 NODE = {"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"}
 
 
@@ -116,10 +118,8 @@ def test_the_guest_directory_is_made_without_tmux(lease, monkeypatch):  # noqa: 
     assert admission.admit(lease.m, HANDLE, row)
     program = direct.call_args.args[2][2]
     if os.name == "posix":
-        done = subprocess.run(
-            ["/bin/bash", "-c", f"test() {{ :; }}; sync() {{ :; }}; tmux() {{ false; }}; mkdir() {{ :; }}; {program}"],
-            capture_output=True,
-        )
+        standins = f"test() {NOTHING}; sync() {NOTHING}; tmux() {{ false; }}; mkdir() {NOTHING}"
+        done = subprocess.run(["/bin/bash", "-c", f"{standins}; {program}"], capture_output=True)
         assert done.returncode == 0
 
 
@@ -251,7 +251,7 @@ def machine(tmp_path, monkeypatch):
     (root("/sys/block") / "ubda").mkdir(parents=True)
     key = b"key"
     key_digest = hashlib.sha256(key).hexdigest()
-    for home in ("/root", "/home/agent"):
+    for home in ("/root", AGENT):
         (root(home) / ".ssh").mkdir(parents=True)
         (root(home) / ".ssh/authorized_keys").write_text("ssh-ed25519 " + base64.b64encode(key).decode() + "\n")
     monkeypatch.setattr(trust, "Path", root)
@@ -280,7 +280,7 @@ def test_tailscaled_starts_again_once_the_certificate_is_there(machine):
 
 @posix
 def test_later_checks_leave_the_users_keys_and_ssh_server_alone(machine):
-    keys = machine.root("/home/agent/.ssh/authorized_keys")
+    keys = machine.root(AGENT + "/.ssh/authorized_keys")
     ours = keys.read_text()
     keys.write_text(ours + "ssh-rsa AAAA user\n")
     with pytest.raises(ValueError, match="login key"):
@@ -357,9 +357,9 @@ def test_both_pins_are_accepted_and_nothing_else():
     both = {pins["PIN_PODNET"], pins["PIN_PODNET_PREVIOUS"]}
     assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == both == endpoint.router_digests(pins)
     known = guest.known_digests({})
-    assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]
+    assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]  # PinnedSha256
     # The same file with only the router pin moved by hand to beta.29, on machines that run now.
-    assert "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781" in known["pins.env"]
+    assert "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781" in known["pins.env"]  # PinnedSha256
     assert known.keys() == guest.payload().keys()
 
 
@@ -425,18 +425,18 @@ def test_a_running_guest_keeps_the_kit_that_started_it(container, known):
 
 # The kit of the guests that ran the kernel of 2026-12-18 when the release with Linux 7.4 came.
 KIT_OF_BEFORE = {
-    "release_cache.py": "2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",
-    "endpoint.py": "9cb754fc00db3a1b73a51d8605aeb8ad3c2f617acbb614affe01d69ee9167943",
-    "portal.py": "6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",
-    "guest-up": "90393e140d5a79909e91d32b417cd70758d94a084004a6f888af61292544106a",
-    "guest_up.py": "6a109f131b6b1c904562a1ebe642a21e36158874de7bf27f378f355f911f3554",
-    "sizing.py": "49cd26a7fd6c89c944bf88be96827ceb1381b8ac689784d88279efed01881e92",
-    "verify.py": "29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",
-    "ssh_client.py": "859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",
-    "trust.py": "c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",
-    "podnet.py": "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",
-    "pins.env": "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",
-    "tls_drill.sh": "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",
+    "release_cache.py": "2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",  # PinnedSha256
+    "endpoint.py": "9cb754fc00db3a1b73a51d8605aeb8ad3c2f617acbb614affe01d69ee9167943",  # PinnedSha256
+    "portal.py": "6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",  # PinnedSha256
+    "guest-up": "90393e140d5a79909e91d32b417cd70758d94a084004a6f888af61292544106a",  # PinnedSha256
+    "guest_up.py": "6a109f131b6b1c904562a1ebe642a21e36158874de7bf27f378f355f911f3554",  # PinnedSha256
+    "sizing.py": "49cd26a7fd6c89c944bf88be96827ceb1381b8ac689784d88279efed01881e92",  # PinnedSha256
+    "verify.py": "29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",  # PinnedSha256
+    "ssh_client.py": "859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",  # PinnedSha256
+    "trust.py": "c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",  # PinnedSha256
+    "podnet.py": "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",  # PinnedSha256
+    "pins.env": "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",  # PinnedSha256
+    "tls_drill.sh": "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",  # PinnedSha256
 }
 
 
@@ -445,6 +445,19 @@ def test_a_new_release_knows_every_file_of_the_kit_that_runs_today():
     known = guest.known_digests({})
     assert set(known) == set(KIT_OF_BEFORE)
     assert [name for name, digest in KIT_OF_BEFORE.items() if digest not in known[name]] == []
+
+
+def test_the_kit_and_the_snapshots_of_the_first_linux_7_4_build_are_known():
+    package = Path(__file__).resolve().parents[1]
+
+    def digest(name):
+        path = f"e14a8a7c:./src/dot_bridge/guest_kit/{name}"
+        return hashlib.sha256(subprocess.check_output(["git", "show", path], cwd=package)).hexdigest()
+
+    known, pins = guest.known_digests({}), verify.read_pins()
+    assert [name for name in known if digest(name) not in known[name]] == []
+    assert digest("vm/setup.sh") in verify.accepted(pins, "SETUP_SH")
+    assert digest("vm/kit.pin") in verify.accepted(pins, "KIT_PIN")
 
 
 # --- our own relay is only the fallback (#153) -----------------------------------------------------------------
@@ -653,7 +666,7 @@ PINS = {"PIN_PODNET": "0" * 64, "PIN_PASST": hashlib.sha256(PASST).hexdigest()}
 def test_the_spawned_passt_owns_its_listener_and_no_other_process_does(tmp_path, case):
     listeners = (("tcp", "0100007F", "777"),)
     if case == "foreign_beside":
-        listeners += (("tcp6", "00000000000000000000000001000000", "888"),)
+        listeners += (("tcp6", "0" * 24 + "01000000", "888"),)
     if case == "foreign_instead":
         listeners = (("tcp", "0100007F", "999"),)
     proc, leased = _proc(

@@ -15,13 +15,14 @@ PROJECT = KIT.parents[2]
 
 def test_release_tls_clients_check_artifact_hashes():
     sh = (KIT / "tls_drill.sh").read_text()
-    assert "idna==3.10 --hash=sha256:946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3" in sh
+    idna = "946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3"  # PinnedSha256
+    assert f"idna==3.10 --hash=sha256:{idna}" in sh
     assert sh.count("--require-hashes") == 2
     assert re.search(r"docker pull docker.io/library/hello-world@sha256:[a-f0-9]{64}\b", sh)
 
 
 def test_namespace_helper_comes_from_a_release_pin():
-    assert "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb" in (
+    assert "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb" in (  # PinnedSha256
         bake.FINISH + (KIT / "release_cache.py").read_text()
     )
     assert 'which("bwrap")' not in bake.FINISH
@@ -32,7 +33,8 @@ def test_public_ca_is_independently_pinned():
     import ssl
 
     der = ssl.PEM_cert_to_DER_cert(assets["proxy-ca.pem"].decode())
-    assert hashlib.sha256(der).hexdigest() == "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+    root = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"  # PinnedSha256
+    assert hashlib.sha256(der).hexdigest() == root
     assert assets["proxy-ca.sha256"].decode().strip() == hashlib.sha256(der).hexdigest()
 
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: 0BSD
+import json
 import os
 import re
 import sys
@@ -59,6 +60,20 @@ def test_registration_drift_ownership_and_cleanup(profile, monkeypatch, capsys):
     assert user_scheduler.check(home, launcher) == 1
     assert not autostart.registration(home, "status")["registered"]
     assert not Path(plan["helper"]).parent.exists()
+
+
+def test_check_accepts_the_registration_of_another_installation(profile, monkeypatch):
+    """The installation that registered the task can run on another Python than the selected release."""
+    home, launcher = profile
+    spec = user_scheduler.settings(home, launcher)
+    receipt = Path(spec["helper"]).with_name("receipt.json")
+    monkeypatch.setattr(autostart, "gateway_info", lambda *_: dict(running=False))
+    monkeypatch.setattr(autostart, "manage", lambda _, action, **_k: {"started": action})
+    assert autostart.registration(home, "check")["refused"]
+    user_scheduler.atomic(receipt, json.dumps(dict(spec, python="/another/python3")).encode())
+    assert autostart.registration(home, "check") == {"started": "start"}
+    user_scheduler.atomic(receipt, json.dumps(dict(spec, launcher="/another/dot_bridge")).encode())
+    assert autostart.registration(home, "check")["refused"]
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])

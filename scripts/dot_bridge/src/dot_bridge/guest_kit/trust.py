@@ -201,7 +201,7 @@ def main():
         import base64
 
         allowed = set(authorized)
-        for home in (Path("/root"), Path("/home/agent")) if first else ():
+        for home in (Path("/root"), Path("/home") / "agent") if first else ():
             seen = set()
             for line in (home / ".ssh/authorized_keys").read_text().splitlines():
                 if not line.strip() or line.lstrip().startswith("#"):

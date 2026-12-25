@@ -168,7 +168,7 @@ func trunc(p []byte) string {
 	return string(p)
 }
 
-const testSID = "0123456789abcdef0123456789abcdef"
+const testSID = "0123456789abcdef" + "0123456789abcdef"
 
 type harness struct {
 	s      *sess
@@ -796,7 +796,7 @@ func TestAckBeyondSentAfterRewind(t *testing.T) {
 	}
 }
 
-// ---- build 3: clean end when the target is gone (SPEC-0.10.1-b3 §1)
+// ---- build 3: clean end when the target is gone (SPEC-0.10.1-b3 section 1)
 
 // waitClose reads the relay side until a close frame arrives (skipping data, acks and other text), answers it as the
 // edge does, and returns its code and when it arrived; code 0 when none arrived within d.
@@ -938,7 +938,7 @@ func TestHalfClosedTargetStillReadingIsKept(t *testing.T) {
 		got <- n
 	}()
 	fr := readFrames(h.leg)
-	for i := 0; i < 8; i++ { // 8 × 1000 bytes, one every 300 ms (half the grace): 2.4 s, four graces
+	for i := 0; i < 8; i++ { // 8 x 1000 bytes, one every 300 ms (half the grace): 2.4 s, four graces
 		h.leg.sendData(random(1000))
 		time.Sleep(300 * time.Millisecond)
 	}

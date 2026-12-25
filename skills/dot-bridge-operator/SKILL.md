@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=73cf5ec63d60ddbe9f89c09b2a071f65467457245000621f72c93dd71807503e -->
+<!-- bridge-sha256: PinnedSha256=c6d1be3caac5fed28757efd5abb9bf6987aaf8b1bdea29fea39bf0e2b5adf63c -->
 
 # dot-bridge-operator
 
@@ -70,8 +70,8 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 ## Workers on a Linux machine
 
 A machine is an SSH host or a compute lease with sshd, Python 3.10 and the coding client.
-Run `dot_bridge machine add build1` for a host of your own SSH config.
-Add `--ssh-config FILE` for another config file, or `--lease LEASE` for a lease of this profile.
+Run `dot_bridge machine add build1` for a host of your own SSH configuration.
+Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a lease of this profile.
 
 `dot_bridge machine check build1` says what is missing and what to do.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
@@ -716,6 +716,10 @@ dot_bridge replay resolve REF
 ```sh
 dot_bridge profiles
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `optional` | `Print e-mail addresses in full.` |
 
 ### watch-codex
 
@@ -1380,6 +1384,7 @@ dot_bridge doctor
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional, repeatable` | `Claude Code folder to inspect (repeatable).` |
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop.` |
 | `--all-claude-profiles` | `optional` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
+| `--show-ids` | `optional` | `Print the e-mail address and the IDs of the login in full.` |
 | `--docs-only` | `optional` | `Inspect installed documents without login or probes.` |
 | `--live` | `optional` | `Ping the backend and test MCP and gateway instructions with short Dot-credit turns.` |
 | `--probe-worker` | `optional` | `With --live, create one Dot worker, run a marker turn, archive.` |
@@ -2693,6 +2698,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
+| `D/serve-{port}.json` | `Managed gateway, remote plan and logs` | `gateway` | `Process ID of a running serve command` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
 | `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
@@ -2872,7 +2878,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
-| `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
+| `cloud_env_config_error` | `agent_spec` | `Run the command in the message, such as dot_bridge env gc --recheck ID for an open lease. Without one, run dot_bridge cloudenv verify.` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2997,7 +3003,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `pc_root_required` | `cloud_env` | `Correct the input or enable the required server feature.` |
 | `pool_replay_required` | `pool` | `Send the full history and portable media without previous_response_id.` |
 | `pool_unavailable` | `pool` | `Check member capacity and retry after the indicated delay.` |
-| `pool_uncertain` | `pool` | `Retry the same request to reattach.` |
+| `pool_uncertain` | `pool` | `Retry the same request. The gateway ends this state by itself.` |
 | `port_in_use` | `gateway` | `Select an unused loopback port and verify the current owner.` |
 | `pricing_fetch` | `pricing` | `Inspect the redacted cause and operation status before retrying.` |
 | `pricing_invalid` | `pricing` | `Correct the input or enable the required server feature.` |

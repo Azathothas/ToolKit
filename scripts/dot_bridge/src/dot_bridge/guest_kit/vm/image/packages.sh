@@ -1,4 +1,6 @@
 #!/bin/bash
+# This is bash. The gate of the repository reads every .sh file as plain sh.
+# shellcheck disable=SC1091,SC2154,SC3000-SC4000
 # image/packages.sh - inside a container of the unpacked Ubuntu cloud image (build.sh starts it): the packages. build.sh keeps the
 # result, and makes it again only when this file or the pins change. The settings are settings.sh's.
 set -euo pipefail

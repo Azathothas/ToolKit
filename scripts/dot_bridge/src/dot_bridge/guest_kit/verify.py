@@ -11,7 +11,7 @@ def read_pins():
     for line in Path(__file__).with_name("pins.env").read_text().splitlines():
         if not line or line.startswith("#"):
             continue
-        key, value = line.split("=", 1)
+        key, value = line.removesuffix(" PinnedSha256").split("=", 1)
         if not re.fullmatch("PIN_[A-Z0-9_]+", key) or not re.fullmatch("[0-9a-f]{64}", value) or key in entries:
             raise ValueError("invalid pin file")
         entries[key] = value

@@ -97,7 +97,7 @@ def test_podnet_route_file_is_block_yaml(tmp_path):
 
 
 def test_proxy_is_literal_data():
-    url = "http://u:p$word;@proxy.example:3128"
+    url = "http://u:p$w;d@proxy.example:3128"
     assert podnet.proxy_settings(url) == {"https_proxy": url}
     for value in ("", "direct", "ftp://proxy", "https://server\n", "https://server:0"):
         with pytest.raises(ValueError):

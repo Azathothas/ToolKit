@@ -113,6 +113,26 @@ def test_a_replaced_machine_is_named_when_the_dial_on_a_standing_proof_fails(lea
     assert dialed.portal.call_count == 1  # From now on nothing is dialed at all.
 
 
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_a_container_that_restarts_right_after_a_proof_is_no_refusal(lease, dialed, capsys, status):  # noqa: F811
+    """The entry of a stopped container can answer like the entry of a lease that is gone."""
+    proven(lease, 2)
+    dialed.portal.side_effect = refusal(status)
+    dialed.live.side_effect = BridgeError(
+        "Compute draft is unavailable.", code="environment_unverified", details={"reason": "container_stopped"}
+    )
+    assert session.run_proxy(lease.m, HANDLE) == 75
+    assert "container_stopped" in capsys.readouterr().err
+    assert lease.m.record(HANDLE)["compute"]["admission"] == "admitted"
+
+
+def test_a_refusal_after_a_new_proof_is_final(lease, dialed):  # noqa: F811
+    proven(lease, 2)
+    dialed.portal.side_effect = refusal(403)
+    assert session.run_proxy(lease.m, HANDLE) == 77
+    assert dialed.live.call_count == 1 and dialed.portal.call_count == 2
+
+
 def test_a_portal_that_was_away_for_a_moment_is_dialed_again_after_the_check(lease, dialed):  # noqa: F811
     proven(lease, 100)
     dialed.portal.side_effect = [refusal(502), refusal(502), "socket"]

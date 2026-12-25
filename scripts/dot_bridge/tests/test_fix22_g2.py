@@ -308,7 +308,8 @@ def test_owner_lock_hint(dispatcher):
     call(d, "spawn", **SPAWN)
     wait_ready(d, ["team"])
     failure = d.team._not_owner(snapshot(d))
-    assert failure.details["retry_after_ms"] == 1000 and "orphaned" in str(failure)
+    # A repeat cannot help while the owner lives, so no delay is named.
+    assert "retry_after_ms" not in failure.details and not failure.details["retryable"] and "orphaned" in str(failure)
     assert failure.details["next_call"] is None and "owning session" in str(failure)
 
 

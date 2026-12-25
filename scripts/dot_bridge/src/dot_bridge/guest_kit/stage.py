@@ -125,7 +125,9 @@ def stage(handle, public, payload, net, known=None):
             put(kit, name, io.BytesIO(data), hashlib.sha256(data).hexdigest(), 0o700)
             if name == "pins.env":
                 pins = dict(
-                    line.split("=", 1) for line in data.decode().splitlines() if line and not line.startswith("#")
+                    line.split()[0].split("=", 1)
+                    for line in data.decode().splitlines()
+                    if line and not line.startswith("#")
                 )
         files = {
             "setup.sh": "SETUP_SH",

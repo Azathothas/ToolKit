@@ -61,7 +61,7 @@ def test_wheel_without_checkout(tmp_path):
     source = ROOT / "src" / vm
     files = [f for f in source.rglob("*") if f.is_file()]
     assert {
-        "setup.sh",
+        "setup.bash",
         "IMAGE-CONTRACT.md",
         "kit.pin",
         "alt.pin",

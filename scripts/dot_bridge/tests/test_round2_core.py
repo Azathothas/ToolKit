@@ -663,7 +663,7 @@ def test_documented_capacity_and_destructive_tools():
     # Generated from tools/list (docs.facts); the install-mcp table no longer repeats the number.
     assert f"defaults to `agents` and serves {len(agents.specs(lambda *args: args, None))} tools" in readme
     assert "Four agents may be active" not in readme
-    gated = next(line for line in readme.splitlines() if "require `--enable-destructive-tools`" in line)
+    gated = readme.split("require `--enable-destructive-tools`:", 1)[1].split("<!--", 1)[0]
     assert all(name in gated for name in mcp_stdio.DESTRUCTIVE_GATED_TOOLS)
 
 

@@ -333,10 +333,9 @@ def kernel_arguments():
     """Words for a kernel that is older than the pin: a container that was baked before still starts its guest with it.
     That kernel patches system calls in the programs of the guest, and damages static musl programs after a signal
     handler returned (PodUtils/podnet#1029)."""
-    import hashlib
-
-    current = verify.read_pins()["PIN_KIT_PIN"]
-    return "" if hashlib.sha256((INBOX / "kit.pin").read_bytes()).hexdigest() == current else "uml_patch=0"
+    words = (line.split() for line in (INBOX / "kit.pin").read_text().splitlines())
+    kernel = next((row[1] for row in words if row[:1] == ["file=linux"]), None)
+    return "" if kernel == verify.read_pins()["PIN_LINUX"] else "uml_patch=0"
 
 
 def seed_ca(config):
@@ -402,7 +401,7 @@ def boot(network, config):
         rows = []
         for line in (INBOX / "kit.pin").read_text().splitlines():
             if line.startswith("file="):
-                name, digest, source = line[5:].split()
+                name, digest, source = line[5:].split()[:3]
                 if name != "passt":
                     rows.append(f"{digest} {name} {source}")
         rows.append(hashlib.sha256(data).hexdigest() + " passt -")

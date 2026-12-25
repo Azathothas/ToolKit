@@ -108,22 +108,22 @@ def verify_publication(manager, config_id, cfg, published, spec):
 
 # Only already allocated leases can use these reviewed recipe/relay pairs.
 # 9cdc862 was the last publication before guest assets were added.
-DUAL_PLANE_RECIPE = "435ef46e460bca190cd67a57532172450b74f3496b260fa71dfa005e68f7cd63"
-GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38ee270dda9b"
-GUEST_KIT_RECIPE = "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16"
-PREVIOUS_GUEST_RECIPE = "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0"
+DUAL_PLANE_RECIPE = "435ef46e460bca190cd67a57532172450b74f3496b260fa71dfa005e68f7cd63"  # PinnedSha256
+GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38ee270dda9b"  # PinnedSha256
+GUEST_KIT_RECIPE = "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16"  # PinnedSha256
+PREVIOUS_GUEST_RECIPE = "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0"  # PinnedSha256
 PRIOR_LEASE_RECIPES = {
     PREVIOUS_GUEST_RECIPE: (BOUND_RECIPES[PREVIOUS_GUEST_RECIPE][1], True),
     GUEST_KIT_RECIPE: (BOUND_RECIPES[GUEST_KIT_RECIPE][1], True),
-    GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
-    DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
+    GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),  # PinnedSha256
+    DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),  # PinnedSha256
     # (relay pin, include guest assets in the manifest inventory)
-    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
-        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (  # PinnedSha256
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",  # PinnedSha256
         False,
     ),
-    "ff1cd0c7f32580e310d667102179bf835f605f4f9840eab6ba4512a22e424af5": (
-        "f974ace6ff8e79a70220975dc0189c46117b2536cbdf0c3562c0e36d85092761",
+    "ff1cd0c7f32580e310d667102179bf835f605f4f9840eab6ba4512a22e424af5": (  # PinnedSha256
+        "f974ace6ff8e79a70220975dc0189c46117b2536cbdf0c3562c0e36d85092761",  # PinnedSha256
         True,
     ),
 }
@@ -433,7 +433,9 @@ def proof(manager, worker, row, *, running=False):
     try:
         reply = service._call("READ_ONBOARDING", req)
     except AsbRpcError as exc:
-        ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and row.get("discard_ack"))
+        # A stopped machine whose grant is over never comes back, whoever dropped its draft.
+        gone = row.get("discard_ack") or grant_ended(row)
+        ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and gone)
         if (
             not running
             and ended
@@ -670,6 +672,8 @@ def stop(manager, worker, row):
             retire(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
+    if rev is None and status["phase"] in PHASE_STOPPED:
+        row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
     manager._store(worker, row)
     stopped = status["phase"] in PHASE_STOPPED
     if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):

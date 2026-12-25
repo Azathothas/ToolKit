@@ -324,7 +324,8 @@ def test_refused_settings_are_reported_once_and_the_old_relay_goes_on(machine, r
     old = m.record
     (m.home / "starts").unlink(missing_ok=True)
     refuses = (
-        '#!/bin/sh\n[ "$1" = status ] || { echo serve >> ~/starts; exit 78; }\n' + f"echo '{{\"pid\": {old['pid']}}}'\n"
+        '#!/bin/sh\n[ "$1" = status ] || { echo serve >> ~/starts; exit 78; }\n'
+        + f"echo '{json.dumps({'pid': old['pid']})}'\n"
     )
     digest = m.install("podportal.new", refuses.encode())
     os.replace(m.home / ".local/bin/podportal.new", m.home / ".local/bin/podportal")

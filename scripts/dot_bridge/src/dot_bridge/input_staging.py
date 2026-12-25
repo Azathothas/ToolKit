@@ -17,6 +17,9 @@ _current = ContextVar("input_staging", default=None)
 CONNECT_S = 120
 STEP_S = 30
 TOTAL_S = 210
+# One write may take 5 seconds and one more for each 256 KiB, within the limit of its step.
+WRITE_S = 5
+WRITE_BYTES_S = 256 * 1024
 
 
 def staging_step(phase: str, timeout: float) -> float:
@@ -55,6 +58,12 @@ def stage_write(write, env_id, path, data, timeout):
 
     if env_id != upload.target:
         raise BridgeError("Input staging target changed.", code="environment_unverified")
+    send = write
+
+    def write(env_id, path, data, timeout):
+        with request_deadline(upload.deadline, await_changes=True):
+            return send(env_id, path, data, min(timeout, WRITE_S + len(data) / WRITE_BYTES_S))
+
     marker = f"{MANAGED_ROOT}/{READY_MARKER}"
     turn = upload.staging.turn
     if path == marker:

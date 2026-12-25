@@ -271,7 +271,7 @@ def test_a_stopped_container_is_left_alone_until_it_cannot_come_back(start_of, m
     ended_before_the_look(start_of, phase, grant and now + grant)
     clock = [now]
     monkeypatch.setattr(time, "time", lambda: clock[0])
-    for passed in (0, 600, bound - 30):
+    for passed in (*range(0, bound - 30, 600), bound - 30):  # The timer looks all the time.
         clock[0] = now + passed
         start_of.visit()
         left = start_of.m.record(start_of.worker)
@@ -282,6 +282,21 @@ def test_a_stopped_container_is_left_alone_until_it_cannot_come_back(start_of, m
     clock[0] = now + bound + 5
     start_of.visit()
     assert start_of.m.record(start_of.worker) is None and start_of.discarded() == int(phase == "stopped")
+
+
+def test_the_time_stopped_counts_only_while_somebody_looks(start_of, monkeypatch):
+    """The service names no end, and the PC slept. The container can have run in between, so the time counts anew."""
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - 3600)
+    start_of.later(3600)
+    now = time.time()
+    ended_before_the_look(start_of, "stopped")
+    clock = [now]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    start_of.visit()
+    clock[0] = now + 7 * 3600
+    start_of.visit()
+    left = start_of.m.record(start_of.worker)
+    assert left and not start_of.discarded() and abs(left["create_look"]["due"] - clock[0] - 6 * 3600) < 2
 
 
 def test_a_container_that_came_back_is_looked_into_again(start_of):

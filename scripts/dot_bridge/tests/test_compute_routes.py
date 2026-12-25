@@ -1685,7 +1685,7 @@ def test_lifecycle_refusal_invalidates_session(lease, monkeypatch, action):  # n
     denied = AsbRpcError("fixture", method="ExecuteCommand", rpc_code="PERMISSION_DENIED", status_code=403)
     if action in ("checkpoint", "down"):
         monkeypatch.setattr(compute_checkpoint, "check_machine", lambda *a: None)
-        monkeypatch.setattr(session, "guest_home", lambda *a: "/home/agent")
+        monkeypatch.setattr(session, "guest_home", lambda *a: "/home/user")
         lease.m.service.execute.side_effect = denied
     else:
         monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(side_effect=denied))

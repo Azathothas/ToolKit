@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e01fefef19318605e554485d72086067d4633f36ff40790707e36a1570f80745 -->
+<!-- bridge-sha256: PinnedSha256=ff9f62f48537ee2800fba3935a075998090570610b11968e6e0affedccb5bfdd -->
 
 # dot-bridge-cloud
 
@@ -42,6 +42,9 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
+
+The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
+It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -124,6 +127,7 @@ Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
 Tailnet setup only checks tag policy. If registration repeatedly returns 403, ask for a trusted HTTPS control relay.
 Set `DOT_BRIDGE_TS_CONTROL_RELAY` or save its URL in `~/.config/dot_bridge/control-relay`. Retry the join below.
+
 The relay carries the joining device's control, DERP and SSH traffic. Key minting and device API calls do not use it.
 The leading colon selects the worker side. Compare the file digest after each transfer.
 
@@ -144,33 +148,41 @@ If leave is unverified, check the node separately before retrying. Review the re
 
 ## Compute only with native subagents
 
-Run Claude Code or Codex CLI on your PC with its own model provider. Keep its native subagents on that provider.
-A gateway on the `dot_worker` turn route uses a Dot worker for model calls. The following commands start a draft
-without asking a Dot worker to run a task. Use the same profile throughout. If the private compute configuration
-needs setup, create and publish it once with `dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+Run Claude Code or Codex CLI on your PC. Use its own model provider, also for its native subagents.
+A gateway with turn route `dot_worker` uses Dot workers for model calls.
 
-Before allocation, confirm the selected member profile is signed in, its computer inventory is reachable and
-complete, and the private configuration has a verified publication. For default guest enrollment, the profile
-needs a local tailnet credential. See the tailnet setup guidance and set `DOT_BRIDGE_TS_CREDENTIAL_FILE` to the
-credential file for the launcher, maintenance timer and cleanup process. If enrollment returns HTTP 403, ask the
-operator to check tag ownership and permission to issue auth keys. R8 needs a fresh profile timer tick.
-Use an installed OpenSSH client for the SSH steps.
+The commands below only start a draft. They give no task to a Dot worker. Use the same profile throughout.
+If the private compute configuration needs setup, create it once. This command also publishes it:
+`dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+
+Before allocation, check these points:
+
+- The selected member profile is signed in.
+- Its computer inventory is reachable and complete.
+- The private configuration has a verified publication.
+
+For default guest enrollment, the profile needs a local tailnet credential. See the tailnet setup guidance.
+Set `DOT_BRIDGE_TS_CREDENTIAL_FILE` to the credential file. The launcher, the maintenance timer and the cleanup
+process need it.
+
+If enrollment returns HTTP 403, ask the operator. The operator checks tag ownership and permission to issue auth keys.
+R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
-   `holder.kind`. Leave an unverified holder alone. Use a separate lease per subagent
-   when draft slots permit. Otherwise give each subagent a separate tmux window and output directory on one guest.
-   Put each output directory under the default checkpoint path, `outputs`, or declare it at allocation.
-   Designate one owner to checkpoint and close the shared lease after all windows finish.
+   `holder.kind`. Leave an unverified holder alone.
+   - Use a separate lease per subagent when draft slots permit.
+   - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
+   - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
+   - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
 2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as HANDLE
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
-   For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
-   recovery step. If publication used a custom guest inbox, verify with the same inbox before any update.
-   Correct the reported credential, timer or trust prerequisite before resuming the same handle.
-   Stop if the cause is unclear. Keep the handle for cleanup. The compute-cmp1 fixes for guest error detail and
-   proxy CA trust are separate dependencies. A refusal can leave a lease allocated.
-   Run a suitable next step as an argument array, preserving the profile and argument boundaries.
-3. For the compute exec step, the CLI spelling in this version is `dot_bridge compute ssh HANDLE -- uname -a`.
+   - For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
+     recovery step. If publication used a custom guest inbox, verify with that inbox. Do this before any update.
+   - Correct the reported credential, timer or trust prerequisite first. Then resume the same handle.
+   - Stop if the cause is unclear. Keep the handle for cleanup. A refusal can leave a lease allocated.
+   - Run a suitable next step as an argument array. Keep the profile and the argument boundaries.
+3. Run one command with `dot_bridge compute ssh HANDLE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
@@ -178,33 +190,37 @@ Use an installed OpenSSH client for the SSH steps.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
-4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
-   `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
-   with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests 90 minutes from now. Check the
-   returned deadline. If the lease changed during observation, request status again.
-   On a warning or short grant, checkpoint immediately and retrieve remaining files.
-5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
-   that returned a lease, and add `--yes` once you have saved what it lists as `unsaved`.
-   Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
-   return `state=released` without that field. Confirm the handle is absent with
-   `dot_bridge --profile PROFILE compute list --json` for the original profile. If cleanup is pending, keep the
-   handle, respect the retry delay and follow the returned reap step. A failed or incomplete list cannot prove absence.
-   Cleanup after failed admission and extension with a stopped guest supervisor depend on compute-cmp1. Treat each
-   operation as incomplete until its result confirms release or the new deadline.
+4. Read `expires_at` in `dot_bridge compute status HANDLE --json`.
+   - Checkpoint declared outputs regularly with `dot_bridge compute checkpoint HANDLE --json` and verify copies on
+     the PC.
+   - Before expiry, request more time with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests
+     90 minutes from now. Check the returned deadline.
+   - If the lease changed during observation, request status again.
+   - On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
+5. Always run `dot_bridge compute down HANDLE --json` in cleanup. Do this also after a failed command. Do it too
+   after an interrupted setup that returned a lease. Add `--yes` once you have saved what it lists as `unsaved`.
+   - Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can return `state=released`
+     without that field.
+   - Confirm the handle is absent with `dot_bridge --profile PROFILE compute list --json` for the original profile.
+     A failed or incomplete list cannot prove absence.
+   - If cleanup is pending, keep the handle. Respect the retry delay and follow the returned reap step.
+   - An operation is incomplete until its result confirms it. Look for the release or the new deadline.
 
 ### MCP from a native subagent
 
 Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
-Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
-Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
-Use paths relative to the server's configured file root. For example, try
-`compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
-and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
-Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
-Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
-(`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
-If the session ends early or the list is partial, give the owner the
-handle and original profile for CLI cleanup and verification.
+
+1. Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
+2. Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
+3. Use paths relative to the server's configured file root. For example, try
+   `compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
+   and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
+4. Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
+5. Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
+   (`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
+
+If the session ends early, tell the owner. Do the same if the list is partial. Give the owner the handle and the
+original profile. The owner then cleans up and verifies with the CLI.
 
 ## Compute without model calls
 
@@ -226,7 +242,9 @@ Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
 Finish with `dot_bridge env stop --worker HANDLE`. Check for deletion.
 
-The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
+The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag.
+
+HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
 
 Doctor and env gc retry pending cleanup and preserve running forks and drafts.
 Export named outputs before release. Check the SHA-256 digest. Restore via files.
@@ -240,12 +258,15 @@ Each `compute_*` tool runs the code of its CLI command, with the same admission 
 Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
 It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call.
 When `next` lists `missing`, supply those arguments.
+
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
 `compute_push` and `compute_pull` move one file under the server's file root.
+
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
 `compute_status` and `compute_list` read the lease and the profile's resources.
 Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
+
 `compute_extend` runs `compute extend`. A short grant is an MCP error with `short_grant`,
 the effective `expires_at` and `next`, a `compute_checkpoint` call. Copy outputs before that deadline.
 `compute_checkpoint` and `compute_reap` run `compute checkpoint` and `compute reap`.
@@ -258,6 +279,7 @@ An OpenSSH transport failure (`transport_failure`) returns one redacted diagnost
 
 Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
 Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get `session_not_found`.
+
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.

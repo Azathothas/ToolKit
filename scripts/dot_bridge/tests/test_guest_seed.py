@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +26,7 @@ def folders(tmp_path, monkeypatch):
 
 def test_the_kernel_the_disk_and_the_lists_of_the_kit_are_of_one_release():
     rows = [line[5:].split() for line in (VM / "kit.pin").read_text().splitlines() if line.startswith("file=")]
-    assert {name: source for name, _, source in rows} == {
+    assert {name: source for name, _, source, *_ in rows} == {
         "linux": "uml-inproc-linux",
         "passt": "passt-linux-amd64",
         "root.ext4.zst": "ubuntu-vm-amd64.ext4.zst",
@@ -33,13 +34,18 @@ def test_the_kernel_the_disk_and_the_lists_of_the_kit_are_of_one_release():
         "linux.modules.builtin": "uml-inproc-modules.builtin",
         "linux.modules.builtin.modinfo": "uml-inproc-modules.builtin.modinfo",
     }
-    assert dict(row[:2] for row in rows)["passt"] == verify.read_pins()["PIN_PASST"]
+    digests, pins = dict(row[:2] for row in rows), verify.read_pins()
+    assert digests["passt"] == pins["PIN_PASST"] and digests["linux"] == pins["PIN_LINUX"]
 
 
-@pytest.mark.parametrize("baked, words", [("now", ""), ("before", "uml_patch=0")])
+@pytest.mark.parametrize("baked, words", [("now", ""), ("same kernel", ""), ("before", "uml_patch=0")])
 def test_only_a_container_that_was_baked_before_gets_the_word_for_the_old_kernel(folders, baked, words):
     data = (VM / "kit.pin").read_bytes()
-    (folders.inbox / "kit.pin").write_bytes(data if baked == "now" else data.replace(b"vm-2026", b"vm-2025"))
+    if baked == "same kernel":
+        data = data.replace(b" PinnedSha256", b"")  # A manifest that differs elsewhere, as after a new router pin.
+    elif baked == "before":
+        data = re.sub(rb"(?m)^file=linux \w+", b"file=linux " + b"1" * 64, data)
+    (folders.inbox / "kit.pin").write_bytes(data)
     assert guest_up.kernel_arguments() == words
 
 
@@ -80,5 +86,5 @@ def test_a_guest_of_the_release_before_keeps_its_network_program():
 
 
 def test_the_inventory_of_the_disk_is_the_one_of_the_pinned_disk():
-    stock = json.loads(VM.with_name("stock-tools.json").read_bytes())
+    stock = json.loads(VM.with_name("stock-tools.json").read_text().replace("PINNED_SHA256=", ""))
     assert f"file=root.ext4.zst {stock['image_sha256']} " in (VM / "kit.pin").read_text()

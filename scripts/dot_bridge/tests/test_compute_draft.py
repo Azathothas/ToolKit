@@ -4,6 +4,7 @@ import base64
 import hashlib
 import importlib
 import json
+import time
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -972,6 +973,30 @@ def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
     assert f.m.record(HANDLE) is None and revisions == [1, 2]
 
 
+@pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])
+@pytest.mark.parametrize("over", [False, True], ids=["grant runs", "grant is over"])
+def test_a_draft_that_somebody_else_dropped_ends_a_stopped_lease_after_its_grant(lease, guest, over):
+    """Another computer can discard the draft first, and the service can keep the machine as stopped."""
+    from dot_bridge.errors import AsbRpcError
+
+    f = lease
+    if guest:
+        f.row["compute"]["guest_options"] = {"net": "passt"}
+    f.row["compute"]["grant"] = time.time() + (-3600 if over else 3600)
+    f.row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, f.row)
+    asked = []
+
+    def rpc(method, body):
+        asked.append(method)
+        raise AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+
+    f.service._call.side_effect = rpc
+    f.m.service.status.side_effect = lambda env: {"phase": "stopped"}
+    assert f.m.gc(recheck=HANDLE)["released" if over else "pending"] == [HANDLE]
+    assert "DISCARD_ONBOARDING" not in asked and (f.m.record(HANDLE) is None) == over
+
+
 def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     f = lease
     import gzip
@@ -982,7 +1007,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
 
     script = gzip.decompress((Path(__file__).parent / "fixtures/compute-plain-9cdc862.sh.gz").read_bytes()).decode()
     digest = hashlib.sha256(script.encode()).hexdigest()
-    relay = "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474"
+    relay = "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474"  # PinnedSha256
     f.cfg["install_script"] = script
     f.row["compute"]["publication"]["recipe"] = digest
     f.m._store(HANDLE, f.row)
@@ -1021,7 +1046,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     assert code == 0 and retired["retirement"]["lease_absent"]
 
 
-@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9", "2fd57546"])
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9", "2fd57546", "e14a8a7c"])
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import io
     import subprocess

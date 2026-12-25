@@ -23,9 +23,25 @@ from .fileio import atomic_write_text
 DAILY = "orbit_daily_limit"
 DAILY_MESSAGE = ERROR_CODES[DAILY]
 WORKER = "dot_worker_limit"
+# "3:36 AM", "03:36", or a date before it: "Dec 26th, 2026 3:36 AM".
 _CLOCK = re.compile(
-    r"\bTry again at (?:(?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M|(?:[01][0-9]|2[0-3]):[0-5][0-9])(?=[.!]?(?:\s*$))"
+    r"\bTry again at (?:([A-Z][a-z]{2,8})\.? ([0-3]?[0-9])(?:st|nd|rd|th)?,? (20[0-9]{2}),? (?:at )?)?"
+    r"((?:0?[1-9]|1[0-2]):[0-5][0-9] [AP]M|(?:[01][0-9]|2[0-3]):[0-5][0-9])(?=[.!]?(?:\s*$))"
 )
+_MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+]
 
 
 def daily_notice(*envelopes):
@@ -36,7 +52,19 @@ def daily_notice(*envelopes):
     return False
 
 
-def retry_hint(structured, text):
+def _date(match):
+    """The day that the service named, None without one. ValueError for a day that does not exist."""
+    name, day, year, _ = match.groups()
+    if not name:
+        return None
+    month = [n for n in _MONTHS if name in (n, n[:3], n[:4])]
+    if len(month) != 1:
+        raise ValueError(name)
+    return datetime(int(year), _MONTHS.index(month[0]) + 1, int(day), tzinfo=UTC)
+
+
+def retry_hint(structured, text, observed=None):
+    """The time that the service named. A date that is over at `observed` tells nothing about the end."""
     if structured not in (
         WORKER,
         "DOT_WORKER_LIMIT",
@@ -47,7 +75,12 @@ def retry_hint(structured, text):
     if not isinstance(text, str) or text.count("Try again at ") != 1:
         return None
     match = _CLOCK.search(text)
-    return match[0] if match else None
+    try:
+        if not match or _date(match) and observed is not None and _retry_at(match[0], observed) <= observed:
+            return None
+    except ValueError:
+        return None
+    return match[0]
 
 
 # A zone-less service clock is never trusted to block for longer than this without a real re-probe.
@@ -55,11 +88,14 @@ MAX_LOCAL_BLOCK_SECONDS = 3600
 
 
 def _retry_at(hint, observed):
-    # Resolve the date against the original observation, including on replay.
-    clock, _, period = hint.removeprefix("Try again at ").partition(" ")
+    # Resolve a missing date against the original observation, including on replay.
+    match = _CLOCK.search(hint)
+    clock, _, period = match[4].partition(" ")
     hour, minute = map(int, clock.split(":"))
     if period:
         hour = hour % 12 + (12 if period == "PM" else 0)
+    if day := _date(match):
+        return day.replace(hour=hour, minute=minute).timestamp()
     seen = datetime.fromtimestamp(observed, UTC)
     target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (target if target > seen else target + timedelta(days=1)).timestamp()
@@ -73,7 +109,7 @@ def _recheck_at(target, observed):
 def attach_retry(error, structured, message, *, source="ListTurns"):
     error.limit_source = source
     error.retry_observed = time.time()
-    hint = retry_hint(structured, message)
+    hint = retry_hint(structured, message, error.retry_observed)
     if hint:
         error.retry_hint = hint
         if error.retry_after is not None:
@@ -158,7 +194,9 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
     message += ". "
     if reset := data.get("reset_at"):
         clock = (data.get("retry_hint") or "").removeprefix("Try again at ") or reset[11:16]
-        message += f"The service's reset time {clock} is read as {reset[11:16]} UTC. "
+        # A time that names its day is shown with the day.
+        read = reset[:16].replace("T", " ") if clock[:1].isalpha() else reset[11:16]
+        message += f"The service's reset time {clock} is read as {read} UTC. "
         if data.get("retry_after") and data["retry_after"] < reset:
             message += "The bridge rechecks within an hour of the refusal instead of waiting for that time. "
     else:
@@ -692,7 +730,7 @@ def remember(home, code, text, *, structured=None, observed=None, source=None):
     if not isinstance(home, Path) or not isinstance(text, str):
         return
     if code == WORKER:
-        hint = retry_hint(structured, text)
+        hint = retry_hint(structured, text, observed or time.time())
         if not hint and structured != WORKER:
             return
         # Legacy strings could have come from Attach. Only tagged clocks establish provenance.

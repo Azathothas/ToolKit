@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 fixture = Path("/fixture")
-home = Path("/home/agent")
+home = Path("/home") / "agent"
 
 
 def put(path, contents):
@@ -45,7 +45,7 @@ def user(*args, **kwargs):
     )
 
 
-put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:/home/agent:/bin/sh\n")
+put("/etc/passwd", f"root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:{home}:/bin/sh\n")
 put("/etc/group", "root:x:0:\nagent:x:1000:\n")
 put("/etc/nsswitch.conf", "passwd: files\ngroup: files\nhosts: files\n")
 put("/etc/hosts", "127.0.0.1 localhost " + os.uname().nodename + "\n")

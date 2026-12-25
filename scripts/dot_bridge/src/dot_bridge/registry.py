@@ -587,6 +587,12 @@ FILES = {
         "D/gateway-settings.json", "Managed gateway, remote plan and logs", "gateway", "Saved settings"
     ),
     "D/managed.json": FileFamily("D/managed.json", "Managed gateway, remote plan and logs", "gateway", "Active record"),
+    "D/serve-{port}.json": FileFamily(
+        "D/serve-{port}.json",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Process ID of a running serve command",
+    ),
     "D/managed-token.txt": FileFamily(
         "D/managed-token.txt", "Managed gateway, remote plan and logs", "gateway", "Private provider credential"
     ),
@@ -1288,7 +1294,7 @@ FAILURES = {
     "pool_replay_required": Failure(
         "other", "pool", "Send the full history and portable media without previous_response_id."
     ),
-    "pool_uncertain": Failure("other", "pool", "Retry the same request to reattach."),
+    "pool_uncertain": Failure("other", "pool", "Retry the same request. The gateway ends this state by itself."),
     "echo_error": Failure("other", "echo", "Check the selected offline fixture."),
     "admission_denied": Failure("other", "asb", "Verify the selected profile and its permissions."),
     "admission_rejected": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),

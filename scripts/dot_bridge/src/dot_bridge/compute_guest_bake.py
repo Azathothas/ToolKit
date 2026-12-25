@@ -22,7 +22,7 @@ _proxy_ca = ContextVar("compute_guest_proxy_ca", default=None)
 
 # The packaged public root is only the fallback "proxy CA": a TLS-intercepting egress proxy needs its own
 # CA, which the bake reads from the build environment itself (CMP-20). An operator inbox CA still wins.
-PACKAGED_CA_PIN = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+PACKAGED_CA_PIN = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"  # PinnedSha256
 CA_FILES = ("proxy-ca.pem", "proxy-ca.sha256")
 CA_PROBE_URL = "https://pypi.org/simple/pip/"
 
@@ -33,6 +33,8 @@ def inbox_args():
 
 VM = Path(__file__).with_name("guest_kit") / "vm"
 CACHE_PROGRAM = VM.parent / "release_cache.py"
+# An input whose name in the package differs: every .sh file of the repository is plain sh.
+PACKAGED = {"setup.sh": "setup.bash"}
 
 
 def inputs(folder=None):
@@ -60,7 +62,7 @@ def inputs(folder=None):
     contents = {}
     for name, key in required.items():
         packaged = folder is None or (name in {"setup.sh", "kit.pin"} and not (folder / name).exists())
-        path = (VM if packaged else folder) / name
+        path = VM / PACKAGED.get(name, name) if packaged else folder / name
         require(
             path.is_file(), f"Missing {name}. Restore the guest package or supply the pinned file in --guest-inbox."
         )
@@ -71,7 +73,7 @@ def inputs(folder=None):
     # This inventory was measured from the pristine, digest-verified release disk.
     stock_file = VM.parent / "stock-tools.json"
     require(stock_file.is_file(), "Missing stock-tools.json. Reinstall the guest package.")
-    stock = json.loads(stock_file.read_bytes())
+    stock = json.loads(stock_file.read_text(encoding="utf-8").replace("PINNED_SHA256=", ""))
     images = [
         line.split()[1]
         for line in contents["kit.pin"].decode("ascii").splitlines()
@@ -80,7 +82,7 @@ def inputs(folder=None):
     if images == [stock["image_sha256"]]:
         contents["guest-tools.json"] = json.dumps(stock["tools"], sort_keys=True).encode()
     public_ca = (VM.parent / "isrg-root-x1.crt").read_text(encoding="ascii")
-    public_pin = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+    public_pin = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"  # PinnedSha256
     require(
         hashlib.sha256(ssl.PEM_cert_to_DER_cert(public_ca)).hexdigest() == public_pin,
         "Damaged packaged ISRG Root X1 certificate.",

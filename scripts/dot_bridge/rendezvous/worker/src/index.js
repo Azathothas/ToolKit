@@ -51,7 +51,7 @@
 // Text frames are the control channel ("credit:+N", "go", "paired", "ping"/"pong", "eof");
 // binary frames are the byte stream.
 //
-// Protocol 3 (0.10.1, "X-DBR-Proto: 3"; SPEC-0.10.1 §2): resumable sessions. Legs pair only within their class
+// Protocol 3 (0.10.1, "X-DBR-Proto: 3"; SPEC-0.10.1 section 2): resumable sessions. Legs pair only within their class
 // (3 with 3; 1 and 2 with each other, exactly as 0.10.0). At pairing both legs get "sid:<48 hex>", "win:<W>",
 // "park:<PARK_MS>", then "go" (container) or "paired" (PC). Each direction is a byte stream with implicit offsets;
 // the endpoints ack end to end ("x.ack:<n>") and keep a replay ring of W bytes, so this object computes no credits
@@ -83,7 +83,7 @@ const BUILD = "0.10.1 build 4"; // shown by /healthz and status, so a deploy can
 // without the cap (ws-dial 0.0.2, builds 2-3) and READY_MS=0 keep build 3's pairing exactly. Counters:
 // ready_timeouts, repairs. Also (review-b3): m3 a finished session whose last leg dies while draining ends at once
 // instead of parking; n1 abandon_while_parked counts the give-ups inside clean_end_while_parked.
-// Build 3 (SPEC-0.10.1-b3 §2): a parked session whose surviving leg closes cleanly (1000) or gives up ("x.abort",
+// Build 3 (SPEC-0.10.1-b3 section 2): a parked session whose surviving leg closes cleanly (1000) or gives up ("x.abort",
 // 4004) ends at once: its park timer is cleared (the object can hibernate), no 4002 follows, and it is counted as
 // clean_end_while_parked. ws-dial build 3 closes 1000 this way when its target (sshd) has gone. Every other park path
 // is unchanged.
@@ -1682,7 +1682,7 @@ export class Lease extends DurableObject {
     this.touch().catch(() => {});
   }
 
-  // Build 3 (SPEC-0.10.1-b3 §2): the surviving leg of a parked session closed cleanly. The session is done: forget it
+  // Build 3 (SPEC-0.10.1-b3 section 2): the surviving leg of a parked session closed cleanly. The session is done: forget it
   // now (the park timer is cleared, so the object can hibernate; no 4002 later), and a late resume of the other role
   // is answered 410 ("peer done") from the tombstone, as before.
   endParkedClean(S) {

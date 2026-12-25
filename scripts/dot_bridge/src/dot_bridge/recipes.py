@@ -364,6 +364,9 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
 
+The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
+It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
+
 {fact:agents.readiness_rule}
 
 Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
@@ -445,6 +448,7 @@ Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
 Tailnet setup only checks tag policy. If registration repeatedly returns 403, ask for a trusted HTTPS control relay.
 Set `DOT_BRIDGE_TS_CONTROL_RELAY` or save its URL in `~/.config/dot_bridge/control-relay`. Retry the join below.
+
 The relay carries the joining device's control, DERP and SSH traffic. Key minting and device API calls do not use it.
 The leading colon selects the worker side. Compare the file digest after each transfer.
 
@@ -531,8 +535,8 @@ GUIDES["dot-bridge-operator"] += """
 ## Workers on a Linux machine
 
 A machine is an SSH host or a compute lease with sshd, Python 3.10 and the coding client.
-Run `dot_bridge machine add build1` for a host of your own SSH config.
-Add `--ssh-config FILE` for another config file, or `--lease LEASE` for a lease of this profile.
+Run `dot_bridge machine add build1` for a host of your own SSH configuration.
+Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a lease of this profile.
 
 `dot_bridge machine check build1` says what is missing and what to do.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
@@ -660,12 +664,15 @@ Each `compute_*` tool runs the code of its CLI command, with the same admission 
 Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
 It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call.
 When `next` lists `missing`, supply those arguments.
+
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
 `compute_push` and `compute_pull` move one file under the server's file root.
+
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
 `compute_status` and `compute_list` read the lease and the profile's resources.
 Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
+
 `compute_extend` runs `compute extend`. A short grant is an MCP error with `short_grant`,
 the effective `expires_at` and `next`, a `compute_checkpoint` call. Copy outputs before that deadline.
 `compute_checkpoint` and `compute_reap` run `compute checkpoint` and `compute reap`.
@@ -678,6 +685,7 @@ An OpenSSH transport failure (`transport_failure`) returns one redacted diagnost
 
 Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
 Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get `session_not_found`.
+
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.

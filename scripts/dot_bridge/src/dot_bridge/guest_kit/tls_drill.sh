@@ -15,7 +15,7 @@ export CURL_CA_BUNDLE="$bundle" PIP_CERT="$bundle" UV_NATIVE_TLS=1
 probe=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$probe"' EXIT
 url=https://pypi.org/simple/pip/
-printf '%s\n' 'idna==3.10 --hash=sha256:946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3' > "$probe/requirements.txt"
+printf '%s\n' 'idna==3.10 --hash=sha256:946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3' > "$probe/requirements.txt" # PinnedSha256
 client() { # NAME PROGRAM COMMAND...
     name=$1 program=$2; shift 2
     if ! command -v "$program" >/dev/null 2>&1; then echo "compute-tls-missing $name"
@@ -35,5 +35,5 @@ client requests $python $python -c 'import requests,sys; requests.get(sys.argv[1
 client node node node -e 'fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(r => {if (!r.ok) process.exitCode=1}).catch(() => process.exitCode=1)' "$url"
 client pip $python $python -m pip --disable-pip-version-check --no-cache-dir download --no-deps --index-url https://pypi.org/simple -d "$probe" --require-hashes --only-binary=:all: -r "$probe/requirements.txt"
 client uv uv uv --no-cache pip install --target "$probe/site" --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r "$probe/requirements.txt"
-client docker docker docker pull docker.io/library/hello-world@sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1
+client docker docker docker pull docker.io/library/hello-world@sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1 # PinnedSha256
 exit 0

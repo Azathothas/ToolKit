@@ -23,7 +23,7 @@ func TestHTTPSProxyVerifiesCertificateBeforeConnect(t *testing.T) {
 }
 
 func TestCredentialedHTTPProxyRefusedBeforeDial(t *testing.T) {
-	t.Setenv("HTTPS_PROXY", "http://fixture:unused@127.0.0.1:0")
+	t.Setenv("HTTPS_PROXY", "http://fixture:none@127.0.0.1:0")
 	_, err := dialWS("wss://fixture.invalid/", "", "", "")
 	if err == nil || !strings.Contains(err.Error(), "credentials require HTTPS") {
 		t.Fatalf("expected a local policy refusal, got %v", err)

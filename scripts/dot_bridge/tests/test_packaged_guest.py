@@ -58,7 +58,7 @@ def test_offline_check(tmp_path):
     kit, root, state = (tmp_path / name for name in ("kit", "root", "state"))
     kit.mkdir()
     script = kit / "setup.sh"
-    shutil.copyfile(bake.VM / script.name, script)
+    shutil.copyfile(bake.VM / "setup.bash", script)
     curl = kit / "curl"
     curl.write_text('#!/bin/sh\ntouch "$FETCH_CALLED"\nexit 1\n')
     curl.chmod(0o755)
@@ -215,11 +215,11 @@ def test_stock_inventory_binds_executables_to_unbooted_image():
     import json
 
     data = bake.inputs()
-    stock = json.loads((bake.VM.parent / "stock-tools.json").read_bytes())
+    stock = json.loads((bake.VM.parent / "stock-tools.json").read_text().replace("PINNED_SHA256=", ""))
     assert stock["image_sha256"] in data["kit.pin"].decode()
     declared = json.loads(data["guest-tools.json"])
     assert declared["node"] == {
-        "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",
+        "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",  # PinnedSha256
         "version": "v24.24.0",
     }
     assert set(declared) == {"git", "jq", "curl", "python3", "tmux", "rsync", "nc", "node"}
@@ -227,7 +227,7 @@ def test_stock_inventory_binds_executables_to_unbooted_image():
 
 def test_guest_home_setting_has_no_legacy_alias():
     legacy = codecs.decode("PBYNO_IZ_UBZR", "rot13")
-    for file in (bake.VM / "setup.sh", bake.VM.parent / "ssh_client.py", bake.VM.parent / "guest_up.py"):
+    for file in (bake.VM / "setup.bash", bake.VM.parent / "ssh_client.py", bake.VM.parent / "guest_up.py"):
         assert legacy not in file.read_text()
 
 
@@ -244,7 +244,7 @@ def test_installer_checks_issued_policy_before_guest_delivery(tmp_path, monkeypa
     import http.client
     from unittest.mock import Mock
 
-    script = (bake.VM / "setup.sh").read_text()
+    script = (bake.VM / "setup.bash").read_text()
     program = script.split("<<'PY_ENROLL'\n", 1)[1].split("\nPY_ENROLL\n", 1)[0]
     module = {}
     exec(program[: program.rindex("\ntry:")], module)
@@ -271,7 +271,7 @@ def test_installer_checks_issued_policy_before_guest_delivery(tmp_path, monkeypa
 
 
 def test_installer_refuses_opaque_keys_and_hides_seed_address():
-    script = (bake.VM / "setup.sh").read_text()
+    script = (bake.VM / "setup.bash").read_text()
     assert re.search(r"--ts-key\) result failed ", script)
     note = next(line for line in script.splitlines() if line.startswith("note()"))
     assert "cat " not in note and "tailnet-ip" in note

@@ -101,7 +101,7 @@ def test_waiters_reuse_the_leaders_error(tmp_path, monkeypatch):
 
     def failing(argv, **kwargs):
         calls.append(argv[0])
-        gate.wait(5)
+        gate.wait(30)
         raise AuthError("exited", code="refresh_app_server_exited")
 
     monkeypatch.setattr(auth_mod, "run_app_server_rpc", failing)
@@ -114,9 +114,15 @@ def test_waiters_reuse_the_leaders_error(tmp_path, monkeypatch):
             errors.append(exc.code)
 
     threads = [threading.Thread(target=worker) for _ in range(4)]
-    for t in threads:
-        t.start()
+    threads[0].start()
     while not calls:
+        threading.Event().wait(0.01)
+    (flight,) = auth_mod._FLIGHTS.values()
+    wait, waiting = flight.done.wait, set()
+    monkeypatch.setattr(flight.done, "wait", lambda *a: (waiting.add(threading.get_ident()), wait(*a))[1])
+    for t in threads[1:]:
+        t.start()
+    while len(waiting) < 3:  # Whoever asks after the failure starts a new refresh.
         threading.Event().wait(0.01)
     gate.set()
     for t in threads:

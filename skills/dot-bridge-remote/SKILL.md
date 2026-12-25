@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9d5d038a3bcb0b64280bdbbe5467ea238ffe51e4b258e85d5b0bd5a39f10fdab -->
+<!-- bridge-sha256: PinnedSha256=9455cdcd62d5ec433bc5428e89639f1242c332b839ec258a7ef8079c2f7e4417 -->
 
 # dot-bridge-remote
 
@@ -309,7 +309,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | `--usage-url USAGE_URL` | `optional` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
 | `--no-usage-url` | `optional` | `Do not add usage_url in own-token mode.` |
 | `--catalog-url CATALOG_URL` | `optional` | `Override model_catalog_url (default BASE_URL/codex/models).` |
-| `--env-key ENV_KEY` | `optional, default DOT_BRIDGE_HTTP_TOKEN` | `Environment variable name holding the gateway bearer token.` |
+| `--env-key NAME` | `optional` | `Let the client read the gateway bearer token from the environment variable NAME, for example for dot_bridge serve. The local provider uses dot_bridge gateway token by default.` |
 | `--bearer-token BEARER_TOKEN` | `optional` | `Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).` |
 | `--requires-openai-auth` | `optional` | `Set requires_openai_auth = true on the custom provider.` |
 | `--expose-hidden-models` | `optional` | `Use the query-free /codex/models/all catalog path.` |
@@ -393,7 +393,7 @@ dot_bridge install --dry-run
 
 ### serve
 
-`Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default).`
+`Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.`
 
 ```sh
 dot_bridge serve --token-file FILE

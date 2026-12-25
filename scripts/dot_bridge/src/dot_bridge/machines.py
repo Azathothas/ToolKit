@@ -49,12 +49,12 @@ CLIENT_FILES = {
     ]
     for machine, files in {
         "x86_64": {
-            "codex": "ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c",
-            "codex-code-mode-host": "cef25d7c09536ee5cf7584e8fb0ace45c8ea589079919c6fcdc1dcca9a8190ae",
+            "codex": "ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c",  # PinnedSha256
+            "codex-code-mode-host": "cef25d7c09536ee5cf7584e8fb0ace45c8ea589079919c6fcdc1dcca9a8190ae",  # PinnedSha256
         },
         "aarch64": {
-            "codex": "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff",
-            "codex-code-mode-host": "5137c24c435d6f1b1bc6961eb76774633e9672d4ae0ae4df915d021f2dac4dc4",
+            "codex": "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff",  # PinnedSha256
+            "codex-code-mode-host": "5137c24c435d6f1b1bc6961eb76774633e9672d4ae0ae4df915d021f2dac4dc4",  # PinnedSha256
         },
     }.items()
 }

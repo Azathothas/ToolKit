@@ -48,9 +48,8 @@ def test_unprivileged_sshd_key_and_host_isolation(tmp_path):
         env=env,
         check=True,
     )
-    assert (
-        hashlib.sha256(binary.read_bytes()).hexdigest() == (SOURCE_DIR / "relay/dbrelay.sha256").read_text().split()[0]
-    )
+    pin = (SOURCE_DIR / "relay/dbrelay.sha256").read_text().split()[0].removeprefix("PINNED_SHA256=")
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == pin
     binary.chmod(0o755)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
