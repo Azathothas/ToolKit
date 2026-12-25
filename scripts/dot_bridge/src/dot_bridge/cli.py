@@ -318,6 +318,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     from . import fleet
 
     fleet.add_parser(_add("fleet", "Run and monitor local Codex sessions on Dot credits."), sub_globals)
+    from . import machines
+
+    machines.add_parser(_add("machine", "Register Linux machines on which workers run natively."), sub_globals)
     _add("version", "Print dot_bridge version. The aliases are --version and -V.")
     status = _add("status", "Summarize local configuration, cached quota and activity without changing state.")
     add_status_arguments(status)
@@ -2814,6 +2817,10 @@ def main(argv: list[str] | None = None) -> int:
             from . import fleet
 
             return fleet.run(args, pctx.codex_home, _emit)
+        if args.command == "machine":
+            from . import machines
+
+            return machines.run(args, pctx.codex_home, _emit)
         if args.command == "remote-mcp":
             from .remote_mcp import instructions, plan
 

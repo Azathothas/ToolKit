@@ -1,0 +1,508 @@
+# SPDX-License-Identifier: 0BSD
+"""Linux machines that run workers: registration, SSH calls, preparation, check and the supervisor's life."""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .analytics import _ensure_private_dir
+from .errors import BridgeError, ValidationError, redact_text
+from .fileio import atomic_write_text
+from .machine_supervisor import BOOT, MARK, NO_WINDOW, message, read_json, ssh_argv
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
+CALL_S = 120
+MIN_FREE_MB = 1024
+CLIENT_VERSION = "0.177.4"
+_RELEASE = f"https://github.com/openai/codex/releases/download/rust-v{CLIENT_VERSION}/"
+# Digests as published with the release.
+CLIENT_FILES = {
+    machine: [
+        dict(name=name, url=f"{_RELEASE}{name}-{machine}-unknown-linux-musl.tar.gz", sha256=digest)
+        for name, digest in files.items()
+    ]
+    for machine, files in {
+        "x86_64": {
+            "codex": "ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c",
+            "codex-code-mode-host": "cef25d7c09536ee5cf7584e8fb0ace45c8ea589079919c6fcdc1dcca9a8190ae",
+        },
+        "aarch64": {
+            "codex": "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff",
+            "codex-code-mode-host": "5137c24c435d6f1b1bc6961eb76774633e9672d4ae0ae4df915d021f2dac4dc4",
+        },
+    }.items()
+}
+
+
+def add_parser(parser, parent):
+    sub = parser.add_subparsers(dest="machine_action", required=True)
+    add = sub.add_parser("add", parents=[parent], help="Register a Linux machine for agent_spawn environment=machine.")
+    add.add_argument("name", metavar="NAME", help="Name for agent_spawn. Also the SSH host unless --host names one.")
+    add.add_argument("--host", metavar="HOST", help="SSH host alias or [user@]hostname.")
+    add.add_argument("--ssh-config", type=Path, metavar="FILE", help="OpenSSH config file that defines the host.")
+    add.add_argument("--lease", metavar="LEASE", help="Use a compute lease of this profile, by handle or guest name.")
+    add.add_argument("--dir", metavar="PATH", help="Folder on the machine for worker files. Must survive a restart.")
+    add.add_argument("--client", metavar="PATH", help="Coding client on the machine, if it is not in PATH.")
+    sub.add_parser("list", parents=[parent], help="Show machines, tunnels and running workers. Contacts no machine.")
+    check = sub.add_parser("check", parents=[parent], help="Say what is missing on a machine and what to do.")
+    check.add_argument("name", metavar="NAME")
+    check.add_argument(
+        "--install-client",
+        action="store_true",
+        help=f"Install client {CLIENT_VERSION} from its official release into the machine's worker folder, "
+        "checked by digest.",
+    )
+    remove = sub.add_parser("remove", parents=[parent], help="Revoke the machine's token and forget it. Files stay.")
+    remove.add_argument("name", metavar="NAME")
+    remove.add_argument("--force", action="store_true", help="Remove it even while workers run there.")
+
+
+# --- registry ----------------------------------------------------------------------------------------------------
+
+
+def folder(home):
+    path = home / ".dot_bridge" / "machines"
+    _ensure_private_dir(home / ".dot_bridge")
+    _ensure_private_dir(path)
+    return path
+
+
+def _lock(home, name="machines"):
+    return FileLock(str(folder(home) / f"{name}.lock"), timeout=30)
+
+
+def load(home):
+    path = home / ".dot_bridge" / "machines" / "machines.json"
+    if not path.exists():
+        return {}
+    try:
+        rows = json.loads(path.read_text(encoding="utf8"))["machines"]
+        if not isinstance(rows, dict) or not all(isinstance(row, dict) for row in rows.values()):
+            raise ValueError
+        return rows
+    except (OSError, ValueError, KeyError, TypeError):
+        raise BridgeError(
+            f"The machine list is unreadable. Preserve {path} and register the machines again.",
+            code="invalid_registry",
+        ) from None
+
+
+def _change(home, change):
+    with _lock(home):
+        rows = load(home)
+        result = change(rows)
+        text = json.dumps(dict(version=1, machines=rows), indent=1)
+        atomic_write_text(folder(home) / "machines.json", text, private=True)
+        return result
+
+
+def machine(home, name):
+    row = load(home).get(name)
+    if row is None:
+        raise BridgeError(
+            f"No machine is registered as {name!r}. Run dot_bridge machine add {name} on the PC.",
+            code="machine_unknown",
+            details=dict(valid_names=sorted(load(home)), retryable=False),
+        )
+    return row
+
+
+def _ssh():
+    from .compute_keys import binary
+
+    try:
+        return binary("ssh")
+    except BridgeError:
+        raise BridgeError("OpenSSH is missing on this PC. Install its ssh client.", code="machine_not_ready") from None
+
+
+# --- calls -------------------------------------------------------------------------------------------------------
+
+
+def call(home, name, op, request=None, *, timeout=CALL_S, cancel=None):
+    """Run one operation on the machine and return its result."""
+    row = machine(home, name)
+    data = message(dict(request or {}, op=op, dir=row["dir"], client=row.get("client")))
+    pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+    try:
+        child = subprocess.Popen(ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes"), **pipes, **NO_WINDOW)
+    except OSError as exc:
+        raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None
+    end = time.monotonic() + timeout
+    out = err = b""
+    try:
+        while True:
+            try:
+                out, err = child.communicate(data, timeout=min(0.5, max(0.01, end - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                data = None
+                if (cancel is not None and cancel.is_set()) or time.monotonic() >= end:
+                    child.kill()
+                    child.communicate()
+                    raise _unreachable(name, "no answer in time") from None
+    finally:
+        if child.poll() is None:
+            child.kill()
+    answers = [json.loads(line[len(MARK) :]) for line in out.splitlines() if line.startswith(MARK)]
+    if answers and "result" in answers[-1]:
+        return answers[-1]["result"]
+    if answers and "error" in answers[-1]:
+        error = answers[-1]["error"]
+        text = error.pop("message") + " " + STEPS.get(error["code"], "").format(name=name)
+        raise BridgeError(redact_text(text.strip()), code=error.pop("code"), details=dict(error, retryable=False))
+    if child.returncode == 127:
+        text = f"Machine {name} has no python3. Install Python 3.10 or newer there, then run machine check."
+        raise BridgeError(text, code="machine_not_ready", details=dict(retryable=False))
+    said = redact_text(err.decode("utf8", "replace").strip())[-200:]
+    if not answers and child.returncode not in (0, 255) and child.returncode > 0:
+        # ssh itself ends with 255. Any other code came from the machine's shell, before our program ran.
+        raise BridgeError(
+            f"Machine {name} did not run the worker program (exit {child.returncode}: {said}).",
+            code="machine_not_ready",
+            details=dict(retryable=False),
+        )
+    raise _unreachable(name, f"ssh exit {child.returncode}" + (f": {said}" if said else ""))
+
+
+STEPS = {
+    "machine_client_missing": "Run dot_bridge machine check {name} --install-client on the PC.",
+    "machine_not_ready": "Run dot_bridge machine check {name} on the PC.",
+    "machine_tunnel_down": "Run dot_bridge machine check {name} on the PC. The tunnel reconnects by itself.",
+    "worker_lost": "Call agent_close, then agent_spawn.",
+    "worker_closing": "Call agent_spawn with a new name.",
+    "not_submitted": "Nothing ran. Call it again.",
+}
+
+
+def _unreachable(name, detail):
+    exc = BridgeError(
+        f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. "
+        f"Try again, or run dot_bridge machine check {name} on the PC.",
+        code="machine_unreachable",
+        details=dict(retryable=True, retry_after_s=15),
+    )
+    exc.retry_after = 15
+    return exc
+
+
+# --- supervisor --------------------------------------------------------------------------------------------------
+
+
+def _running(root):
+    try:
+        with FileLock(str(root / "supervisor.lock"), timeout=0):
+            return False
+    except Timeout:
+        return True
+
+
+def supervisor(home):
+    """Its published state, or {} when it does not run."""
+    root = home / ".dot_bridge" / "machines"
+    return read_json(root / "supervisor.json") if root.is_dir() and _running(root) else {}
+
+
+def _await(check, seconds):
+    end = time.monotonic() + seconds
+    while not (result := check()):
+        if time.monotonic() > end:
+            return None
+        time.sleep(0.1)
+    return result
+
+
+def ensure_supervisor(home):
+    """One process keeps the tunnels of all machines. Start it, or replace one of another version."""
+    if not load(home):
+        return {}
+    from .gateway import _code_version, _spawn_child, child_env
+    from .remote_mcp import prepare_tls
+
+    root = folder(home)
+    version = _code_version()
+    with FileLock(str(root / "supervisor-start.lock"), timeout=60):
+        state = supervisor(home)
+        if state.get("version") == version:
+            return state
+        if state:
+            (root / f"supervisor.stop-{state['instance']}").touch()
+        if _running(root) and not _await(lambda: not _running(root), 20):
+            raise BridgeError("The old machine supervisor does not end. Retry shortly.", code="busy")
+        prepare_tls(root / "tls")
+        instance = secrets.token_hex(8)
+        argv = [sys.executable, "-P", "-m", "dot_bridge.machine_supervisor", str(home), instance, version]
+        with open(root / "supervisor-start.log", "wb") as out:
+            _spawn_child(argv, out, child_env(home, None))
+        state = _await(lambda: (s := read_json(root / "supervisor.json")).get("instance") == instance and s, 20)
+        if not state:
+            raise BridgeError(
+                f"The machine supervisor did not start. See {root / 'supervisor.log'}.", code="machine_not_ready"
+            )
+        return state
+
+
+def keep_supervisor(home):
+    """For the scheduled gateway check: bring the tunnels back after sign-in. Never disturb that check."""
+    try:
+        ensure_supervisor(home)
+    except (BridgeError, OSError, Timeout) as exc:
+        sys.stderr.write(f"Machine supervisor: {exc}\n")
+
+
+# --- preparation -------------------------------------------------------------------------------------------------
+
+
+def client_config():
+    """The provider of the machine's private client folder. The runner adds its own port to every call."""
+    import tomli_w
+
+    from .install_mcp import build_model_provider_entry
+
+    provider = build_model_provider_entry(base_url="https://127.0.0.1:1/v1", usage_url=False)
+    del provider["env_key"]
+    # The client asks this command for its token, so neither its arguments nor its environment show it.
+    provider["auth"] = {"command": "cat", "args": ["@HOME@/token"], "timeout_ms": 5000}
+    return tomli_w.dumps(
+        {
+            "model_provider": "dot_bridge",
+            "model_catalog_json": "@HOME@/catalog.json",
+            "check_for_update_on_startup": False,
+            "model_providers": {"dot_bridge": provider},
+        }
+    )
+
+
+def require_gateway(home):
+    """Machine workers use the profile's managed gateway and Dot credits, like every worker."""
+    from .gateway import _saved_settings, _wired, require_dot_settings
+
+    settings = _saved_settings(home)
+    require_dot_settings(settings)
+    if not settings.get("port") or not _wired(home, settings["port"]):
+        raise ValidationError("Machine workers need this profile's managed gateway. Run dot_bridge use dots.")
+    return settings
+
+
+def prepare(home, name, *, wait=20):
+    """Make the machine ready to start work. Starts nothing there, so it is safe to repeat."""
+    ensure_supervisor(home)
+    root = folder(home)
+    if supervisor(home).get("tunnels", {}).get(name, {}).get("state") != "up":
+        (root / f"wake-{name}").touch()
+    request = dict(ca=(root / "tls" / "ca.pem").read_text(encoding="ascii"), config=client_config(), wait=wait)
+    with _lock(home, f"prepare-{hashlib.sha256(name.encode()).hexdigest()[:16]}"):
+        row = machine(home, name)
+        result = call(home, name, "prepare", dict(request, token_sha256=row.get("token_sha256")))
+        if result.get("token_needed"):
+            # The PC keeps only the digest. A machine that lost its files simply gets a new token.
+            token = secrets.token_hex(32)
+            digest = hashlib.sha256(token.encode()).hexdigest()
+
+            def store(rows):
+                if name in rows:
+                    rows[name]["token_sha256"] = digest
+
+            _change(home, store)
+            result = call(home, name, "prepare", dict(request, token_sha256=digest, token=token))
+    return result
+
+
+# --- commands ----------------------------------------------------------------------------------------------------
+
+
+def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, client=None):
+    if not NAME.fullmatch(name):
+        raise ValidationError("Use 1 to 64 letters, digits, dots, underscores or hyphens for a machine name.")
+    if lease and (host or ssh_config):
+        raise ValidationError("--lease already names the host. Omit --host and --ssh-config.")
+    root = folder(home)
+    if lease:
+        from .compute_session import SUFFIX, resolve_handle
+        from .compute_session import ssh_config as lease_config
+        from .env_access import Environments
+
+        host = resolve_handle(Environments(home, None, None), lease) + SUFFIX
+        ssh_config = root / "lease-ssh-config"
+        atomic_write_text(ssh_config, lease_config(home), private=True)
+    host = host or name
+    if not HOST.fullmatch(host):
+        raise ValidationError("Use an SSH host alias or [user@]hostname. Put a port into an SSH config file.")
+    if ssh_config:
+        ssh_config = Path(ssh_config).expanduser().absolute()
+        if not ssh_config.is_file():
+            raise ValidationError(f"No SSH config file at {ssh_config}.")
+    if directory and not directory.startswith(("/", "~/")):
+        raise ValidationError("--dir must be an absolute path on the machine, or start with ~/.")
+    identity = hashlib.sha256(os.path.normcase(str(home.resolve())).encode()).hexdigest()[:12]
+    row = dict(
+        host=host,
+        ssh=_ssh(),
+        ssh_config=ssh_config.as_posix() if ssh_config else None,
+        lease=lease,
+        # Two PCs or profiles on one machine keep apart.
+        dir=(directory or "~/.dot_bridge/machine").rstrip("/") + "/" + identity,
+        client=client,
+        added_at=time.time(),
+    )
+
+    def store(rows):
+        old = rows.get(name)
+        if old and any(old.get(key) != row[key] for key in ("host", "ssh_config", "dir")):
+            raise ValidationError(f"Machine {name} is registered with another address. Remove it first.")
+        rows[name] = dict(row, token_sha256=old.get("token_sha256")) if old else row
+
+    _change(home, store)
+    return row
+
+
+def _problems(name, facts, tunnel):
+    """What is missing, in plain words, each with one thing to do."""
+    out = []
+    install = f"dot_bridge machine check {name} --install-client"
+    if not facts["companion"]:
+        what = "The coding client (codex) is missing."
+        if facts["client"]:
+            what = (
+                f"The coding client is at {facts['client']}, but its companion codex-code-mode-host is not beside it. "
+                "Without it no shell tool works."
+            )
+        out.append(dict(what=what, do=f"Run {install}. Or install both programs yourself into one folder of PATH."))
+    elif not facts["client_version"]:
+        out.append(
+            dict(
+                what=f"The coding client at {facts['client']} does not start.",
+                do=f"Run it there once, or run {install}.",
+            )
+        )
+    if facts["free_mb"] < MIN_FREE_MB:
+        out.append(dict(what=f"Only {facts['free_mb']} MB are free below {facts['dir']}.", do="Free disk space."))
+    if not facts["gateway"]:
+        reason = facts["gateway_reason"]
+        if reason == "no tunnel" and tunnel.get("reason"):
+            reason = f"tunnel {tunnel['state']}, last reason {tunnel['reason']}"
+        out.append(
+            dict(
+                what=f"The machine cannot reach the model gateway on this PC ({reason}).",
+                do="Wait a minute and check again. If it stays, the SSH server may forbid reverse forwards "
+                "(AllowTcpForwarding).",
+            )
+        )
+    return out
+
+
+def _advice(facts):
+    out = []
+    if facts["client_alive_interval"] == "0":
+        out.append(
+            "The SSH server never notices a dead connection (ClientAliveInterval 0). The tunnel recovers without it, "
+            "but old sessions stay for a while. Recommended in sshd_config: ClientAliveInterval 10 and "
+            "ClientAliveCountMax 2."
+        )
+    if facts["ends_user_processes"]:
+        out.append("This machine ends user processes at logout (KillUserProcesses). Run loginctl enable-linger there.")
+    return out
+
+
+def check(home, name, *, install=False, wait=30):
+    machine(home, name)
+    report = dict(name=name, ready=False)
+    try:
+        if install:
+            report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900)
+        try:
+            require_gateway(home)
+            prepare(home, name, wait=wait)
+        except BridgeError as exc:
+            if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
+                raise
+        facts = call(home, name, "check")
+    except BridgeError as exc:
+        return dict(report, reachable=exc.code != "machine_unreachable", problems=[dict(what=str(exc), do="")])
+    tunnel = supervisor(home).get("tunnels", {}).get(name, {})
+    problems = _problems(name, facts, tunnel)
+    report.update(ready=not problems, reachable=True, problems=problems, advice=_advice(facts), tunnel=tunnel, **facts)
+    return report
+
+
+def listing(home):
+    from .machine_workers import running_on
+
+    state = supervisor(home)
+    rows = []
+    for name, row in sorted(load(home).items()):
+        tunnel = state.get("tunnels", {}).get(name, dict(state="off" if not state else "starting"))
+        shown = {key: row[key] for key in ("host", "ssh_config", "lease", "dir") if row.get(key)}
+        rows.append(dict(shown, name=name, tunnel=tunnel, workers=running_on(home, name)))
+    return dict(machines=rows, supervisor=bool(state))
+
+
+def remove(home, name, *, force=False):
+    from .machine_workers import running_on
+
+    machine(home, name)
+    if (busy := running_on(home, name)) and not force:
+        raise BridgeError(
+            f"Workers run on {name}: {', '.join(busy)}. Close them with agent_close, or repeat with --force.",
+            code="machine_busy",
+            details=dict(workers=busy, retryable=False),
+        )
+    _change(home, lambda rows: rows.pop(name, None))
+    return dict(removed=name, token="revoked", files="Worker files stay on the machine.")
+
+
+def _text(report):
+    lines = [f"{report['name']}: {'ready' if report['ready'] else 'not ready'}"]
+    for item in report["problems"]:
+        lines.append("- " + " ".join(part for part in (item["what"], item["do"]) if part))
+    lines += ["  Note: " + text for text in report.get("advice", ())]
+    if report.get("client"):
+        lines.append(f"  Client {report.get('client_version') or 'unknown'} at {report['client']}")
+    if "free_mb" in report:
+        lines.append(f"  {report['free_mb']} MB free, {report['cpus']} CPUs, worker folder {report['dir']}")
+    return "\n".join(lines)
+
+
+def _signin_note(home):
+    from .autostart import registration
+
+    try:
+        if registration(home, "status").get("registered"):
+            return None
+    except (BridgeError, OSError):
+        pass
+    return "The tunnels do not come back after sign-in yet. Run dot_bridge gateway autostart enable."
+
+
+def run(args, home, emit):
+    action = args.machine_action
+    if action == "list":
+        emit(listing(home), as_json=args.as_json)
+        return 0
+    if action == "remove":
+        emit(remove(home, args.name, force=args.force), as_json=args.as_json)
+        return 0
+    if action == "add":
+        add(
+            home,
+            args.name,
+            host=args.host,
+            ssh_config=args.ssh_config,
+            lease=args.lease,
+            directory=args.dir,
+            client=args.client,
+        )
+    report = check(home, args.name, install=getattr(args, "install_client", False))
+    if action == "add" and (note := _signin_note(home)):
+        report.setdefault("advice", []).append(note)
+    emit(report if args.as_json else _text(report), as_json=args.as_json)
+    return 0 if report["ready"] else 1

@@ -1,0 +1,962 @@
+# SPDX-License-Identifier: 0BSD
+"""The program that dot_bridge runs on a Linux machine. Python 3.10 standard library only.
+
+The PC sends this file and one JSON request over SSH standard input, so nothing has to be installed first. A worker
+is a folder with one folder for each turn. A detached runner owns the client process of a turn. It needs neither SSH
+nor the PC: its files say what happened, and every later call reads them.
+
+A turn has a random id that the PC chose before it sent anything. The id is taken once, under the worker's lock, so a
+request that arrives twice starts nothing twice.
+"""
+
+import contextlib
+import ctypes
+import fcntl
+import glob
+import hashlib
+import http.client
+import json
+import os
+import platform
+import re
+import select
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+MARK = "DOT-BRIDGE-MACHINE "
+CLIENT = "codex"
+COMPANION = "codex-code-mode-host"
+TURN_ENV = "DOT_BRIDGE_MACHINE_TURN"
+ANSWER_CAP = 1 << 20
+EVENTS_CAP = 64 << 10
+FINAL = ("finished", "stopped", "timed_out", "interrupted", "dropped")
+# The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
+SOURCE = globals().get("SOURCE") or b""
+UMASK = 0o022
+NOTE = "Your previous turn was interrupted. Check the state of your files, then continue.\n\n"
+
+
+class Refusal(Exception):
+    def __init__(self, code, message, **details):
+        super().__init__(message)
+        self.payload = dict(details, code=code, message=message)
+
+
+def emit(data):
+    try:
+        sys.stdout.write(MARK + json.dumps(data) + "\n")
+        sys.stdout.flush()
+    except OSError:
+        pass  # The PC has gone. The files hold the outcome.
+
+
+# --- files -------------------------------------------------------------------------------------------------------
+
+
+def write(path, data, mode=0o600):
+    data = data.encode() if isinstance(data, str) else data
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def digest(path):
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def tail(path, size):
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - size))
+            return stream.read(size).decode("utf8", "replace")
+    except OSError:
+        return ""
+
+
+def private(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(path)
+    if path.is_symlink() or info.st_uid != os.geteuid():
+        raise Refusal("machine_not_ready", f"{path} must be a folder of its own that belongs to this user.")
+    if info.st_mode & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+def root_of(request):
+    return private(Path(os.path.expanduser(request["dir"])).absolute())
+
+
+@contextlib.contextmanager
+def locked(folder):
+    with open(folder / "lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+# --- processes ---------------------------------------------------------------------------------------------------
+
+
+def boot_id():
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def process(pid):
+    """(state, parent, start time) of a process, or None."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+        return fields[0], int(fields[1]), int(fields[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def proof(pid):
+    seen = process(pid)
+    return dict(pid=pid, start=seen[2] if seen else 0, boot=boot_id())
+
+
+def alive(mark):
+    """A process id alone proves nothing: it can belong to a stranger after a restart."""
+    if not isinstance(mark, dict) or mark.get("boot") != boot_id():
+        return False
+    seen = process(mark.get("pid"))
+    return bool(seen and seen[0] not in "ZX" and seen[2] == mark.get("start"))
+
+
+def table():
+    rows = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit() and (seen := process(int(name))):
+            rows[int(name)] = seen
+    return rows
+
+
+def marked(turn):
+    """Every live process that carries the random id of this turn in its environment."""
+    want = f"{TURN_ENV}={turn}".encode()
+    found = []
+    for pid, seen in table().items():
+        if seen[0] in "ZX" or pid == os.getpid():
+            continue
+        try:
+            if want in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                found.append(pid)
+        except OSError:
+            continue
+    return found
+
+
+def descendants(top):
+    rows = table()
+    found, seen = [top], {top}
+    for parent in found:
+        for pid, row in rows.items():
+            if row[1] == parent and pid not in seen:
+                seen.add(pid)
+                found.append(pid)
+    return [pid for pid in found[1:] if rows[pid][0] not in "ZX"]
+
+
+def signal_all(pids, number):
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, number)
+
+
+# --- the client --------------------------------------------------------------------------------------------------
+
+
+def find_client(root, chosen=None):
+    """The client and its companion must share a folder: without the companion no shell tool works."""
+    places = [chosen] if chosen else [root / "bin" / CLIENT, shutil.which(CLIENT)]
+    if not chosen:
+        places += [Path.home() / ".local/bin" / CLIENT, "/usr/local/bin/" + CLIENT, "/opt/codex/bin/" + CLIENT]
+    half = None
+    for place in places:
+        if not place:
+            continue
+        path = Path(os.path.expanduser(place))
+        if not path.is_file() or not os.access(path, os.X_OK):
+            continue
+        for candidate in (path, path.resolve()):
+            if os.access(candidate.with_name(COMPANION), os.X_OK):
+                return str(candidate), True
+        half = half or str(path)
+    return half, False
+
+
+def client_version(path):
+    try:
+        done = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        found = re.search(r"\d+\.\d+\.\d+[\w.-]*", done.stdout)
+        return found[0] if found else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def require_client(root, chosen=None):
+    path, complete = find_client(root, chosen)
+    if not complete:
+        missing = [COMPANION] if path else [CLIENT, COMPANION]
+        raise Refusal("machine_client_missing", "Missing on the machine: " + ", ".join(missing) + ".", missing=missing)
+    return path
+
+
+# --- the way back to the PC --------------------------------------------------------------------------------------
+
+
+def tunnel_state(root):
+    data = read_json(root / "tunnel.json")
+    # The tunnel program removes the port when the PC falls silent. After a restart nobody could do that.
+    if data.get("port") and not alive(data.get("owner")):
+        data = dict(data, port=None)
+    return data
+
+
+def ask(root, path, timeout=20):
+    """One request through the tunnel. The certificate proves the PC before the token leaves this machine."""
+    port = tunnel_state(root).get("port")
+    if not port:
+        raise OSError("no tunnel")
+    home = root / "client-home"
+    context = ssl.create_default_context(cafile=str(home / "ca.pem"))
+    conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout, context=context)
+    try:
+        conn.request("GET", path, headers={"Authorization": "Bearer " + (home / "token").read_text().strip()})
+        reply = conn.getresponse()
+        return reply.status, reply.read()
+    finally:
+        conn.close()
+
+
+def reach(root, seconds):
+    """(ok, reason). Wait for a tunnel that is only just starting."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            status, body = ask(root, "/healthz")
+            if status == 200:
+                return True, None
+            return False, "refused" if status in (401, 403) else f"status {status}"
+        except ssl.SSLError:
+            return False, "certificate"
+        except (OSError, http.client.HTTPException, ValueError):
+            if time.monotonic() >= end:
+                return False, "no tunnel"
+            time.sleep(0.5)
+
+
+def op_tunnel(request):
+    """The far end of the reverse forward. It publishes the port and takes it back when the PC falls silent."""
+    root = root_of(request)
+    port, limit = request["port"], request["silence"]
+    end = time.monotonic() + 10
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+            break
+        except OSError:
+            if time.monotonic() > end:
+                raise Refusal("machine_not_ready", "The SSH server did not open the reverse forward.") from None
+            time.sleep(0.2)
+    mine = request["generation"]
+    write(root / "tunnel.json", json.dumps(dict(port=port, generation=mine, owner=proof(os.getpid()), at=time.time())))
+    emit(dict(ready=True))
+    last = time.monotonic()
+    try:
+        while time.monotonic() - last < limit:
+            if select.select([0], [], [], 1)[0]:
+                if not os.read(0, 4096):
+                    break
+                last = time.monotonic()
+                emit(dict(beat=True))
+    finally:
+        if read_json(root / "tunnel.json").get("generation") == mine:
+            write(root / "tunnel.json", json.dumps(dict(port=None, generation=mine, down_since=time.time())))
+    return dict(ended=True)
+
+
+class Forwarder:
+    """A port that stays the same for the whole life of a runner.
+
+    Every reconnect of the tunnel gets a new port, because a dead SSH session can hold the old one for many minutes.
+    The client keeps its address and never sees that. Without a tunnel its connection waits here, so a turn survives
+    any outage of the network or the PC. The bytes stay encrypted from the client to the PC.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        self.server = socket.create_server(("127.0.0.1", 0), backlog=64)
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                near, _ = self.server.accept()
+            except OSError:
+                time.sleep(0.1)
+                continue
+            threading.Thread(target=self.serve, args=(near,), daemon=True).start()
+
+    def connect(self, near):
+        while True:
+            state = tunnel_state(self.root)
+            if state.get("port"):
+                with contextlib.suppress(OSError):
+                    return socket.create_connection(("127.0.0.1", state["port"]), timeout=5), state["generation"]
+            # The client speaks first, so readable data is normal. An empty read means that it gave up.
+            if select.select([near], [], [], 0.5)[0]:
+                if not near.recv(1, socket.MSG_PEEK):
+                    return None, None
+                time.sleep(0.5)
+
+    def serve(self, near):
+        far = None
+        try:
+            far, generation = self.connect(near)
+            if far is None:
+                return
+            far.settimeout(None)
+            done = threading.Event()
+
+            def copy(source, sink):
+                try:
+                    while data := source.recv(65536):
+                        sink.sendall(data)
+                    sink.shutdown(socket.SHUT_WR)
+                except OSError:
+                    done.set()
+                finally:
+                    if source is far:
+                        done.set()
+
+            for pair in ((near, far), (far, near)):
+                threading.Thread(target=copy, args=pair, daemon=True).start()
+            # A replaced or silent tunnel never closes this connection by itself. Close it, so the client asks again.
+            while not done.wait(1):
+                state = tunnel_state(self.root)
+                if not state.get("port") or state["generation"] != generation:
+                    break
+        except OSError:
+            pass
+        finally:
+            for end in (near, far):
+                if end is not None:
+                    with contextlib.suppress(OSError):
+                        end.shutdown(socket.SHUT_RDWR)
+                    end.close()
+
+
+# --- workers and turns -------------------------------------------------------------------------------------------
+
+
+def worker_folder(root, worker, create=False):
+    if not re.fullmatch("[0-9a-f]{32}", worker):
+        raise Refusal("validation_error", "Invalid worker id.")
+    folder = root / "workers" / worker
+    if create:
+        private(root / "workers")
+        private(folder)
+        private(folder / "turns")
+    return folder
+
+
+def turns_of(folder):
+    """[(sequence, id, path)] in the order of submission."""
+    found = []
+    for path in (folder / "turns").glob("[0-9]*-*"):
+        number, _, name = path.name.partition("-")
+        if number.isdigit():
+            found.append((int(number), name, path))
+    return sorted(found)
+
+
+def events(path):
+    """Complete lines of an event stream. The client writes one JSON object for each event."""
+    try:
+        with open(path, "rb") as stream:
+            for line in stream:
+                if line.endswith(b"\n"):
+                    try:
+                        data = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(data, dict):
+                        yield data
+    except OSError:
+        return
+
+
+def thread_of(folder):
+    """The conversation of this worker, from its newest turn that has one."""
+    for _, _, path in reversed(turns_of(folder)):
+        for data in events(path / "events.jsonl"):
+            if data.get("type") == "thread.started" and re.fullmatch(
+                r"[A-Za-z0-9][\w.-]{0,199}", str(data.get("thread_id"))
+            ):
+                return data["thread_id"]
+    return None
+
+
+def settle(folder):
+    """Give every open turn of a dead runner its final state. Caller holds the lock."""
+    if alive(read_json(folder / "runner.json")):
+        return False
+    for _, _, path in turns_of(folder):
+        state = read_json(path / "state.json")
+        if state.get("state") not in FINAL:
+            begun = bool(state)
+            state.update(state="interrupted" if begun else "dropped", ended_at=time.time())
+            write(path / "state.json", json.dumps(state))
+    return True
+
+
+def outcome(path, seq, name, running):
+    state = read_json(path / "state.json")
+    if state.get("state") not in FINAL:
+        if not running:
+            state["state"] = "interrupted" if state else "dropped"
+        else:
+            state.setdefault("state", "queued")
+    keys = ("state", "started_at", "ended_at", "exit_code", "terminal", "error", "usage", "workdir")
+    return dict({key: state[key] for key in keys if key in state}, id=name, seq=seq)
+
+
+def view(folder, known=(), cursor=None, want_events=False):
+    if not folder.is_dir():
+        return dict(id=folder.name, exists=False, turns=[])
+    # One look at the runner before and none after: a turn that ends in between shows its final state from its file.
+    running = alive(read_json(folder / "runner.json"))
+    result = dict(id=folder.name, exists=True, running=running, turns=[], files=str(folder))
+    for seq, name, path in turns_of(folder):
+        turn = outcome(path, seq, name, running)
+        if turn["state"] in FINAL and name not in known:
+            answer = path / "answer.md"
+            size = answer.stat().st_size if answer.is_file() else 0
+            turn["answer"] = answer.read_bytes()[:ANSWER_CAP].decode("utf8", "replace") if size else ""
+            turn["answer_bytes"] = size
+            turn["log_tail"] = tail(path / "err.log", 1500)
+        result["turns"].append(turn)
+    begun = [t["id"] for t in result["turns"] if "started_at" in t]
+    if want_events and begun:
+        # Finish the stream that the caller was reading before a later turn.
+        name = cursor["turn"] if cursor and cursor.get("turn") in begun else begun[-1]
+        offset = cursor.get("offset", 0) if cursor and cursor.get("turn") == name else 0
+        while True:
+            path = next(path for _, other, path in turns_of(folder) if other == name)
+            data = b""
+            with contextlib.suppress(OSError), open(path / "events.jsonl", "rb") as stream:
+                stream.seek(offset)
+                data = stream.read(EVENTS_CAP)
+                data = data[: data.rfind(b"\n") + 1]
+            if data or name == begun[-1]:
+                break
+            name, offset = begun[begun.index(name) + 1], 0
+        result["events"] = dict(turn=name, offset=offset + len(data), data=data.decode("utf8", "replace"))
+    return result
+
+
+def op_poll(request):
+    root = root_of(request)
+    end = time.monotonic() + request.get("wait", 0)
+    while True:
+        rows = []
+        news = False
+        for want in request["workers"]:
+            known = want.get("known", [])
+            row = view(worker_folder(root, want["id"]), known, want.get("cursor"), want.get("events"))
+            rows.append(row)
+            open_turns = [t for t in row["turns"] if t["state"] not in FINAL]
+            news = news or not row["exists"] or not open_turns or bool(row.get("events", {}).get("data"))
+            news = news or any(t["state"] in FINAL and t["id"] not in known for t in row["turns"])
+        left = end - time.monotonic()
+        if news or left <= 0:
+            return dict(workers=rows, tunnel=bool(tunnel_state(root).get("port")), boot=boot_id())
+        time.sleep(min(0.3, left))
+
+
+def op_lookup(request):
+    """Answer once and for all whether a turn exists. A missing turn is fenced, so a late copy cannot start."""
+    root = root_of(request)
+    folder = worker_folder(root, request["worker"], create=True)
+    with locked(folder):
+        found = any(name == request["turn"] for _, name, _ in turns_of(folder))
+        if not found:
+            private(folder / "fenced")
+            (folder / "fenced" / request["turn"]).touch(mode=0o600)
+    return dict(found=found, worker=view(folder))
+
+
+def op_start(request):
+    root = root_of(request)
+    folder = worker_folder(root, request["worker"], create=True)
+    turn = request["turn"]
+    if not re.fullmatch("[0-9a-f]{32}", turn):
+        raise Refusal("validation_error", "Invalid turn id.")
+
+    def replayed():
+        if any(name == turn for _, name, _ in turns_of(folder)):
+            return dict(replayed=True, worker=view(folder))
+        if (folder / "fenced" / turn).exists():
+            raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
+        if (folder / "closed").exists():
+            raise Refusal("worker_closing", "This worker is closed on the machine.")
+        return None
+
+    with locked(folder):
+        if done := replayed():
+            return done
+    if request.get("follows") and not turns_of(folder):
+        raise Refusal("worker_lost", "The files of this worker are gone from the machine.")
+    require_client(root, request.get("client"))
+    workdir = Path(os.path.expanduser(request.get("workdir") or str(root / "work" / request["name"])))
+    if not workdir.is_absolute():
+        raise Refusal("validation_error", "workdir must be an absolute path on the machine.")
+    try:
+        os.umask(UMASK)  # Project files keep the permissions that this user normally gets.
+        workdir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise Refusal("validation_error", f"Cannot use workdir {workdir}: {exc.strerror}.") from None
+    finally:
+        os.umask(0o077)
+    if request.get("interrupt"):
+        halt(folder, unless=turn)
+    program = root / f"agent-{hashlib.sha256(SOURCE).hexdigest()[:16]}.py"
+    if not program.is_file():
+        write(program, SOURCE)
+    with locked(folder):
+        if done := replayed():
+            return done
+        idle = settle(folder)
+        rows = turns_of(folder)
+        seq = rows[-1][0] + 1 if rows else 1
+        # A folder appears under its final name complete or not at all.
+        staged = folder / "turns" / f".new-{turn}"
+        shutil.rmtree(staged, ignore_errors=True)
+        private(staged)
+        write(staged / "prompt.md", request["prompt"])
+        keys = ("model", "effort", "timeout", "client", "force", "preferred")
+        kept = {key: request.get(key) for key in keys}
+        write(staged / "request.json", json.dumps(dict(kept, workdir=str(workdir), umask=UMASK)))
+        os.rename(staged, folder / "turns" / f"{seq:04d}-{turn}")
+        if idle:
+            with open(folder / "runner.log", "ab") as log:
+                runner = subprocess.Popen(
+                    [sys.executable, "-I", str(program), "run", str(root), str(folder)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    cwd="/",
+                    start_new_session=True,
+                )
+            try:
+                write(folder / "runner.json", json.dumps(proof(runner.pid)))
+            except OSError:
+                runner.kill()  # It still waits for our lock, so it has started nothing.
+                runner.wait()
+                raise
+    # A parser error or a missing library shows at once. A long turn does not hold up the caller.
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        now = view(folder, known=[name for _, name, _ in turns_of(folder) if name != turn])
+        if now["turns"] and now["turns"][-1]["state"] in FINAL:
+            break
+        time.sleep(0.1)
+    return dict(replayed=False, workdir=str(workdir), worker=now)
+
+
+def halt(folder, unless=None):
+    """Stop the running turn and drop queued ones. Signals reach only processes that are proven to be ours."""
+    with locked(folder):
+        if any(name == unless for _, name, _ in turns_of(folder)):
+            return dict(stopped=False)  # A second copy of a request must not stop the turn that the first one started.
+        mark = read_json(folder / "runner.json")
+        running = alive(mark)
+        current = None
+        for _, name, path in turns_of(folder):
+            state = read_json(path / "state.json")
+            if state.get("state") in FINAL:
+                continue
+            if state:
+                current = (name, path)
+            elif running:
+                write(path / "state.json", json.dumps(dict(state="dropped", ended_at=time.time())))
+        if running:
+            with contextlib.suppress(OSError):
+                os.kill(mark["pid"], signal.SIGTERM)
+    end = time.monotonic() + 15
+    while alive(mark) and time.monotonic() < end:
+        time.sleep(0.1)
+    if alive(mark):
+        signal_all([*descendants(mark["pid"]), mark["pid"]], signal.SIGKILL)
+    if current:
+        for _ in range(50):
+            left = marked(current[0])
+            if not left:
+                break
+            signal_all(left, signal.SIGKILL)
+            time.sleep(0.1)
+    with locked(folder):
+        settle(folder)
+    return dict(stopped=bool(running and current))
+
+
+def op_stop(request):
+    root = root_of(request)
+    folder = worker_folder(root, request["worker"])
+    if not folder.is_dir():
+        return dict(stopped=False, worker=view(folder))
+    if request.get("close"):
+        with locked(folder):
+            (folder / "closed").touch(mode=0o600)
+    result = halt(folder)
+    names = [name for _, name, _ in turns_of(folder)]
+    result["processes_left"] = sum(len(marked(name)) for name in names)
+    return dict(result, worker=view(folder, request.get("known", [])))
+
+
+class Runner:
+    """Owns the client process of one worker, one turn after the other."""
+
+    def __init__(self, root, folder):
+        self.root, self.folder = root, folder
+        self.stopping = False
+        # Detached grandchildren come back to this process when their parents exit, so a stop can find them.
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+        signal.signal(signal.SIGTERM, self.on_term)
+        # A handler and not SIG_IGN: programs that the worker starts would inherit an ignored signal.
+        for number in (signal.SIGHUP, signal.SIGINT):
+            signal.signal(number, lambda *_: None)
+        self.forwarder = Forwarder(root)
+
+    def on_term(self, *_):
+        self.stopping = True
+
+    def loop(self):
+        while True:
+            with locked(self.folder):
+                path = None
+                if not self.stopping:
+                    for _, name, folder in turns_of(self.folder):
+                        if not (folder / "state.json").exists():
+                            path, turn = folder, name
+                            break
+                if path is None:
+                    # Still under the lock: a new turn either sees this runner alive and is taken, or starts its own.
+                    (self.folder / "runner.json").unlink(missing_ok=True)
+                    return
+                state = dict(state="running", started_at=time.time())
+                write(path / "state.json", json.dumps(state))
+            try:
+                self.execute(path, turn, state)
+            except Exception as exc:  # A failed start must leave a final state, never a turn that seems to run.
+                self.end_all(turn, None)
+                state.update(state="finished", exit_code=None, error=f"{type(exc).__name__}: {exc}"[:500])
+            state["ended_at"] = time.time()
+            write(path / "state.json", json.dumps(state))
+
+    def prompt(self, path, thread):
+        """The first message, or a later one with what the model could not know."""
+        rows = turns_of(self.folder)
+        index = [row[2] for row in rows].index(path)
+        text = (path / "prompt.md").read_text(encoding="utf8")
+        earlier = [(row[2], read_json(row[2] / "state.json").get("state")) for row in rows[:index]]
+        if thread:
+            cut = earlier and earlier[-1][1] in ("interrupted", "stopped", "timed_out")
+            return (NOTE if cut else "") + text
+        # No conversation exists, so no earlier message ever reached the model.
+        lost = [(p / "prompt.md").read_text(encoding="utf8") for p, state in earlier if state != "dropped"]
+        return "\n\n".join([*lost, text])
+
+    def execute(self, path, turn, state):
+        request = read_json(path / "request.json")
+        thread = thread_of(self.folder)
+        client = require_client(self.root, request.get("client"))
+        home = self.root / "client-home"
+        base = f"https://127.0.0.1:{self.forwarder.port}/v1"
+        provider = "model_providers.dot_bridge."
+        settings = {
+            provider + "base_url": base,
+            provider + "model_catalog_url": base + "/codex/models",
+            provider + "http_headers.x-dot-bridge-machine-turn": turn,
+            "model_reasoning_effort": request["effort"],
+        }
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "DOT_BRIDGE_"))}
+        if request.get("preferred"):
+            settings[provider + "http_headers.x-dot-bridge-preferred-model"] = request["model"]
+        if request.get("force"):
+            # A single-use pass. It travels in the environment, not in the command line.
+            settings[provider + "env_http_headers.x-dot-bridge-force-once"] = "DOT_BRIDGE_FORCE_ONCE"
+            env["DOT_BRIDGE_FORCE_ONCE"] = request["force"]
+        env.update({"CODEX_HOME": str(home), "CODEX_CA_CERTIFICATE": str(home / "ca.pem"), TURN_ENV: turn})
+        env["PATH"] = str(Path(client).parent) + os.pathsep + env.get("PATH", os.defpath)
+        argv = [client, "exec", *(["resume"] if thread else []), "--json", "--skip-git-repo-check"]
+        argv += ["--dangerously-bypass-approvals-and-sandbox", "-m", request["model"], "-o", str(path / "answer.md")]
+        for key, value in settings.items():
+            argv += ["-c", f"{key}={json.dumps(value)}"]
+        argv += [*([thread] if thread else []), "--", "-"]
+        write(path / "input.md", self.prompt(path, thread))
+        state["workdir"] = request["workdir"]
+        with (
+            open(path / "input.md", "rb") as source,
+            open(path / "events.jsonl", "ab") as out,
+            open(path / "err.log", "ab") as err,
+        ):
+            for stream in (out, err):
+                os.fchmod(stream.fileno(), 0o600)
+            child = subprocess.Popen(
+                argv,
+                stdin=source,
+                stdout=out,
+                stderr=err,
+                cwd=request["workdir"],
+                env=env,
+                start_new_session=True,
+                umask=request["umask"],
+            )
+        state["child"] = proof(child.pid)
+        write(path / "state.json", json.dumps(state))
+        end = time.monotonic() + request["timeout"] if request.get("timeout") else None
+        ended, swept = None, time.monotonic()
+        while child.poll() is None:
+            if self.stopping:
+                ended = "stopped"
+            elif end and time.monotonic() > end:
+                ended = "timed_out"
+            if ended:
+                self.end_all(turn, child)
+                break
+            time.sleep(0.2)
+            if time.monotonic() - swept > 10:
+                self.reap(child.pid)
+                swept = time.monotonic()
+        state.update(state=ended or "finished", exit_code=child.returncode, terminal=None)
+        for data in events(path / "events.jsonl"):
+            if data.get("type") == "turn.completed":
+                state.update(terminal="completed", usage=data.get("usage"))
+                state.pop("error", None)
+            elif data.get("type") == "turn.failed":
+                error = data.get("error")
+                state.update(
+                    terminal="failed", error=str(error.get("message") if isinstance(error, dict) else "")[:2000]
+                )
+
+    @staticmethod
+    def reap(child):
+        """Collect adopted processes that ended. The client itself belongs to its Popen object."""
+        me = os.getpid()
+        for pid, row in table().items():
+            if row[1] == me and row[0] == "Z" and pid != child:
+                with contextlib.suppress(OSError):
+                    os.waitpid(pid, os.WNOHANG)
+
+    def end_all(self, turn, child):
+        if child is not None and child.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(child.pid, signal.SIGTERM)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(3)
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            left = set(descendants(os.getpid())) | set(marked(turn))
+            if not left:
+                break
+            signal_all(left, signal.SIGKILL)
+            time.sleep(0.05)
+            self.reap(child.pid if child else 0)
+            if child is not None:
+                child.poll()
+        if child is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(2)
+
+
+# --- preparation and check ---------------------------------------------------------------------------------------
+
+
+def op_prepare(request):
+    """Bring the private client folder up to date and prove the way to the model. Starts no work."""
+    root = root_of(request)
+    home = private(root / "client-home")
+    for name, key in (("ca.pem", "ca"), ("config.toml", "config")):
+        text = request[key].replace("@HOME@", json.dumps(str(home))[1:-1])
+        if digest(home / name) != hashlib.sha256(text.encode()).hexdigest():
+            write(home / name, text)
+    if request.get("token"):
+        write(home / "token", request["token"])
+    if not request["token_sha256"] or digest(home / "token") != request["token_sha256"]:
+        return dict(token_needed=True)
+    client = require_client(root, request.get("client"))
+    ok, reason = reach(root, request.get("wait", 20))
+    if not ok:
+        raise Refusal("machine_tunnel_down", "The machine cannot reach the model gateway on the PC.", reason=reason)
+    catalog = home / "catalog.json"
+    if not catalog.is_file() or time.time() - catalog.stat().st_mtime > 3600:
+        version = client_version(client)
+        try:
+            status, body = ask(root, "/v1/codex/models" + (f"?client_version={version}" if version else ""), 60)
+            rows = json.loads(body).get("models") if status == 200 else None
+        except (OSError, ValueError, http.client.HTTPException):
+            rows = None
+        if rows:
+            write(catalog, body)
+        elif not catalog.is_file():
+            raise Refusal("machine_tunnel_down", "The gateway gave the machine no model list.", reason="catalog")
+    return dict(ready=True, client=client)
+
+
+def sshd_lines(path, depth=0):
+    """Settings before the first Match block, in the order in which sshd reads them. The first value counts."""
+    for line in Path(path).read_text(errors="replace").splitlines():
+        words = line.replace("=", " ", 1).split()
+        key = words[0].lower() if words else ""
+        if key == "match":
+            return
+        if key == "include" and depth < 4:
+            for part in (found for word in words[1:] for found in sorted(glob.glob(os.path.join("/etc/ssh", word)))):
+                with contextlib.suppress(OSError):
+                    yield from sshd_lines(part, depth + 1)
+        elif len(words) > 1:
+            yield key, words[1]
+
+
+def sshd_setting(name, default):
+    """One setting of the SSH server that serves this session. None when its files cannot be read."""
+    config, pid = "/etc/ssh/sshd_config", os.getppid()
+    while pid > 1 and (seen := process(pid)):
+        try:
+            words = Path(f"/proc/{pid}/cmdline").read_text(errors="replace").replace("\0", " ").split()
+        except OSError:
+            break
+        if any("sshd" in word for word in words[:2]) and "-f" in words[:-1]:
+            config = words[words.index("-f") + 1]
+            break
+        pid = seen[1]
+    try:
+        return next((value for key, value in sshd_lines(config) if key == name.lower()), default)
+    except OSError:
+        return None
+
+
+def op_check(request):
+    root = root_of(request)
+    path, complete = find_client(root, request.get("client"))
+    space = os.statvfs(root)
+    logind = "\n".join(
+        tail(p, 1 << 16) for p in ["/etc/systemd/logind.conf", *glob.glob("/etc/systemd/logind.conf.d/*")]
+    )
+    ok, reason = (
+        reach(root, request.get("wait", 0)) if (root / "client-home" / "token").is_file() else (False, "not set up")
+    )
+    return dict(
+        dir=str(root),
+        python=platform.python_version(),
+        architecture=platform.machine(),
+        client=path,
+        client_version=client_version(path) if path else None,
+        companion=complete,
+        free_mb=space.f_bavail * space.f_frsize >> 20,
+        cpus=os.cpu_count(),
+        gateway=ok,
+        gateway_reason=reason,
+        client_alive_interval=sshd_setting("ClientAliveInterval", "0"),
+        ends_user_processes=bool(re.search(r"(?m)^\s*KillUserProcesses\s*=\s*(yes|true|1)", logind)),
+        running=sum(alive(read_json(p)) for p in (root / "workers").glob("*/runner.json")),
+    )
+
+
+def op_install(request):
+    """Only on an explicit order: the client and its companion from the given release, checked by digest."""
+    root = root_of(request)
+    files = request["files"].get(platform.machine())
+    if not files:
+        raise Refusal("machine_client_missing", f"No client release is known for {platform.machine()}.")
+    target = private(root / "bin")
+    for item in files:
+        archive = target / (".download-" + item["name"])
+        try:
+            seen = hashlib.sha256()
+            with urllib.request.urlopen(item["url"], timeout=60) as source, open(archive, "wb") as out:
+                while data := source.read(1 << 20):
+                    seen.update(data)
+                    out.write(data)
+            if seen.hexdigest() != item["sha256"]:
+                raise Refusal("machine_not_ready", f"The digest of {item['name']} differs. Nothing was installed.")
+            with tarfile.open(archive) as bundle:
+                member = next((m for m in bundle if m.isfile() and Path(m.name).name.startswith(item["name"])), None)
+                if member is None:
+                    raise Refusal("machine_not_ready", f"The release holds no {item['name']}.")
+                staged = target / (".new-" + item["name"])
+                with bundle.extractfile(member) as source, open(staged, "wb") as out:
+                    shutil.copyfileobj(source, out)
+            os.chmod(staged, 0o700)
+            os.replace(staged, target / item["name"])
+        except (OSError, tarfile.TarError) as exc:
+            raise Refusal("machine_not_ready", f"Could not download {item['name']}: {exc}") from None
+        finally:
+            archive.unlink(missing_ok=True)
+    return dict(installed=str(target / CLIENT), version=client_version(str(target / CLIENT)))
+
+
+OPS = {
+    "check": op_check,
+    "install": op_install,
+    "lookup": op_lookup,
+    "poll": op_poll,
+    "prepare": op_prepare,
+    "start": op_start,
+    "stop": op_stop,
+    "tunnel": op_tunnel,
+}
+
+
+def main():
+    global UMASK
+    UMASK = os.umask(0o077)
+    if sys.argv[1:2] == ["run"]:
+        Runner(Path(sys.argv[2]), Path(sys.argv[3])).loop()
+        return
+    request = json.loads(sys.stdin.buffer.readline())
+    if sys.version_info < (3, 10):  # noqa: UP036 - the PC does not choose the interpreter of the machine
+        emit(dict(error=dict(code="machine_not_ready", message="The machine needs Python 3.10 or newer.")))
+        return
+    emit(dict(hello=True))
+    try:
+        emit(dict(result=OPS[request["op"]](request)))
+    except Refusal as exc:
+        emit(dict(error=exc.payload))
+    except Exception as exc:
+        emit(dict(error=dict(code="machine_not_ready", message=f"{request['op']}: {type(exc).__name__}: {exc}")))
+
+
+if __name__ == "__main__":
+    main()
