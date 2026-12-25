@@ -546,6 +546,24 @@ def test_ctrl_c_ends_a_tunnel_that_is_on_its_way(race, monkeypatch):
     assert race.pumped == [] and race.tunnel.abandon.call_count == 1
 
 
+def test_no_tunnel_starts_when_the_portal_opened_during_the_version_check(race, monkeypatch):
+    """The end of a short command then left the tunnel on Linux for up to 20 seconds."""
+    stream, real, checked = Mock(side_effect=AssertionError("too late")), platform.connect, threading.Event()
+
+    def version(home):
+        time_sleep(1.0)
+        checked.set()
+        return ["client"]
+
+    monkeypatch.setattr(platform, "program_argv", version)
+    monkeypatch.setattr(platform, "tunnel_home", lambda auth, home, renew: home)
+    monkeypatch.setattr(platform, "Stream", stream)
+    assert race.run(real, Way("portal", 1.4)) == 0
+    assert race.pumped == ["portal"] and checked.wait(5)
+    time_sleep(0.5)
+    assert stream.call_count == 0 and race.note() is None
+
+
 def test_when_both_fail_the_portal_says_why(race, capsys):
     fault = platform.unreachable("HTTP 503: no.")
     assert race.run(Way("tunnel", 0.5, fault), Way("portal", fault=refusal(404))) == 77

@@ -197,6 +197,7 @@ class Stream:
             while len(self.first) < 4 and (part := self.proc.stdout.read1(compute_transport.CHUNK)):
                 self.first += part
         except BaseException:
+            self.abandon()  # At once: a short command of the other route can end this process within `stop`.
             self.stop()
             raise
         finally:
@@ -323,6 +324,7 @@ def connect(manager, worker, row, deadline, started=lambda stream=None: None, re
         try:
             with opening(manager, worker, deadline - OPEN_S, started):
                 home = tunnel_home(manager.asb.auth, manager.home, renew)
+                started()  # The version check can take a while, and the portal can be open by now.
                 begun = time.monotonic()
                 limit = max(1, min(OPEN_S, deadline - begun))
                 return Stream(server_argv(program, row), environment(home), limit, started)
