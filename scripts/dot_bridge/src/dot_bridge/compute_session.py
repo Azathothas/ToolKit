@@ -584,6 +584,8 @@ def ssh_config(home, rows=None, route="auto"):
             "    CheckHostIP no",
             "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
             "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " %n",
+            f"    # Port forwarding: ssh -o ClearAllForwardings=no -L 8080:127.0.0.1:8080 HANDLE{SUFFIX}",
+            "    # -R works the same way. Forwards listen on loopback only.",
             "    ClearAllForwardings yes",
             "    ControlMaster no",
             # A user ControlPath with a live master would otherwise skip this connection's proof.

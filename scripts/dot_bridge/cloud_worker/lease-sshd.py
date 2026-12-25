@@ -7,6 +7,7 @@ import json
 import os
 import pwd
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -119,6 +120,25 @@ def probe(port, key):
     return any(line.split()[1:] == key.split() for line in result.stdout.splitlines())
 
 
+# The container's PID 1 never reaps, and at about 32,000 processes the host cannot start another one. This parent
+# of sshd adopts what sessions and detached jobs leave behind and reaps it. It ends after its last descendant.
+REAPER = """
+import os,subprocess,sys
+try:
+    import ctypes
+    if ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0):
+        raise OSError(ctypes.get_errno(),"PR_SET_CHILD_SUBREAPER")
+except (ImportError,OSError,AttributeError) as exc:
+    print("Ended sessions are not reaped:",exc,file=sys.stderr,flush=True)
+daemon=subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL)
+while True:
+    try:
+        os.wait()
+    except ChildProcessError:
+        break
+"""
+
+
 def start(handle, client):
     user = pwd.getpwuid(os.getuid())
     if user.pw_name != "agent" or os.geteuid() == 0 or not re.fullmatch("env-[0-9a-f]{32}", handle):
@@ -164,7 +184,7 @@ def start(handle, client):
         if not existing:
             with open_log(work, "sshd.log") as log:
                 proc = subprocess.Popen(
-                    [*argv, "-D", "-e"],
+                    [sys.executable, "-IB", "-c", REAPER, *argv, "-D", "-e"],
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
@@ -181,8 +201,9 @@ def start(handle, client):
                 else:
                     raise RuntimeError("Lease SSH host identity unavailable")
             except BaseException:
-                proc.terminate()
-                proc.wait(timeout=5)
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGTERM)  # the reaper and sshd
+                    proc.wait(timeout=5)
                 raise
         pid = int((work / "sshd.pid").read_text().strip())
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
