@@ -285,7 +285,7 @@ def test_compute_extend_runs_compute_extend_for_sufficient_and_short_grants(runn
         m.asb.unary.side_effect = None
         m.asb.unary.return_value = spec(row, 2000)
         out, failed = call(d, "compute_extend", lease="dev", ttl="1m")
-        assert not failed and out["reason"] == "lease_extended" and out["expires_at"] == compute_lifecycle.utc(1500)
+        assert not failed and out["reason"] == "lease_extended" and out["expires_at"] == compute_lifecycle.utc(2000)
         m.asb.unary.return_value = None
         m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 1700)]
         out, failed = call(d, "compute_extend", lease=HANDLE, ttl="30m")

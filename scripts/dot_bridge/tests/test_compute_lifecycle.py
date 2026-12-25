@@ -178,7 +178,11 @@ def test_maintenance_after_sleep_uses_same_lease(lease, monkeypatch):  # noqa: F
     assert not lifecycle.maintain(lease.m, HANDLE, row, now=1040)
     assert row["compute"]["timer"]["last_tick"] == 1040
     assert row["compute"]["checkpoint"]["verified_at"] == 1040
+    # The requested 200 s are over, but the service still grants the machine: it stays.
     monkeypatch.setattr(lifecycle.time, "time", lambda: 1_300)
+    kept, code = lifecycle.command(lease.m, "reap", HANDLE)
+    assert code == 0 and kept["reason"] != "lease_reconciled" and lease.m.record(HANDLE)["state"] == "running"
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 2_000)
     dry, code = lifecycle.command(lease.m, "reap", HANDLE, dry_run=True)
     assert code == 0 and dry["reason"] == "would_recheck"
     assert lease.m.record(HANDLE)["state"] == "running"

@@ -31,6 +31,14 @@ from dot_bridge.cloud_worker_env import CloudEnvConfigTimeout
 from dot_bridge.compute_errors import Outcome, classify_failure
 from dot_bridge.errors import AuthError, BackendError, BridgeError, CloudEnvExpiredError, UpstreamForbidden
 
+
+@pytest.fixture(autouse=True)
+def single_attempts(monkeypatch):
+    """Each case observes one failure. The bounded repetitions have their own tests in test_lease_repair.py."""
+    monkeypatch.setattr(session, "PORTAL_RETRY_SECONDS", 0)
+    monkeypatch.setattr(admission, "R1_TRIES", 1)
+
+
 EVENTS = (
     "authority_error",
     "proof",
@@ -55,6 +63,12 @@ class LeaseStore:
 
     def _operation(self, worker):
         return nullcontext()
+
+    def _lease_lock(self, worker, kind):
+        return nullcontext()
+
+    def work_holder(self, worker):
+        return None
 
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])

@@ -214,16 +214,17 @@ def read_part(manager, worker, row, path, size):
     return bytes(result)
 
 
-def check_machine(manager, worker, row):
+def check_machine(manager, worker, row, salvage=False):
+    """Prove the machine before its files count. `salvage` reads a replaced machine of the same environment."""
     from .compute_admission import FAILURES, record_failure, replaced_error
     from .compute_session import identity
 
     member = row["compute"]
-    if member.get("replaced"):
+    if member.get("replaced") and not salvage:
         raise replaced_error(member)
     try:
         proof(manager, worker, row, running=True)
-        if member.get("ssh"):
+        if member.get("ssh") and not salvage:
             identity(manager, row)
     except FAILURES as exc:
         if "admission" in member:
@@ -231,10 +232,10 @@ def check_machine(manager, worker, row):
         raise
 
 
-def copy_outputs(manager, worker, row):
+def copy_outputs(manager, worker, row, *, salvage=False):
     reset = _export_route.set(None)
     try:
-        return _copy_outputs(manager, worker, row)
+        return _copy_outputs(manager, worker, row, salvage)
     finally:
         _export_route.reset(reset)
 
@@ -271,10 +272,10 @@ def clear_parts(cache):
                 os.unlink(entry.name, dir_fd=cache.fd)
 
 
-def _copy_outputs(manager, worker, row):
+def _copy_outputs(manager, worker, row, salvage):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
-    check_machine(manager, worker, row)
+    check_machine(manager, worker, row, salvage)
     token = secrets.token_hex(16)
     from .compute_admission import authority_check
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
@@ -351,7 +352,7 @@ def _copy_outputs(manager, worker, row):
                     digest.update(block)
                 require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
                 verify_archive(stage, declared, info["files"])
-                check_machine(manager, worker, row)
+                check_machine(manager, worker, row, salvage)
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
                     local(manager, worker, row)
                     publish()
@@ -375,7 +376,7 @@ def _copy_outputs(manager, worker, row):
             from .compute_admission import FAILURES
 
             try:
-                if compute.get("replaced"):
+                if compute.get("replaced") and not salvage:
                     raise BridgeError("Checkpoint machine replaced.", code="environment_replaced")
                 with authority_check(manager, worker, row):
                     removed = run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)

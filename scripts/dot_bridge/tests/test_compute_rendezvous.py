@@ -124,7 +124,7 @@ def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, targ
     first = route.prepare(lease.m, HANDLE, row)
     assert first == route.prepare(lease.m, HANDLE, row)
     mint.assert_called_once()
-    assert 60 <= mint.call_args.kwargs["ttl_s"] <= row["compute"]["ttl_seconds"]
+    assert 60 <= mint.call_args.kwargs["ttl_s"] <= row["compute"]["grant"] - row["create_at"]
     argv = shell.call_args_list[1].args[-1]
     assert ("-uml" in argv) == uml
     assert ("-v0100" in argv) == (version == 2)

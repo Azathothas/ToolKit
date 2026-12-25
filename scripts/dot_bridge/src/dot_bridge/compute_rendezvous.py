@@ -10,7 +10,7 @@ import time
 from . import compute_keys, compute_session
 from .catalog import read_home_config
 from .cloud_worker_env import BOUND_RECIPES
-from .compute_draft import local, operation, prior_recipe, require
+from .compute_draft import local, prior_recipe, require, side_lock
 from .compute_errors import Outcome, classify_failure
 from .compute_lifecycle import checkpoint_margin
 from .registry import process as bridge_env
@@ -194,7 +194,8 @@ def prepare(manager, worker, authorized):
     target = rdvlib.target()
     protocol = rdvlib.protocol()
     leaf = f"rdv-{target}-{protocol}.dpapi"
-    with operation(manager, worker), compute_keys.directory(manager.home, worker) as directory:
+    # One pairing at a time. It is part of a login, so it never waits for a repair or checkpoint of the lease.
+    with side_lock(manager, worker, "rendezvous"), compute_keys.directory(manager.home, worker) as directory:
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
         local(manager, worker, row)
@@ -207,7 +208,7 @@ def prepare(manager, worker, authorized):
             and all(member.get(k) == before.get(k) for k in ("generation", "ssh", "admission_revision")),
             "Compute admission changed.",
         )
-        deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
+        deadline = member["grant"]
         remaining = math.floor(deadline - time.time())
         require(remaining > checkpoint_margin(row), "Lease is nearing expiry.")
         previous = BOUND_RECIPES.get(member["publication"]["recipe"])
