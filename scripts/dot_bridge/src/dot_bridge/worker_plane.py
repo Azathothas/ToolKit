@@ -3055,14 +3055,25 @@ class WorkerPool:
         failures = (self._seed_wait()[1].get("failures") or 0) + 1
         wait = SEED_WAITS_S[min(failures, len(SEED_WAITS_S)) - 1]
         code = getattr(exc, "code", type(exc).__name__)
+        extra = self._room_hold()
         if "room" in attempts:
+            # A second room message could act twice. In `auto` only that message waits so long.
+            extra = {"room_after": self.clock() + SEED_RETRY_S}
+        if self.fork_seed == "room":
             wait = SEED_RETRY_S
         elif code == "worker_unavailable" or budget.thread_created is None or budget.turn_created is None:
             # The lost seed can leave one idle thread behind.
             wait = max(wait, 40)
-        if isinstance(exc, BridgeError) and getattr(exc, "retry_after", None) is None:
+        final = isinstance(exc, (AuthError, UpstreamForbidden, UsageLimitExceededError))
+        if isinstance(exc, BridgeError) and not final and getattr(exc, "retry_after", None) is None:
             exc.retry_after = wait
-        self._note_strategy("fork_seed", "failed", code, attempts, failures=failures, retry_after_s=wait)
+        self._note_strategy("fork_seed", "failed", code, attempts, failures=failures, retry_after_s=wait, **extra)
+
+    def _room_hold(self) -> dict[str, float]:
+        """The time before which no new seed message may go to the room, while it lies ahead."""
+        until = (self.strategy_status()["fork_seed"]["last"] or {}).get("room_after")
+        held = isinstance(until, (int, float)) and 0 < until - self.clock() <= SEED_RETRY_S
+        return {"room_after": until} if held else {}
 
     def _no_source(self) -> StrategyFailed:
         wait, last = self._seed_wait() if self.fork_seed != "off" else (0, {})
@@ -3177,13 +3188,14 @@ class WorkerPool:
         wait, last = self._seed_wait()
         if wait > 0:
             return []
-        failures = {"failures": last["failures"]} if last.get("failures") else {}
+        hold = self._room_hold()
+        kept = hold | ({"failures": last["failures"]} if last.get("failures") else {})
 
         attempts.append(self.fork_seed)
         if self.fork_seed != "room":
             if self.fork_seed == "auto":
                 attempts.append("prewarm")
-            self._note_strategy("fork_seed", "starting", None, attempts, **failures)
+            self._note_strategy("fork_seed", "starting", None, attempts, **kept)
             try:
                 return self._prewarm_seed(model, deadline)
             except (AuthError, UpstreamForbidden, UsageLimitExceededError):
@@ -3194,6 +3206,7 @@ class WorkerPool:
                 if (
                     getattr(exc, "code", None) == "worker_unavailable"
                     or self.fork_seed != "auto"
+                    or hold
                     or self._closing
                     or time.monotonic() >= deadline
                 ):
@@ -3204,7 +3217,7 @@ class WorkerPool:
                     attempts.append("existing")
                     return sources
                 attempts.append("room")
-        self._note_strategy("fork_seed", "starting", None, attempts, **failures)
+        self._note_strategy("fork_seed", "starting", None, attempts, **kept)
         return self._room_seed(deadline)
 
     def _seed_sources(self, model: str, *, clean=False) -> list[WorkerSource]:
