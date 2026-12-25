@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -20,7 +21,7 @@ from .cloud_worker_env import (
     read_selection,
 )
 from .compute_errors import ConfirmedRefusal
-from .container_lock import ContainerLock, compute_root
+from .container_lock import ContainerLock, compute_root, workspace_root
 from .dots_workers import worker_key
 from .env_access import Environments
 from .errors import BridgeError
@@ -99,6 +100,38 @@ def _configuration_ownership(manager, handle, lease, configs):
             AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
             return True
     return False
+
+
+def _paused_drafts(home, root, shown, read):
+    """Local draft reservations that stand in the way of `compute up` although no lease of this profile has them."""
+    published = read(
+        "publications", lambda: _local_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications"), None
+    )
+    names = {
+        ContainerLock.compute(root, config).dir.name: receipt.get("name")
+        for config, receipt in (published if isinstance(published, dict) else {}).items()
+        if isinstance(receipt, dict)
+    }
+    for folder in sorted(workspace_root(root).glob("draft-*")):
+        if folder.name in shown or not re.fullmatch("draft-[a-f0-9]{64}", folder.name) or folder.is_symlink():
+            continue
+        lock = ContainerLock(folder, durable=True)
+        held = read("local draft reservation", lock.holder, None)
+        left = read("local draft cooldown", lock.cooldown_left, 0)
+        if not held and not left:
+            continue
+        name = names.get(folder.name)
+        yield dict(
+            name=folder.name[:14],
+            state="held" if held else "cooldown",
+            source="local draft reservation",
+            **({"configuration": name} if name else {}),
+            **({} if held else {"retry_after_s": math.ceil(left)}),
+            reason="Held by a lease of another profile of this user. End it there."
+            if held
+            else "The bridge waits on this PC after the service refused capacity. It ends by itself and is not a "
+            "limit of the service.",
+        )
 
 
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
@@ -321,9 +354,12 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             )
         item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
         if isinstance(lease.get("compute"), dict) and lease["compute"].get("class") == "dot_draft":
+            from .compute_draft import other_build
             from .compute_lifecycle import projection
 
             item["compute"] = projection(home, handle, lease)
+            if other_build(lease):
+                item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."
         phase = lease.get("last_phase")
@@ -431,6 +467,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             and isinstance(lease.get("environment_config_id"), str)
             and not lease.get("reservation_released")
         }
+        shown = set()
         for config in sorted(draft_configs):
             lock = ContainerLock.compute(account, config)
             held = read("local draft reservation", lock.holder, None)
@@ -444,6 +481,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                     owner_state=bound["state"],
                 )
                 item.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
+                shown.add(lock.dir.name)
+        for paused in _paused_drafts(home, account, shown, read):
+            entry("slot", **paused)
     pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])
     settings = read("gateway selection", lambda: _saved_settings(home), {}) if pools else {}
     for pool in pools:

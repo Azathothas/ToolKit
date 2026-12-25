@@ -94,6 +94,8 @@ HTTP_FIELDS = (
     "service_expires_at",
     "expires_at",
     "remaining_seconds",
+    "lifetime",
+    "kept_until",
     "short_grant",
     "retry_after_s",
     "timer",
@@ -451,6 +453,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             persistent_tailnet=tailnet,
             plain=args.get("plain"),
             ttl=args.get("ttl"),
+            keep=True if args.get("keep") == "on" else args.get("keep"),
             output=args.get("outputs"),
             route=args.get("route"),
         )
@@ -504,7 +507,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_extend(args, ctx):
         m, lease = target(args, ctx)
-        report, code = compute_calls.extend(m, lease, args["ttl"])
+        if bool(args.get("ttl")) == bool(args.get("keep")):
+            raise ValidationError("compute_extend needs ttl or keep, not both.")
+        if args.get("keep"):
+            report, code = compute_calls.keep(m, lease, args["keep"])
+        else:
+            report, code = compute_calls.extend(m, lease, args["ttl"])
         return finish("compute_extend", args, ctx, report, code, lease)
 
     def h_checkpoint(args, ctx):
@@ -545,6 +553,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "ram_percent": {"type": "integer", "enum": [80, 90]},
                 "tailnet": {"type": "string", "enum": ["persistent", "ephemeral"]},
                 "ttl": {"type": "string", "default": "2h"},
+                "keep": {"type": "string", "description": "Auto-renew: 48h or on."},
                 "outputs": {"type": "array", "items": {"type": "string"}, "description": "Checkpoint paths."},
                 "route": {**route, "enum": ["auto", "portal", "tailnet"]},
                 "resume": LEASE,
@@ -615,9 +624,14 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_extend",
-            "Extend a lease to ttl from now and verify the service deadline.",
-            {"lease": LEASE, "ttl": {"type": "string", "description": "For example 90m."}, "verbose": VERBOSE},
-            ("lease", "ttl"),
+            "Extend a lease to ttl from now, or keep it renewed.",
+            {
+                "lease": LEASE,
+                "ttl": {"type": "string", "description": "For example 90m."},
+                "keep": {"type": "string", "description": "48h, ISO time, on or off."},
+                "verbose": VERBOSE,
+            },
+            ("lease",),
             write,
             draft_hint(h_extend, "env_status"),
         ),

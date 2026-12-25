@@ -1803,17 +1803,23 @@ Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or
 with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
 when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
 `dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
-the relay accepts at most four connections at once. A changed guest boot id or lease host key marks the
-lease `replaced`: it is held, never reconnected, and `next_argv` offers `compute down`.
+the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
+a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
+lease `replaced`. It is never reconnected, and `next_argv` offers `compute down`, which copies the outputs if they
+can still be read, says what was lost and frees the configuration.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
 the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
-While the lease timer holds the lease lock, `compute proxy` and `compute known-host` wait and then print
-`lease_busy` on stderr. Bridge limit (fixed): 150 s, within the proxy's setup budget. Nothing reaches the SSH
-stream before that decision.
+Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
+must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
+shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
+line on stderr with a reason code. The proxy repeats the portal handshake through a short failure. Bridge limit
+(fixed): 60 s, within its setup budget. Nothing reaches the SSH stream before that decision.
+Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the
+generated stanza, stock ssh takes the same options.
 A guest busy with heavy disk or CPU work can answer its checks late. Status then reports `degraded` with the
 transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and the timer checks again after
 30 s. Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the
@@ -1918,13 +1924,19 @@ List profile-owned resources with `dot_bridge compute ls --offline`. For a compu
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
 Use `compute extend HANDLE --ttl 90m` to request 90 minutes from now. The original allocation time stays fixed.
 The bridge verifies the current grant, resumes once if needed, and reports the observed expiry and any shortfall.
-Status and list show the effective deadline. SSH and attach warn on stderr at 30 minutes for a guest and 10 minutes
-for a plain container, matching the existing guest warning and plain renewal windows to leave time for a checkpoint.
+To renew a lease without further commands, use `compute up --keep 48h` or `compute keep HANDLE --for 48h`,
+`--until TIME` or `--off`. The lease timer renews the service grant 90 minutes before its end, without a terminal.
+The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
+`expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+One timer process per profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
+running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
 The guest checks available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts.
 The result gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules
-another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease.
+another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
+`compute down HANDLE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
+15 minutes, frees its configuration without a command.
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft.
 Progress goes to stderr. After an acknowledged discard, the command polls the original lease
 for up to six minutes for deletion and by-ID absence. A pending result includes the cause and recovery command.

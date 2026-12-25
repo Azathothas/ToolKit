@@ -204,6 +204,7 @@ OWNERS = {
             "compute reap": "compute reap HANDLE --json",
             "compute down": "compute down HANDLE --json",
             "compute extend": "compute extend HANDLE --ttl 90m --json",
+            "compute keep": "compute keep HANDLE --for 48h --json",
             "compute list": "compute list --offline",
             "compute ls": "compute ls --json",
             "workers": "workers list",
