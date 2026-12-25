@@ -2559,7 +2559,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. The bridge retries an archive with `remote_archive=unconfirmed` for a day. A later `delegate` command or a server with `--tool-set full` starts the retry. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
@@ -2837,7 +2837,7 @@ dot_bridge workers list
 
 Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
 
-Direct forks expire after an idle hour. A direct fork of an agent worker that is not closed is kept for 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
+Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 
 ### tailnet
 
@@ -3660,7 +3660,7 @@ Collect outstanding results with `agent_wait` before closing the batch. For `unr
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation.
 
-A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record, frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
+A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record. It frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
 
 After close, `agent_list.fork_cleanup` shows direct fork checks. They stop after one hour or four attempts. The bridge archives only with a creation receipt. A source and timestamp alone leave candidates untouched. To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`.
 
