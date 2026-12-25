@@ -440,7 +440,7 @@ Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into
 
 Known limits:
 
-- On Windows, an app can start the bridge inside a job that no program can leave. Many apps do. If that app closes during a renewal, the new token can be lost. In `refresh-last.json`, the entry of the program then has `in_job`.
+- On Windows, an app can start the bridge inside a job that the codex program cannot leave. If that job ends during a renewal, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
 - A stopped service and a stopped container also end the codex program.
 - Codex CLI, ChatGPT Desktop and the bridge can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start several codex programs of one home one after the other.
 - `--allow-direct-refresh` asks inside the bridge process. If that process ends before the answer, the new token is lost.
