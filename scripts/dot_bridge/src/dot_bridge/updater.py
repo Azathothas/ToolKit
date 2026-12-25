@@ -23,10 +23,11 @@ from .registry import process as bridge_env
 from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
 from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
-from .upgrade_install import EARLIER, check_handles, process_users, remove_environment, retirement_due
+from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remove_environment, retirement_due, store
 
 REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
+LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 
 
 def release(pin):
@@ -434,6 +435,71 @@ def base_version(root, launcher):
     return subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent], text=True).strip()
 
 
+def client_homes(ctx):
+    return sorted({p for p in [ctx.codex_home, *(r.codex_home for r in ctx.discovered)] if p.is_dir()})
+
+
+def older_processes(tools):
+    """The processes that started from this uv tool before its present installation, by process ID."""
+    import psutil
+
+    marks = [Path(sys.prefix) / "uv-receipt.toml", tools / ".dot-bridge-active"]
+    since = max(p.stat().st_mtime for p in marks if p.is_file())
+    places = {tools / "dot-bridge", *tools.glob(EARLIER + "*"), store(tools / "dot-bridge")} - {tools}
+    found = {}
+    for proc in psutil.process_iter(["exe", "cmdline", "create_time"], ad_value=None):
+        words = [proc.info["exe"], *(proc.info["cmdline"] or [])[:1]]
+        if (proc.info["create_time"] or since) < since and any(
+            word and Path(word).is_relative_to(place) for word in words for place in places
+        ):
+            found[proc.pid] = proc
+    return found
+
+
+def leftovers(tools, launcher):
+    """Print what an installer leaves to the user. It stops nothing and changes nothing.
+
+    That is a gateway or a client that still runs the previous version, and older skills beside the default home."""
+    import psutil
+
+    from .gateway import _code_version
+    from .update_clients import repair
+
+    try:
+        launcher = Path(launcher)
+        homes = client_homes(resolve_profile(require_existing_codex_home=False))
+        found = older_processes(Path(tools))
+        gateways, clients_ = set(homes), {}
+        for proc in found.values():
+            words = proc.info["cmdline"] or []
+            if "--codex-home" in words and any("dot_bridge.gateway" in word for word in words):
+                gateways.add(Path(words[words.index("--codex-home") + 1]))
+                continue
+            try:
+                parent = proc.parent()
+                while parent and (parent.pid in found or parent.name() in LAUNCHERS):
+                    proc, parent = parent, parent.parent()
+                clients_[proc.pid] = f", started by {parent.name()} (process {parent.pid})," if parent else ""
+            except psutil.Error:
+                continue
+        for home in sorted(gateways):
+            row = gateway_info(home, launcher)
+            if row["running"] and row["running_version"] != _code_version():
+                version = (row["running_version"] or "an unknown version").partition("+")[0]
+                prefix = [launcher, "--codex-home", home, "gateway"]
+                print(f"The gateway of {home} still runs {version}. Restart it when no work is open:")
+                print(command_line([*prefix, "stop"]))
+                print(command_line([*prefix, "start"]))
+        for pid, origin in clients_.items():
+            print(f"dot_bridge process {pid}{origin} still runs the previous version. Close and reopen that program.")
+        rows = repair(list(map(str, homes)), str(launcher), apply=False, force=False, unattended=False)
+        if any(doc["status"] == "stale" for row in rows.values() for doc in (row.get("documents") or {}).values()):
+            print("Other profiles or Claude Code still have older skills. Run this once:")
+            print(command_line([launcher, "update", "--to", f"dot-bridge-v{__version__}"]))
+    except Exception as exc:  # The installation is complete, so this check must not look like its failure.
+        print(f"Could not check what still uses the previous version: {exc}")
+
+
 def update_release(args):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
     try:
@@ -455,7 +521,7 @@ def update_release(args):
             config_path=args.cg_config,
             require_existing_codex_home=False,
         )
-        homes = sorted({p for p in [ctx.codex_home, *(r.codex_home for r in ctx.discovered)] if p.is_dir()})
+        homes = client_homes(ctx)
         versions = root / VERSIONS
         if versions.resolve() != root.resolve() / VERSIONS:
             raise ValueError(f"Refusing linked version directory {versions}")

@@ -147,5 +147,12 @@ fi
 "$uv" tool install --python 3.13 "$@" "$source"
 verify_tool
 echo "Tool directory: $bin"
-if [ "$yes" = yes ]; then exec "$bridge" post-install --yes; fi
-exec "$bridge" post-install
+set --
+if [ "$yes" = yes ]; then set -- --yes; fi
+code=0
+"$bridge" post-install "$@" || code=$?
+# This script stops no program. It names those that still run the previous version, and older skills.
+"$tools/dot-bridge/bin/python" -IB -c \
+    'import sys; import dot_bridge.updater as u; getattr(u, "leftovers", lambda *_: None)(*sys.argv[1:])' \
+    "$tools" "$bridge" || :
+exit "$code"
