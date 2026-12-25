@@ -1024,6 +1024,12 @@ FILES = {
     "D/tunnel/program.json": FileFamily(
         "D/tunnel/program.json", "Workers and cloud", "compute_platform", "The client program that was new enough"
     ),
+    "D/env/compute-spare.{json|lock|sock}": FileFamily(
+        "D/env/compute-spare.{json|lock|sock}",
+        "Workers and cloud",
+        "compute_spare",
+        "Door and lock of the helper that opens connections ahead",
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),

@@ -989,7 +989,7 @@ def invalidate(manager, worker, exc):
         pass
 
 
-def authorize(manager, host, *, purpose):
+def authorize(manager, host, *, purpose, live=True):
     """The decision behind `compute proxy` and `compute known-host` (and so stock ssh, scp and rsync).
 
     - Never before the first full admission, except for the admission pass's own certification ticket.
@@ -998,7 +998,7 @@ def authorize(manager, host, *, purpose):
     - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
       caller then proves the lease itself if the portal does not take it, so a replaced machine is named as before.
     - known-host accepts the proof that its own connection's ProxyCommand used, FRESH_LIVE_S later.
-    - Otherwise a live proof now; a cached proof only while the authority is unavailable.
+    - Otherwise a live proof now; a cached proof only while the authority is unavailable. Without `live`: None.
 
     Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
     can hold it about a minute) the decision is retried within the caller's deadline and then reported as
@@ -1011,7 +1011,7 @@ def authorize(manager, host, *, purpose):
     while True:
         try:
             with request_deadline(retry_until) if changed else nullcontext():
-                return _authorize(manager, host, purpose)
+                return _authorize(manager, host, purpose, live)
         except LeaseRowChanged as exc:
             if time.monotonic() >= retry_until or isinstance(exc, AdmissionChanged):
                 raise
@@ -1143,7 +1143,7 @@ def enough_time(row, grant):
     )
 
 
-def _authorize(manager, host, purpose):
+def _authorize(manager, host, purpose, live):
     from .registry import process as bridge_env
 
     worker = compute_session.resolve_handle(manager, host)
@@ -1196,6 +1196,8 @@ def _authorize(manager, host, purpose):
     if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
         enough_time(row, member["grant"])
         return worker, row
+    if not live:
+        return None
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)

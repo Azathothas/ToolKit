@@ -139,6 +139,14 @@ def no_real_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_helper_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A login over the portal starts a helper that opens the next connection. Its process would ask the service."""
+    from dot_bridge import compute_spare
+
+    monkeypatch.setattr(compute_spare, "start", lambda *args: None)
+
+
+@pytest.fixture(autouse=True)
 def no_host_claude_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the host's Claude desktop app CLI; a test that needs one passes --claude-cli or a stub."""
     from dot_bridge import hosts

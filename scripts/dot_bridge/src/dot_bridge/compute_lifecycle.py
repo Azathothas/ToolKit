@@ -531,7 +531,7 @@ def expiry_warning(row, deadline, now):
 
 
 @contextmanager
-def warn_during_command(manager, worker):
+def warn_during_command(manager, worker, say=lambda text: print(text, file=sys.stderr, flush=True)):
     """Observe journal changes while the foreground command owns stderr."""
     stop = threading.Event()
     last = None
@@ -545,7 +545,7 @@ def warn_during_command(manager, worker):
                 deadline = member["grant"]
                 warning = expiry_warning(row, deadline, time.time())
                 if warning and deadline != last:
-                    print(warning, file=sys.stderr, flush=True)
+                    say(warning)
                     last = deadline
         except (BridgeError, KeyError, OSError, TypeError, ValueError):
             pass  # Best-effort diagnostics must preserve the command's I/O and exit status.

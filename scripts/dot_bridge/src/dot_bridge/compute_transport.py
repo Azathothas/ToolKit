@@ -6,11 +6,10 @@ tailnet route connects directly to a certified enrolled guest. The exec-tunnel r
 route (compute_platform) needs no certification in advance and comes after these.
 """
 
-import os
-import sys
 import time
 from contextlib import contextmanager
 
+from .compute_ask import stdio as stdio
 from .compute_draft import require
 from .compute_portal import session_cookie
 from .errors import BridgeError
@@ -46,14 +45,16 @@ def port_number(row):
     return port
 
 
-def portal_socket(asb, origin, token, *, connector=None, host_plane=False, kept=None):
-    """One WebSocket to the lease relay. The portal session uses only the account bearer."""
+def portal_socket(asb, origin, token, *, connector=None, host_plane=False, kept=None, ahead=False):
+    """One WebSocket to the lease relay. The portal session uses only the account bearer.
+
+    `ahead`: one that waits for its login (compute_spare), or None if the portal of the machine cannot do that."""
     if connector is None:
         from .compute_socket import PortalSocket as connector
 
     def opened(cookie):
         return connector(
-            origin.replace("https://", "wss://", 1) + "/ws",
+            origin.replace("https://", "wss://", 1) + ("/ws?dial=lazy" if ahead else "/ws"),
             origin=origin,
             additional_headers={
                 "Cookie": "__Host-portals_native_0=" + cookie,
@@ -66,30 +67,23 @@ def portal_socket(asb, origin, token, *, connector=None, host_plane=False, kept=
             close_timeout=2,
         )
 
-    if kept is None:
-        return opened(session_cookie(asb, origin))
-    if cookie := kept.read(asb, origin):
+    ws = None
+    if cookie := kept and kept.read(asb, origin):
         try:
-            return opened(cookie)
+            ws = opened(cookie)
         except Exception as exc:
             if not kept.outlived(exc):
                 raise
             # The portal can have ended the session early. One new sign-in decides.
-    return opened(session_cookie(asb, origin, kept=kept))
+    ws = ws or opened(session_cookie(asb, origin, **({"kept": kept} if kept else {})))
+    if ahead and not ws.wait_ahead():
+        ws.close()
+        ws.stop()
+        return None
+    return ws
 
 
 def pump(ws, source, sink):
     from .compute_socket import pump as copy
 
     return copy(ws, source, sink, CHUNK)
-
-
-def stdio():
-    """Unbuffered binary stdio, as OpenSSH expects from a ProxyCommand."""
-    source = sys.stdin.buffer.raw if hasattr(sys.stdin.buffer, "raw") else sys.stdin.buffer
-    if os.name == "nt":
-        import msvcrt
-
-        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
-        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
-    return source, sys.stdout.buffer

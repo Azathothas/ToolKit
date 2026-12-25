@@ -12,6 +12,7 @@ import os
 import sys
 import types
 
+from . import compute_ask
 from .registry import process as bridge_env
 
 VERBS = ("proxy", "known-host")
@@ -84,6 +85,12 @@ def prepare_log():
 
 def recognize(argv):
     from .msys_paths import MARKER_ENV
+
+    if known := compute_ask.plain(argv):  # The argument parser and what it needs take 20 ms.
+        home, action, handle = known
+        return types.SimpleNamespace(
+            codex_home=home, profile=None, cg_config=None, action=action, handle=handle, route=None, share=None
+        )
     from .status import add_profile_arguments
 
     converts = os.name == "nt" and bridge_env.get("MSYSTEM") and any(word.startswith("/") for word in argv)

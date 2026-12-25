@@ -1,0 +1,487 @@
+"""A connection that waits for the next login: who holds it, who gets it, and what happens when it is dead."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import nullcontext, suppress
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from portal_peer import frame, read_frame
+from test_compute_dial import proven
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_proxy_contract import helper, helper_argv, standing  # noqa: F401
+from test_compute_proxy_contract import peer as peer
+
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_ask as ask
+from dot_bridge import compute_maintenance as maintenance
+from dot_bridge import compute_session as session
+from dot_bridge import compute_spare as spare
+from dot_bridge import compute_switch as switch
+from dot_bridge import compute_transport as transport
+from dot_bridge.errors import AuthError
+
+SRC = Path(ask.__file__).parents[1]
+
+
+def wait_for(check, seconds=20):
+    until = time.monotonic() + seconds
+    while not (found := check()) and time.monotonic() < until:
+        time.sleep(0.05)
+    assert found, "it did not come within the time"
+    return found
+
+
+# --- real processes -------------------------------------------------------------------------------------------------
+
+
+def echo(peer, sock):
+    """A machine that greets at the first byte, as an SSH server behind `dial=lazy`, and sends everything back."""
+    greeted = False
+    with suppress(ConnectionError, OSError):
+        while (got := read_frame(sock))[0] != 8:
+            if got[0] in (0, 2):
+                sock.sendall((b"" if greeted else frame(2, b"SSH-2.0-x\r\n")) + frame(2, got[1]))
+                greeted = True
+            elif got[0] == 9:
+                sock.sendall(frame(10, got[1]))
+        sock.sendall(frame(8, b"\x03\xe8"))
+
+
+@pytest.fixture
+def held(standing, peer):  # noqa: F811
+    """A running helper for the machine of `portal`. `ready` waits until connection number N waits there."""
+    home, handle = standing
+    seen = SimpleNamespace(home=home, handle=handle, processes=[])
+
+    def start(portal, ready=1):
+        seen.portal = portal
+        argv = [*helper_argv(home, portal)[:3], "--helper", str(home), handle]
+        env = {**os.environ, "PEER_PROOF_S": "0.1"}
+        seen.processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env))
+        if ready:
+            wait_for(lambda: spare.door(home).is_file() and portal.ahead >= ready)
+            time.sleep(0.5)  # Until the helper has put it in its place.
+        return seen.processes[-1]
+
+    def login(data=b"hello", *argv):
+        words = argv or ("compute", "proxy", handle)
+        return helper(home, *words, peer=seen.portal, stdin=data)
+
+    seen.start, seen.login = start, login
+    yield seen
+    for process in seen.processes:
+        process.kill()
+        process.wait()
+        process.stderr.close()
+
+
+def lazy(make, session=echo):
+    portal = make(session)
+    portal.lazy = True
+    return portal
+
+
+def test_a_login_takes_the_connection_that_waits_and_the_next_one_too(held, peer):  # noqa: F811
+    held.start(lazy(peer))
+    data = os.urandom(3 << 20) + b"\r\n\x1a\n\0"
+    for turn in (1, 2):
+        wait_for(lambda turn=turn: held.portal.ahead == turn)
+        time.sleep(0.5)
+        done = held.login(data)
+        assert (done.returncode, done.stderr) == (0, b"") and done.stdout == b"SSH-2.0-x\r\n" + data
+    assert len(held.portal.upgrades) == held.portal.ahead  # No login has dialed by itself.
+
+
+def test_a_second_login_at_the_same_moment_dials_as_before(held, peer):  # noqa: F811
+    held.start(lazy(peer))
+    results = []
+    logins = [threading.Thread(target=lambda: results.append(held.login())) for _ in range(4)]
+    for one in logins:
+        one.start()
+    for one in logins:
+        one.join()
+    assert [(done.returncode, done.stdout) for done in results] == [(0, b"SSH-2.0-x\r\nhello")] * 4
+    assert len(held.portal.upgrades) > held.portal.ahead
+
+
+def test_a_connection_that_breaks_is_lost(held, peer):  # noqa: F811
+    def cut(peer, sock):
+        read_frame(sock)
+        sock.sendall(frame(2, b"SSH-2.0-x\r\n"))
+        time.sleep(0.3)
+
+    held.start(lazy(peer, cut))
+    with subprocess.Popen(
+        helper_argv(held.home, held.portal, "compute", "proxy", held.handle),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as client:
+        client.stdin.write(b"hello")
+        client.stdin.flush()
+        assert client.wait(20) == 75 and client.stdout.read() == b"SSH-2.0-x\r\n"
+        said = client.stderr.read()
+    assert said.startswith(b"dot_bridge compute proxy: connection_lost: the connection to the portal broke. Try again.")
+
+
+@pytest.mark.parametrize("fault", ["silent", "refused at the first byte", "the helper is killed"])
+def test_a_dead_connection_costs_seconds_and_no_byte(held, peer, fault):  # noqa: F811
+    """After a change of the network nothing says that it is dead. The login begins again with what it has sent."""
+    first, data = [], os.urandom(100_000)
+
+    def dead(peer, sock):
+        if len(peer.upgrades) > 1:
+            return echo(peer, sock)
+        first.append(read_frame(sock))
+        if fault == "refused at the first byte":
+            sock.sendall(frame(8, b"\x03\xf5owner_changed"))
+        elif fault == "the helper is killed":
+            held.processes[0].kill()
+        else:
+            peer.stop.wait(30)
+
+    held.start(lazy(peer, dead))
+    begun = time.monotonic()
+    done = held.login(data)
+    assert first and (done.returncode, done.stderr) == (0, b"") and done.stdout == b"SSH-2.0-x\r\n" + data
+    assert time.monotonic() - begun < (12 if fault == "silent" else 6)
+
+
+def test_a_killed_login_ends_its_connection_and_not_the_helper(held, peer):  # noqa: F811
+    ended = []
+
+    def session(peer, sock):
+        echo(peer, sock)
+        ended.append(len(peer.upgrades))
+
+    process = held.start(lazy(peer, session))
+    argv = helper_argv(held.home, held.portal, "compute", "proxy", held.handle)
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        client.stdin.write(b"hello")
+        client.stdin.flush()
+        assert client.stdout.readline() == b"SSH-2.0-x\r\n"
+        client.kill()
+    wait_for(lambda: ended)
+    assert process.poll() is None
+
+
+def test_an_older_portal_means_no_helper(held, peer):  # noqa: F811
+    """Its answer has no word about it. It has dialed the machine at once, so nothing may wait there."""
+    process = held.start(peer(echo))
+    assert process.wait(20) == 0  # Nothing is there to hold.
+    said = json.loads(spare.door(held.home).read_text())
+    assert said == {"none": {held.handle: "boot-1"}}
+    assert held.login().stdout == b"SSH-2.0-x\r\nhello"
+    assert held.portal.ahead == 1
+
+
+def test_one_helper_for_each_profile(held, peer):  # noqa: F811
+    first = held.start(lazy(peer))
+    second = held.start(held.portal, ready=0)
+    assert second.wait(20) == 0 and first.poll() is None and held.portal.ahead == 1
+
+
+def test_connections_off_ends_the_helper_and_the_door_is_gone(held, peer):  # noqa: F811
+    process = held.start(lazy(peer))
+    switch.command(held.home, "off")
+    done = held.login()
+    assert done.returncode == 75 and b"switched off" in done.stderr
+    assert process.wait(20) == 0 and process.stderr.read() == b"" and not spare.door(held.home).exists()
+
+
+def test_the_key_of_the_machine_comes_from_the_helper_too(held, peer):  # noqa: F811
+    held.start(lazy(peer))
+    done = held.login(b"", "compute", "known-host", held.handle)
+    assert done.returncode == 0 and done.stdout.split()[:2] == [held.handle.encode(), b"ssh-ed25519"]
+    assert done.stdout.split() == helper(held.home, "--json", "compute", "known-host", held.handle).stdout.split()
+
+
+# --- who gets it ----------------------------------------------------------------------------------------------------
+
+
+class Waiting:
+    """An open connection that waits."""
+
+    def __init__(self, fresh=True):
+        self.is_fresh, self.ended = fresh, threading.Event()
+
+    def fresh(self, quiet):
+        return self.is_fresh
+
+    def close(self):
+        pass
+
+    def stop(self):
+        self.ended.set()
+
+
+@pytest.fixture
+def desk(lease, monkeypatch):  # noqa: F811
+    """A helper in this process whose portal opens `Waiting` ones, and a counted proof."""
+    proven(lease, 5)
+    seen = SimpleNamespace(m=lease.m, opened=[], login="key-1", works=True)
+    seen.helper = spare.Helper(lease.m.home, lambda: lease.m)
+    seen.helper.used[HANDLE] = time.time()
+
+    def portal_socket(*args, ahead, **options):
+        assert ahead
+        seen.opened.append(Waiting())
+        return seen.opened[-1] if seen.works else None
+
+    monkeypatch.setattr(transport, "portal_socket", portal_socket)
+    monkeypatch.setattr("dot_bridge.compute_portal.KeptSession._login", staticmethod(lambda asb: seen.login))
+    monkeypatch.setattr(maintenance, "ensure_for_leases", lambda manager: None)
+    seen.live = Mock(return_value=({"boot_id": "boot-1"}, time.time() + 9000))
+    monkeypatch.setattr(admission, "live_proof", seen.live)
+
+    def look():
+        more = seen.helper.look()
+        wait_for(lambda: not seen.helper.busy)
+        return more
+
+    def change(**fields):
+        row = lease.m.record(HANDLE)
+        row["compute"].update(fields)
+        lease.m._store(HANDLE, row)
+
+    seen.look, seen.change = look, change
+    seen.ask = lambda verb="proxy", token=None: seen.helper.decide(verb, HANDLE + ".dbr", token)[0]
+    return seen
+
+
+def test_a_login_that_waits_no_more_costs_nothing(desk):
+    """It has gone its own way before the answer came. The connection ends, and the helper still can."""
+    desk.look()
+
+    class Gone:
+        def put(self, kind, data):
+            raise ConnectionResetError
+
+    _, _, login = desk.helper.decide("proxy", HANDLE, None)
+    assert desk.helper.carried == 1
+    desk.helper.carry(Gone(), b"yes", *login)
+    assert desk.helper.carried == 0 and desk.opened[0].ended.wait(5)
+
+
+def test_a_sign_out_closes_everything(desk, monkeypatch):
+    desk.look()
+    monkeypatch.setattr("dot_bridge.compute_portal.KeptSession._login", Mock(side_effect=AuthError("Signed out.")))
+    monkeypatch.setattr(transport, "portal_socket", Mock(side_effect=AuthError("Signed out.")))
+    assert desk.look() is True
+    assert not desk.helper.spares and desk.opened[0].ended.wait(5) and desk.ask() is False
+
+
+def test_a_login_gets_it_once(desk):
+    assert desk.look() and len(desk.opened) == 1
+    assert desk.look() and len(desk.opened) == 1  # One is enough.
+    assert desk.ask() is True and desk.ask() is False
+    assert desk.look() and len(desk.opened) == 2 and desk.ask() is True
+
+
+@pytest.mark.parametrize("why", ["no proof", "a silent one", "another login", "the machine started again", "replaced"])
+def test_nobody_gets_one_that_may_not_fit(desk, why):
+    desk.look()
+    row = desk.m.record(HANDLE)["compute"]
+    if why == "no proof":
+        desk.change(proof={**row["proof"], "wall": row["proof"]["wall"] - 190, "mono": row["proof"]["mono"] - 190})
+    elif why == "a silent one":
+        desk.opened[0].is_fresh = False
+    elif why == "another login":
+        desk.login = "key-2"
+    elif why == "the machine started again":
+        desk.change(ssh={**row["ssh"], "boot_id": "boot-2"}, proof={**row["proof"], "boot_id": "boot-2"})
+    else:
+        desk.change(replaced={"at": 1.0, "changed": ["host_key"]})
+    with nullcontext() if why != "replaced" else pytest.raises(session.Replaced):
+        assert desk.ask() is False
+    assert desk.live.call_count == 0  # It asks nobody. The login does that by itself.
+    desk.look()
+    if why in ("no proof", "a silent one", "another login"):
+        assert desk.ask() is True and (why == "no proof" or desk.opened[0].ended.wait(5))
+
+
+@pytest.mark.parametrize("kind, gets", [("session", True), ("certify", False), ("export", False), ("host", False)])
+def test_a_pass_that_checks_one_route_gets_no_other_connection(desk, kind, gets):
+    desk.look()
+    row = desk.m.record(HANDLE)
+    token = admission.issue(row["compute"], kind)
+    desk.m._store(HANDLE, row)
+    assert desk.ask(token=token) is gets
+
+
+@pytest.mark.parametrize("why", ["time", "lease", "off", "setting", "other version"])
+def test_nothing_waits_when_nobody_needs_it(desk, why):
+    assert desk.look()
+    if why == "time":
+        desk.helper.used[HANDLE] -= spare.KEEP_S
+    elif why == "lease":
+        row = desk.m.record(HANDLE)
+        desk.m._store(HANDLE, {**row, "state": "cleanup_pending"})
+    elif why == "off":
+        switch.command(desk.m.home, "off")
+    elif why == "setting":
+        (desk.m.home / "config.toml").write_text("[dot_bridge.compute]\nopen_ahead = false\n")
+    else:
+        desk.helper.ending = True
+    assert desk.look() is False and desk.opened[0].ended.wait(5)
+    desk.helper.carried = 1
+    assert desk.look() is True  # A login that it carries is never cut.
+
+
+def test_the_proof_is_made_ahead(desk):
+    desk.look()
+    row = desk.m.record(HANDLE)["compute"]
+    desk.change(proof={**row["proof"], "wall": row["proof"]["wall"] - 130, "mono": row["proof"]["mono"] - 130})
+    desk.look()
+    assert desk.live.call_count == 1 and len(desk.opened) == 1
+    assert admission.proof_age(desk.m.record(HANDLE)["compute"]) < 5
+
+
+def test_an_old_proof_is_renewed_before_the_connection_opens(desk):
+    row = desk.m.record(HANDLE)["compute"]
+    desk.change(proof={**row["proof"], "wall": row["proof"]["wall"] - 130, "mono": row["proof"]["mono"] - 130})
+    desk.look()
+    assert desk.live.call_count == 1 and desk.ask() is True
+
+
+def test_a_login_that_is_renewed_meanwhile_gets_another_connection(desk, monkeypatch):
+    """The first connection belongs to the old key, and the portal can end it."""
+    keys = iter(["old", "new", "new", "new", "new", "new", "new"])
+    monkeypatch.setattr("dot_bridge.compute_portal.KeptSession._login", staticmethod(lambda asb: next(keys)))
+    desk.look()
+    assert not desk.helper.spares and desk.opened[0].ended.wait(5)
+    desk.look()
+    assert HANDLE in desk.helper.spares and len(desk.opened) == 2
+
+
+def test_a_fault_is_not_repeated_at_once(desk, monkeypatch):
+    failing = Mock(side_effect=ConnectionError("no network"))
+    monkeypatch.setattr(transport, "portal_socket", failing)
+    for _ in range(3):
+        assert desk.look() is True
+    assert failing.call_count == 1
+
+
+def test_a_pc_that_slept_has_no_connection_left(desk, monkeypatch):
+    desk.look()
+    now = [time.time()]
+    monkeypatch.setattr(spare.time, "time", lambda: now[0])
+
+    class Server:
+        turns = 0
+
+        def accept(self):
+            self.turns += 1
+            now[0] += 1 if self.turns != 2 else 300
+            raise TimeoutError
+
+    server = Server()
+    desk.helper.serve(server, lambda: server.turns >= 9)
+    assert desk.opened[0].ended.wait(5)
+
+
+# --- the door -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("who", ["this version", "a wrong secret", "another version"])
+def test_only_who_knows_the_secret_gets_an_answer(desk, who):
+    desk.look()
+    ends = socket.socketpair()
+    build = "another one" if who == "another version" else ask.BUILD
+    words = ["known-host", HANDLE, None, build, "nonce"]
+    proof = ask.seal("00" * 32 if who == "a wrong secret" else desk.helper.secret, *words)
+    ends[0].sendall(json.dumps([*words, proof]).encode() + b"\n")
+    desk.helper.answer(ends[1])
+    with ends[0]:
+        if who == "a wrong secret":
+            assert ends[0].recv(9) == b""
+            return
+        kind, said = ask.read_frame(ends[0])
+    yes, text, seal = json.loads(said)
+    assert kind == ask.ANSWER and seal == ask.seal(desk.helper.secret, "yes", text, "nonce")
+    assert (yes, text.startswith(HANDLE + " ssh-ed25519 ")) == ((True,) * 2 if who == "this version" else (False,) * 2)
+    # The next login of the other version starts its own helper as soon as this one has gone.
+    assert desk.look() is (who == "this version")
+
+
+def test_a_door_of_somebody_else_is_no_helper(desk, monkeypatch):
+    """After a restart of the PC another program can listen on that port. It cannot know the secret."""
+    home = desk.m.home
+    with spare.listen(home) as server:
+
+        def pretend():
+            sock, _ = server.accept()
+            with sock:
+                sock.recv(8192)
+                sock.sendall(ask.frame(ask.ANSWER, json.dumps([True, "forged key", "00" * 32]).encode()))
+
+        threading.Thread(target=pretend, daemon=True).start()
+        port = server.getsockname()[1] if os.name == "nt" else None
+        spare.door(home).write_text(json.dumps({"port": port, "secret": "11" * 32}))
+        assert ask.login(["--codex-home", str(home), "compute", "known-host", HANDLE]) is None
+
+
+@pytest.mark.parametrize(
+    "argv, short",
+    [
+        (["--codex-home", "HOME", "compute", "proxy", "dev.dbr"], True),
+        (["--codex-home", "HOME", "compute", "known-host", "dev.dbr"], True),
+        (["--codex-home", "HOME", "compute", "proxy", "--route", "portal", "dev.dbr"], False),
+        (["--codex-home", "HOME", "compute", "proxy", "--host"], False),
+        (["--codex-home", "relative", "compute", "proxy", "dev.dbr"], False),
+        (["--codex-home", "HOME", "compute", "ssh", "dev.dbr"], False),
+    ],
+)
+def test_only_the_lines_that_the_bridge_writes_ask(tmp_path, argv, short):
+    assert (ask.plain([str(tmp_path) if word == "HOME" else word for word in argv]) is not None) is short
+
+
+# --- the start ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", [None, "it runs", "older portal", "older portal, new boot", "off"])
+def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
+    monkeypatch.undo()
+    home, started = desk.m.home, Mock()
+    monkeypatch.setattr(maintenance, "detached", started)
+    monkeypatch.setenv(ask.TICKET, "secret")
+    if why and why.startswith("older portal"):
+        spare.door(home).write_text(json.dumps({"none": {HANDLE: "boot-1"}}))
+    if why == "off":
+        (home / "config.toml").write_text("[dot_bridge.compute]\nopen_ahead = false\n")
+    with spare.lock(home) if why == "it runs" else nullcontext():
+        spare.start(home, HANDLE, "boot-2" if why == "older portal, new boot" else "boot-1")
+    assert started.call_count == (why in (None, "older portal, new boot"))
+    if started.called:
+        assert started.call_args.args[0][1:4] == ["-I", "-m", "dot_bridge.compute_spare"]
+        assert ask.TICKET not in started.call_args.kwargs["env"]
+
+
+# --- the short start ------------------------------------------------------------------------------------------------
+
+
+def modules(code):
+    code += "; import sys; print(*sys.modules)"
+    env = {**os.environ, "PYTHONPATH": str(SRC)}
+    return set(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env).stdout.split())
+
+
+def test_the_start_of_a_login_stays_short():
+    """Each of these takes 20 to 200 ms. OpenSSH starts this program for every connection."""
+    asks = modules("import dot_bridge.__main__, dot_bridge.compute_ask")
+    assert not asks & {"dataclasses", "inspect", "argparse", "asyncio", "json", "subprocess"}
+    names = "compute_session, compute_admission, compute_lifecycle, compute_maintenance, compute_socket, compute_spare"
+    dials = modules(
+        f"from dot_bridge import compute_dial; compute_dial.skip_metadata(); from dot_bridge import {names}"
+    )
+    heavy = "asb backend worker_plane agents agent_spec analytics install_mcp distribution cloud_worker_env network"
+    assert not dials & {f"dot_bridge.{name}" for name in heavy.split()}
+    assert not dials & {"httpx", "httpcore", "h2", "importlib.metadata"} and "websockets" in dials

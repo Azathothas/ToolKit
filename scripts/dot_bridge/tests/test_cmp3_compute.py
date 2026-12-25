@@ -54,7 +54,7 @@ def test_cmp39_stock_ssh_decision_waits_through_the_timer_lock(monkeypatch):
     now = _clock(monkeypatch)
     replies = iter([Timeout("C:/p/.dot_bridge/env/x.lock"), Timeout("C:/p/.dot_bridge/env/x.lock"), (HANDLE, {})])
 
-    def decide(manager, host, purpose):
+    def decide(manager, host, purpose, live):
         now[0] += 30  # each attempt makes a live proof, then waits 30 s for the lock
         reply = next(replies)
         if isinstance(reply, Exception):
@@ -71,7 +71,7 @@ def test_cmp39_a_row_change_after_the_lock_wait_is_retried_too(monkeypatch):
     now = _clock(monkeypatch)
     replies = iter([Timeout("x.lock")] * 3 + [admission.LeaseRowChanged("Compute lease changed.")] + [(HANDLE, {})])
 
-    def decide(manager, host, purpose):
+    def decide(manager, host, purpose, live):
         now[0] += 40
         reply = next(replies)
         if isinstance(reply, Exception):
@@ -87,7 +87,7 @@ def test_cmp39_a_lock_held_past_the_budget_is_reported_as_lease_busy(monkeypatch
     now = _clock(monkeypatch)
     calls = []
 
-    def busy(manager, host, purpose):
+    def busy(manager, host, purpose, live):
         calls.append(purpose)
         now[0] += 30
         raise Timeout("C:/p/.dot_bridge/env/x.lock")

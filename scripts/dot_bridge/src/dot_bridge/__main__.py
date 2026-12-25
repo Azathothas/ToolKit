@@ -8,12 +8,7 @@ SPDX-License-Identifier: 0BSD
 """
 
 import os
-import subprocess
 import sys
-from datetime import UTC
-from pathlib import Path
-
-from .registry import process as bridge_env
 
 
 def _ensure_streams() -> None:
@@ -33,6 +28,9 @@ def _ensure_streams() -> None:
 
 def cg_profile() -> int:
     """Run the packaged Windows profile manager against this installation."""
+    import subprocess
+
+    from .registry import process as bridge_env
     from .release_layout import forward
 
     forward("cg_profile")
@@ -53,6 +51,12 @@ def cg_profile() -> int:
 
 def run() -> None:
     """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
+    from .compute_ask import login
+
+    if (result := login(sys.argv[1:])) is not None:
+        raise SystemExit(result)
+    from pathlib import Path
+
     from .release_layout import forward
 
     forward("dot_bridge")
@@ -75,7 +79,7 @@ def run() -> None:
         from .msys_paths import maybe_convert
     except Exception:
         import traceback
-        from datetime import datetime
+        from datetime import UTC, datetime
 
         sys.stderr.write(
             f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} dot_bridge could not start "
