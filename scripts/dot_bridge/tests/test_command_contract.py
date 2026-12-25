@@ -12,7 +12,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 from test_lease_locks import live  # noqa: F401
 
-from dot_bridge import __version__, cli, env_access, runtime_env
+from dot_bridge import __version__, cli, env_access, owned_compute, runtime_env
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
@@ -109,13 +109,17 @@ def test_the_seconds_that_are_left_do_not_depend_on_the_clock_of_the_pc(run):
     assert before - 3605 <= run("compute", "status", "dev")[0]["remaining_seconds"] <= before - 3595
 
 
-def test_ls_lists_every_lease_without_a_connection(run):
+def test_ls_lists_every_lease_without_a_connection(run, monkeypatch):
+    # This profile is not signed in. That is the only thing that ls has to complain about here.
+    out, code = run("compute", "ls", "--offline")
+    assert code == 1 and out["errors"] == {"account_slot": "auth_error"}, out["errors"]
+    monkeypatch.setattr(owned_compute, "compute_root", lambda home, asb: run.lease.m.home / "slots")
     out, code = run("compute", "ls", "--offline")
     row = next(r for r in out["resources"] if r["kind"] == "lease")
     holds(out, {"status": TEXT, "resources": list, "errors": dict, "error_classes": dict})
     holds(row, LS_ROW)
     holds(row["compute"], LEASE)
-    assert code == int(bool(out["errors"]))
+    assert code == 0, out["errors"]
     assert (row["name"], row["mode"], row["state"]) == (HANDLE, "draft", "running")
 
 
@@ -143,7 +147,13 @@ def test_down_and_its_refusal(run, monkeypatch):
     }
     monkeypatch.setattr(run.lease.m.service, "execute", lambda *a, **k: {"exit_code": 1, "stdout": ""})
     out, code = run("compute", "down", "dev")
-    holds(out, {**LEASE, "detail": TEXT, "unsaved": dict})
+    holds(out, {**LEASE, "detail": TEXT, "cause": TEXT, "error_class": TEXT})
+    assert code == 1 and (out["state"], out["reason"]) == ("refused", "unsaved_unknown") and "unsaved" not in out
+    lost = json.loads(work["stdout"]) | {"data": [{"path": "/w/a", "files": 1, "bytes": 2}]}
+    lost = {"exit_code": 0, "stdout": json.dumps(lost)}
+    monkeypatch.setattr(run.lease.m.service, "execute", lambda *a, **k: lost)
+    out, code = run("compute", "down", "dev")
+    holds(out, {**LEASE, "detail": TEXT, "unsaved": dict, "error_class": TEXT})
     holds(out["unsaved"], {"complete": bool, "repositories": list, "data": list})
     assert code == 1 and (out["state"], out["reason"]) == ("refused", "unsaved_work")
     monkeypatch.setattr(run.lease.m.service, "execute", lambda *a, **k: work)
@@ -231,6 +241,7 @@ def test_env_start_and_stop(direct, monkeypatch):
         m, "stop", lambda worker, **o: {"worker": worker, "lifecycle": env_access.lifecycle(1, "released", "draft")}
     )
     monkeypatch.setattr(env_access, "Environments", lambda *a: m)
+    m._store(HANDLE, {key: value for key, value in m.record(HANDLE).items() if key != "compute"})
     out, code = direct("env", "start", "--draft")
     holds(out, {"worker": TEXT, "lifecycle": dict})
     assert code == 0

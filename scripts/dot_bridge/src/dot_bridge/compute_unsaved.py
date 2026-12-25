@@ -1,86 +1,125 @@
 # SPDX-License-Identifier: 0BSD
-"""What only exists on a machine: asked before `compute down` ends it.
+"""What only exists on a machine: asked before `compute down` or `env stop` ends it.
 
 The declared outputs are copied by the retirement itself. Everything else is lost with the machine: uncommitted files,
-commits that no remote has, stashes, and files outside the outputs. One bounded command looks for them. A machine that
-has ended, or that does not answer, cannot be looked at and never keeps its lease."""
+commits that no remote has, stashes, and files outside the outputs. One bounded command looks for them.
+
+Only two answers end a machine without a question: the look was complete and found nothing, or the machine is proven to
+be gone (the service deleted it, its grant ended, or it stays stopped). Everything else is unknown: the time was over, a
+folder could not be read, the service or the machine does not answer, or the platform stopped it for the moment. A
+person at a terminal decides then. Without one nothing is stopped or recorded, because the lease timer would end the
+machine later, when nobody looks."""
 
 import json
 import time
 
-from .compute_draft import grant_ended, other_build, require
+from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, other_build, require
+from .compute_errors import Outcome
+from .compute_record import clock_text
 from .errors import BridgeError
 
 LOOK_S = 30  # The program stops looking after this time and says what it did not reach.
 ANSWER_S = LOOK_S + 15
 RETRY_S = 3
-UNSAVED = "unsaved_work"
-# Arguments: the declared outputs, the time of the first admission, the seconds to look. Files that are older than the
-# admission came with the machine.
+UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
+# Arguments: the declared outputs, the seconds to look, the handle. What came with the machine is older than the host
+# key that its first start made, by the machine's own clock. Without that key every file counts.
 LOOK = r"""
 import json,os,shutil,subprocess,sys,time
 from pathlib import Path
-outputs,since,budget=json.loads(sys.argv[1]),float(sys.argv[2]),float(sys.argv[3])
+outputs,budget,handle=json.loads(sys.argv[1]),float(sys.argv[2]),sys.argv[3]
 until=time.monotonic()+budget
-work,home=Path("/workspace"),Path.home()
-if len(sys.argv)>4: work=Path(sys.argv[4])
-declared=[work/name for name in outputs]
+work,home=(Path(os.path.realpath(p)) for p in (sys.argv[4] if len(sys.argv)>4 else "/workspace",Path.home()))
+declared={work/name for name in outputs}
 git=shutil.which("git")
-repos,data,open_=[],{},[]
-caches={"node_modules","__pycache__",str(home/"go/pkg")}
+repos,data,unfinished,seen,queue=[],{},[],set(),[]
+since=0.0
+for key in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",Path("/etc/ssh/ssh_host_ed25519_key")):
+    try: since=key.stat().st_mtime; break
+    except OSError: pass
 def left(): return until-time.monotonic()
+def missed(path,why): unfinished.append(str(path)+" ("+why+")")
 def run(path,*argv):
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
     done=subprocess.run([git,"-c","safe.directory=*","-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
         stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="replace",timeout=max(0.1,left()))
     if done.returncode: raise ValueError((done.stderr.strip().splitlines() or ["git failed"])[-1][:200])
     return done.stdout
-def check(path):
-    row={"path":str(path)}
+def head_of(path):
+    try: return [run(path,"rev-parse","--verify","-q","HEAD").strip()]
+    except ValueError: return []  # a new branch without a commit
+def check(path,bare=False):
+    path=Path(os.path.realpath(path))
+    if path in seen or any(path==d or d in path.parents for d in declared): return
+    seen.add(path)
+    row=dict(path=str(path),uncommitted=0,files=[],branch=None,unpushed=0,commits=[],stashes=0)
     repos.append(row)
     if not git: row["problem"]="git is missing on the machine"; return
     try:
-        files=[item[3:] for item in run(path,"status","--porcelain=v1","-z","--no-renames").split("\0") if item]
+        # The user's own settings can hide new files or changed submodules. They do not count here.
+        asked=("status","--porcelain=v1","-z","--no-renames","--untracked-files=normal","--ignore-submodules=none")
+        files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
         row.update(uncommitted=len(files),files=files[:10])
         try: row["branch"]=run(path,"symbolic-ref","--short","-q","HEAD").strip()
-        except ValueError: row["branch"]=None
-        try: head=[run(path,"rev-parse","--verify","-q","HEAD").strip()]
-        except ValueError: head=[]
-        commits=run(path,"log","--format=%h %s",*head,"--branches","--not","--remotes").splitlines() if head else []
-        row.update(unpushed=len(commits),commits=[line[:100] for line in commits[:5]])
-        row["stashes"]=len(run(path,"stash","list").splitlines())
+        except ValueError: pass
+        # A linked worktree shares its branches and stashes with the repository, which is checked itself.
+        shared=run(path,"rev-parse","--git-dir","--git-common-dir").splitlines()
+        linked=len({os.path.realpath(path/name) for name in shared})>1
+        tips=[*head_of(path),*([] if linked else ["--branches"])]
+        if tips:
+            commits=run(path,"log","--format=%h %s",*tips,"--not","--remotes",*(["--branches"] if linked else []))
+            commits=commits.splitlines()
+            row.update(unpushed=len(commits),commits=[line[:100] for line in commits[:5]])
+        if not linked and run(path,"for-each-ref","refs/stash"):
+            row["stashes"]=int(run(path,"rev-list","--walk-reflogs","--count","refs/stash"))
+        entries=run(path,"worktree","list","--porcelain").split("\n\n")
+        for entry in entries:
+            lines=entry.splitlines()
+            if lines and Path(lines[0][9:]).exists(): queue.append((Path(lines[0][9:]),"bare" in lines))
         if (path/".gitmodules").is_file():
-            for line in run(path,"submodule","foreach","--quiet","--recursive","pwd").splitlines(): check(Path(line))
-    except subprocess.TimeoutExpired: row["problem"]="no time left"; open_.append(str(path))
+            found=run(path,"submodule","foreach","--quiet","--recursive","pwd").splitlines()
+            queue.extend((Path(line),False) for line in found)
+    except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
+def inside(path,entry): return entry in ("node_modules","__pycache__") or path==home/"go/pkg"
 def walk(root,skip):
     try: device=root.stat().st_dev
-    except OSError: return
-    stack=[root]
+    except FileNotFoundError: return
+    except OSError as exc: missed(root,exc.strerror or "unreadable"); return
+    # (folder, its files count). Below a repository git tells about the files, but not about what it ignores.
+    stack=[(root,True)]
     while stack:
-        folder=stack.pop()
-        if left()<=0: open_.append(str(folder)); return
+        folder,count=stack.pop()
+        if left()<=0: missed(folder,"no time left"); return
         if folder in declared: continue
-        if os.path.lexists(folder/".git"): check(folder); continue
         try: entries=list(os.scandir(folder))
-        except OSError: continue
+        except FileNotFoundError: continue
+        except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
+        if any(entry.name==".git" for entry in entries): check(folder); count=False
         for entry in entries:
             path=folder/entry.name
-            if folder==root and skip(entry.name) or caches & {entry.name,str(path)}: continue
+            if entry.name==".git" or folder==root and skip(entry.name): continue
             try:
+                folder_too=entry.is_dir(follow_symlinks=False)
+                if not count and not folder_too: continue
                 info=os.lstat(path)
-                if entry.is_dir(follow_symlinks=False):
-                    if info.st_dev==device: stack.append(path)
+                if folder_too:
+                    if info.st_dev!=device: missed(path,"another file system")
+                    else: stack.append((path,count and not inside(path,entry.name)))
                     continue
-            except OSError: continue
+            except FileNotFoundError: continue
+            except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
             if path in declared or max(info.st_mtime,info.st_ctime)<=since: continue
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
-walk(work,lambda name: name.startswith(".dot-bridge") or name=="compute-guest-in")
+walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work and work not in home.parents: walk(home,lambda name: name.startswith("."))
+while queue:
+    if left()<=0: missed(queue[0][0],"no time left"); break
+    check(*queue.pop())
 lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
-print(json.dumps(dict(looked_in=[str(work),str(home)],complete=not open_,unfinished=open_[:5],
+print(json.dumps(dict(looked_in=[str(work),str(home)],complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))))
 """
 
@@ -89,13 +128,12 @@ class NoAnswer(Exception):
     """The machine gave no answer in the time for the look."""
 
 
-def ask_machine(manager, row):
+def ask_machine(manager, row, outputs):
     """One command with its own deadline, in the guest if there is one. A lost connection is tried again until then."""
-    from .compute_admission import CLOCK_SKEW_S, FAILURES, unavailable
+    from .compute_admission import FAILURES, unavailable
 
     member = row["compute"]
-    argv = ["/usr/bin/python3", "-IB", "-c", LOOK, json.dumps(member.get("outputs", ["outputs"]))]
-    argv += [str(member["admitted_at"] - CLOCK_SKEW_S), str(LOOK_S)]
+    argv = ["/usr/bin/python3", "-IB", "-c", LOOK, json.dumps(outputs), str(LOOK_S), member["generation"]]
     until = time.monotonic() + ANSWER_S
     while True:
         cause = "no answer"
@@ -118,36 +156,32 @@ def ask_machine(manager, row):
         time.sleep(RETRY_S)
 
 
-def unknown(problem):
-    """The machine answers, but nobody can tell what is on it."""
-    return {
-        "looked_in": [],
-        "complete": False,
-        "unfinished": [],
-        "repositories": [],
-        "data": [],
-        "problem": problem,
-    }
+class Undecided(Exception):
+    """Nobody can tell what is unsaved on this machine. `cause` is a code, the message completes "because ..."."""
+
+    def __init__(self, cause, why, found=None):
+        super().__init__(why)
+        self.cause, self.found = cause, found
 
 
-def look(manager, row):
-    """What would be lost, as a dict. NoAnswer if the machine does not say anything."""
+def look(manager, row, outputs):
+    """What would be lost, from a machine that answers. Undecided if it does not, or if its answer says nothing."""
     if row["compute"].get("guest_stopped"):
-        return unknown("The guest is stopped, so its disk cannot be read. compute guest-up NAME up starts it.")
-    reply = ask_machine(manager, row)
+        raise Undecided("guest_stopped", "its guest is stopped (compute guest-up NAME up starts it)")
+    try:
+        reply = ask_machine(manager, row, outputs)
+    except NoAnswer as silence:
+        raise Undecided("no_answer", f"it runs but gave no answer in {ANSWER_S} s ({silence})") from silence
     if reply.get("exit_code") != 0:
-        why = "Python is missing" if reply.get("exit_code") in (126, 127) else "the command did not finish"
-        return unknown(f"The machine answers, but it could not be searched: {why}.")
+        why = "Python is missing there" if reply.get("exit_code") in (126, 127) else "the command did not finish"
+        raise Undecided("search_failed", f"it could not be searched: {why}")
     try:
         found = json.loads(reply["stdout"])
         require(isinstance(found["repositories"], list) and isinstance(found["data"], list), "Invalid answer.")
-    except (BridgeError, ValueError, KeyError, TypeError):
-        return unknown("The machine answers, but its list of files could not be read.")
+        require(found["complete"] in (True, False), "Invalid answer.")
+    except (BridgeError, ValueError, KeyError, TypeError) as exc:
+        raise Undecided("search_failed", "its list of files could not be read") from exc
     return found
-
-
-def is_empty(found):
-    return bool(found["complete"] and not found["repositories"] and not found["data"])
 
 
 def size_text(count):
@@ -177,30 +211,27 @@ def repository_line(repo):
     return f"{repo['path']}{branch}: {', '.join(parts)}"
 
 
-def lines(found, outputs):
+def lines(found, kept):
     """The list for people: one line for each repository and each entry of the work folder."""
     out = [repository_line(repo) for repo in found["repositories"]]
-    kept = ", ".join(outputs)
     out += [
-        f"{item['path']}: {plural(item['files'], 'file')}, {size_text(item['bytes'])}, outside the outputs ({kept})"
-        for item in found["data"]
+        f"{item['path']}: {plural(item['files'], 'file')}, {size_text(item['bytes'])}, {kept}" for item in found["data"]
     ]
     hidden = found.get("data_entries", 0) - len(found["data"])
     if hidden > 0:
-        out.append(f"{hidden} more entries outside the outputs")
-    if found.get("problem"):
-        out.append(found["problem"])
-    elif not found["complete"]:
-        out.append(f"The look ended after {LOOK_S} s. Not looked at: {', '.join(found['unfinished']) or 'the rest'}.")
+        out.append(f"{hidden} more entries, {kept}")
+    if not found["complete"]:
+        out.append("Not looked at: " + (", ".join(found.get("unfinished") or ()) or "the rest"))
     return out
 
 
-def summary(found):
+def summary(found, skip_copy):
     counts = [
         plural(sum(r.get("uncommitted") or 0 for r in found["repositories"]), "uncommitted file"),
         plural(sum(r.get("unpushed") or 0 for r in found["repositories"]), "unpushed commit"),
         plural(sum(r.get("stashes") or 0 for r in found["repositories"]), "stash").replace("stashs", "stashes"),
-        plural(sum(item["files"] for item in found["data"]), "file") + " outside the outputs",
+        plural(sum(item["files"] for item in found["data"]), "file")
+        + (" that --skip-copy leaves behind" if skip_copy else " outside the outputs"),
     ]
     named = [text for text in counts if not text.startswith("0 ")]
     if not found["complete"] or any(r.get("problem") for r in found["repositories"]):
@@ -208,97 +239,109 @@ def summary(found):
     return ", ".join(named)
 
 
-def may_have_work(row):
-    """A user could work on this machine, and it is still there. Nothing else is worth a question."""
-    member = row["compute"]
-    return bool(
-        row.get("state") == "running"
-        and not other_build(row)
-        and member.get("admitted_at")
-        and not member.get("replaced")
-        and not grant_ended(row, 0)
-    )
-
-
-def refusal(manager, row, worker, reason, detail, **fields):
+def refusal(manager, row, worker, reason, detail, step, **fields):
     from .compute_admission import prefix
-    from .compute_lifecycle import projection
+    from .compute_lifecycle import projection, result
 
-    out = projection(manager.home, worker, row)
+    out = projection(manager.home, worker, row) if row else result(manager.home, worker)
     called = out["name"] or worker
-    out.update(state="refused", reason=reason, detail=detail, next_argv=[*prefix(manager), "ssh", called], **fields)
+    out.update(state="refused", reason=reason, detail=detail, next_argv=[*prefix(manager), step, called], **fields)
     return out, 1
 
 
-def phase_of(manager, row):
-    """The service's word about the machine. An outage is asked again twice, and then raised."""
+def gone(manager, worker, row):
+    """True: the service proves that the machine will not come back. False: it can hold work. Undecided otherwise."""
+    from .cloud_env import PHASE_STOPPED
     from .compute_admission import FAILURES, unavailable
 
     for attempt in range(3):
         try:
-            return manager.service.status(row["environment_id"], timeout=20).get("phase")
+            # After the end of its grant the service may forget a machine. Before that, "not found" proves nothing.
+            phase = environment_status(manager, row, row.get("environment_id"), running=False).get("phase")
+            break
         except FAILURES as exc:
-            if attempt == 2 or not unavailable(exc):
-                raise
-            time.sleep(RETRY_S)
+            code = getattr(exc, "code", type(exc).__name__)
+            if attempt < 2 and unavailable(exc):
+                time.sleep(RETRY_S)
+                continue
+            if unavailable(exc):
+                raise Undecided("service_unreachable", f"the service does not answer from this PC ({code})") from exc
+            raise Undecided(code, f"the service did not tell its state ({code})") from exc
+    try:
+        ended = has_ended(manager, worker, row, phase)
+    except FAILURES as exc:
+        raise Undecided("lease_changed", "its record changed in this moment") from exc
+    if not ended and phase in PHASE_STOPPED:
+        until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
+        raise Undecided(
+            "container_stopped",
+            f"the platform stopped it for now and can start it again with its files. It counts as gone at {until}",
+        )
+    return ended
 
 
-def guard(manager, lease, *, yes=False, ask=None, say=lambda text: None):
-    """Before `compute down`: None if it may go on, or the report and exit code of the refusal.
+def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None):
+    """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
-    `ask(question)` is given in a terminal only. Without it, work that would be lost refuses the stop."""
-    from .cloud_env import PHASE_STOPPED
-    from .compute_admission import FAILURES, unavailable
-    from .compute_errors import Outcome
+    `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
     from .compute_session import resolve_handle
 
     if yes:
         return None
+    worker = row = None
     try:
         worker = resolve_handle(manager, lease)
         row = manager.record(worker)
-    except BridgeError:
-        return None  # The stop itself refuses these with their own reasons.
-    if row is None or not isinstance(row.get("compute"), dict) or not may_have_work(row):
-        return None
-    name = lease
-    say(f"Looking for unsaved work on {name}, for at most {ANSWER_S} s. --yes skips this.")
+    except BridgeError as exc:
+        if exc.code != "invalid_registry":
+            return None  # There is no such lease. The stop itself says so.
+        detail = "Nothing was stopped, because the leases of this profile could not be read. Try again."
+        return refusal(manager, None, worker, UNKNOWN, detail, "ls", cause=exc.code)
+    member = (row or {}).get("compute")
+    if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
+        return None  # No compute lease, refused by the stop itself, or its end was decided before.
+    if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
+        return None  # Nobody can log in to a guest before its first admission.
+    say(f"Looking for unsaved work on {lease}, for at most {ANSWER_S} s. --yes skips this.")
+    outputs = [] if skip_copy else member.get("outputs", ["outputs"])
     try:
-        if phase_of(manager, row) in PHASE_STOPPED:
-            say(f"The service has already stopped {name}, so nothing on it can be looked at.")
+        if gone(manager, worker, row):
+            say(f"{lease} is gone at the service, so there is nothing to look at.")
             return None
-    except FAILURES as exc:
-        if not unavailable(exc):
-            return None
-        # The stop could not end the machine now either, and the lease timer would end it later, with work on it that
-        # nobody has seen.
-        cause = getattr(exc, "code", type(exc).__name__)
+        found = look(manager, row, outputs)
+        empty = not found["repositories"] and not found["data"]
+        if empty and not found["complete"]:
+            missed = ", ".join(found.get("unfinished") or ()) or "a part of it"
+            raise Undecided("search_incomplete", f"these parts could not be looked at: {missed}", found)
+    except Undecided as doubt:
+        say(f"What is unsaved on {lease} is unknown, because {doubt}.")
+        if ask is not None:
+            if ask(f"Stop {lease} all the same?"):
+                return None
+            return refusal(manager, row, worker, "not_confirmed", "Nothing was stopped.", "status", cause=doubt.cause)
         detail = (
-            f"Nothing was stopped, because the service does not answer from this PC ({cause}), and what is unsaved on "
-            f"{name} is unknown. Try again, or stop it anyway with --yes."
+            f"Nothing was stopped. What is unsaved on {lease} is unknown, because {doubt}. Try again, or stop it "
+            "all the same with --yes."
         )
-        return refusal(manager, row, worker, "service_unreachable", detail, error_class=Outcome.TRANSIENT.value)
-    try:
-        found = look(manager, row)
-    except NoAnswer as silence:
-        say(f"{name} does not answer ({silence}). What is unsaved there is unknown.")
-        if ask is None or ask(f"Stop {name}?"):
-            return None
-        return refusal(manager, row, worker, "not_confirmed", "Nothing was stopped.")
-    if is_empty(found):
+        fields = dict(cause=doubt.cause, error_class=Outcome.TRANSIENT.value)
+        if doubt.found:
+            fields["unsaved"] = doubt.found
+        return refusal(manager, row, worker, UNKNOWN, detail, "status", **fields)
+    if empty:
         say(f"No unsaved work in {' and '.join(found['looked_in'])}.")
         return None
-    listed = lines(found, row["compute"].get("outputs", ["outputs"]))
-    say(f"These exist only on {name} and would be lost:\n" + "\n".join("  " + text for text in listed))
+    kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
+    listed = "\n".join("  " + text for text in lines(found, kept))
+    say(f"These exist only on {lease} and would be lost:\n{listed}")
     if ask is not None:
-        if ask(f"Stop {name} and lose this?"):
+        if ask(f"Stop {lease} and lose this?"):
             return None
-        return refusal(manager, row, worker, "not_confirmed", "Nothing was stopped.", unsaved=found)
+        return refusal(manager, row, worker, "not_confirmed", "Nothing was stopped.", "ssh", unsaved=found)
     detail = (
-        f"Nothing was stopped, because {name} has {summary(found)}, and they exist only there. Save them, or stop it "
-        "anyway with --yes."
+        f"Nothing was stopped, because {lease} has {summary(found, skip_copy)}, and they exist only there. Save them, "
+        "or stop it anyway with --yes."
     )
-    return refusal(manager, row, worker, UNSAVED, detail, unsaved=found, error_class="local_precondition")
+    return refusal(manager, row, worker, UNSAVED, detail, "ssh", unsaved=found, error_class="local_precondition")
 
 
 def terminal_question():

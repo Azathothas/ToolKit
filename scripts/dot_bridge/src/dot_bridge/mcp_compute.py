@@ -109,6 +109,7 @@ HTTP_FIELDS = (
     "detail",
     "warning",
     "error_class",
+    "cause",
     "guest_end",
     "advice",
     "unsaved",

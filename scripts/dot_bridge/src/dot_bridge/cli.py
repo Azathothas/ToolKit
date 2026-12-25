@@ -721,8 +721,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.description = (
                 "It first looks in the lease for uncommitted files, commits that no remote has, stashes and files "
                 "outside the declared outputs. Bridge limit (fixed): 45 seconds. It lists what would be lost and asks "
-                "in a terminal. Elsewhere it then stops nothing without --yes. A lease that has ended or does not "
-                "answer needs no --yes."
+                "in a terminal. Elsewhere it then stops nothing without --yes. The same holds if the look was not "
+                "complete or nothing answers. Only a lease that is proven to be gone needs no --yes."
             )
             action.add_argument(
                 "--yes", action="store_true", help="Stop it without looking for unsaved work and without a question."
@@ -745,9 +745,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "autostart",
         parents=[sub_globals],
         help="Show, turn off or turn on the start of the lease timer after a sign-in or a crash.",
-        description="The first compute up in a terminal registers a check in your user's scheduler: at every sign-in "
-        "and every 5 minutes it starts the lease timer if it is missing. It opens no window and needs no "
-        "administrator. The end of the last lease removes it. disable removes it now and for good.",
+        description="The first compute up on the command line registers a check in your user's scheduler and says so "
+        "on stderr: at every sign-in and every 5 minutes it starts the lease timer if it is missing. It opens no "
+        "window and needs no administrator. The end of the last lease removes it. disable removes it now and for good.",
     )
     autostart_parser.add_argument(
         "autostart_action",
@@ -2329,6 +2329,18 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: Any) -> int:
     from .env_access import env_command, open_target
 
+    if args.env_verb == "stop":
+        from .compute_unsaved import guard, terminal_question
+        from .env_access import Environments
+
+        def say(message):
+            print(message, file=sys.stderr, flush=True)
+
+        # Only a compute lease is looked at. It is the same machine, whichever command ends it.
+        manager = Environments(pctx.codex_home, backend, asb)
+        if refused := guard(manager, args.worker, yes=args.yes, ask=terminal_question(), say=say):
+            _emit(refused[0], as_json=args.as_json)
+            return refused[1]
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
         if result.get("pending") and result.get("command"):
@@ -3356,8 +3368,8 @@ def main(argv: list[str] | None = None) -> int:
                     def say(message):
                         print(message, file=sys.stderr, flush=True)
 
-                    refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say)
                     options = {"skip_copy": True} if args.skip_copy else {}
+                    refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say, **options)
                     report, code = refused or down(manager, args.handle, say, **options)
                     if not code:
                         from .compute_autostart import settle_quietly
