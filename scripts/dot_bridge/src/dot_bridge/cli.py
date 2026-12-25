@@ -1285,10 +1285,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         default=[],
         help="Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.",
     )
-    from .gateway import add_confirm_wait_argument, add_idle_refresh_argument
+    from .gateway import DEFAULT_LIMIT_WAIT, add_confirm_wait_argument, add_idle_refresh_argument, add_limit_wait_argument
 
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
+    add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
     p_serve.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
     p_serve.add_argument(
         "--hedge-first-output",
@@ -2942,6 +2943,7 @@ def main(argv: list[str] | None = None) -> int:
                 dot_pool=args.dot_pool,
                 hedge_first_output=args.hedge_first_output or 0,
                 confirm_wait_seconds=args.confirm_wait_seconds,
+                limit_wait_seconds=args.limit_wait,
                 fallback_plane=args.fallback_plane,
                 allow_codex_credits=args.allow_codex_credits,
                 default_dot=args.dot,
