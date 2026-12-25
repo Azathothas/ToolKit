@@ -1035,6 +1035,7 @@ PARALLEL = (
     "stopped_since",
     "host_route",
     "admission_revision",
+    "direct_tailnet",
 )
 
 
@@ -1864,7 +1865,8 @@ def launch(manager, args):
                 request["alias"] = alias
             if kept is not None:
                 request["keep"] = kept
-            if asked(manager.home, getattr(args, "direct_tailnet", False)):
+            network = request.get("guest_options", {}).get("net")
+            if asked(manager.home, getattr(args, "direct_tailnet", False), network):
                 request["direct_tailnet"] = True
             say("allocating the machine")
             from .compute_configurations import allocate

@@ -1,11 +1,14 @@
 """The dial program of a leased machine: the direct road first, else the machine's own Tailscale (#191)."""
 
+import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -130,14 +133,145 @@ def test_run_gives_one_command_a_proxy_for_the_tailnet(machine, node, host, repl
     assert machine("run", sys.executable, "-c", "raise SystemExit(7)")[0] == 7
 
 
-def test_in_a_guest_the_router_is_the_road(tmp_path):
-    """There a plain connection is enough, and it fails at once when the router has no road."""
-    program = PROGRAM.replace('NODE = ("proxy", 8088)', "NODE = None")
-    space = {"__name__": "dial"}
-    exec(compile(program, "dbr-dial", "exec"), space)
+@pytest.fixture
+def dial(monkeypatch):
+    """The program as a module. `dial.guest` is its form in a guest."""
+    space = SimpleNamespace()
+    for name, node in (("plain", 'NODE = ("proxy", 8088)'), ("guest", "NODE = None")):
+        module = {"__name__": "dial"}
+        exec(compile(PROGRAM.replace('NODE = ("proxy", 8088)', node), "dbr-dial", "exec"), module)
+        module["own"] = lambda: None
+        setattr(space, name, module)
+    return space
+
+
+def door_of(answer):
+    """A server that calls `answer` with each connection."""
     door = socket.create_server(("127.0.0.1", 0))
-    space["road"]("127.0.0.1", door.getsockname()[1]).close()
+
+    def run():
+        with suppress(OSError):
+            while True:
+                threading.Thread(target=answer, args=(door.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=run, daemon=True).start()
+    return door
+
+
+def test_in_a_guest_the_router_is_the_road(dial):
+    """There a plain connection is enough, and it fails at once when the router has no road."""
+    door = door_of(lambda one: one.recv(1))
     port = door.getsockname()[1]
+    sock = dial.guest["road"]("127.0.0.1", port)
+    assert sock.gettimeout() is None  # The limit for the opening ended a quiet shell after 10 s.
     door.close()
     with pytest.raises(OSError):
-        space["road"]("127.0.0.1", port)
+        dial.guest["road"]("127.0.0.1", 1)
+
+
+def test_a_quiet_connection_over_the_node_stays(dial):
+    door = door_of(lambda one: (one.recv(4096), one.sendall(FINE), one.recv(1)))
+    dial.plain["NODE"] = door.getsockname()
+    assert dial.plain["road"]("100.64.0.9", 22).gettimeout() is None
+
+
+@pytest.mark.parametrize("way", ["silent", "slow"])
+def test_a_dead_way_costs_three_seconds_and_no_more(dial, way):
+    """A client with ConnectTimeout=10 must still get its turn over the machine's own Tailscale."""
+
+    def answer(one):
+        with suppress(OSError):
+            while way == "slow":
+                one.sendall(b"x")
+                threading.Event().wait(0.3)
+            one.recv(1 << 16)
+            threading.Event().wait(30)
+
+    dial.plain["NODE"], dial.plain["own"] = door_of(answer).getsockname(), lambda: "tailscale"
+    assert dial.plain["LIMIT_S"] == 3
+    dial.plain["LIMIT_S"] = 0.8
+    begun = time.monotonic()
+    with pytest.raises(OSError):
+        dial.plain["road"]("100.64.0.9", 22)
+    assert 0.7 < time.monotonic() - begun < 2
+
+
+def test_a_guest_turns_an_address_into_the_name_that_its_router_knows(dial, monkeypatch):
+    told = {"Node": {"Name": "box.tail1234.ts.net."}}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: SimpleNamespace(stdout=json.dumps(told)))
+    named = dial.guest["named"]
+    assert named("100.64.0.9") == "100.64.0.9"  # Without an own Tailscale nobody knows it.
+    dial.guest["own"] = lambda: "tailscale"
+    assert named("100.64.0.9") == "box.tail1234.ts.net" and named("box.ts.net") == "box.ts.net"
+    for node in ({"Name": "evil.example.org."}, None, [], {"Name": 5}):
+        told["Node"] = node
+        assert named("100.64.0.9") == "100.64.0.9"
+
+
+def pair():
+    door = socket.create_server(("127.0.0.1", 0))
+    one = socket.create_connection(door.getsockname())
+    other = door.accept()[0]
+    door.close()
+    return one, other
+
+
+@pytest.fixture
+def spliced(dial):
+    """(the command's end, the server's end) of a connection that `splice` carries."""
+    command, inner = pair()
+    outer, server = pair()
+
+    def run():
+        dial.plain["splice"](inner, outer)
+        inner.close()
+        outer.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    for sock in (command, server):
+        sock.settimeout(20)
+    return command, server
+
+
+def test_a_server_that_answers_while_it_reads_does_not_stop_the_command(spliced):
+    command, server = spliced
+    size, got = 30_000_000, []
+
+    def drain():
+        with suppress(OSError):
+            while data := command.recv(1 << 16):
+                got.append(len(data))
+
+    def flood():
+        with suppress(OSError):
+            server.sendall(bytes(size))  # Before it reads anything.
+            while server.recv(1 << 16):
+                pass
+            server.shutdown(socket.SHUT_WR)
+
+    late = threading.Thread(target=flood, daemon=True)
+    late.start()
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    command.sendall(bytes(size))
+    command.shutdown(socket.SHUT_WR)
+    late.join(20)
+    reader.join(20)
+    assert sum(got) == size
+
+
+@pytest.mark.parametrize("who", ["server", "command"])
+def test_a_reset_reaches_the_other_side(spliced, who):
+    command, server = spliced
+    server.sendall(b"x")
+    assert command.recv(1) == b"x"
+    gone, left = (server, command) if who == "server" else (command, server)
+    gone.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+    gone.close()
+    left.settimeout(5)
+    try:
+        assert left.recv(1) == b""
+    except TimeoutError:
+        pytest.fail("It waits for ever.")
+    except ConnectionError:
+        pass

@@ -95,19 +95,10 @@ USER_RULES = b"""# Your own rules of this guest's network, one in each line. The
 """
 # Whether the guest was asked to join a tailnet. Only then does its router open a WARP session.
 ASKED = "tailnet-asked"
-# The direct road into the tailnet: the service's own node beside this container, an HTTP proxy that takes TCP only. The
-# file has the end of the tailnet's names, or `-`. The router blocks 100.64.0.0/10 and lifts that only for all private
-# nets together, so the other rules block those again. Loopback and link-local stay blocked in any case.
+# The direct road into the tailnet: the service's own node beside this container, an HTTP proxy for TCP only. The
+# file has the end of the tailnet's names. By name only: the router closes 100.64.0.0/10 before it reads a rule, and it
+# opens that net only together with every private one, also with the addresses of this container.
 ROAD, NODE = "tailnet-road", ("proxy", 8088)
-ROAD_RULES = """cidr:100.64.0.0/10=road
-cidr:0.0.0.0/8=reject
-cidr:10.0.0.0/8=reject
-cidr:168.63.129.16/32=reject
-cidr:172.16.0.0/12=reject
-cidr:192.0.0.0/24=reject
-cidr:192.168.0.0/16=reject
-cidr:224.0.0.0/3=reject
-"""
 
 
 def is_layered(digest):
@@ -132,10 +123,12 @@ def ask_tailnet(folder, answer):
 
 
 def road(folder, address=NODE, tries=5):
-    """(the node as a network of the router, its rules), or (None, ""). Without a node nothing listens there."""
+    """(the node as a network of the router, its rule), or (None, ""). Without a node nothing listens there."""
     try:
         suffix = (folder / ROAD).read_text()
     except FileNotFoundError:
+        return None, ""
+    if not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", suffix):
         return None, ""
     for attempt in range(tries):
         time.sleep(attempt and 1)
@@ -144,8 +137,7 @@ def road(folder, address=NODE, tries=5):
             socket.create_connection((host, port), timeout=2).close()
         except OSError:
             continue
-        names = f"domain:.{suffix}=road\n" if re.fullmatch(r"[a-z0-9.-]+\.ts\.net", suffix) else ""
-        return f"http://{host}:{port}", names + ROAD_RULES
+        return f"http://{host}:{port}", f"domain:.{suffix}=road\n"
     return None, ""
 
 
@@ -203,7 +195,6 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
     if node:
         networks["road"] = node
-        guest["default_blocks"] = "false"  # ROAD_RULES block again what this opens.
     if layered:
         guest["user_rules"] = str(run.parent / "user.rules")
     # The state folder keeps the WARP device (warp.json) and the middlebox leg record across restarts: no new

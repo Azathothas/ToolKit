@@ -9,18 +9,22 @@ own Tailscale. Each connection decides for itself. Only for 100.64.0.0/10 and na
 
 import contextlib
 import ipaddress
+import json
 import os
 import re
-import select
 import shutil
 import socket
 import subprocess
 import sys
 import threading
+import time
 
-# The service's node beside the container. None in a guest: its router knows the way, so a plain connection is enough.
+# The service's node beside the container. None in a guest: its router knows the way of the tailnet's names.
 NODE = ("proxy", 8088)
 CHUNK = 1 << 18
+# For the whole attempt. An open way answers in 0.3 s (measured), and a client with ConnectTimeout=10 must still get its
+# turn over the own Tailscale. Without that one there is nothing to hurry for.
+LIMIT_S, ALONE_S = 3, 10
 
 
 def in_tailnet(host):
@@ -32,23 +36,39 @@ def in_tailnet(host):
 
 def road(host, port):
     """A connected socket, or OSError with the answer of the node."""
-    if NODE is None:
-        return socket.create_connection((host, port), timeout=10)
-    sock = socket.create_connection(NODE, timeout=10)
+    end = time.monotonic() + (LIMIT_S if own() else ALONE_S)
+    address = socket.getaddrinfo(*(NODE or (named(host), port)), socket.AF_INET, socket.SOCK_STREAM)[0][4]
+    sock = socket.create_connection(address, timeout=max(0.01, end - time.monotonic()))
     try:
-        sock.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
-        head = b""
-        while b"\r\n\r\n" not in head:  # One byte at a time: what follows belongs to the target.
-            if not (byte := sock.recv(1)):
-                break
-            head += byte
-        if not re.match(rb"HTTP/1\.[01] 200", head):
-            raise OSError("the tailnet node answered " + repr(head[:60].split(b"\r\n")[0] + b" " + sock.recv(80))[2:-1])
-        sock.settimeout(None)
+        if NODE:
+            sock.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:  # One byte at a time: what follows belongs to the target.
+                sock.settimeout(max(0.01, end - time.monotonic()))
+                if not (byte := sock.recv(1)):
+                    break
+                head += byte
+            if not re.match(rb"HTTP/1\.[01] 200", head):
+                sock.settimeout(0.2)  # For the reason, if there is one.
+                reason = head.split(b"\r\n")[0] + b" "
+                with contextlib.suppress(OSError):
+                    reason += sock.recv(80)
+                raise OSError("the tailnet node answered " + repr(reason[:140])[2:-1])
+        sock.settimeout(None)  # The limit was for the opening. A quiet connection stays.
         return sock
     except BaseException:
         sock.close()
         raise
+
+
+def named(host):
+    """The router of a guest opens the names of the tailnet only. The own Tailscale knows the name of an address."""
+    if host[0].isdigit() and (program := own()):
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
+            argv = [program, "whois", "--json", host]
+            name = json.loads(subprocess.run(argv, capture_output=True, timeout=1).stdout)["Node"]["Name"]
+            return name.rstrip(".") if in_tailnet(name) else host
+    return host
 
 
 def own():
@@ -58,14 +78,23 @@ def own():
 
 
 def splice(one, two):
-    ends = {one: two, two: one}
-    with contextlib.suppress(OSError):
-        while ends:
-            for source in select.select(list(ends), [], [])[0]:
-                if data := source.recv(CHUNK):
-                    ends[source].sendall(data)
-                else:
-                    ends.pop(source).shutdown(socket.SHUT_WR)
+    """Each direction for itself: a server that answers while it still reads must never wait for the command. If one
+    direction fails, both sides must see the end, or the other direction waits for ever."""
+
+    def copy(source, sink):
+        try:
+            while data := source.recv(CHUNK):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            for sock in (one, two):
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+    other = threading.Thread(target=copy, args=(one, two), daemon=True)
+    other.start()
+    copy(two, one)
+    other.join()
 
 
 def connect(host, port):

@@ -340,6 +340,10 @@ def command(manager, args):
                 mark_stopped()
             if args.guest_action == "up":
                 requested_net = args.net or member["guest_options"]["net"]
+                if requested_net == "passt" and (member.get("direct_tailnet") or {}).get("vpn"):
+                    from .direct_tailnet import PASST
+
+                    raise BridgeError(PASST, code="invalid_input")
                 fingerprint = prepare(manager, worker, row, requested_net)
                 reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
                 opts += ["--ca-sha256", fingerprint, *route_option()]
@@ -497,7 +501,7 @@ def setup(manager, worker, row, platform_key):
     wish = "yes" if asked(manager, member) else "no"
     from .direct_tailnet import names
 
-    road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(manager, row)) else {}
+    road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(row)) else {}
     data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish, **road)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)

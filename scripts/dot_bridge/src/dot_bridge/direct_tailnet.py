@@ -12,6 +12,7 @@ looks after that node. Its notes are in row["compute"]["direct_tailnet"], writte
 import json
 import re
 import time
+from collections import Counter
 from contextlib import suppress
 from pathlib import Path
 
@@ -38,6 +39,11 @@ GONE = (
 )
 
 
+PASST = (
+    "A guest with the network passt cannot use the direct way into the tailnet, and its internet would depend on it."
+)
+
+
 class RoadUnavailable(BridgeError):
     code = "direct_tailnet_unavailable"
 
@@ -50,13 +56,15 @@ def notes(row):
     return {} if found is None else found
 
 
-def asked(home, option):
+def asked(home, option, network=None):
     """`compute up --direct-tailnet`, or the setting of the profile. Read before anything is allocated."""
+    if network == "passt" and option:
+        raise BridgeError(PASST + " Use --net podnet.", code="invalid_input")
     config = (read_home_config(home).get("dot_bridge") or {}).get("compute") or {}
     choice = config.get("direct_tailnet", "off")
     if choice not in ("auto", "off"):
         raise BridgeError("dot_bridge.compute.direct_tailnet must be auto or off.", code="invalid_input")
-    return bool(option) or choice == "auto"
+    return bool(option) or choice == "auto" and network != "passt"
 
 
 def order(manager, worker, row):
@@ -101,7 +109,7 @@ def settled(manager, row, wait, done, before=None):
     """Look until the container answers with one of the words, and is not the one with the boot id `before`."""
     until = time.monotonic() + wait
     while True:
-        word, boot = look_from(manager, row)
+        word, boot = certain(manager, row)
         if (word in done and boot != before) or time.monotonic() >= until:
             return word, boot
         time.sleep(3)
@@ -117,11 +125,13 @@ def arrived(manager, worker, row):
     try:
         if word != "up":
             raise RoadUnavailable("no_node", "The service's node did not join the tailnet.")
-        ours, others, until = workers(manager, row["compute"]), set(), time.monotonic() + NODE_WAIT_S
+        ours, others, until = workers(manager, row["compute"]), Counter(), time.monotonic() + NODE_WAIT_S
         while not claim(manager, row, ours, others):
             if time.monotonic() >= until:
                 raise RoadUnavailable("node_unknown", "The container's own node was not found in the tailnet.")
             time.sleep(3)
+        if "guest_options" in row["compute"] and not note["names"]:
+            raise RoadUnavailable("no_names", "A guest takes the direct way by name, and this tailnet has no names.")
         note.update(state="on", reason=None, detail=None)
     except FAILURES as exc:
         note.update(why(exc))
@@ -161,14 +171,13 @@ def heal(manager, worker, row, *, force=False):
     note = notes(row)
     if not note.get("vpn"):
         return False
-    word, boot = look_from(manager, row)
+    word, boot = certain(manager, row)
     if word is None:
         # Nothing may start in it before this is clear.
         raise BridgeError("The container does not answer yet.", code="cloud_env_offline")
     untouched = bool(note.get("healing")) or note.get("boot") not in (None, boot)
     if word != "lost" or not (force or untouched):
-        repaired = word == "no_node" and note.get("reason") == "no_internet"
-        if repaired:
+        if repaired := word == "no_node" and note.get("reason") == "no_internet":
             note.update(vpn=False, state="off", reason="node_lost", detail=GONE)  # Killed after its last step.
         if untouched or repaired or not note.get("boot"):
             note.update(boot=boot, healing=False)
@@ -186,7 +195,9 @@ def heal(manager, worker, row, *, force=False):
     except FAILURES:
         # NO_INTERNET stands, with the command for it. The container can be another one now, and the caller goes on to
         # start programs in it. So note it, or that it is unknown.
-        note["boot"] = look_from(manager, row)[1]
+        word, note["boot"] = certain(manager, row)
+        if word == "no_node":
+            note.update(vpn=False, reason="node_lost", detail=GONE)
     note["healing"] = False
     manager._store(worker, row)
     return not note["vpn"]
@@ -199,22 +210,25 @@ def why(exc):
 
 def claim(manager, row, ours, others):
     """Find the node of this machine, also if several join in the same minutes: the node of a machine refuses its own
-    address by a word of its own. `others` are the ones that did not. Nothing is guessed."""
+    address by a word of its own. `others` counts the looks at which a device was not it: one can be wrong, three are
+    not, and a look without a clear answer does not count. Nothing is guessed."""
     note = notes(row)
     for device in ours.require_api().tagged_devices(note["tag"]):
         ident, name = tw._device_id(device), str(device.get("hostname") or "")
         made, address = tw._parse_iso(device.get("created")), tw.peer_addr({"TailscaleIPs": device.get("addresses")})
         if (
-            ident in others
+            others[ident] >= 3
             or not (made and address and note["asked"] - 120 <= made <= note["key_expires"] + 120)
             or name.startswith("dot-")
             or compute_session.GUEST_NAME.fullmatch(name)
         ):
             continue
-        if look_from(manager, row, f"{address}:443")[0] == "own":
-            note.update(node_sha=tw.sha(ident), device_ref=ident)
+        word = look_from(manager, row, f"{address}:443")[0]
+        if word == "own":
+            suffix = re.fullmatch(r"[a-z0-9-]+\.([a-z0-9.-]+\.ts\.net)", str(device.get("name")))
+            note.update(node_sha=tw.sha(ident), device_ref=ident, names=suffix and suffix[1])
             return True
-        others.add(ident)
+        others[ident] += word == "other"
     return False
 
 
@@ -270,15 +284,24 @@ def reap(ours, *, dry_run=False):
 # it the one of this container's own node?
 LOOK = """
 import socket,sys
+OTHER=b"connection timeout",b"connection failure",b"vpn_no_ipv4"
+WORDS=(*OTHER,b"vpn_not_ready",b"vpn_protected_destination",b"VPN DNS or routing")
 def ask(port,target):
     with socket.create_connection(("proxy",port),5) as s:
-        s.settimeout(20)
+        s.settimeout(20)  # A target that the policy closes takes 5 s.
         s.sendall(f"CONNECT {target} HTTP/1.1\\r\\nHost: {target}\\r\\n\\r\\n".encode())
         got=b""
-        while b" 200" not in got[:13] and b"VPN" not in got.upper() and (more:=s.recv(4096)): got+=more
+        try:
+            while b" 200" not in got[:13] and not any(w in got for w in WORDS) and (more:=s.recv(4096)):
+                got+=more
+                s.settimeout(2)
+        except TimeoutError: pass
         return got
 def look():
-    if sys.argv[1:]: return "own" if b"vpn_protected_destination" in ask(8088,sys.argv[1]) else "other"
+    if sys.argv[1:]:
+        got=ask(8088,sys.argv[1])
+        if b"vpn_protected_destination" in got: return "own"
+        return "other" if b" 200" in got[:13] or any(w in got for w in OTHER) else "unknown"
     try: got=ask(8088,"1.1.1.1:443")
     except ConnectionRefusedError: return "no_node"
     except OSError: got=b""
@@ -290,7 +313,7 @@ MATCH = ",".join([*(f"100.{n}.*" for n in range(64, 128)), "*.ts.net"])
 SSH_CONFIG = f"""# Written by dot_bridge: ssh, scp, rsync and git reach the tailnet over the direct road, else over this
 # machine's own Tailscale.
 Match host "{MATCH}"
-    ProxyCommand ~/.local/bin/dbr-dial %h %p
+    ProxyCommand ~/.local/bin/dbr-dial '%h' %p
 """
 INSTALL = """
 import os,sys,tempfile
@@ -323,6 +346,16 @@ def look_from(manager, row, *address):
         return None, None
 
 
+def certain(manager, row):
+    """`look_from`, for a decision. A node that starts can refuse a connection for a moment, and after `no_node` nobody
+    looks after the lease any more. So that answer must be the same twice, else it is none."""
+    found = look_from(manager, row)
+    if found[0] == "no_node":
+        time.sleep(3)
+        return found if look_from(manager, row) == found else (None, None)
+    return found
+
+
 def install(manager, row):
     """The dial program and the lines for ssh, in the container where the user's programs run."""
     program = Path(__file__).with_name("tailnet_dial.py").read_text(encoding="utf8")
@@ -337,17 +370,9 @@ def install(manager, row):
     require(reply.get("exit_code") == 0, "The dial program could not be written on the container.")
 
 
-def names(manager, row):
-    """For the guest's router: the end of our tailnet's names, or `-` if this PC does not know it. None: no road."""
-    if notes(row).get("state") != "on":
-        return None
-    from .compute_guest_tailnet import workers
-
-    with suppress(*FAILURES):
-        suffix = str(workers(manager, row["compute"]).pc.status().get("MagicDNSSuffix") or "")
-        if re.fullmatch(r"[a-z0-9.-]+\.ts\.net", suffix):
-            return suffix
-    return "-"
+def names(row):
+    """For the guest's router: the end of our tailnet's names. None: no road."""
+    return notes(row).get("names") if notes(row).get("state") == "on" else None
 
 
 def observe(manager, worker, row, *, first=False):
@@ -355,14 +380,16 @@ def observe(manager, worker, row, *, first=False):
     from .compute_guest_tailnet import workers
 
     note = notes(row)
-    if not note.get("vpn") or not first and time.time() - note.get("seen", 0) < OBSERVE_S:
+    if not note.get("vpn") or not first and 0 <= time.time() - note.get("seen", 0) < OBSERVE_S:
         return
     try:
         if first and note["state"] == "on":
             install(manager, row)
-        word, _ = look_from(manager, row)
+        word, _ = certain(manager, row)
         if word == "lost":
             note.update(path="off", reason="no_internet", detail=NO_INTERNET)
+        elif word == "no_node" and note.get("reason") == "no_internet":
+            note.update(vpn=False, state="off", reason="node_lost", detail=GONE)
         elif word == "up" and note["state"] == "on":
             note.update(path=workers(manager, row["compute"]).pc.path(note["node_sha"]), reason=None, detail=None)
     except FAILURES as exc:
@@ -376,4 +403,6 @@ def report(row):
     """direct or relayed as this PC measured it, up if it could not measure it, or off, with a reason."""
     note = notes(row)
     state = (note.get("path") or "up") if note.get("state") == "on" else "off"
+    if state != "off" and row["compute"].get("guest_net") == "passt":  # Podnet did not start in this guest.
+        return {"state": "off", "reason": "guest_network", "detail": PASST}
     return {"state": state, **{k: note[k] for k in ("reason", "detail") if note.get(k)}}

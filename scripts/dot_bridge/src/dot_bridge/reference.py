@@ -2092,9 +2092,9 @@ Retirement revokes the Worker lease and erases its local credentials.
 
 `dot_bridge compute up NAME --direct-tailnet` gives a container or guest a faster way out into your tailnet. The service
 runs its own Tailscale node beside the container, and TCP to 100.64.0.0/10 and to names in .ts.net goes through it over
-direct UDP. If that way is not there, each connection falls back to the Tailscale inside the lease. Everything else
-stays with that one: UDP, and every way in. `direct_tailnet = "auto"` under `[dot_bridge.compute]` in config.toml asks
-for it with each lease. `off` is the default.
+direct UDP. If that way does not answer within 3 s, the connection goes over the Tailscale inside the lease. Everything
+else stays with that one: UDP, and every way in. `direct_tailnet = "auto"` under `[dot_bridge.compute]` in config.toml
+asks for it with each lease. `off` is the default.
 
 It needs the credential of `dot_bridge tailnet setup`. The node has the same tag as the Tailscale inside the lease, so
 the same rules of your policy decide what it reaches.
@@ -2103,9 +2103,11 @@ the same rules of your policy decide what it reaches.
   own settings there count first.
 - **curl and git over https:** `dbr-dial run curl https://box.tail1234.ts.net/`. The proxy is for this one command and
   for the tailnet only.
-- **Any program in a guest:** as usual, because the guest's router knows the way. It has no fallback of its own, so use
-  `dbr-dial run` where you need one. If you start the `tailscaled` service of the guest's image yourself, these
-  addresses go through that one and not over the direct way.
+- **Any program in a guest:** as usual, but only to names in .ts.net, because the guest's router knows those. It has no
+  fallback of its own, so use `dbr-dial run` where you need one, and for an address. If you start the `tailscaled`
+  service of the guest's image yourself, everything goes through that one and not over the direct way.
+
+A guest needs the network podnet. With `--net passt` the option is refused, and `auto` leaves such a guest without it.
 
 **The price: the whole internet of the lease depends on that node.** If the node is lost, git, pip and everything else
 get HTTP 503, and the service still calls the container running. The key of the node works once, so a restart by the

@@ -40,6 +40,7 @@ class Tailscale:
         made = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))
         address = f"100.64.0.{len(self.devices) + 1}"
         device = {"nodeId": name, "tags": [TAG], "hostname": hostname, "created": made, "addresses": [address]}
+        device["name"] = name + ".tail1234.ts.net"
         self.devices[name] = device
 
     def hit(self, name):
@@ -451,30 +452,137 @@ def test_status_says_direct_or_relayed_only_as_measured(world, monkeypatch, way,
 
 def test_a_lease_that_did_not_ask_is_left_alone(lease, monkeypatch):  # noqa: F811
     monkeypatch.setattr(road, "look_from", Mock(side_effect=AssertionError("asked the machine")))
-    assert road.heal(lease.m, HANDLE, lease.row) is False and road.names(lease.m, lease.row) is None
+    assert road.heal(lease.m, HANDLE, lease.row) is False and road.names(lease.row) is None
     assert lifecycle.projection(lease.m.home, HANDLE, lease.row)["direct_tailnet"] == {"state": "off"}
     road.retire(lease.m, HANDLE, lease.row)
 
 
-def test_the_guests_router_learns_the_names_of_our_tailnet_only(world):
-    assert road.names(world.m, world.row) is None
+def test_the_guests_router_learns_the_names_of_our_tailnet(world):
+    assert road.names(world.row) is None
     start(world)
-    assert road.names(world.m, world.row) == "tail1234.ts.net"
-    world.ts.status = lambda: {"MagicDNSSuffix": "tail1234.ts.net=out\nnext"}
-    assert road.names(world.m, world.row) == "-"
+    assert road.names(world.row) == "tail1234.ts.net"
+    restarted(world)
+    road.heal(world.m, HANDLE, world.row)
+    assert road.names(world.row) is None
 
 
-def answering(answer):
-    """A proxy on the loopback, or a port where nobody listens."""
+@pytest.mark.parametrize("name", [None, "container", "container.tail1234.ts.net=out\nnext"])
+def test_a_guest_without_names_gets_no_node_at_all(world, name):
+    """Its router takes names only. So it would have the risk and no use."""
+    join = world.ts.join
+    world.ts.join = lambda one: (join(one), world.ts.devices[one].update(name=name))
+    start(world)
+    assert world.row["compute"]["direct_tailnet"]["state"] == "on"  # A plain container uses addresses.
+    world.row["compute"].update(guest_options={}, direct_tailnet={})
+    world.ts.devices.clear()
+    world.ts.minted, world.container = 0, ["no_node", 5]
+    start(world)
+    note = world.row["compute"]["direct_tailnet"]
+    assert (note["state"], note["reason"], note["vpn"]) == ("off", "no_names", False)
+
+
+def test_a_guest_with_passt_is_refused_before_anything_is_allocated(world, monkeypatch):
+    from dot_bridge import compute_draft, compute_guest
+
+    home = world.home / "elsewhere"
+    home.mkdir()
+    with pytest.raises(BridgeError, match="passt cannot use the direct way .* its internet would depend on it"):
+        road.asked(home, True, "passt")
+    assert road.asked(home, True, "podnet") is True
+    (home / "config.toml").write_text('[dot_bridge.compute]\ndirect_tailnet = "auto"\n')
+    assert road.asked(home, False, "passt") is False and road.asked(home, False, "podnet") is True
+    start(world)  # Podnet did not start, and the kit took passt by itself.
+    world.row["compute"]["guest_net"] = "passt"
+    seen = road.report(world.row)
+    assert seen["state"] == "off" and seen["reason"] == "guest_network" and "passt" in seen["detail"]
+    # The user's own `compute guest-up --net passt`.
+    world.row["state"] = "running"
+    world.row["compute"]["guest_options"] = {"net": "podnet"}
+    world.m._store(HANDLE, world.row)
+    monkeypatch.setattr(compute_guest, "require_compute_config", lambda name: None)
+    monkeypatch.setattr(compute_draft, "access", lambda *a: None)
+    monkeypatch.setattr(compute_guest, "prepare", Mock(side_effect=AssertionError("went on")))
+    args = SimpleNamespace(handle=HANDLE, guest_action="up", net="passt", ram_percent=None, size=None)
+    with pytest.raises(BridgeError, match="passt cannot use the direct way"):
+        compute_guest.command(world.m, args)
+
+
+@pytest.mark.parametrize("first", [None, "unknown", "other"])
+def test_one_look_without_a_clear_answer_does_not_lose_the_node(world, monkeypatch, first):
+    look, asked = road.look_from, []
+
+    def once(m, row, address=None):
+        if address:
+            asked.append(address)
+        return (first, 1) if address and len(asked) == 1 else look(m, row, *([address] if address else []))
+
+    monkeypatch.setattr(road, "look_from", once)
+    start(world)
+    assert world.row["compute"]["direct_tailnet"]["state"] == "on" and len(asked) == 2 and "detach" not in world.calls
+
+
+def test_a_foreign_node_is_asked_three_times_and_no_more(world, monkeypatch):
+    asked = []
+    join = world.ts.join
+    world.ts.join = lambda name: join("other-machine")
+    look = road.look_from
+    monkeypatch.setattr(road, "look_from", lambda m, row, *a: (asked.append(a) if a else None) or look(m, row, *a))
+    start(world)
+    assert len(asked) == 3 and world.row["compute"]["direct_tailnet"]["reason"] == "node_unknown"
+
+
+@pytest.mark.parametrize("who", ["heal", "observe"])
+def test_a_node_that_refuses_for_a_moment_is_not_gone(world, monkeypatch, who):
+    """Found by random runs: one such look during a repair, and status said that all is well for ever."""
+    start(world)
+    restarted(world)
+    world.fail = {"detach": AsbRpcError("no", status_code=503)}
+    assert road.heal(world.m, HANDLE, world.row) is False  # NO_INTERNET stands.
+    look, seen = road.look_from, []
+    monkeypatch.setattr(
+        road, "look_from", lambda *a: seen.append(1) or (("no_node", 3) if len(seen) == 1 else look(*a))
+    )
+    note = world.row["compute"]["direct_tailnet"]
+    if who == "heal":
+        with pytest.raises(BridgeError):
+            road.heal(world.m, HANDLE, world.row)
+    else:
+        note["seen"] = 0
+        road.observe(world.m, HANDLE, world.row)
+    assert note["vpn"] is True and note["reason"] == "no_internet"
+    world.fail, world.container, note["seen"] = {}, ["no_node", 9], 0  # And here it is really gone.
+    road.observe(world.m, HANDLE, world.row)
+    assert note["vpn"] is False and note["reason"] == "node_lost"
+
+
+def test_a_clock_that_was_set_back_does_not_stop_the_looks(world):
+    start(world)
+    world.container[0], world.row["compute"]["direct_tailnet"]["seen"] = "lost", time.time() + 9999
+    road.observe(world.m, HANDLE, world.row)
+    assert road.report(world.row)["reason"] == "no_internet"
+
+
+def test_a_visit_of_the_timer_does_not_disturb_a_login():
+    assert "direct_tailnet" in admission.PARALLEL
+
+
+def answering(answer, *, stays=False):
+    """A proxy on the loopback, or a port where nobody listens. `stays`: in two parts, and the connection stays open."""
     door = socket.create_server(("127.0.0.1", 0))
-    address = door.getsockname()
+    address, kept = door.getsockname(), []
 
     def run():
         with suppress(OSError):
             while True:
-                with door.accept()[0] as one:
-                    one.recv(4096)
-                    one.sendall(answer)
+                one = door.accept()[0]
+                one.recv(4096)
+                if stays:
+                    kept.append(one)
+                    one.sendall(answer[:-9])
+                    time.sleep(0.2)
+                one.sendall(answer[-9:] if stays else answer)
+                if not stays:
+                    one.close()
 
     if answer is None:
         door.close()
@@ -489,18 +597,44 @@ NO_ROUTE = b"HTTP/1.1 503 Service Unavailable\r\n\r\nVPN DNS or routing is unava
 FINE = b"HTTP/1.1 200 OK\r\n\r\n"
 
 
+def look(tmp_path, node, platform, *address):
+    boot = tmp_path / "boot_id"
+    boot.write_text("1b4e28ba\n")
+    program = road.LOOK.replace('("proxy",port)', f'("127.0.0.1",{{8088:{node[1]},8080:{platform[1]}}}[port])')
+    program = program.replace('"/proc/sys/kernel/random/boot_id"', repr(str(boot)))
+    out = subprocess.run([sys.executable, "-IB", "-c", program, *address], capture_output=True, text=True, timeout=30)
+    word, found = out.stdout.split()
+    assert found == "1b4e28ba", out.stderr
+    return word
+
+
 @pytest.mark.parametrize(
     ("node", "platform", "word"),
     [(None, FINE, "no_node"), (FORBIDDEN, FINE, "up"), (NOT_READY, NO_ROUTE, "lost"), (FORBIDDEN, NO_ROUTE, "lost")],
 )
 def test_the_machine_says_whether_its_internet_depends_on_a_lost_node(tmp_path, node, platform, word):
-    boot = tmp_path / "boot_id"
-    boot.write_text("1b4e28ba\n")
-    ports = {8088: answering(node)[1], 8080: answering(platform)[1]}
-    program = road.LOOK.replace('("proxy",port)', f'("127.0.0.1",{ports}[port])')
-    program = program.replace('"/proc/sys/kernel/random/boot_id"', repr(str(boot)))
-    out = subprocess.run([sys.executable, "-IB", "-c", program], capture_output=True, text=True, timeout=30)
-    assert out.stdout.split() == [word, "1b4e28ba"], out.stderr
+    assert look(tmp_path, answering(node), answering(platform)) == word
+
+
+HEAD = b"HTTP/1.1 %b\r\nkeep-alive: timeout=5\r\n\r\n"
+
+
+@pytest.mark.parametrize("stays", [False, True])
+@pytest.mark.parametrize(
+    ("answer", "word"),
+    [
+        (HEAD % b"403 Forbidden" + b"vpn_protected_destination", "own"),
+        (HEAD % b"503 Service Unavailable" + b"reset reason: connection timeout", "other"),
+        (HEAD % b"503 Service Unavailable" + b"reset reason: remote connection failure", "other"),
+        (FINE, "other"),
+        (HEAD % b"503 Service Unavailable" + b"vpn_not_ready", "unknown"),
+        (HEAD % b"502 Bad Gateway" + b"something that nobody has seen yet", "unknown"),
+    ],
+)
+def test_the_machine_tells_its_own_node_by_a_word_and_never_by_a_guess(tmp_path, answer, word, stays):
+    closed, begun = answering(None), time.monotonic()
+    assert look(tmp_path, answering(answer, stays=stays), closed, "100.64.0.1:443") == word
+    assert time.monotonic() - begun < 12  # Not the 20 s of a node that says nothing.
 
 
 MINE = "Host mine\n    HostName 100.64.0.9\nHost own\n    HostName 100.64.0.9\n    ProxyCommand mine %h\n"

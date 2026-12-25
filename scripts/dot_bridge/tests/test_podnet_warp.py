@@ -337,8 +337,7 @@ def test_a_stopped_or_foreign_router_is_a_podnet_failure(monkeypatch, tmp_path, 
 @pytest.mark.parametrize("layered", [False, True])
 @pytest.mark.parametrize("asked", [b"yes", b"no"])
 def test_a_guest_reaches_the_tailnet_over_the_direct_road(tmp_path, monkeypatch, layered, asked):
-    """The service's node beside the container is one more network, for our addresses and names only. The real router
-    of both builds took these files on 2026-12-25."""
+    """The service's node beside the container is one more network, for the names of our tailnet only."""
     import socket
 
     vm, run = tmp_path / "vm", tmp_path / "vm/run"
@@ -360,18 +359,17 @@ def test_a_guest_reaches_the_tailnet_over_the_direct_road(tmp_path, monkeypatch,
     (run / podnet.TRIAL).unlink(missing_ok=True)
     podnet.atomic_data(vm, podnet.ROAD, b"tail1234.ts.net")
     text, rules = config(), (run / "route.rules").read_text().splitlines()
-    assert f"  road: {node}\n" in text and "    default_blocks: false\n" in text
-    assert rules[:2] == ["domain:.tail1234.ts.net=road", "cidr:100.64.0.0/10=road"]
-    # What the router blocks by default for a guest stays blocked. Only 100.64.0.0/10 is open.
-    assert {f"cidr:{net}=reject" for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")} <= set(rules)
+    assert f"  road: {node}\n" in text and rules[0] == "domain:.tail1234.ts.net=road"
+    # The router's own blocks stay. Else a guest reaches the container, whose SSH server asks for no key.
+    assert "default_blocks" not in text and "100.64" not in "".join(rules)
     assert ("cidr:0.0.0.0/0=warp" in rules) is (asked == b"yes" and not layered)
     # A start that failed with it leaves it out once.
     assert (run / podnet.TRIAL).exists() and "road" not in config() and "road" in config()
     (run / podnet.TRIAL).unlink()
-    podnet.atomic_data(vm, podnet.ROAD, b"-")
-    config()
-    assert "domain:" not in (run / "route.rules").read_text().split("cidr:100.64")[0]
-    (run / podnet.TRIAL).unlink()
+    podnet.atomic_data(vm, podnet.ROAD, b"tail1234.ts.net=out\nnext")
+    assert config() == without
+    podnet.atomic_data(vm, podnet.ROAD, b"tail1234.ts.net")
+    (run / podnet.TRIAL).unlink(missing_ok=True)
     door.close()  # The node is gone, for example because the VPN was taken away.
     assert config() == without
 
