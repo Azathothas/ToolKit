@@ -99,21 +99,24 @@ def enroll(manager, worker, row, route):
     host = member["uml_identity"]["name"]
     confirmed = bool((member.get("guest_node") or {}).get("node_sha"))
 
+    def step_failed(what):
+        """The user can change or remove what the node needs. For an enrolled guest that closes this route, not the
+        lease."""
+        require(confirmed, what)
+        raise BridgeError(
+            f"{what} The tailnet route is out; the portal route is not affected.",
+            code="upstream_unavailable",
+            details={"reason": "guest_node_step_failed"},
+        )
+
     def ssh(argv, *, data=None, timeout=180):
         result = compute_session.ssh(
             manager, worker, row, route, argv, input=data, capture_output=True, timeout=timeout
         )
         if result.returncode == 255:
             raise ConnectionError("Guest enrollment SSH transport unavailable.")
-        if result.returncode and confirmed:
-            # The user changed or removed something that the node needs. That closes this route, not the lease.
-            raise BridgeError(
-                "A step for the guest's tailnet node failed in the guest. The tailnet route is out; the portal route "
-                "is not affected.",
-                code="upstream_unavailable",
-                details={"reason": "guest_node_step_failed"},
-            )
-        require(result.returncode == 0, "Guest tailnet operation failed.")
+        if result.returncode:
+            step_failed("A step for the tailnet node failed in the guest.")
         return result.stdout
 
     def managed(record, native_ids, stock):
@@ -176,10 +179,14 @@ def enroll(manager, worker, row, route):
         result = compute_session.ssh(manager, worker, row, route, argv, input=None, capture_output=True, timeout=360)
         if result.returncode == 255:
             raise ConnectionError("Guest enrollment SSH transport unavailable.")
-        if missing := re.search(rb"^REASON=missing_([a-z0-9]+)$", result.stdout, re.M):
-            name = missing[1].decode()
-            require(False, f"The tailnet node needs {name} in the guest: sudo apt-get install {name}.")
-        require(result.returncode == 0, "Guest tailnet operation failed.")
+        if result.returncode:
+            # Fixed words of INSTALL_SCRIPT.
+            told = re.findall(rb"^(?:REASON|STEP)=([a-z0-9_]{1,40})$", result.stdout, re.M)
+            reason = told[-1].decode() if told else f"exit {result.returncode}"
+            if reason.startswith("missing_"):
+                name = reason.removeprefix("missing_")
+                step_failed(f"The tailnet node needs {name} in the guest: sudo apt-get install {name}.")
+            step_failed(f"The installer of the tailnet node failed in the guest ({reason}).")
         return result.stdout
 
     record = member.get("guest_node")

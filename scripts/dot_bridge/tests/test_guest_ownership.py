@@ -450,7 +450,8 @@ def enrolled(monkeypatch, *, probe=b"direct\n", record=None, states=("Running",)
         row["compute"]["guest_node"] = {
             **NODE, "managed": {"environment.sh": "e" * 64}, "native_ids": True, "stock": False, **record
         }  # fmt: skip
-    return lambda: node.enroll(Mock(), HANDLE, row, "portal"), log, row["compute"]
+    join = node.enroll  # certified() puts another one in its place.
+    return lambda: join(Mock(), HANDLE, row, "portal"), log, row["compute"]
 
 
 @pytest.mark.parametrize("probe,used", [(b"direct\n", "direct"), (b"relayed\n", "https://relay.example")])
@@ -478,6 +479,34 @@ def test_a_node_whose_own_way_is_gone_moves_to_the_relay(monkeypatch):
     )
     assert enroll() == "joined"
     assert log == ["restart", "probe", "install https://relay.example"] and member["guest_node"]["relayed"] is True
+
+
+@pytest.mark.parametrize(
+    "code,said,cause",
+    [
+        (3, b"REASON=missing_curl\n", "needs curl in the guest: sudo apt-get install curl"),
+        (3, b"REASON=control_unreachable_000\n", "control_unreachable_000"),
+        (4, b"PRIMARY_FAILED=download\nSTEP=download\n", "(download)"),
+        (5, b"STEP=install\nLOG=x\n", "(install)"),
+    ],
+    ids=["curl_removed", "no_control_plane", "download", "install"],
+)
+def test_a_failed_move_to_the_relay_does_not_lock_the_portal(lease, monkeypatch, code, said, cause):  # noqa: F811
+    """The same lock as #160, on the way to the relay. A curl that the user removed is enough to fail the move."""
+    enroll, _, member = enrolled(monkeypatch, probe=b"relayed\n", record={"relayed": False}, states=("NoState",))
+    answers = session.ssh
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        if "NATIVE=stock:" in " ".join(argv):
+            return NS(returncode=code, stdout=said)
+        return answers(manager, worker, row, route, argv, **kwargs)
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    report = certified(lease, monkeypatch, remote=nothing_works, enroll=lambda *a: enroll())
+    found = report["causes"][0]
+    assert report["ssh_argv"] and report["admission"] == "admitted", found
+    assert found["check"] == "guest_tailnet" and found["error_class"] == "transient" and cause in found["detail"]
+    assert member["guest_node"]["relayed"] is False
 
 
 def test_an_offline_node_names_its_state_and_closes_only_its_route(monkeypatch):
