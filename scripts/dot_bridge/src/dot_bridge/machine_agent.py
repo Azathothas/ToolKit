@@ -36,7 +36,9 @@ MARK = "DOT-BRIDGE-MACHINE "
 CLIENT = "codex"
 COMPANION = "codex-code-mode-host"
 TURN_ENV = "DOT_BRIDGE_MACHINE_TURN"
+# One reply holds this much of answers and of events. What does not fit comes with the next look.
 ANSWER_CAP = 1 << 20
+EVENTS_ROOM = 256 << 10
 EVENTS_CAP = 64 << 10
 # A request waits this long for a PC that is off. After that the client ends with an error and the files stay.
 OUTAGE_S = 24 * 3600
@@ -119,8 +121,8 @@ def root_of(request):
 
 
 @contextlib.contextmanager
-def locked(folder):
-    with open(folder / "lock", "a") as handle:
+def locked(folder, name="lock"):
+    with open(folder / name, "a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
@@ -247,6 +249,19 @@ def tunnel_state(root):
     return data
 
 
+def publish(root, port, mine):
+    """Name the present port. An earlier tunnel program that ends late cannot take it back."""
+    with locked(root, "tunnel.lock"):
+        now = dict(port=port, generation=mine, owner=proof(os.getpid()), at=time.time())
+        write(root / "tunnel.json", json.dumps(now))
+
+
+def withdraw(root, mine):
+    with locked(root, "tunnel.lock"):
+        if read_json(root / "tunnel.json").get("generation") == mine:
+            write(root / "tunnel.json", json.dumps(dict(port=None, generation=mine, down_since=time.time())))
+
+
 def ask(root, path, timeout=20):
     """One request through the tunnel. The certificate proves the PC before the token leaves this machine."""
     port = tunnel_state(root).get("port")
@@ -297,7 +312,7 @@ def op_tunnel(request):
                 raise Refusal("machine_not_ready", "The SSH server did not open the reverse forward.") from None
             time.sleep(0.2)
     mine = request["generation"]
-    write(root / "tunnel.json", json.dumps(dict(port=port, generation=mine, owner=proof(os.getpid()), at=time.time())))
+    publish(root, port, mine)
     emit(dict(ready=True))
     last, rest = time.monotonic(), b""
 
@@ -307,6 +322,8 @@ def op_tunnel(request):
 
     try:
         while time.monotonic() - last < limit:
+            if not tunnel_state(root).get("port"):
+                publish(root, port, mine)  # The PC counts this tunnel as up, so the file must say the same.
             if select.select([0], [], [], 1)[0]:
                 data = os.read(0, 1 << 16)
                 if not data:
@@ -319,8 +336,7 @@ def op_tunnel(request):
                     else:
                         emit(dict(beat=True))
     finally:
-        if read_json(root / "tunnel.json").get("generation") == mine:
-            write(root / "tunnel.json", json.dumps(dict(port=None, generation=mine, down_since=time.time())))
+        withdraw(root, mine)
     return dict(ended=True)
 
 
@@ -449,90 +465,162 @@ def thread_of(folder):
     return None
 
 
-def settle(folder):
-    """Give every open turn of a dead runner its final state. Caller holds the lock."""
-    if alive(read_json(folder / "runner.json")):
+def runs(folder):
+    """Whether a runner owns this worker. Caller holds the worker's lock.
+
+    A runner holds this kernel lock from before its own start until its end. Whatever dies in between, the answer
+    is right: no file has to be written for it.
+    """
+    with open(folder / "runner.lock", "a") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def launch(root, folder, program):
+    """Start a runner. Caller holds the worker's lock and has seen that none runs."""
+    with open(folder / "runner.lock", "a") as owner, open(folder / "runner.log", "ab") as log:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The child shares this open file, and with it the lock. It keeps it even if we end right here.
+        subprocess.Popen(
+            [sys.executable, "-I", str(program), "run", str(root), str(folder), str(owner.fileno())],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            cwd="/",
+            start_new_session=True,
+            pass_fds=(owner.fileno(),),
+        )
+
+
+def settle(folder, keep=None):
+    """Give every open turn of a dead runner its final state. Caller holds the lock. False if a runner lives."""
+    if runs(folder):
         return False
-    for _, _, path in turns_of(folder):
+    for _, name, path in turns_of(folder):
         state = read_json(path / "state.json")
-        if state.get("state") not in FINAL:
-            begun = bool(state)
-            state.update(state="interrupted" if begun else "dropped", ended_at=time.time())
-            write(path / "state.json", json.dumps(state))
+        if state.get("state") not in FINAL and name != keep:
+            write(path / "state.json", json.dumps(dict(closing_state(path, state), ended_at=time.time())))
     return True
+
+
+def closing_state(path, state):
+    """What became of an open turn whose runner is gone."""
+    if not state:
+        return dict(state="dropped")
+    # A full disk can stop the runner from writing the end of a turn. The client's own events still tell it.
+    end = conclusion(path)
+    if end:
+        return {**state, **end, "state": "finished", "exit_code": 0 if end["terminal"] == "completed" else 1}
+    return dict(state, state="interrupted")
+
+
+def conclusion(path):
+    """The end of a turn as the client reported it."""
+    end = {}
+    for data in events(path / "events.jsonl"):
+        if data.get("type") == "turn.completed":
+            end = dict(terminal="completed", usage=data.get("usage"))
+        elif data.get("type") == "turn.failed":
+            error = data.get("error")
+            end = dict(terminal="failed", error=str(error.get("message") if isinstance(error, dict) else "")[:2000])
+    return end
 
 
 def outcome(path, seq, name, running):
     state = read_json(path / "state.json")
     if state.get("state") not in FINAL:
-        if not running:
-            state["state"] = "interrupted" if state else "dropped"
-        else:
-            state.setdefault("state", "queued")
+        state = dict(state, state=state.get("state", "queued")) if running else closing_state(path, state)
     keys = ("state", "started_at", "ended_at", "exit_code", "terminal", "error", "usage", "workdir")
     return dict({key: state[key] for key in keys if key in state}, id=name, seq=seq)
 
 
-def view(folder, known=(), cursor=None, want_events=False):
+def view(folder, known=(), cursor=None, want_events=False, room=None):
     """One consistent look. Without the lock, a turn that starts meanwhile could seem to have no runner."""
     if not folder.is_dir():
         return dict(id=folder.name, exists=False, turns=[])
     with locked(folder):
-        return snapshot(folder, known, cursor, want_events)
+        return snapshot(folder, known, cursor, want_events, room)
 
 
-def snapshot(folder, known=(), cursor=None, want_events=False):
-    """Caller holds the lock."""
-    running = alive(read_json(folder / "runner.json"))
-    result = dict(id=folder.name, exists=True, running=running, turns=[], files=str(folder))
+def snapshot(folder, known=(), cursor=None, want_events=False, room=None):
+    """Caller holds the lock. `room` is what is left for answers and for events in this reply."""
+    room = [ANSWER_CAP, EVENTS_ROOM] if room is None else room
+    running = runs(folder)
+    result = dict(id=folder.name, exists=True, turns=[], files=str(folder))
     for seq, name, path in turns_of(folder):
         turn = outcome(path, seq, name, running)
         if turn["state"] in FINAL and name not in known:
             answer = path / "answer.md"
             size = answer.stat().st_size if answer.is_file() else 0
-            turn["answer"] = answer.read_bytes()[:ANSWER_CAP].decode("utf8", "replace") if size else ""
-            turn["answer_bytes"] = size
-            turn["log_tail"] = tail(path / "err.log", 1500)
+            if min(size, ANSWER_CAP) > room[0]:
+                turn["later"] = True  # The next look brings it.
+            else:
+                room[0] -= min(size, ANSWER_CAP)
+                if size:
+                    with open(answer, "rb") as stream:
+                        turn["answer"] = stream.read(ANSWER_CAP).decode("utf8", "replace")
+                turn["answer_bytes"] = size
+                turn["log_tail"] = tail(path / "err.log", 1500)
         result["turns"].append(turn)
     begun = [t["id"] for t in result["turns"] if "started_at" in t]
     if begun:
-        path = next(path for _, name, path in turns_of(folder) if name == begun[-1])
-        result["last_event"] = (tail(path / "events.jsonl", EVENTS_CAP).rstrip("\n").rsplit("\n", 1) or [""])[-1]
-        result["last_log"] = tail(path / "err.log", 500).strip().rsplit("\n", 1)[-1]
-    if want_events and begun:
-        # Finish the stream that the caller was reading before a later turn.
-        name = cursor["turn"] if cursor and cursor.get("turn") in begun else begun[-1]
-        offset = cursor.get("offset", 0) if cursor and cursor.get("turn") == name else 0
-        while True:
-            path = next(path for _, other, path in turns_of(folder) if other == name)
-            data = b""
-            with contextlib.suppress(OSError), open(path / "events.jsonl", "rb") as stream:
-                stream.seek(offset)
-                data = stream.read(EVENTS_CAP)
-                data = data[: data.rfind(b"\n") + 1]
-            if data or name == begun[-1]:
-                break
-            name, offset = begun[begun.index(name) + 1], 0
-        result["events"] = dict(turn=name, offset=offset + len(data), data=data.decode("utf8", "replace"))
+        paths = {name: path for _, name, path in turns_of(folder)}
+        last = (tail(paths[begun[-1]] / "events.jsonl", 8192).rstrip("\n").rsplit("\n", 1) or [""])[-1]
+        result["last_event"] = last if last.startswith("{") else ""
+        result["last_log"] = tail(paths[begun[-1]] / "err.log", 500).strip().rsplit("\n", 1)[-1]
+        if want_events and room[1] >= EVENTS_CAP:
+            result["events"] = news_of(paths, begun, cursor or {})
+            room[1] -= len(result["events"]["data"].encode())
     return result
+
+
+def news_of(paths, begun, cursor):
+    """The next complete lines of the event streams. Finish the stream that the caller was reading first."""
+    name = cursor.get("turn") if cursor.get("turn") in begun else begun[-1]
+    offset = cursor.get("offset", 0) if cursor.get("turn") == name else 0
+    while True:
+        data, offset = next_lines(paths[name] / "events.jsonl", offset)
+        if data or name == begun[-1]:
+            return dict(turn=name, offset=offset, data=data.decode("utf8", "replace"))
+        name, offset = begun[begun.index(name) + 1], 0
+
+
+def next_lines(path, offset):
+    """(complete lines from this offset, offset after them). A line that is too long for a reply is left out."""
+    with contextlib.suppress(OSError), open(path, "rb") as stream:
+        while True:
+            stream.seek(offset)
+            data = stream.read(EVENTS_CAP)
+            end = data.rfind(b"\n") + 1
+            if end or len(data) < EVENTS_CAP:
+                return data[:end], offset + end
+            while part := stream.read(1 << 20):
+                if (found := part.find(b"\n")) >= 0:
+                    offset = stream.tell() - len(part) + found + 1
+                    break
+            else:
+                return b"", offset  # Its end is not written yet.
+    return b"", offset
 
 
 def op_poll(request):
     root = root_of(request)
     end = time.monotonic() + request.get("wait", 0)
     while True:
-        rows = []
-        news = False
+        rows, news, room = [], False, [ANSWER_CAP, EVENTS_ROOM]
         for want in request["workers"]:
             known = want.get("known", [])
-            row = view(worker_folder(root, want["id"]), known, want.get("cursor"), want.get("events"))
+            row = view(worker_folder(root, want["id"]), known, want.get("cursor"), want.get("events"), room)
             rows.append(row)
             open_turns = [t for t in row["turns"] if t["state"] not in FINAL]
             news = news or not row["exists"] or not open_turns or bool(row.get("events", {}).get("data"))
             news = news or any(t["state"] in FINAL and t["id"] not in known for t in row["turns"])
         left = end - time.monotonic()
         if news or left <= 0:
-            return dict(workers=rows, tunnel=bool(tunnel_state(root).get("port")), boot=boot_id())
+            return dict(workers=rows, tunnel=bool(tunnel_state(root).get("port")))
         time.sleep(min(0.3, left))
 
 
@@ -555,9 +643,17 @@ def op_start(request):
     if not re.fullmatch("[0-9a-f]{32}", turn):
         raise Refusal("validation_error", "Invalid turn id.")
 
+    program = root / f"agent-{hashlib.sha256(SOURCE).hexdigest()[:16]}.py"
+    if not program.is_file():
+        write(program, SOURCE)
+
     def replayed():
-        if any(name == turn for _, name, _ in turns_of(folder)):
-            return dict(replayed=True, worker=snapshot(folder))
+        for _, name, path in turns_of(folder):
+            if name == turn:
+                # A copy that was cut off before its runner started left the turn behind. Nothing of it ran yet.
+                if not (path / "state.json").exists() and not (folder / "closed").exists() and settle(folder, turn):
+                    launch(root, folder, program)
+                return dict(replayed=True, worker=snapshot(folder))
         if (folder / "fenced" / turn).exists():
             raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
         if (folder / "closed").exists():
@@ -582,9 +678,6 @@ def op_start(request):
         os.umask(0o077)
     if request.get("interrupt"):
         halt(folder, unless=turn)
-    program = root / f"agent-{hashlib.sha256(SOURCE).hexdigest()[:16]}.py"
-    if not program.is_file():
-        write(program, SOURCE)
     with locked(folder):
         if done := replayed():
             return done
@@ -601,29 +694,16 @@ def op_start(request):
         write(staged / "request.json", json.dumps(dict(kept, workdir=str(workdir), umask=UMASK)))
         os.rename(staged, folder / "turns" / f"{seq:04d}-{turn}")
         if idle:
-            with open(folder / "runner.log", "ab") as log:
-                runner = subprocess.Popen(
-                    [sys.executable, "-I", str(program), "run", str(root), str(folder)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    cwd="/",
-                    start_new_session=True,
-                )
-            try:
-                write(folder / "runner.json", json.dumps(proof(runner.pid)))
-            except OSError:
-                runner.kill()  # It still waits for our lock, so it has started nothing.
-                runner.wait()
-                raise
+            launch(root, folder, program)
     # A parser error or a missing library shows at once. A long or a queued turn does not hold up the caller.
     end = time.monotonic() + (1.5 if idle else 0)
     now = dict(id=folder.name, exists=True, turns=[dict(id=turn, seq=seq, state="queued")])
     # From here on the turn runs. A failed look must not turn the answer into a refusal.
     with contextlib.suppress(Exception):
-        now = view(folder)
+        others = [name for _, name, _ in turns_of(folder) if name != turn]
+        now = view(folder, others)
         while time.monotonic() < end:
-            now = view(folder, known=[name for _, name, _ in turns_of(folder) if name != turn])
+            now = view(folder, others)
             if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
                 break
             time.sleep(0.1)
@@ -631,39 +711,40 @@ def op_start(request):
 
 
 def halt(folder, unless=None):
-    """Stop the running turn and drop queued ones. Signals reach only processes that are proven to be ours."""
+    """End the running turn and drop queued ones. Signals reach only processes that are proven to be ours.
+
+    Signals come first and files later, so a full disk cannot keep a job alive.
+    """
     with locked(folder):
         if any(name == unless for _, name, _ in turns_of(folder)):
             return dict(stopped=False)  # A second copy of a request must not stop the turn that the first one started.
+        running = runs(folder)
+        states = [(name, read_json(path / "state.json").get("state")) for _, name, path in turns_of(folder)]
+        current = next((name for name, state in states if state and state not in FINAL), None)
+    end, told, mark = time.monotonic() + 15, None, {}
+    while running:
+        # A runner that has just started writes its proof first. Look again until it is there.
         mark = read_json(folder / "runner.json")
-        running = alive(mark)
-        current = None
-        for _, name, path in turns_of(folder):
-            state = read_json(path / "state.json")
-            if state.get("state") in FINAL:
-                continue
-            if state:
-                current = (name, path)
-            elif running:
-                write(path / "state.json", json.dumps(dict(state="dropped", ended_at=time.time())))
-        if running:
-            with contextlib.suppress(OSError):
-                os.kill(mark["pid"], signal.SIGTERM)
-    end = time.monotonic() + 15
-    while alive(mark) and time.monotonic() < end:
+        if alive(mark) and told != mark["pid"]:
+            told = mark["pid"]
+            signal_all([told], signal.SIGTERM)
+        if time.monotonic() > end:
+            break
         time.sleep(0.1)
-    if alive(mark):
+        with locked(folder):
+            running = runs(folder)
+    if running and alive(mark):
         signal_all([*descendants(mark["pid"]), mark["pid"]], signal.SIGKILL)
-    if current:
-        for _ in range(50):
-            left = marked(current[0])
-            if not left:
-                break
-            signal_all(left, signal.SIGKILL)
-            time.sleep(0.1)
-    with locked(folder):
+    for _ in range(50):
+        left = marked(current) if current else []
+        if not left:
+            break
+        told = told or left
+        signal_all(left, signal.SIGKILL)
+        time.sleep(0.1)
+    with contextlib.suppress(OSError), locked(folder):
         settle(folder)
-    return dict(stopped=bool(running and current))
+    return dict(stopped=bool(told and current))
 
 
 def op_stop(request):
@@ -684,8 +765,11 @@ def op_stop(request):
 class Runner:
     """Owns the client process of one worker, one turn after the other."""
 
-    def __init__(self, root, folder):
+    def __init__(self, root, folder, owner):
         self.root, self.folder = root, folder
+        # The open file with the lock that says that this worker has a runner. Our client must not inherit it.
+        self.owner = owner
+        os.set_inheritable(owner, False)
         self.stopping = False
         # Detached grandchildren come back to this process when their parents exit, so a stop can find them.
         ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
@@ -693,6 +777,7 @@ class Runner:
         # A handler and not SIG_IGN: programs that the worker starts would inherit an ignored signal.
         for number in (signal.SIGHUP, signal.SIGINT):
             signal.signal(number, lambda *_: None)
+        write(folder / "runner.json", json.dumps(proof(os.getpid())))
         self.forwarder = Forwarder(root)
 
     def on_term(self, *_):
@@ -708,8 +793,9 @@ class Runner:
                             path, turn = folder, name
                             break
                 if path is None:
-                    # Still under the lock: a new turn either sees this runner alive and is taken, or starts its own.
+                    # Still under the lock: a new turn either sees this runner and is taken, or starts its own.
                     (self.folder / "runner.json").unlink(missing_ok=True)
+                    os.close(self.owner)
                     return
                 state = dict(state="running", started_at=time.time())
                 write(path / "state.json", json.dumps(state))
@@ -797,15 +883,7 @@ class Runner:
                 self.reap(child.pid)
                 swept = time.monotonic()
         state.update(state=ended or "finished", exit_code=child.returncode, terminal=None)
-        for data in events(path / "events.jsonl"):
-            if data.get("type") == "turn.completed":
-                state.update(terminal="completed", usage=data.get("usage"))
-                state.pop("error", None)
-            elif data.get("type") == "turn.failed":
-                error = data.get("error")
-                state.update(
-                    terminal="failed", error=str(error.get("message") if isinstance(error, dict) else "")[:2000]
-                )
+        state.update(conclusion(path))
 
     @staticmethod
     def reap(child):
@@ -927,7 +1005,7 @@ def op_check(request):
         gateway_reason=reason,
         client_alive_interval=sshd_setting("ClientAliveInterval", "0"),
         ends_user_processes=bool(re.search(r"(?m)^\s*KillUserProcesses\s*=\s*(yes|true|1)", logind)),
-        running=sum(alive(read_json(p)) for p in (root / "workers").glob("*/runner.json")),
+        clock=time.time(),
     )
 
 
@@ -990,7 +1068,7 @@ def main():
     global UMASK
     UMASK = os.umask(0o077)
     if sys.argv[1:2] == ["run"]:
-        Runner(Path(sys.argv[2]), Path(sys.argv[3])).loop()
+        Runner(Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])).loop()
         return
     request = json.loads(sys.stdin.buffer.readline())
     if sys.version_info < (3, 10):  # noqa: UP036 - the PC does not choose the interpreter of the machine

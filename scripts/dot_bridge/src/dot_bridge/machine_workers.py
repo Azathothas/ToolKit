@@ -19,13 +19,13 @@ from contextlib import contextmanager
 from contextvars import copy_context
 from datetime import UTC, datetime
 
-import psutil
 from filelock import FileLock
 
 from . import agent_spec, dot_limits, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
+from .machine_link import outcome_path, read_json
 
 # How long one call waits for the machine before it answers "still working on it".
 REPLY_S = 25
@@ -33,6 +33,8 @@ REPLY_S = 25
 SUBMIT_S = 180
 POLL_S = 25
 LIST_S = 5
+KEEP_S = 10
+CLOSE_S = 45
 MAX_OPEN_TURNS = 8
 KEPT_TURNS = 200
 CLOSED_S = 7 * 86400
@@ -137,6 +139,7 @@ class MachineWorkers:
         # machine -> the last failed look, and when the next one may start
         self.problems = {}
         self.pauses = {}
+        self.keeper, self.next_keep, self.no_supervisor = None, 0.0, None
 
     @classmethod
     def of(cls, team):
@@ -273,6 +276,8 @@ class MachineWorkers:
         return self._reply(row, turn, ctx, first=True)
 
     def _add_turn(self, row, text, key, timeout_s):
+        import psutil
+
         me = psutil.Process()
         turn = dict(
             turn=row["turns"][-1]["turn"] + 1 if row["turns"] else 1,
@@ -331,7 +336,7 @@ class MachineWorkers:
         except Exception as exc:
             if not isinstance(exc, BridgeError):
                 exc = BridgeError(f"The submission failed: {type(exc).__name__}: {exc}", code="worker_failed")
-            if sent and exc.code in ("machine_unreachable", "worker_failed"):
+            if sent and exc.code in ("machine_unreachable", "worker_failed", "invalid_response"):
                 # The machine may have it. The next look at this worker settles it by the id of the turn.
                 self.problems[row["machine"]] = exc
                 self._abandon(row, turn)
@@ -456,6 +461,8 @@ class MachineWorkers:
                         if turn["id"] in asked:
                             self._finish(turn, "failed", "worker_lost", self._text("lost", row))
                         continue
+                    if now["later"]:
+                        continue  # It ended, but its answer did not fit into this reply. The next look brings it.
                     row["workdir"] = now.get("workdir", row["workdir"])
                     turn.update(confirmed=True, sender=None, started_at=now.get("started_at"))
                     if now["state"] in ("queued", "running"):
@@ -472,8 +479,8 @@ class MachineWorkers:
         from .watch_codex import render
 
         try:
-            text = render(json.loads(seen.get("last_event") or "null") or {})
-        except (ValueError, RecursionError, AttributeError, TypeError):
+            text = render(json.loads(seen["last_event"] or "null") or {})
+        except Exception:  # Any shape can come from there.
             text = None
         return redact_text(text or seen.get("last_log") or "")[:300]
 
@@ -513,11 +520,14 @@ class MachineWorkers:
             self._finish(turn, "completed", None, None, ended)
         else:
             self._finish(turn, "failed", *self._cause(row, turn, now), ended)
-        (machines.folder(self.home) / "outcomes" / f"{turn['id']}.json").unlink(missing_ok=True)
+        self._note(row, turn).unlink(missing_ok=True)
+
+    def _note(self, row, turn):
+        return outcome_path(machines.folder(self.home), row["machine"], turn["id"])
 
     def _cause(self, row, turn, now):
         """The code comes from the gateway's typed refusal of this turn, never from the words of an answer."""
-        seen = machines.read_json(machines.folder(self.home) / "outcomes" / f"{turn['id']}.json")
+        seen = read_json(self._note(row, turn))
         code = seen.get("code")
         if code == dot_limits.WORKER:
             health = dot_limits.health(self.home)
@@ -554,6 +564,8 @@ class MachineWorkers:
             return thread.is_alive()
         if not turn.get("sender") or turn["sender"][0] == os.getpid():
             return False
+        import psutil
+
         try:
             return abs(psutil.Process(turn["sender"][0]).create_time() - turn["sender"][1]) < 1
         except psutil.Error:
@@ -611,10 +623,10 @@ class MachineWorkers:
         if not news:
             return
         stream = self.activity.setdefault(row["id"], LiveActivity(self.team._changes))
-        for line in news["data"].splitlines():
+        for line in news["data"].split("\n"):
             try:
                 text = render(json.loads(line))
-            except (ValueError, RecursionError, AttributeError, TypeError):
+            except Exception:  # Any shape can come from there, and one odd event must not hide the others.
                 continue
             stream.add(row["name"], "output" if text and text.startswith("agent_message") else "tool", text)
         try:
@@ -625,6 +637,8 @@ class MachineWorkers:
 
     def refresh(self, rows, wait, events=False):
         """Start one look for each machine that has none under way."""
+        if any(_active(row) for row in rows):
+            self._keep()
         groups = {}
         for row in rows:
             if _active(row):
@@ -639,6 +653,23 @@ class MachineWorkers:
         for thread in started:
             thread.start()
         return started
+
+    def _keep(self):
+        """Bring a dead supervisor back while a caller only waits. Without it no worker reaches its model."""
+        with self.lock:
+            if time.monotonic() < self.next_keep or (self.keeper and self.keeper.is_alive()):
+                return
+            self.next_keep = time.monotonic() + KEEP_S
+
+            def work():
+                try:
+                    machines.ensure_supervisor(self.home)
+                    self.no_supervisor = None
+                except Exception as exc:
+                    self.no_supervisor = str(exc) if isinstance(exc, BridgeError) else type(exc).__name__
+
+            self.keeper = threading.Thread(target=work, daemon=True)
+            self.keeper.start()
 
     # --- views
 
@@ -679,6 +710,9 @@ class MachineWorkers:
             out["seen_s"] = int(time.time() - row["observed_at"]) if row.get("observed_at") else None
             if exc := self.problems.get(row["machine"]):
                 out.update(error_code=exc.code, error=str(exc))
+            elif self.no_supervisor:
+                text = f"The tunnels do not run: {self.no_supervisor} Run dot_bridge machine check {row['machine']}."
+                out.update(error_code="machine_tunnel_down", error=text)
             if turn_start := now.get("started_at"):
                 out["elapsed_s"] = max(0, int(time.time() - turn_start))
         elif now.get("error_code"):
@@ -967,17 +1001,21 @@ class MachineWorkers:
                 "Then repeat agent_close.",
             )
         receipt = dict(stopped=False)
-        if _active(row):
-            try:
-                reply = machines.call(self.home, row["machine"], "stop", dict(worker=row["id"], close=True))
-                receipt.update(stopped=reply["stopped"])
-                if reply.get("processes_left"):
-                    receipt["processes_left"] = reply["processes_left"]
-            except BridgeError as exc:
-                # A machine that the user has removed has no token any more: whatever is left there cannot go on.
-                if exc.code != "machine_unknown":
-                    raise
-                receipt["note"] = "The machine is not registered any more, so the job there was not stopped."
+        try:
+            request = dict(worker=row["id"], close=True)
+            reply = machines.call(self.home, row["machine"], "stop", request, timeout=CLOSE_S)
+            receipt.update(stopped=reply["stopped"])
+            if reply["processes_left"]:
+                receipt["processes_left"] = reply["processes_left"]
+                receipt["note"] = "Programs that the worker left behind still run on the machine."
+        except BridgeError as exc:
+            # A machine that the user has removed has no token any more: whatever is left there cannot go on.
+            if exc.code == "machine_unknown":
+                receipt["note"] = "The machine is not registered any more, so nothing there was stopped."
+            elif _active(row):
+                raise
+            else:
+                receipt["note"] = "The machine did not answer. No turn was running, but programs can be left there."
         receipt = dict(
             name=row["name"],
             generation_id=row["id"],
@@ -993,6 +1031,7 @@ class MachineWorkers:
         with self.edit(row["name"], row["id"]) as box:
             for turn in box["row"]["turns"]:
                 self._answer_path(turn).unlink(missing_ok=True)
+                self._note(row, turn).unlink(missing_ok=True)
             keep = {
                 key: box["row"][key] for key in ("version", "name", "id", "custody", "created_at", "keys", "machine")
             }
