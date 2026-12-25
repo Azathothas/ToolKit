@@ -2443,7 +2443,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
+      "description": "Start a worker (name+prompt) or a batch (assignments, named <first assignment>-batch). Spends Dot credits. Limits: 4 per spawn, 8 running per session, 2 starting per profile",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2455,19 +2455,19 @@
             "type": "string"
           },
           "force": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Try once despite a known limit."
           },
           "request_key": {
-            "type": "string"
+            "type": "string",
+            "description": "Repeat it after a lost reply."
           },
           "queue_timeout_s": {
             "type": "number",
-            "minimum": 1,
             "maximum": 1800
           },
           "root_index": {
-            "type": "integer",
-            "minimum": 0
+            "type": "integer"
           },
           "prompt": {
             "type": "string"
@@ -2484,7 +2484,6 @@
           },
           "assignments": {
             "type": "array",
-            "minItems": 1,
             "maxItems": 4,
             "items": {
               "type": "object",
@@ -2532,42 +2531,25 @@
           },
           "files": {
             "type": "array",
-            "maxItems": 32,
             "items": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "minLength": 1
+                  "type": "string"
                 },
                 {
                   "type": "object",
                   "properties": {
-                    "path": {
-                      "type": "string"
-                    },
-                    "content": {
-                      "type": "string"
-                    },
-                    "data_base64": {
-                      "type": "string"
-                    },
-                    "mimeType": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "string"
-                    },
+                    "path": {},
+                    "content": {},
+                    "data_base64": {},
+                    "mimeType": {},
+                    "detail": {},
+                    "type": {},
+                    "data": {},
                     "resource": {
                       "type": "object"
                     }
-                  },
-                  "additionalProperties": false
+                  }
                 }
               ]
             }
@@ -2577,15 +2559,16 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1,
-            "maxItems": 32
+            "description": "Files the worker must return."
           },
           "require_fresh": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Refuse unchanged outputs."
           },
           "ephemeral": {
             "type": "boolean",
-            "default": true
+            "default": true,
+            "description": "Omit for Dot workers."
           },
           "workspace": {
             "enum": [
@@ -2620,7 +2603,6 @@
           },
           "timeout_s": {
             "type": "number",
-            "minimum": 1,
             "maximum": 1800,
             "description": "Model seconds from admission"
           },
@@ -2659,13 +2641,12 @@
     },
     {
       "name": "agent_send",
-      "description": "Send a batch turn [request_key]",
+      "description": "Send a worker or batch its next turn",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
+            "type": "string"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2678,12 +2659,10 @@
           },
           "queue_timeout_s": {
             "type": "number",
-            "minimum": 1,
             "maximum": 1800
           },
           "root_index": {
-            "type": "integer",
-            "minimum": 0
+            "type": "integer"
           },
           "message": {
             "type": "string"
@@ -2692,49 +2671,34 @@
             "type": "boolean"
           },
           "interrupt": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Stop the running turn first."
           },
           "steer": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Add to the running turn."
           },
           "files": {
             "type": "array",
-            "maxItems": 32,
             "items": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "minLength": 1
+                  "type": "string"
                 },
                 {
                   "type": "object",
                   "properties": {
-                    "path": {
-                      "type": "string"
-                    },
-                    "content": {
-                      "type": "string"
-                    },
-                    "data_base64": {
-                      "type": "string"
-                    },
-                    "mimeType": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "string"
-                    },
+                    "path": {},
+                    "content": {},
+                    "data_base64": {},
+                    "mimeType": {},
+                    "detail": {},
+                    "type": {},
+                    "data": {},
                     "resource": {
                       "type": "object"
                     }
-                  },
-                  "additionalProperties": false
+                  }
                 }
               ]
             }
@@ -2743,15 +2707,12 @@
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "minItems": 1,
-            "maxItems": 32
+            }
           },
           "timeout_s": {
             "type": "number",
-            "minimum": 1,
             "maximum": 1800,
-            "description": "From admission"
+            "description": "Model seconds from admission"
           }
         },
         "required": [
@@ -2769,7 +2730,7 @@
     },
     {
       "name": "agent_list",
-      "description": "List workers & unread turns",
+      "description": "List your workers and unread answers",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2803,7 +2764,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Read pending text pages. UTF-8 total_bytes",
+      "description": "Wait for answers and read them",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2813,15 +2774,11 @@
           "names": {
             "type": "array",
             "items": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
-            },
-            "minItems": 1,
-            "maxItems": 32
+              "type": "string"
+            }
           },
           "timeout": {
             "type": "number",
-            "minimum": 0,
             "maximum": 30,
             "default": 30
           },
@@ -2835,12 +2792,12 @@
             "type": "boolean"
           },
           "cursor": {
-            "type": "integer",
-            "minimum": 0
+            "type": "integer"
           },
           "include_text": {
             "type": "boolean",
-            "default": true
+            "default": true,
+            "description": "false: only UTF-8 total_bytes."
           },
           "verbose": {
             "type": "boolean"
@@ -2857,16 +2814,16 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes",
+      "description": "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
+            "type": "string"
           },
           "expected_generation_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Refuse a replaced worker."
           },
           "expected_completion_id": {
             "type": "string"
@@ -2875,8 +2832,7 @@
             "type": "array",
             "items": {
               "type": "string"
-            },
-            "minItems": 1
+            }
           },
           "expected_sha256": {
             "type": "object",
@@ -2888,45 +2844,47 @@
             "type": "boolean"
           },
           "last_completed": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Latest finished turn."
           },
           "last_successful": {
             "type": "boolean"
           },
           "ack": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Mark as read."
           },
           "all": {
             "type": "boolean"
           },
           "turn": {
             "type": "integer",
-            "minimum": 1
+            "description": "Default: latest."
           },
           "member_turn": {
-            "type": "integer",
-            "minimum": 1
+            "type": "integer"
           },
           "offset": {
             "type": "integer",
-            "minimum": 0
+            "description": "next_offset of a page."
           },
           "limit": {
-            "type": "integer",
-            "minimum": 1
+            "type": "integer"
           },
           "save_to": {
-            "type": "string"
+            "type": "string",
+            "description": "New file. With offset or limit only that page."
           },
           "root_index": {
-            "type": "integer",
-            "minimum": 0
+            "type": "integer"
           },
           "extract_files": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Write its FILE blocks to dest."
           },
           "export_artifacts": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Save its files to dest."
           },
           "unpublished_only": {
             "type": "boolean"
@@ -2945,8 +2903,7 @@
           },
           "dest": {
             "type": "string",
-            "minLength": 1,
-            "description": "Relative."
+            "description": "Relative folder."
           },
           "overwrite": {
             "type": "boolean"
@@ -2969,13 +2926,12 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Take ownership of an orphan",
+      "description": "Take over a worker whose session ended",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
+            "type": "string"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2995,13 +2951,12 @@
     },
     {
       "name": "agent_close",
-      "description": "Close by name to archive",
+      "description": "Archive a worker and free its name",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
+            "type": "string"
           },
           "expected_generation_id": {
             "type": "string"
@@ -3013,7 +2968,8 @@
             "type": "boolean"
           },
           "discard_unread": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Close with unread answers."
           },
           "abandon": {
             "type": "array",
@@ -3036,7 +2992,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "List roots & models (refresh=true)",
+      "description": "List models, limits and file roots. refresh=true asks the service",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -208,10 +208,11 @@ def _one_setting(model, effort, window, home, catalog=None):
     rows = _rows(home, catalog)
     row = next((r for r in rows if r.get("slug") == model), None)
     if rows and row is None:
-        slugs = sorted(str(r["slug"]) for r in rows)
+        from .model_aliases import choices
+
         raise ValidationError(
-            f"Unknown model {model!r}. Models in this profile's catalog: {', '.join(slugs)}. agent_capabilities "
-            "lists them with their efforts."
+            f"Unknown model {model!r}. {choices((str(r['slug']) for r in rows), (), home)} "
+            "agent_capabilities lists them with their efforts."
         )
     valid = [e.strip().lower() for e in supported_efforts(row)] if row else []
     if effort is None:
@@ -306,7 +307,7 @@ def validate_dots(
             item.get("context_window", args.get("context_window")),
         )
         if aliases and isinstance(resolved, str) and resolved not in slugs:
-            raise ValidationError(f"Unknown model {resolved!r}. {choices(slugs, aliases)}")
+            raise ValidationError(f"Unknown model {resolved!r}. {choices(slugs, aliases, home)}")
         checked = _one_setting(resolved, level, size, home, lambda: rows)
         if mapping and not alias_eligible(next((r for r in rows if r["slug"] == resolved), None)):
             raise ValidationError("The alias target is unavailable.")
@@ -2046,12 +2047,13 @@ def _archive_history(row, name, outcome, settled=None):
 def open_worker_keys(directory) -> set[str] | None:
     """Registry keys of the direct workers whose agent record is still open for agent_send. None when a
     record cannot be read, so that a caller keeps every worker."""
+    from .fileio import read_shared
     from .worker_plane import key_hash
 
     keys = set()
     for path in directory.glob("*.json"):
         try:
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(read_shared(path))
             if (
                 row.get("backend") != "dots"
                 or (row.get("environment") or {}).get("mode") == "managed"

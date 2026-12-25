@@ -32,7 +32,7 @@ def test_wait_cost_is_discoverable():
     for mode, tools in doc_spec.listings():
         if "/agents" in mode:
             assert len(json.dumps({"tools": tools}).encode()) <= 8042, mode
-    assert "text pages" in agent_spec.wait_description()
+    assert "read" in agent_spec.wait_description()
     guide = (doc_spec.HERE / "delegation.md.in").read_text(encoding="utf-8")
     assert "thousands of characters" in guide and "include_text=false" in guide
 

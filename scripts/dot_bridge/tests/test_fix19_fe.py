@@ -202,7 +202,8 @@ def test_guidance(guide):
 
 
 def test_wait_description_and_limits():
-    assert "total_bytes" in spec.wait_description() and "UTF-8" in spec.wait_description()
+    wait = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_wait")
+    assert all(word in wait["include_text"]["description"] for word in ("total_bytes", "UTF-8"))
     assert (
         "capped_at_s"
         not in docs.manual_prose((docs.BRIDGE / "README.md").read_text("utf8")).split("### `agent_spawn`")[0]
@@ -218,7 +219,7 @@ def test_listings_and_units(guide):
             continue
         assert len(json.dumps({"tools": listing}).encode()) < 8192
         descriptions = {ad["name"]: ad["description"] for ad in listing}
-        assert "ownership" in descriptions["agent_adopt"]
+        assert "session ended" in descriptions["agent_adopt"]
         for name in ("agent_send", "agent_result"):
             assert "batch" in descriptions[name] and "turn" in descriptions[name].lower()
 

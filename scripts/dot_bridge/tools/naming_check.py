@@ -1123,6 +1123,26 @@ def preserves_fixture_value(key, old, new):
     return True
 
 
+SCHEMA_LIMITS = {"minimum", "maximum", "minItems", "maxItems", "minLength", "pattern", "additionalProperties"}
+
+
+def admits_more(path, before, after):
+    """A limit that a tool's input schema no longer names refuses nothing that a client sends. The call still checks
+    it. The input itself must stay. Only text can lose its type, and only if the schema becomes empty: a client that
+    knows no type sends text, which is wrong for a number, a switch or a list."""
+    if path[0] != "tools" or "inputSchema" not in path[:-1]:
+        return False
+    if path[-2] == "properties":
+        text = before[path].get("type", "string") == "string"
+        return text and after.get(path) == {} and before[path].keys() <= SCHEMA_LIMITS | {"type"}
+    parent = path[:-1]
+    # A member of a list has no entry of its own, only its fields.
+    kept = after.get(parent) if parent in after else {p[len(parent)] for p in after if p[:-1] == parent} or None
+    if kept is None or path[-1] in kept:
+        return False
+    return path[-1] in SCHEMA_LIMITS or (kept == {} and path[-1] == "type" and before[path] == "string")
+
+
 def missing_fixture_fields(old, new, reg):
     before, after = fixture_fields(old), fixture_fields(new)
     pairs = {}
@@ -1135,6 +1155,8 @@ def missing_fixture_fields(old, new, reg):
     missing = []
     for path, value in sorted(before.items()):
         if path in after and preserves_fixture_value(path[-1], value, after[path]):
+            continue
+        if admits_more(path, before, after):
             continue
         # Removing a boolean constant from an MCP input schema admits both values.
         # Require the original named property, the same type and no replacement constraint.

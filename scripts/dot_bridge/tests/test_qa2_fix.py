@@ -14,7 +14,7 @@ from test_round12_integrity import respond
 from test_worker_plane import notif
 from test_zero_setup import managed as managed
 
-from dot_bridge import agent_spec
+from dot_bridge import agents
 from dot_bridge.errors import BridgeError
 
 GOOD = "=== FILE: ok.txt ===\nfirst\n=== END FILE ===\n"
@@ -287,7 +287,8 @@ def test_refusal_log(dispatcher, caplog):
 
 
 def test_retry_hint():
-    assert "request_key" in agent_spec.SEND_DESCRIPTION
+    fields = {name: fields for name, _, fields, *_ in agents.specs(lambda *args: args, None)}
+    assert "request_key" in fields["agent_send"] and "lost reply" in fields["agent_spawn"]["request_key"]["description"]
 
 
 def test_close_during_send_admission(dispatcher, monkeypatch):

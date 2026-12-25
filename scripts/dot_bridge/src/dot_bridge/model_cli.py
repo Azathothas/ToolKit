@@ -4,6 +4,7 @@
 import os
 import re
 import shlex
+import shutil
 from datetime import UTC, datetime
 
 from . import agent_spec, model_health
@@ -240,19 +241,34 @@ def _windows_profile(home):
     return None if name == "current" or (name == "default" and bridge_env.get("CG_PROFILES_CONFIG")) else name
 
 
+def _own_codex():
+    """The private copy that post-install made, if a shell does not find `codex` itself."""
+    from .runtime_env import private_codex
+
+    path = private_codex()
+    return str(path) if shutil.which("codex") is None and path.is_file() else None
+
+
+def _login_sh(home):
+    return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(_own_codex() or 'codex')} login"
+
+
 def login_command(home):
     if name := _windows_profile(home):
         return f"cg_profile login {name}"
-    path = str(home)
-    if os.name == "nt":
-        quoted = "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], path) + "'"
-        return f"$env:CODEX_HOME = {quoted}; codex login"
-    return f"CODEX_HOME={shlex.quote(path)} codex login"
+    if os.name != "nt":
+        return _login_sh(home)
+
+    def quoted(path):
+        return "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], path) + "'"
+
+    own = _own_codex()
+    return f"$env:CODEX_HOME = {quoted(str(home))}; {'& ' + quoted(own) if own else 'codex'} login"
 
 
 def login_hints(home):
     return (
-        dict(next_command_shell="powershell", next_command_sh=f"CODEX_HOME={shlex.quote(str(home))} codex login")
+        dict(next_command_shell="powershell", next_command_sh=_login_sh(home))
         if os.name == "nt"
         else dict(next_command_shell="sh")
     )
