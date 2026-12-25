@@ -3362,7 +3362,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Add numbered worker configurations or update their setup. Use cloudenv delete to remove one, and cloudenv select default to clear a selection.`
+`Add numbered worker configurations or update their setup. Use cloudenv select default to clear a selection and cloudenv delete to remove a configuration.`
 
 ```sh
 dot_bridge cloudenv pool --help
