@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 NAMES = {"dot_bridge.exe", "dot-bridge.exe", "cg_profile.exe"}
+STORE_POINTER = ".dot-bridge-store"
+EARLIER = ".dot-bridge-install-"  # Generation folders that earlier installers made in uv's tools folder.
 
 
 @contextmanager
@@ -68,7 +70,7 @@ def discard(stage):
 
 
 def recover_legacy(root, bins):
-    stage = root.with_name(".dot-bridge-rollback")
+    stage = store(root) / ".dot-bridge-rollback"
     committed = stage.with_suffix(".verified")
     if committed.exists() and check_stage(committed, root, bins):
         discard(committed)
@@ -98,19 +100,73 @@ def recover_legacy(root, bins):
     discard(stage)
 
 
+def rename(source, target):
+    # This file also runs standalone, so it cannot use fileio.atomic_replace.
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            source.replace(target)
+            return
+        except OSError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+
+
 def atomic_text(path, value):
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as stream:
         stream.write(value)
         stream.flush()
         os.fsync(stream.fileno())
-    tmp.replace(path)
+    rename(tmp, path)
 
 
-def generation(tools, name):
+def store(root):
+    """The folder of the generations and their transactions.
+
+    uv refuses to list any tool while its tools folder has a subfolder that is not a package name. Only the
+    pointer files stay there. Without a pointer the folders of an earlier installer are still in place.
+    """
+    try:
+        path = Path((root.parent / STORE_POINTER).read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        return root.parent
+    if not path.is_absolute() or path != path.resolve():
+        raise ValueError(f"Invalid installation folder in {root.parent / STORE_POINTER}")
+    return path
+
+
+def open_store(root, bins, data):
+    """Select the store once, then move the transactions of an earlier installer into it."""
+    folder = store(root)
+    if folder == root.parent:
+        base = Path(data).resolve()
+        if base.stat().st_dev != root.parent.stat().st_dev:
+            base = root.parent.parent  # A generation can only be renamed on its own volume.
+        folder = base / "DotBridge/installs" / uuid.uuid4().hex[:8]
+        folder.mkdir(parents=True)
+        atomic_text(root.parent / STORE_POINTER, str(folder))
+    folder.mkdir(parents=True, exist_ok=True)
+    stage = root.with_name(".dot-bridge-rollback")
+    if (stage / "plan.json").is_file() and check_stage(stage, root, bins):
+        plan = json.loads((stage / "plan.json").read_bytes())
+        if aside_dir(bins, plan["new"]).is_dir():
+            # The public launchers can be mixed. Point their diagnostics to the new place first.
+            for prefix in (current(root)[1], generation(root, plan["new"]) / "tools/dot-bridge"):
+                install_guard(prefix, root, bins)
+            (stage / "publishing").touch()
+    for pattern in (".dot-bridge-rollback*", ".dot-bridge-retire-*", ".dot-bridge-discard-*"):
+        for path in root.parent.glob(pattern):
+            rename(path, folder / path.name)
+
+
+def generation(root, name):
     if not re.fullmatch(r"[0-9a-f]{32}", name):
         raise ValueError("Invalid bootstrap generation")
-    path = tools / (".dot-bridge-install-" + name)
+    path = store(root) / name
+    earlier = root.with_name(EARLIER + name)
+    if not path.exists() and earlier.exists():
+        path = earlier
     if path.absolute() != path.resolve():
         raise ValueError(f"Refusing linked generation {path}")
     return path
@@ -121,7 +177,7 @@ def current(root):
         name = (root.parent / ".dot-bridge-active").read_text().strip()
     except FileNotFoundError:
         return "", root
-    return name, generation(root.parent, name) / "tools/dot-bridge"
+    return name, generation(root, name) / "tools/dot-bridge"
 
 
 def check_handles(folder, *, packages_only=False):
@@ -300,39 +356,64 @@ def remove_environment(path, tomb):
     shutil.rmtree(tomb)  # Also finishes a tombstone predating the snapshot format.
 
 
+def leave_tools(root, name, aside, inspector):
+    """Move an unused generation of an earlier installer out of uv's tools folder. Return its current place."""
+    folder = generation(root, name)
+    if folder.parent == root.parent != store(root):
+        # Windows can rename a folder below a running program, which then cannot import its remaining modules.
+        # The two small folders with the launchers answer most of the time without a list of all processes.
+        check_handles(aside)
+        check_handles(folder / "tools/dot-bridge/Scripts")
+        if folder_busy(folder, inspector):
+            return folder
+        check_handles(folder)
+        rename(folder, store(root) / name)
+        folder = store(root) / name
+    return folder
+
+
 def retire(root, bins):
-    for done in root.parent.glob(".dot-bridge-discard-*"):
+    base = store(root)
+    if base != root.parent:
+        # Removals that an earlier installer could not finish. They hold no working installation.
+        for pattern in (EARLIER + "*.retired-*", "dot-bridge.retired-*"):
+            for tomb in root.parent.glob(pattern):
+                try:
+                    tomb.rename(base / tomb.name.removeprefix(EARLIER))
+                except OSError:
+                    pass
+    for done in base.glob(".dot-bridge-discard-*"):
         if check_stage(done, root, bins):
             discard(done)
-    for stage in root.parent.glob(".dot-bridge-retire-*"):
+    for stage in base.glob(".dot-bridge-retire-*"):
         if not check_stage(stage, root, bins):
             continue
         plan = json.loads((stage / "plan.json").read_bytes())
-        candidate = generation(root.parent, plan["new"])
+        generation(root, plan["new"])
         aside = aside_dir(bins, plan["new"])
         obsolete = plan["old"] if (stage / "committed").exists() else plan["new"]
         if current(root)[0] == obsolete:
             raise ValueError("Refusing to retire the current installation.")
-        folder = generation(root.parent, obsolete) if obsolete else root
-        if not retirement_due(stage / "inactive-since"):
-            continue
+        inspector = current(root)[1] / "Scripts/python.exe"
         try:
-            inspector = current(root)[1] / "Scripts/python.exe"
+            folder = leave_tools(root, obsolete, aside, inspector) if obsolete else root
+            if not retirement_due(stage / "inactive-since"):
+                continue
             if folder.exists() and folder_busy(folder, inspector):
                 continue
             check_handles(aside)
             check_handles(folder)
             # Rename first. If Windows denies it, nothing inside has been removed.
-            for path in (aside, folder):
-                tomb = path.with_name(path.name + ".retired-" + candidate.name[-32:])
+            for path, place in ((aside, bins), (folder, base)):
+                tomb = place / (path.name + ".retired-" + plan["new"])
                 if tomb.exists() and folder_busy(tomb, inspector):
                     raise BlockingIOError(f"Retired directory still in use: {tomb}")
                 remove_environment(path, tomb)
         except (OSError, subprocess.TimeoutExpired):
             continue
         # Removing the plan is the last operation before deleting the receipt.
-        done = root.with_name(".dot-bridge-discard-" + plan["new"])
-        stage.rename(done)
+        done = base / (".dot-bridge-discard-" + plan["new"])
+        rename(stage, done)
         discard(done)
 
 
@@ -407,7 +488,7 @@ def publication_guard(anchor, bins):
     import dot_bridge.__main__ as entry
 
     def launch():
-        stage = anchor.with_name(".dot-bridge-rollback")
+        stage = store(anchor) / ".dot-bridge-rollback"
         exe = Path(sys.argv[0]).with_suffix(".exe").name
         args = sys.argv[1:]
         try:
@@ -470,7 +551,7 @@ def install_guard(prefix, anchor, bins):
     # unrelated Python processes retain their normal startup behavior.
     # Compare resolved paths so a junction or symlink to the public bin directory is the same launcher.
     paths = tuple(os.path.normcase(os.path.realpath(str(bins / name))) for name in sorted(NAMES))
-    marker = str(anchor.with_name(".dot-bridge-rollback") / "publishing")
+    marker = str(store(anchor) / ".dot-bridge-rollback" / "publishing")
     hook = (
         f"import os, sys; sys.argv and os.path.normcase(os.path.realpath(sys.argv[0])) in {paths!r} and "
         f"os.path.isfile({marker!r}) and "
@@ -481,15 +562,15 @@ def install_guard(prefix, anchor, bins):
 
 
 def recover(root, bins, immediate=False):
-    stage = root.with_name(".dot-bridge-rollback")
+    stage = store(root) / ".dot-bridge-rollback"
     if not stage.exists() or not (stage / "plan.json").exists():
         recover_legacy(root, bins)
         return
     check_stage(stage, root, bins)
     plan = json.loads((stage / "plan.json").read_bytes())
-    generation(root.parent, plan["new"])
+    generation(root, plan["new"])
     if plan["old"]:
-        generation(root.parent, plan["old"])
+        generation(root, plan["old"])
     aside = aside_dir(bins, plan["new"])
     if current(root)[0] == plan["new"]:
         (stage / "committed").touch()
@@ -522,7 +603,7 @@ def recover(root, bins, immediate=False):
             atomic_text(pending_file, str(error))
             raise error
     atomic_text(stage / "inactive-since", str(time.time()))
-    stage.rename(root.with_name(".dot-bridge-retire-" + plan["new"]))
+    rename(stage, stage.with_name(".dot-bridge-retire-" + plan["new"]))
 
 
 def replace(root, bins, install, verify):
@@ -537,11 +618,11 @@ def replace(root, bins, install, verify):
         raise ValueError("Cannot verify the uv receipt's launcher paths.")
     check_handles(active / "Lib", packages_only=True)
     name = uuid.uuid4().hex
-    folder = generation(root.parent, name)
+    folder = generation(root, name)
     candidate = folder / "tools/dot-bridge"
     private_bin = folder / "bin"
     aside = aside_dir(bins, name)
-    stage = root.with_name(".dot-bridge-rollback")
+    stage = store(root) / ".dot-bridge-rollback"
     stage.mkdir()
     atomic_text(stage / "owner.json", json.dumps([str(root), str(bins)]))
     try:
@@ -572,20 +653,10 @@ def replace(root, bins, install, verify):
         recover(root, bins)
 
 
-def main(uv, tools, bin_dir, source):
+def main(uv, tools, bin_dir, source, data):
     root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
     with install_lock(root):
-        # Upgrade a journal left by an earlier installer before trying its
-        # blocked rollback. Both generations may predate startup diagnostics.
-        stage = root.with_name(".dot-bridge-rollback")
-        if (stage / "plan.json").is_file() and not (stage / "publishing").exists():
-            check_stage(stage, root, bins)
-            plan = json.loads((stage / "plan.json").read_bytes())
-            if aside_dir(bins, plan["new"]).is_dir():
-                candidate = generation(root.parent, plan["new"]) / "tools/dot-bridge"
-                for prefix in (current(root)[1], candidate):
-                    install_guard(prefix, root, bins)
-                (stage / "publishing").touch()
+        open_store(root, bins, data)
         recover(root, bins)
         if source == "--recover":
             retire(root, bins)
@@ -630,6 +701,12 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
                 install_guard(prefix, root, bins)
 
         replace(root, bins, install, verify)
+        retire(root, bins)
+        if any(root.parent.glob(EARLIER + "*")):
+            print(
+                "Running programs still use the previous version. "
+                "Its folder leaves the uv tools folder at the first dot_bridge start after they exit."
+            )
 
 
 if __name__ == "__main__":
