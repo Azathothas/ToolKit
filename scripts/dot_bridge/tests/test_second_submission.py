@@ -201,6 +201,18 @@ def test_a_refusal_for_another_model_is_never_stored(team):
     assert refused(home) == {SECOND}
 
 
+def test_the_detail_names_the_refusal(team):
+    d, asb, home = team
+    asb.script = lambda thread, turn, text: [
+        notif("error", threadId=thread, turnId=turn, willRetry=False, error=error_for(SECOND))
+    ]
+    call(d, "spawn", name="job", prompt="work", model=SECOND)
+    finish_batch(d, "job")
+    result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
+    row = [r for r in AnalyticsLedger(home).read_records() if r.get("error_code") == "model_unavailable"][-1]
+    assert row["error_detail"] == result["error_detail"] == f"modelNotFound: the service refused {SECOND}"
+
+
 def test_a_follow_up_runs_on_the_model_of_its_receipt(team):
     d, asb, home = team
     call(d, "spawn", name="job", prompt="work")
