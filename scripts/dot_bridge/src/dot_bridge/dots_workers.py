@@ -398,8 +398,11 @@ def _refused_without_output(handle) -> bool:
 SETTLE_S = 10.0
 
 
-def _settled(session, turn_id, stop) -> bool:
-    """Whether the service lists the refused turn as ended. A message that arrives earlier can join that turn."""
+def settled(session, handle, stop) -> bool:
+    """Whether the service has ended the refused turn. A message that arrives earlier can join that turn."""
+    if getattr(handle, "closed_by_service", False):
+        return True
+    turn_id = getattr(handle, "turn_id", None)
     end = time.monotonic() + SETTLE_S
     while turn_id and not stop.is_set():
         try:
@@ -1755,8 +1758,8 @@ def run_dot_workers(
                         control.bind(None)  # Waits for a steer in flight. A later one queues as a message.
                     if (control and control.delivered) or uploads.get(name, {}).get("error_code"):
                         break
-                    if not fresh_fork(row, name) and not _settled(
-                        sessions[name], getattr(active_handles[name], "turn_id", None), startups[name].stop
+                    if not fresh_fork(row, name) and not settled(
+                        sessions[name], active_handles.get(name), startups[name].stop
                     ):
                         break
                 alternative = substitute(name, per[name]["model"], refusal=refusal, ended=ended) if substitute else None

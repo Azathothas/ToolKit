@@ -3744,6 +3744,8 @@ class AsbTurnDriver:
         # An error without a turn ID, and the quick checks that are left to learn whose it is.
         self._unscoped: tuple[str, dict[str, Any]] | None = None
         self._quick_checks = 0
+        # The service reported the end of this turn. An error alone can come before the end.
+        self.closed_by_service = False
         self._running_seen = False
         self._pinned_running = False
         self._reader_lost = False
@@ -5044,6 +5046,8 @@ class AsbTurnDriver:
                     message="turnCompleted carried an unknown status. ListTurns could not confirm the outcome.",
                 )
         else:
+            # This event names the turn, or the list of turns had to decide.
+            self.closed_by_service = self._unscoped is None
             err = turn.get("error") if isinstance(turn.get("error"), dict) else {"message": "Turn failed."}
             self.upstream_error = _turn_failure(RPC_METHODS["ATTACH"], err)
             code, message = classify_turn_error(self.upstream_error)

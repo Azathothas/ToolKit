@@ -955,6 +955,10 @@ class TurnHandle:
         return self._driver.turn_id
 
     @property
+    def closed_by_service(self) -> bool:
+        return self._driver.closed_by_service
+
+    @property
     def text(self) -> str:
         return self._driver.text
 

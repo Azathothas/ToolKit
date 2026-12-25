@@ -21,6 +21,10 @@ ERROR = {
 }
 
 
+def error_for(model):
+    return dict(ERROR, message=ERROR["message"].replace(MODEL, model))
+
+
 @pytest.mark.parametrize("method", ["ATTACH", "LIST_TURNS"])
 def test_turn_error_uses_code_only(method):
     def unwrap(data):
@@ -178,7 +182,7 @@ def test_managed_worker_moves_on_again_only_with_a_readable_history(tmp_path, ma
 
     def script(thread, turn, text):
         if len(managed.asb.added) <= 2:
-            failed = dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)
+            failed = dict(id=turn, status="TURN_STATUS_FAILED", error=error_for(managed.asb.added[-1]["model"]))
             return [notif("turnCompleted", threadId=thread, turn=failed)]
         return success(thread, turn, text)
 
@@ -226,6 +230,7 @@ def test_remote_plan_and_fleet_use_an_observed_alternative(tmp_path, monkeypatch
 @pytest.mark.parametrize("keyed", [False, True])
 def test_default_provider_retries_empty_refusal_in_same_response(tmp_path, keyed):
     h = Harness(tmp_path, sse_keepalive_seconds=10)
+    h.bundle.backend.get_wham_models.return_value = {"models": CATALOG}
     try:
         write_auth_json(h.home)
         h.asb.list_items = Mock(return_value={"items": []})
