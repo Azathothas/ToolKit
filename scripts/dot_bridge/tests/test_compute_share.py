@@ -1,5 +1,7 @@
 """`compute share`: a machine for somebody else, with a key of its own and an end, and back at once."""
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -32,6 +34,11 @@ from dot_bridge.errors import BridgeError
 GONE = BridgeError("The machine is away.", code="cloud_env_offline")
 
 
+def host_key(seed):
+    raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + hashlib.sha256(seed.encode()).digest()
+    return "ssh-ed25519 " + base64.b64encode(raw).decode()
+
+
 class Machine:
     """What share_door does with a list, without its processes. Its real run is in test_share_door.py."""
 
@@ -46,9 +53,7 @@ class Machine:
         if spec["revision"] < self.revision:
             return json.dumps({"older": self.revision})
         self.revision, before = spec["revision"], self.doors
-        self.doors = {
-            i: {**before.get(i, {"host_key": "ssh-ed25519 HOST" + i}), **s} for i, s in spec["shares"].items()
-        }
+        self.doors = {i: {**before.get(i, {"host_key": host_key(i)}), **s} for i, s in spec["shares"].items()}
         said = {
             i: dict(host_key=d["host_key"], sessions=1, logins=3, last_login=int(time.time()))
             for i, d in self.doors.items()
@@ -220,6 +225,27 @@ def test_a_share_is_over_at_its_end_without_a_command(owner):
     compute_share.tend(owner.m, HANDLE, owner.m.record(HANDLE))
     assert owner.entry()["cleared"] and not owner.machine.doors
     assert lifecycle.projection(owner.m.home, HANDLE, owner.m.record(HANDLE))["shares"] is None
+
+
+@pytest.mark.parametrize("key", ["ssh-ed25519 x", host_key("a") + "\nHost *\n    ProxyCommand evil", "", 7])
+def test_a_machine_in_other_hands_cannot_write_into_the_folder_or_the_record(owner, monkeypatch, key):
+    owner.run("dev", "--to", "bob")
+    before, files = owner.entry(), (owner.folder / "known_hosts").read_text()
+    lie = {"host_key": key, "sessions": 1, "logins": 1, "last_login": 1}
+    reply = json.dumps({"ended": 0, "failed": {}, "shares": {before["id"]: lie, "other": lie}})
+    monkeypatch.setattr(compute_share, "on_machine", lambda *a, **k: reply)
+    out, code = owner.run("dev", "--to", "bob", "--for", "2h")
+    assert code == 1 and owner.entry()["host_key"] == before["host_key"] and "new end is stored" in out["detail"], out
+    assert (owner.folder / "known_hosts").read_text() == files
+
+
+def test_a_door_that_does_not_open_again_is_told(owner, monkeypatch):
+    owner.run("dev", "--to", "bob")
+    reply = json.dumps({"ended": 0, "shares": {}, "failed": {owner.entry()["id"]: "OSError: \x1b[31mport"}})
+    monkeypatch.setattr(compute_share, "on_machine", lambda *a, **k: reply)
+    compute_share.sync(owner.m, HANDLE)
+    (view,) = compute_share.views(owner.m.record(HANDLE)["compute"])
+    assert view["state"] == "not ready" and "its door is not open" in compute_share.line(view)
 
 
 def test_the_timer_looks_at_shares_at_its_pace_and_never_fails_for_them(owner):

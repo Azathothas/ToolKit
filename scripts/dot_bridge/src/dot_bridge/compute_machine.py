@@ -109,7 +109,8 @@ def look(manager, row):
         facts["load"] = [round(float(value), 2) for value in seen["load"][:2]]
     if seen.get("memory_largest"):
         name, size = seen["memory_largest"]
-        facts["memory_largest"] = [str(name)[:40], int(size)]
+        # A program can give itself any name, and this one is shown in a terminal.
+        facts["memory_largest"] = [re.sub(r"[^ -~]", "?", str(name)[:40]), int(size)]
     return {
         **facts,
         "kernel": str(seen["kernel"])[:80],

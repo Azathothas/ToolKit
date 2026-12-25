@@ -57,7 +57,7 @@ def views(member):
         if entry.get("cleared"):
             continue
         seen = entry.get("seen") or {}
-        ready = "open" if entry.get("host_key") else "not ready"
+        ready = "open" if entry.get("host_key") and not entry.get("failed") else "not ready"
         out.append(
             {
                 "to": to,
@@ -77,6 +77,10 @@ def line(view):
     """`shared with bob until 2026-12-26T16:00:00Z, 2 sessions now, last login 5m ago`."""
     if view["state"] == "ending":
         return f"The share with {view['to']} is over. The machine has not confirmed that yet."
+    if view["state"] == "not ready":
+        return (
+            f"Shared with {view['to']} until {view['until']}, but its door is not open. The lease timer tries it again."
+        )
     from .compute_lifecycle import timestamp
 
     last = view["last_login_at"]
@@ -125,6 +129,16 @@ def on_machine(manager, row, argv, timeout=90):
     return reply["stdout"]
 
 
+def checked(said):
+    """What a machine says about a door. Its receiver can have changed the program there, so nothing is believed."""
+    from .compute_keys import fingerprint
+
+    key, last = str(said["host_key"]), said["last_login"]
+    fingerprint(key)
+    seen = {name: max(0, min(int(said[name]), 10**9)) for name in ("sessions", "logins")}
+    return key, {**seen, "last_login": min(float(last), service_time()) if last else None}
+
+
 def sync(manager, worker):
     """Bring the doors of the machine in line with the record, and store what the machine says about them."""
     for _ in range(3):
@@ -144,12 +158,15 @@ def sync(manager, worker):
             change(manager, worker, lambda found, seen=answer["older"]: seen)
             continue
 
-        def store(found, answer=answer, wanted=wanted, at=now):
+        said = {ident: checked(one) for ident, one in answer["shares"].items() if ident in wanted}
+
+        def store(found, answer=answer, wanted=wanted, said=said, at=now):
             for entry in found.values():
-                if said := answer["shares"].get(entry["id"]):
-                    entry.update(host_key=said.pop("host_key"), seen={**said, "at": at}, failed=None)
+                if entry["id"] in said:
+                    key, seen = said[entry["id"]]
+                    entry.update(host_key=key, seen={**seen, "at": at}, failed=None)
                 elif entry["id"] in answer["failed"]:
-                    entry["failed"] = answer["failed"][entry["id"]]
+                    entry["failed"] = stderr_detail(str(answer["failed"][entry["id"]]))[:200]
                 elif entry["id"] not in wanted and not is_open(entry):
                     entry.update(ended=entry.get("ended") or entry["until"], cleared=True)
             return False  # The list that the machine has did not change.
@@ -226,7 +243,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
     from .compute_admission import prove, seconds
     from .compute_session import alias_of, resolve_handle, valid_alias
 
-    out, worker, new = result(manager.home), None, False
+    out, worker, new, stored = result(manager.home), None, False, False
     try:
         if not RECEIVER.fullmatch(to or ""):
             raise BridgeError(
@@ -271,9 +288,10 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             port = old.get("port") if keep else None
             if tailnet and not port:
                 port = next(p for p in iter(lambda: secrets.choice(PORTS), None) if p not in taken)
+            # Another key is another share: the door of the old one is closed with all its connections.
+            same = old if keep and old["key"] == public else {"id": secrets.token_hex(8)}
             found[to] = {
-                # Another key is another share: the door of the old one is closed with all its connections.
-                "id": old["id"] if keep and old["key"] == public else secrets.token_hex(8),
+                **same,
                 "as": name,
                 "key": public,
                 "way": TAILNET if tailnet else PC,
@@ -286,6 +304,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
 
         new = not (before and is_open(before))
         change(manager, worker, store)
+        stored = True
         row = sync(manager, worker)
         entry = row["compute"]["shares"][to]
         if entry.get("failed") or not entry.get("host_key"):
@@ -323,7 +342,10 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
     except Exception as exc:
         if new:  # Half a share is none: nobody has its folder.
             take_back(manager, worker, to)
-        return _refused(out, exc), 1
+        out = _refused(out, exc)
+        if stored and not new:
+            out["detail"] += " The new end is stored. The lease timer tells the lease when it answers."
+        return out, 1
 
 
 def own_client_key(manager, worker):
