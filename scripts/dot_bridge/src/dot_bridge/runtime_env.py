@@ -137,6 +137,8 @@ def make_httpx_client(
             timeout=timeout,
             follow_redirects=follow_redirects,
             http2=use_h2,
+            # Each connection carries one call at a time (network.OneCall), so parallel workers need more of them.
+            limits=httpx.Limits(max_connections=200, max_keepalive_connections=64),
             event_hooks={"response": [_note_response_date]},
         )
     )

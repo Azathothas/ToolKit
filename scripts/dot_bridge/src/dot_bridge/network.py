@@ -242,6 +242,85 @@ class Backend(httpcore.SyncBackend):
             raise httpcore.ConnectError("TCP connection failed") from exc
 
 
+class _LentStream:
+    """The body of an answer. Its connection is free again only after the body was read to its end."""
+
+    def __init__(self, stream, give_back):
+        self._stream, self._give_back = stream, give_back
+        self._read = False
+
+    def __iter__(self):
+        yield from self._stream
+        self._read = True
+
+    def close(self):
+        try:
+            if close := getattr(self._stream, "close", None):
+                close()
+        finally:
+            self._give_back(self._read)
+
+
+class OneCall(httpcore.ConnectionInterface):
+    """Lend a pooled connection to one call at a time.
+
+    The library puts parallel HTTP/2 calls of all threads on one connection, but takes the stream ID, packs
+    the headers and collects the bytes to send without a lock. Two threads can then send broken frames, and a
+    read timeout of one call ends every other call. With one call for each connection no state is shared."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._lock = threading.Lock()
+        self._busy = False
+        # An answer that was not read to its end can still arrive, so this connection serves no other call.
+        self._spent = False
+
+    def _give_back(self, clean):
+        with self._lock:
+            self._spent = self._spent or not clean
+            self._busy = False
+
+    def handle_request(self, request):
+        with self._lock:
+            if self._busy or self._spent:
+                raise httpcore.ConnectionNotAvailable  # The pool looks for another one. Nothing was sent.
+            self._busy = True
+        try:
+            response = self._inner.handle_request(request)
+            response.stream = _LentStream(response.stream, self._give_back)
+            return response
+        except BaseException:
+            self._give_back(False)
+            raise
+
+    def is_available(self):
+        return not self._busy and not self._spent and self._inner.is_available()
+
+    def is_idle(self):
+        return not self._busy and self._inner.is_idle()
+
+    def has_expired(self):
+        return not self._busy and (self._spent or self._inner.has_expired())
+
+    def is_closed(self):
+        return self._inner.is_closed()
+
+    def can_handle_request(self, origin):
+        return self._inner.can_handle_request(origin)
+
+    def close(self):
+        self._inner.close()
+
+    def info(self):
+        return self._inner.info()
+
+
+def one_call_each(pool):
+    """Make a pool of the HTTP library lend each connection to one call at a time."""
+    create = pool.create_connection
+    pool.create_connection = lambda origin: OneCall(create(origin))
+
+
 @_connection_timeout()
 def websocket(url, **kwargs):
     from websockets.sync.client import connect as ws_connect
