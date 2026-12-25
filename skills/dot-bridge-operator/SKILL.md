@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9c7a5428eda9965972548645a29aace52edc5d2cc4d76e6edfcdf5174989ec8d -->
+<!-- bridge-sha256: PinnedSha256=59d07f91ed8cd50f35e085ab4c0ecb04dc845b775b313adbb9719b073f13327a -->
 
 # dot-bridge-operator
 
@@ -2579,6 +2579,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/recovery-live.json` | `Managed gateway, remote plan and logs` | `recovery` | `Local activity sample for recovery status` |
 | `D/recovery-live.lock` | `Managed gateway, remote plan and logs` | `recovery` | `Serializes activity samples` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
+| `D/refresh-open.json` | `Setup and client` | `auth` | `Last started renewal` |
 | `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
