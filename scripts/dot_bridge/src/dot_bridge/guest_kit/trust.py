@@ -176,7 +176,9 @@ def main():
     changed = install(
         ssh_cfg,
         b"AuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\n"
-        b"KbdInteractiveAuthentication no\nGatewayPorts no\n",
+        b"KbdInteractiveAuthentication no\nGatewayPorts no\n"
+        # A dead session gives its forwarded port back. With 10 s in place of 15, idle connections of some clients end.
+        b"ClientAliveInterval 15\nClientAliveCountMax 2\n",
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
