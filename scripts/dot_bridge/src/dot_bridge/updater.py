@@ -21,6 +21,7 @@ from .fileio import atomic_write_text
 from .profiles import resolve_profile
 from .registry import process as bridge_env
 from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
+from .runtime_env import private_codex
 from .status import gateway_lease_active, lease_active
 from .upgrade_install import EARLIER, check_handles, process_users, remove_environment, retirement_due
 
@@ -76,6 +77,17 @@ def release_documents(tag):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         return dict(pool.map(read, keys))
+
+
+def find_uv():
+    """uv from PATH, or the private copy that install.sh or install.ps1 fetched."""
+    if found := shutil.which("uv"):
+        return found
+    try:
+        private = private_codex().with_name("uv.exe" if os.name == "nt" else "uv")
+    except KeyError:
+        return None
+    return str(private) if private.is_file() else None
 
 
 def command_line(args):
@@ -450,8 +462,15 @@ def update_release(args):
         active = selected(versions)
         target = None if tag == base_tag else tag
         folder = versions / tag
-        uv = shutil.which("uv") or str(Path(bridge_env.get("LOCALAPPDATA", "")) / "DotBridge/tools/uv.exe")
-        command = [uv, "tool", "install", "--python", "3.13", f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge"]
+        uv = find_uv()
+        command = [
+            uv or "uv",
+            "tool",
+            "install",
+            "--python",
+            "3.13",
+            f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
+        ]
         report.update(
             tag=tag,
             launcher=str(launcher),
@@ -468,6 +487,8 @@ def update_release(args):
                 "uv tool list fails while dot_bridge is in the uv tools folder. Close its clients and "
                 "run install.ps1 once to move it."
             )
+        if not uv and target and target != active and not folder.exists():
+            raise ValueError("The update needs uv. Install it from https://docs.astral.sh/uv/, then retry.")
 
         if versions.is_dir():
             report["cleanup_at_start"] = [

@@ -282,3 +282,19 @@ def test_update_names_the_step_that_repairs_uv_tool_list(update, monkeypatch):
     earlier.mkdir(parents=True)
     monkeypatch.setattr(updater, "install_root", lambda: earlier)
     assert "install.ps1" in updater.update_release(args)["install_folder"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_update_finds_the_uv_of_the_installer(update, monkeypatch, tmp_path, dry_run):
+    args, root, _, _ = update
+    args.dry_run = dry_run
+    monkeypatch.setattr(updater.shutil, "which", lambda _: None)
+    monkeypatch.setenv("LOCALAPPDATA" if os.name == "nt" else "XDG_DATA_HOME", str(tmp_path / "data"))
+    missing = updater.update_release(args)
+    assert "needs uv" in missing["error"] and not (root / VERSIONS).exists()
+    folder = "DotBridge/tools/uv.exe" if os.name == "nt" else "dot-bridge/tools/uv"
+    private = tmp_path / "data" / folder
+    private.parent.mkdir(parents=True)
+    private.touch()
+    report = updater.update_release(args)
+    assert "error" not in report and report["install"][0] == str(private)
