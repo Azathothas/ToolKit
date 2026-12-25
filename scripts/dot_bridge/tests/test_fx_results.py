@@ -3,8 +3,10 @@
 
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
+from conftest import write_auth_json
 from filelock import FileLock
 from test_fix20_g2b import call
 from test_fix21_k3 import until
@@ -16,11 +18,11 @@ from test_round12_integrity import respond
 from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
-from dot_bridge import agents
+from dot_bridge import agents, dot_limits
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
-from dot_bridge.worker_plane import WorkerPool
+from dot_bridge.worker_plane import DotWorkerLimitError, WorkerPool
 
 FENCE = chr(96) * 3
 
@@ -370,3 +372,32 @@ def test_long_silence_is_checked_once_and_only_reported(working, monkeypatch, re
     stream.add("job", "event", "usage")
     agent = call(d, "list")["agents"][0]
     assert agent["silent_s"] < 5 and "silence_check" not in agent
+
+
+# --- one reset time ---
+
+
+def test_a_refusal_without_a_clock_keeps_the_known_reset_time(dispatcher):
+    d, _ = dispatcher
+    home = d.team.root.parent.parent
+    write_auth_json(home)
+    now = time.time()
+
+    def refuse(at, hint=None):
+        error = DotWorkerLimitError("limit", codex_error_info=dot_limits.SERVICE_CODE)
+        error.retry_observed, error.retry_hint, error.limit_source = at, hint, "ListTurns" if hint else "Attach"
+        dot_limits.remember_worker(home, error, turn=str(at))
+
+    target = datetime.fromtimestamp(now + 7200, UTC).replace(second=0, microsecond=0)
+    refuse(now - 60, target.strftime("Try again at %H:%M"))
+    refuse(now - 30)
+    worker = call(d, "capabilities")["quota"]["limits"]["worker"]
+    plane = dot_limits.snapshot(home)["planes"]["worker"]
+    assert worker["reset_at"] == plane["reset_at"] == target.isoformat()
+    assert worker["reset_source"] == "ListTurns" and worker["count"] == 2
+    # The recheck still follows the short backoff of the last refusal.
+    assert worker["retry_after_source"] == "bridge backoff" and worker["retry_after"] < worker["reset_at"]
+    # A success ends the episode, and the old clock with it.
+    dot_limits.remember_success(home, dot_limits.scope(home), observed=now - 20)
+    refuse(now - 10)
+    assert call(d, "capabilities")["quota"]["limits"]["worker"]["reset_at"] is None

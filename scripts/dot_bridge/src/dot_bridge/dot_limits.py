@@ -305,8 +305,9 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
     def change(old):
         seen = old.get("seen", [])
         if digest and digest in seen:
-            if digest == old.get("turn") and hint and not old.get("hint"):
-                return dict(old, hint=hint, source=source)
+            if digest == old.get("turn") and hint and (not old.get("hint") or "hint_at" in old):
+                own = {k: v for k, v in old.items() if k not in ("hint_at", "hint_source")}
+                return dict(own, hint=hint, source=source)
             return old
         if digest:
             seen = (seen + [digest])[-256:]
@@ -328,6 +329,12 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
                 recovery_first = old.get("first")
             return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
         count = old.get("count", 0) + 1
+        kept = {"hint": hint}
+        if not hint and old.get("count") and (known := retry_hint(WORKER, old.get("hint"))):
+            # A refusal without a clock does not withdraw the reset time that the service named before.
+            seen_at = old.get("hint_at", old["at"])
+            if _retry_at(known, seen_at) > at:
+                kept = dict(hint=known, hint_at=seen_at, hint_source=old.get("hint_source", old.get("source")))
         return dict(
             at=at,
             first=old.get("first", at),
@@ -336,7 +343,7 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             recovery_first=recovery_first,
             count=count,
             source=source,
-            hint=hint,
+            **kept,
             turn=digest,
             seen=seen,
         )
@@ -457,10 +464,15 @@ def _state(home, key, code, now, *, row=None):
         result.update(state="unknown", probe_due=False)
         return result
     result.update(service_code=SERVICE_CODE, daily=_state(home, key, DAILY, now).get("state") == "refused")
-    if hint := retry_hint(WORKER, row.get("hint")):
+    hint = retry_hint(WORKER, row.get("hint"))
+    if hint and "hint_at" not in row:
         result.update(_retry_fields(hint, at, now, row["source"]))
     else:
         deadline = at + min(3600, 600 * 2 ** min(3, count - 1))
+        if hint:
+            clock = _retry_fields(hint, row["hint_at"], now, row.get("hint_source") or "worker")
+            result.update({k: v for k, v in clock.items() if k.startswith("reset_") or k == "retry_hint"})
+            deadline = min(deadline, _retry_at(hint, row["hint_at"]))
         result.update(retry_after=_stamp(deadline), retry_after_source="bridge backoff", probe_due=deadline <= now)
     if until := _retire_probe(row, now).get("probe_until"):
         result.update(
