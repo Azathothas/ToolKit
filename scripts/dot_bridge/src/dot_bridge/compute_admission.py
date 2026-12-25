@@ -279,7 +279,14 @@ CORE_CHECKS = ("R1", "R2", "R8")
 # Later the same checks depend on the user's curl and Docker, and a restart of the platform ends Docker.
 NEW_MACHINE_CHECKS = ("R6", "R7")
 # The checks that only inform, with the names that a user reads. The stock image of a guest has no R5 tools.
-GUEST_ADVICE = {"R3": "attach", "R4": "tools", "R6": "network", "R7": "sudo", "guest_tls": "tls"}
+GUEST_ADVICE = {
+    "R3": "attach",
+    "R4": "tools",
+    "R6": "network",
+    "R7": "sudo",
+    "guest_tls": "tls",
+    "guest_wall": "container",
+}
 PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
     "node": "sudo apt-get install nodejs",
@@ -1413,7 +1420,7 @@ def certification(manager, worker, row):
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
-            from .compute_guest import KIT
+            from .compute_guest import KIT, wall
             from .compute_guest_tailnet import enroll, settle
 
             verified_clients = []
@@ -1445,6 +1452,10 @@ def certification(manager, worker, row):
                 }
                 for name in ("node", "uv")
             }
+            # It says nothing about the lease, so its failures are not recorded there.
+            checks["guest_wall"] = advisory(observe)(
+                lambda: wall(manager, row, lambda argv: remote(manager, worker, row, available[0], argv, timeout=60))
+            )
             checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
             with suppress(*FAILURES):
                 settle(manager, worker, row)

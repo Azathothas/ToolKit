@@ -411,6 +411,40 @@ def direct(manager, row, argv, *, room=False, **kwargs):
     return reply
 
 
+# In the container the platform runs an SSH server on port 22 of every address, and it asks for no key (measured
+# 2026-12-25). The router closes these addresses for the guest (guest_kit/podnet.py, `--fence` of passt). This asks a
+# running guest whether that holds.
+ADDRESSES = """
+import re
+from pathlib import Path
+text=Path("/proc/net/fib_trie").read_text()
+print(*sorted(ip for ip in set(re.findall(r"\\|-- (\\S+)\\n\\s+/32 host LOCAL",text)) if not ip.startswith("127.")))
+"""
+# An address that the guest has too, such as that of a Docker bridge, is the guest itself.
+REACH = """
+command -v bash >/dev/null && command -v timeout >/dev/null || exit 3
+for ip in "$@"; do
+  ! grep -qE "\\|-- $ip\\$" /proc/net/fib_trie || continue
+  ! timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/22" && read -r -n 4 -t 4 -u 3 b && [ "$b" = SSH- ]' _ "$ip" 2>/dev/null ||
+    echo "$ip"
+done
+echo asked
+"""
+
+
+def wall(manager, row, in_guest):
+    """The guest must not reach the SSH server of its container. `in_guest` runs a command there."""
+    own = execute(manager, row, ["python3", "-IB", "-c", ADDRESSES], 30).split()
+    require(own, "The addresses of the container are unknown, so its wall to the guest was not checked.")
+    *reached, last = in_guest(["sh", "-c", REACH, "_", *own]).split() or [""]
+    require(last == "asked", "The wall between the guest and its container was not checked.")
+    require(
+        not reached,
+        "A program in the guest reaches the SSH server of the container, which asks for no key. Run nothing in this "
+        "guest that you do not trust, and do not share it.",
+    )
+
+
 def router_only(listener, observed):
     """Only the router started again, under the same life of the guest. `seen` compared its name, machine and host key,
     and the kit proved the program, the mount and the listener of the new router."""

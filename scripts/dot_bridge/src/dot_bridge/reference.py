@@ -2210,6 +2210,17 @@ That look sees /workspace, the visible part of the home directory, `.ssh`, `.bas
 not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the
 bridge do not mark an `env start --draft`. Update the bridge on all your computers, or keep work in /workspace.
 
+In each container the platform runs an SSH server of its own on port 22 of every address, and it asks for no key. So
+every program that reaches the network of the container gets a shell in it. On a plain lease this includes each program
+of a nested container, for example of Docker or rootbox: run no image there that you do not trust.
+
+A guest is kept away from it. Both of its networks close all private, shared, link-local and loopback addresses, and
+podnet gets a rule for any other address of the container. The admission asks the guest whether that holds. If not,
+`advice` has a line `container`. Containers inside the guest use the network of the guest, so the same holds for them.
+
+This closes the network. It is no wall against somebody who attacks the guest kernel: that kernel is a program of the
+container's user, and whoever takes it over has the container.
+
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
 affect admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
 The bridge attests only its own programs, sshd and the CA files. If one of them changed,

@@ -447,6 +447,8 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     monkeypatch.setattr(session, "ssh", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"detached", stderr=b""))
 
     def remote(manager, worker, row, route, argv, **kwargs):
+        if argv[2] == guest.REACH:
+            return "asked"
         if argv[:2] == ["/usr/bin/python3", "-IB"]:
             return json.dumps(actual)
         if argv[:2] == ["sh", "-s"]:
