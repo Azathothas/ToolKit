@@ -5629,7 +5629,9 @@ nothing else.
 
 It ends with 0, or with the reason as the last line of stderr and one of these codes:
 75, try again soon. Every fault of the network, of names, of a web proxy or of the service ends like this, and a
-connection that is lost later, too. 77, the login, the portal or the lease refused, for example a replaced container.
+connection that is lost later, too. So does everything that ends without you: a guest or container that restarted
+until the timer has admitted it again, a guest that does not answer, a container that the platform stopped.
+77, the login, the portal or the lease refused, for example a replaced container or a guest that you stopped.
 78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
 
 A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minutes while an upload waits for a guest or
