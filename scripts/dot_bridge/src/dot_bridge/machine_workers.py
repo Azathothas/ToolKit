@@ -376,14 +376,15 @@ class MachineWorkers:
         with self.edit(row["name"], row["id"]) as box:
             row = box["row"]
             now = next(item for item in row["turns"] if item["id"] == turn["id"])
-            if now.get("submission") == "not_submitted":
+            if refused := now.get("submission") == "not_submitted":
                 # The caller learns it here, so no failed turn and no used name stays behind.
                 row["turns"].remove(now)
                 row["keys"].pop(now.get("key"), None)
                 if first:
                     box["row"] = None
-                details = dict(now["details"], submission="not_submitted", request_key_reusable=True)
-                raise BridgeError(now["error"], code=now["error_code"], details=details)
+        if refused:
+            details = dict(now["details"], retry_safe=True, request_key_reusable=True)
+            raise BridgeError(now["error"], code=now["error_code"], details=details)
         view = self.view(row)
         view["submission"] = "confirmed" if now.get("confirmed") else "pending"
         view["next_call"] = dict(tool="agent_wait", arguments=dict(names=[row["name"]]))
@@ -435,6 +436,7 @@ class MachineWorkers:
                 row = box["row"]
                 known = {turn["id"]: turn for turn in seen["turns"]}
                 row.update(observed_at=time.time(), files=seen.get("files", row.get("files")))
+                row["last_line"] = self._last_line(seen) or row.get("last_line")
                 if workdir:
                     row["workdir"] = workdir
                 for turn in _active(row):
@@ -452,6 +454,17 @@ class MachineWorkers:
         except BridgeError as exc:
             if exc.code != "generation_mismatch":
                 raise
+
+    @staticmethod
+    def _last_line(seen):
+        """The newest event in one line, else the last line of the client's own log."""
+        from .watch_codex import render
+
+        try:
+            text = render(json.loads(seen.get("last_event") or "null") or {})
+        except (ValueError, RecursionError, AttributeError, TypeError):
+            text = None
+        return redact_text(text or seen.get("last_log") or "")[:300]
 
     @staticmethod
     def _text(kind, row):
@@ -640,6 +653,12 @@ class MachineWorkers:
             age_s=int(time.time() - row["created_at"]),
             unread=len(unread),
         )
+        if row.get("last_line"):
+            out["last_line"] = row["last_line"]
+        # The client reports at the end of a turn, and its numbers cover the whole conversation up to then.
+        used = [turn["usage"] for turn in turns if isinstance(turn.get("usage"), dict)]
+        if used:
+            out["usage_total"] = used[-1]
         if waiting := [turn["turn"] for turn in _active(row) if turn is not now]:
             out["queued_turns"] = waiting
         if _active(row):
@@ -674,7 +693,7 @@ class MachineWorkers:
             environment="machine",
             machine=row["machine"],
             workdir=row["workdir"],
-            files=row.get("files"),
+            record=row.get("files"),
             billing="dot",
             requested=f"{row['model']}/{row['effort']}",
             has_answer_text=bool(turn.get("answer_bytes")),
@@ -688,13 +707,18 @@ class MachineWorkers:
         )
         if turn.get("started_at") and turn.get("ended_at"):
             page["duration_ms"] = int((turn["ended_at"] - turn["started_at"]) * 1000)
-        for key in ("usage", "exit_code", "submission", "retry_at"):
+        for key in ("exit_code", "submission", "retry_at"):
             if turn.get(key) is not None:
                 page[key] = turn[key]
+        if turn.get("usage"):
+            page["usage_total"] = turn["usage"]
         if turn.get("answer_bytes", 0) > len(text.encode()):
             page["answer_cut"] = f"The answer has {turn['answer_bytes']} bytes. The whole file is on the machine."
         if turn.get("error"):
-            page["suggested_action"] = turn["error"]
+            lost = turn["error_code"] == "worker_lost"
+            page["suggested_action"] = (
+                "Call agent_close, then agent_spawn." if lost else "Continue the same conversation with agent_send."
+            )
         if not include:
             page.pop("next_offset")
             shown = page.pop("text")[: agent_spec.WAIT_PREVIEW_CHARS]

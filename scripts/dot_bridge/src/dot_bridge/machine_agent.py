@@ -38,6 +38,8 @@ COMPANION = "codex-code-mode-host"
 TURN_ENV = "DOT_BRIDGE_MACHINE_TURN"
 ANSWER_CAP = 1 << 20
 EVENTS_CAP = 64 << 10
+# A request waits this long for a PC that is off. After that the client ends with an error and the files stay.
+OUTAGE_S = 24 * 3600
 FINAL = ("finished", "stopped", "timed_out", "interrupted", "dropped")
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
@@ -51,10 +53,14 @@ class Refusal(Exception):
         self.payload = dict(details, code=code, message=message)
 
 
+OUTPUT = threading.Lock()
+
+
 def emit(data):
     try:
-        sys.stdout.write(MARK + json.dumps(data) + "\n")
-        sys.stdout.flush()
+        with OUTPUT:
+            sys.stdout.write(MARK + json.dumps(data) + "\n")
+            sys.stdout.flush()
     except OSError:
         pass  # The PC has gone. The files hold the outcome.
 
@@ -275,7 +281,10 @@ def reach(root, seconds):
 
 
 def op_tunnel(request):
-    """The far end of the reverse forward. It publishes the port and takes it back when the PC falls silent."""
+    """The far end of the reverse forward. It publishes the port and takes it back when the PC falls silent.
+
+    The same connection carries the other operations, one line each, so they need no SSH connection of their own.
+    """
     root = root_of(request)
     port, limit = request["port"], request["silence"]
     end = time.monotonic() + 10
@@ -290,14 +299,25 @@ def op_tunnel(request):
     mine = request["generation"]
     write(root / "tunnel.json", json.dumps(dict(port=port, generation=mine, owner=proof(os.getpid()), at=time.time())))
     emit(dict(ready=True))
-    last = time.monotonic()
+    last, rest = time.monotonic(), b""
+
+    def answer(line):
+        asked = json.loads(line)
+        emit(dict(perform(asked), id=asked["id"]))
+
     try:
         while time.monotonic() - last < limit:
             if select.select([0], [], [], 1)[0]:
-                if not os.read(0, 4096):
+                data = os.read(0, 1 << 16)
+                if not data:
                     break
                 last = time.monotonic()
-                emit(dict(beat=True))
+                *lines, rest = (rest + data).split(b"\n")
+                for line in lines:
+                    if line:
+                        threading.Thread(target=answer, args=(line,), daemon=True).start()
+                    else:
+                        emit(dict(beat=True))
     finally:
         if read_json(root / "tunnel.json").get("generation") == mine:
             write(root / "tunnel.json", json.dumps(dict(port=None, generation=mine, down_since=time.time())))
@@ -330,6 +350,8 @@ class Forwarder:
     def connect(self, near):
         while True:
             state = tunnel_state(self.root)
+            if not state.get("port") and time.time() - state.get("down_since", state.get("at", 0)) > OUTAGE_S:
+                return None, None
             if state.get("port"):
                 with contextlib.suppress(OSError):
                     return socket.create_connection(("127.0.0.1", state["port"]), timeout=5), state["generation"]
@@ -467,6 +489,10 @@ def view(folder, known=(), cursor=None, want_events=False):
             turn["log_tail"] = tail(path / "err.log", 1500)
         result["turns"].append(turn)
     begun = [t["id"] for t in result["turns"] if "started_at" in t]
+    if begun:
+        path = next(path for _, name, path in turns_of(folder) if name == begun[-1])
+        result["last_event"] = (tail(path / "events.jsonl", EVENTS_CAP).rstrip("\n").rsplit("\n", 1) or [""])[-1]
+        result["last_log"] = tail(path / "err.log", 500).strip().rsplit("\n", 1)[-1]
     if want_events and begun:
         # Finish the stream that the caller was reading before a later turn.
         name = cursor["turn"] if cursor and cursor.get("turn") in begun else begun[-1]
@@ -584,11 +610,12 @@ def op_start(request):
                 runner.kill()  # It still waits for our lock, so it has started nothing.
                 runner.wait()
                 raise
-    # A parser error or a missing library shows at once. A long turn does not hold up the caller.
-    end = time.monotonic() + 1.5
+    # A parser error or a missing library shows at once. A long or a queued turn does not hold up the caller.
+    end = time.monotonic() + (1.5 if idle else 0)
+    now = view(folder)
     while time.monotonic() < end:
         now = view(folder, known=[name for _, name, _ in turns_of(folder) if name != turn])
-        if now["turns"] and now["turns"][-1]["state"] in FINAL:
+        if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
             break
         time.sleep(0.1)
     return dict(replayed=False, workdir=str(workdir), worker=now)
@@ -939,6 +966,16 @@ OPS = {
 }
 
 
+def perform(request):
+    """One operation, with a typed answer in every case."""
+    try:
+        return dict(result=OPS[request["op"]](request))
+    except Refusal as exc:
+        return dict(error=exc.payload)
+    except Exception as exc:
+        return dict(error=dict(code="machine_not_ready", message=f"{request['op']}: {type(exc).__name__}: {exc}"))
+
+
 def main():
     global UMASK
     UMASK = os.umask(0o077)
@@ -950,12 +987,7 @@ def main():
         emit(dict(error=dict(code="machine_not_ready", message="The machine needs Python 3.10 or newer.")))
         return
     emit(dict(hello=True))
-    try:
-        emit(dict(result=OPS[request["op"]](request)))
-    except Refusal as exc:
-        emit(dict(error=exc.payload))
-    except Exception as exc:
-        emit(dict(error=dict(code="machine_not_ready", message=f"{request['op']}: {type(exc).__name__}: {exc}")))
+    emit(perform(request))
 
 
 if __name__ == "__main__":

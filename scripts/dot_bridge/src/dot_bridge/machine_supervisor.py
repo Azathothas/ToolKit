@@ -31,7 +31,8 @@ from filelock import FileLock, Timeout
 
 from .fileio import atomic_write_text
 
-BEAT_S = 10
+# More often than any SSH server asks for a sign of life, so an idle tunnel is never cut.
+BEAT_S = 5
 SILENCE_S = 30
 CONNECT_S = 150
 MAX_DELAY_S = 60
@@ -39,6 +40,8 @@ STEADY_S = 60
 START_GAP_S = 0.25
 GATEWAY_WAIT_S = 60
 HEAD_LIMIT = 64 << 10
+# One line of the control channel: an answer of 1 MiB can grow sixfold as JSON text.
+LINE_LIMIT = 16 << 20
 ROUTES = {("POST", "/v1/responses"), ("GET", "/v1/codex/models")}
 PASSED = {"x-dot-bridge-preferred-model", "x-dot-bridge-force-once"}
 HOP = {
@@ -61,16 +64,34 @@ NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" el
 log = logging.getLogger("dot_bridge.machines")
 
 
+def quiet():
+    """No window for a child. With a (hidden) console of our own, the child shares it: a new one costs 7 MB each."""
+    if os.name == "nt":
+        import ctypes
+
+        return {} if ctypes.windll.kernel32.GetConsoleCP() else NO_WINDOW
+    return {}
+
+
+def program():
+    return Path(__file__).with_name("machine_agent.py").read_bytes()
+
+
+def program_id():
+    """The standing connection serves only callers that would send the same program."""
+    return hashlib.sha256(program()).hexdigest()[:16]
+
+
 def message(request):
     """The bytes for BOOT: the program and one request line."""
-    program = Path(__file__).with_name("machine_agent.py").read_bytes()
-    return b"%d\n" % len(program) + program + json.dumps(request).encode() + b"\n"
+    text = program()
+    return b"%d\n" % len(text) + text + json.dumps(request).encode() + b"\n"
 
 
 def ssh_argv(row, remote, *options):
     """A connection of our own: no shared master, no prompt, and forwards even if the user's file clears them."""
     argv = [row["ssh"], *(["-F", row["ssh_config"]] if row.get("ssh_config") else []), "-T"]
-    fixed = ("BatchMode=yes", "ControlMaster=no", "ControlPath=none", "ServerAliveInterval=10", "ServerAliveCountMax=3")
+    fixed = ("BatchMode=yes", "ControlMaster=no", "ControlPath=none", "ServerAliveInterval=5", "ServerAliveCountMax=6")
     for option in (*fixed, f"ConnectTimeout={CONNECT_S - 30}"):
         argv += ["-o", option]
     return [*argv, *options, row["host"], remote]
@@ -181,7 +202,7 @@ class Gateway:
                 return  # Another request has already started it.
             argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(self.home), "gateway", "token"]
             pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
-            child = await asyncio.create_subprocess_exec(*argv, **pipes, **NO_WINDOW)
+            child = await asyncio.create_subprocess_exec(*argv, **pipes, **quiet())
             try:
                 code = await asyncio.wait_for(child.wait(), GATEWAY_WAIT_S)
                 log.info("gateway_start exit=%s", code)
@@ -200,6 +221,9 @@ class Supervisor:
         self.states = {}
         self.saved = None
         self.port = None
+        # The control channel is for this user on this PC. No tunnel leads to its port.
+        self.secret, self.control, self.program = secrets.token_hex(32), None, program_id()
+        self.links, self.waiting, self.count = {}, {}, 0
         self.next_start = 0.0
 
     # --- registry and state files
@@ -229,6 +253,7 @@ class Supervisor:
 
     async def save(self):
         body = dict(instance=self.instance, pid=os.getpid(), version=self.version, port=self.port, tunnels=self.states)
+        body.update(control=self.control, secret=self.secret, program=self.program)
         text = json.dumps(body)
         if text != self.saved:
             try:
@@ -271,7 +296,8 @@ class Supervisor:
         forward = ("-R", f"127.0.0.1:{port}:127.0.0.1:{self.port}")
         options = ("-o", "ExitOnForwardFailure=yes", "-o", "ClearAllForwardings=no", *forward)
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
-        child = await asyncio.create_subprocess_exec(*ssh_argv(row, BOOT, *options), **pipes, **NO_WINDOW)
+        argv = ssh_argv(row, BOOT, *options)
+        child = await asyncio.create_subprocess_exec(*argv, limit=LINE_LIMIT, **pipes, **quiet())
         begun, last, detail = None, time.monotonic(), b""
 
         async def listen():
@@ -282,8 +308,12 @@ class Supervisor:
                     continue
                 last = time.monotonic()
                 data = json.loads(line[len(MARK) :])
-                if "ready" in data:
+                if "id" in data:
+                    if (future := self.waiting.get(data["id"])) and not future.done():
+                        future.set_result(data)
+                elif "ready" in data:
                     begun = last
+                    self.links[name] = child
                     self.set_state(name, "up", port=port)
                     self.states[name]["attempts"] = 0
                 elif "error" in data:
@@ -311,6 +341,10 @@ class Supervisor:
         except (OSError, TimeoutError, ValueError) as exc:
             return begun, type(exc).__name__
         finally:
+            self.links.pop(name, None)
+            for key, future in self.waiting.items():
+                if key.partition(":")[2] == name and not future.done():
+                    future.set_result(dict(lost=name))
             for task in (listener, errors):
                 task.cancel()
             if child.returncode is None:
@@ -318,6 +352,32 @@ class Supervisor:
             await child.wait()
             if detail:
                 log.info("ssh machine=%s said=%r", name, detail.decode("utf8", "replace").strip()[-300:])
+
+    # --- the control channel
+
+    async def serve_control(self, reader, writer):
+        """One request and one answer. `lost` means that the caller should ask over an SSH connection of its own."""
+        key = None
+        try:
+            asked = json.loads(await asyncio.wait_for(reader.readline(), 30))
+            if not hmac.compare_digest(str(asked.get("secret")), self.secret):
+                return
+            name, request = asked["machine"], asked["request"]
+            child = self.links.get(name)
+            answer = dict(lost=name)
+            if child is not None:
+                self.count += 1
+                key, future = f"{self.count}:{name}", asyncio.get_running_loop().create_future()
+                self.waiting[key] = future
+                child.stdin.write(json.dumps(dict(request, id=key)).encode() + b"\n")
+                answer = await asyncio.wait_for(future, asked["timeout"])
+            writer.write(json.dumps(answer).encode() + b"\n")
+            await writer.drain()
+        except (OSError, TimeoutError, ValueError, KeyError, asyncio.LimitOverrunError) as exc:
+            log.info("control reason=%s", type(exc).__name__)
+        finally:
+            self.waiting.pop(key, None)
+            writer.close()
 
     # --- the guarded way to the gateway
 
@@ -477,6 +537,8 @@ class Supervisor:
             self.serve, "127.0.0.1", 0, ssl=tls, ssl_handshake_timeout=30, limit=HEAD_LIMIT
         )
         self.port = server.sockets[0].getsockname()[1]
+        control = await asyncio.start_server(self.serve_control, "127.0.0.1", 0, limit=LINE_LIMIT)
+        self.control = control.sockets[0].getsockname()[1]
         stop = self.root / f"supervisor.stop-{self.instance}"
         log.info("supervisor state=start version=%s", self.version)
         try:
@@ -502,6 +564,7 @@ class Supervisor:
             for name in list(self.tasks):
                 await self.end(name)
             server.close()
+            control.close()
             stop.unlink(missing_ok=True)
             log.info("supervisor state=end")
 
