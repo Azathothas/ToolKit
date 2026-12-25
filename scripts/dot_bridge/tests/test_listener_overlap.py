@@ -113,3 +113,19 @@ def test_ipv6_only_candidate_can_share_port_with_ipv4_owner():
     with GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as held:
         with IPv6Only(("::", held.server_port), BaseHTTPRequestHandler) as allowed:
             assert allowed.server_port == held.server_port
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "garbage\n", "  TCP    0.0.0.0:1    0.0.0.0:0    LISTENING    unknown\n", "  TCP    0.0.0.0:1\n"],
+)
+def test_unreadable_listener_table_refuses_the_port(monkeypatch, output):
+    def denied(kind):
+        raise psutil.AccessDenied()
+
+    with GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as free:
+        address = free.server_address
+    monkeypatch.setattr(psutil, "net_connections", denied)
+    monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, output, ""))
+    with pytest.raises(BridgeError, match="Could not check TCP listeners"):
+        GatewayServer(address, BaseHTTPRequestHandler)
