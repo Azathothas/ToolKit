@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=ad42a40dacc1c19536cc5f608908ec60331b30fcf9931752edcbc99e21413f60 -->
+<!-- bridge-sha256: PinnedSha256=3f11bcae0d3f599ba71dea2da3a1a3efd5248eb7aa72f880575b3b134ed9e8ea -->
 
 # dot-bridge
 
@@ -68,7 +68,9 @@ HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm 
 
 Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
 
-The catalog can list a model that the service does not take for Dot workers. `worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. A refused model that you name fails with `model_unavailable`. The bridge never replaces it. After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one small turn. The checks come 1, 3 and 6 hours apart, then 12. `dot_bridge workers probe --model MODEL` asks at once. Check `returned_models` for a model that works again. The default stays the same.
+The catalog can list a model that the service does not take for Dot workers. `worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. A refused model that you name fails with `model_unavailable`. The bridge never replaces it.
+
+After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one small turn. The checks come 1, 3 and 6 hours apart, then 12. `dot_bridge workers probe --model MODEL` asks at once. Check `returned_models` for a model that works again. The default stays the same.
 
 Dot `context_window` choices
 
@@ -89,7 +91,9 @@ Receipts, wait pages, results and roster entries show mismatches by assignment n
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
 
-The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.2-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`. For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Without such a file, no name changes.
+The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.2-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
+
+For a client that still names a refused model, you can map it, for example `{"gpt-6.3-astra":"gpt-6.2-astra"}`. Results give `requested_model` and `effective_model`. The gateway sends `x-dot-bridge-model-alias`. An alias also applies to Codex workers. An `effort` in the alias replaces the effort of the caller. Without such a file, no name changes.
 
 A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. Changed arguments return `request_key_conflict` with field names. Keys survive adoption. Closed workers retire keys with `request_key_retired`.
 
@@ -519,7 +523,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `d743a0ea7b53`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `9f563d0a7dbb`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
