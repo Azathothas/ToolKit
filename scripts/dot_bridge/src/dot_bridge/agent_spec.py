@@ -144,6 +144,13 @@ TOOL_OUTPUT_NOTE = (
     "MEASURED (2026-12-16, managed cat): 1 MiB arrived intact, one byte more silently lost the middle"
 )
 
+# --- registered Linux machines ---
+
+MACHINE_RULE = (
+    "A machine worker does not use the managed slot. Register a Linux machine with dot_bridge machine add NAME, "
+    "then call agent_spawn(environment='machine', machine='NAME', workdir='/work/x', name='review', prompt='...')."
+)
+
 # --- error codes: one message each, shown in results and in the skill ---
 
 DRAFT_HINT = "Check agent_capabilities(slot_only=true) before retrying."
@@ -223,6 +230,17 @@ ERROR_CODES: dict[str, str] = {
     "environment_unsupported": "That environment is not available to workers. Use environment=managed or none.",
     "network_isolation_unsupported": "The offline config could not be verified. The worker did not start.",
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
+    # workers on registered Linux machines
+    "machine_unknown": "No machine has that name. Run dot_bridge machine list or machine add on the PC.",
+    "machine_unreachable": "The machine does not answer over SSH. Its running work goes on. "
+    "Call agent_wait again or run dot_bridge machine check NAME.",
+    "machine_client_missing": "The coding client or its companion codex-code-mode-host is missing on the machine. "
+    "Run dot_bridge machine check NAME --install-client.",
+    "machine_not_ready": "Something on the PC or the machine prevents the start. Nothing ran. "
+    "Run dot_bridge machine check NAME.",
+    "machine_tunnel_down": "The machine cannot reach the gateway on the PC. Nothing ran. The tunnel reconnects by "
+    "itself. Run dot_bridge machine check NAME if it stays down.",
+    "machine_busy": "Workers still run on the machine. Close them before you remove it.",
     # worker lifecycle
     "worker_unavailable": "No Dot worker could be forked. Tell the user; do not switch backend silently.",
     "worker_lost": "The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.",
@@ -313,7 +331,7 @@ OWN_MESSAGE_CODES = frozenset(
         "cloud_env_config_error",
     }
 )
-OWN_MESSAGE_PREFIXES = ("dots_", "worker_", "tailnet_")
+OWN_MESSAGE_PREFIXES = ("dots_", "worker_", "tailnet_", "machine_")
 # Alias spellings some layers use for the same condition.
 ERROR_ALIASES = {
     "cloud_env_offline": "cloud_env_connecting",
@@ -354,7 +372,8 @@ def spawn_description() -> str:
         f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
         "Dot credits; opt-in Codex workers. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
+        f"{fork_concurrency()} forking/profile. environment=machine runs on a registered Linux machine without the "
+        "managed slot. Lost reply? Reuse request_key"
     )
 
 

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agent_spec
+from . import __version__, agent_spec, machine_workers
 from . import env_access as _env_limits
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
 from .agents import specs as agent_specs
@@ -436,8 +436,8 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
-            def compact(field):
-                if field == {"type": "string", "minLength": 1}:
+            def compact(field, new=spec.name == "agent_spawn"):
+                if field == {"type": "string", "minLength": 1} or (field == NAME and not new):
                     return {"type": "string"}
                 if field.get("type") == "string" and field.get("enum"):
                     return {k: v for k, v in field.items() if k != "type"}
@@ -1281,7 +1281,8 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
-            result = self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            team = self._agent_team(ctx, inspect_only=action == "capabilities")
+            result = machine_workers.call(team, action, args, ctx)
             if action == "capabilities":
                 from .mcp_compute import scope_capability_holders
 
