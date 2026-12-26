@@ -919,11 +919,16 @@ def _planes(home, now, *, since, scope=None, records=None):
     from .analytics import AnalyticsLedger
 
     if records is None:
-        records = AnalyticsLedger(home).read_records(since=since, scope=scope)
+        records = AnalyticsLedger(home).read_records(since=since, scope=scope, with_turn_starts=True)
+    rows = _timed_rows(records, now)
+    ordinary = [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400]
+    planes = {p: _plane(home, ordinary, p, c, now) for p, c in (("worker", WORKER), ("room", DAILY))}
+    return planes, rows
+
+
+def _timed_rows(records, now):
     rows = []
     for row in records:
-        if row.get("probe"):
-            continue
         try:
             instant = datetime.fromisoformat(row["ts"])
             if instant.tzinfo is None:
@@ -934,8 +939,7 @@ def _planes(home, now, *, since, scope=None, records=None):
         except (ValueError, KeyError, TypeError, OverflowError, OSError):
             continue
     rows.sort(key=lambda pair: pair[0])
-    planes = {p: _plane(home, rows, p, c, now) for p, c in (("worker", WORKER), ("room", DAILY))}
-    return planes, rows
+    return rows
 
 
 def snapshot(home, *, now=None, records=None, redact_members=False):
@@ -943,7 +947,7 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
 
     now = time.time() if now is None else now
     scope = {}
-    planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
+    planes, rows = _planes(home, now, since=None, scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
     overall = next((s for s in ("refused", "probing", "probe_due", "served") if s in states), "unknown")
@@ -983,63 +987,153 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
     )
 
 
+WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
+WINDOW_SECONDS = 86400
+FALLBACK_TOKENS = 500_000_000
+
+
 def _worker_usage(rows, worker, now):
-    """Measure local worker usage between observed limit episodes. A service clock
-    can identify a reset. Otherwise the first success after refusal starts the next interval."""
-    tokens = requests = unmeasured = 0
-    samples = []
-    refused = False
-    since = None
-    basis = "retained activity"
-    # The shared limit record also sees refusals before a local turn reached the ledger.
-    hits = [worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")]
-    boundaries = [
-        (at, {"plane": "worker", "error_code": WORKER})
-        for hit in hits
-        if hit and now - 7 * 86400 <= (at := datetime.fromisoformat(hit).timestamp()) <= now
-    ]
+    """Replay first observed turns. A named reset or observed recovery can cut a window short."""
+    hits = {worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")}
     resets = {worker.get("last_named_reset_at"), worker.get("reset_at")}
-    boundaries.extend(
-        (datetime.fromisoformat(stamp).timestamp(), None) for stamp in resets if stamp and stamp <= _stamp(now)
-    )
-    for at, row in sorted([*boundaries, *rows], key=lambda pair: pair[0]):
+    turns = []
+    for hit in filter(None, hits):
+        at = datetime.fromisoformat(hit).timestamp()
+        turns.append((at, {"error_code": WORKER}, at))
+    for reset in filter(None, resets):
+        at = datetime.fromisoformat(reset).timestamp()
+        turns.append((at, None, at))
+    for at, row in rows:
+        if row.get("plane") not in WORKER_PLANES or at > now:
+            continue
+        opened = at
+        if row.get("turn_started_at") and row.get("error_code") != WORKER:
+            try:
+                instant = datetime.fromisoformat(row["turn_started_at"])
+                opened = min(at, (instant if instant.tzinfo else instant.replace(tzinfo=UTC)).timestamp())
+            except (TypeError, ValueError, OSError, OverflowError):
+                pass
+        turns.append((opened, row, at))
+    start = None
+    tokens = requests = unmeasured = recent = 0
+    refused = False
+    samples = []
+    for at, row, finished in sorted(turns, key=lambda turn: turn[0]):
+        if at > now:
+            break
+        if row is None or (start is not None and at >= start + WINDOW_SECONDS):
+            start = None
+            tokens = requests = unmeasured = recent = 0
+            refused = False
         if row is None:
-            tokens = requests = unmeasured = 0
-            since, basis, refused = _stamp(at), "named reset", False
             continue
-        if row.get("plane") not in ("worker", "dot_worker", "dot_worker_shared"):
-            continue
-        if row.get("error_code") == WORKER:
+        count = row.get("total_tokens")
+        known = row.get("usage_known") and not row.get("estimated_tokens") and type(count) is int and count >= 0
+        hit = row.get("error_code") == WORKER
+        served = row.get("status") in ("completed", "tool_pause")
+        if served or known and count:
+            if refused and served:
+                start = None
+                tokens = requests = unmeasured = recent = 0
+                refused = False
+            if start is None:
+                start = at
+            requests += 1
+            if known:
+                tokens += count
+                if finished > now - 3600:
+                    recent += count
+            else:
+                unmeasured += 1
+        if hit:
             if not refused and tokens:
                 samples.append(tokens)
             refused = True
-            continue
-        if row.get("status") not in ("completed", "tool_pause"):
-            continue
-        if refused:
-            tokens = requests = unmeasured = 0
-            since, basis, refused = _stamp(at), "first service after refusal", False
-        since = since or _stamp(at)
-        requests += 1
-        count = row.get("total_tokens")
-        if type(count) is int and count >= 0 and row.get("usage_known") and not row.get("estimated_tokens"):
-            tokens += count
-        else:
-            unmeasured += 1
-    level = statistics.median(samples) if samples else None
-    percent = 100 * tokens / level if level else None
+    if start is not None and now >= start + WINDOW_SECONDS:
+        start = None
+        tokens = requests = unmeasured = recent = 0
+    level = statistics.median(samples) if samples else FALLBACK_TOKENS
+    percent = 100 * tokens / level if start is not None else None
+    end = start + WINDOW_SECONDS if start is not None else None
+    empty = None
+    if start is not None and tokens >= level:
+        empty = now
+    elif recent:
+        eta = now + (level - tokens) * 3600 / recent
+        if eta <= end:
+            empty = eta
+    threshold = next((n for n in (95, 80) if percent is not None and percent >= n), None)
     return dict(
         tokens=tokens,
         requests=requests,
         unmeasured=unmeasured,
-        since=since,
-        basis=basis,
+        since=_stamp(start),
+        basis="first observed turn",
+        estimated_at=_stamp(now),
         tokens_at_refusals=samples,
         estimated_limit_tokens=level,
+        limit_basis="profile refusal median" if samples else "500M fallback",
+        estimated_end_at=_stamp(end),
+        estimated_empty_at=_stamp(empty),
+        last_hour_tokens=recent,
         estimated_percent=round(percent, 1) if percent is not None else None,
-        warning=percent is not None and percent >= 80,
-        coverage="observed worker traffic in the last 7 days",
+        warning=threshold is not None,
+        warning_threshold=threshold,
+        coverage="retained local worker traffic",
     )
+
+
+def new_warnings(home, usage, surface):
+    threshold = usage["warning_threshold"]
+    if threshold is None:
+        return []
+    path = home / ".dot_bridge" / f"quota-{surface}.json"
+    try:
+        with _store_lock(path):
+            try:
+                sent = json.loads(path.read_text())
+            except (OSError, ValueError):
+                sent = {}
+            if not isinstance(sent, dict):
+                sent = {}
+            # A late terminal may reveal an earlier first turn. Every alert already
+            # issued inside this window still counts, including after a restart.
+            levels = [n for n in (80, 95) if n <= threshold and str(sent.get(str(n), "")) < usage["since"]]
+            if levels:
+                sent.update({str(n): usage["estimated_at"] for n in levels})
+                atomic_write_text(path, json.dumps(sent), private=True)
+            return levels
+    except (OSError, Timeout):
+        usage["warning_delivery"] = "could not save threshold notification"
+        return []
+
+
+def worker_estimate(home):
+    """Read local worker evidence without collecting workspace or slot-holder status."""
+    from .analytics import AnalyticsLedger
+
+    now = time.time()
+    rows = _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True), now)
+    worker = _plane(
+        home, [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400], "worker", WORKER, now
+    )
+    return _worker_usage(rows, worker, now)
+
+
+def warn_after_turn(home, entry, quota_log=None):
+    if entry["plane"] not in WORKER_PLANES or not entry["total_tokens"]:
+        return
+    from .events import publish
+
+    usage = worker_estimate(home)
+    for level in (80, 95):
+        if (usage["warning_threshold"] or 0) >= level:
+            publish(home, f"quota.estimate{level}", "Dot worker", since=usage["since"])
+    if quota_log:
+        for level in new_warnings(home, usage, "gateway"):
+            quota_log(
+                dict(event="dot_quota_estimate", estimated_threshold=level, estimated_window_start=usage["since"])
+            )
 
 
 def _activity(rows, now):
@@ -1057,7 +1151,7 @@ def _activity(rows, now):
     for at, row in rows:
         status = row.get("status")
         plane = row.get("plane")
-        if at < now - 86400 or plane not in ("worker", "dot_worker", "dot_worker_shared", "room"):
+        if row.get("probe") or at < now - 86400 or plane not in ("worker", "dot_worker", "dot_worker_shared", "room"):
             continue
         if status == "completed":
             totals["room_completions" if plane == "room" else "worker_completions"] += 1

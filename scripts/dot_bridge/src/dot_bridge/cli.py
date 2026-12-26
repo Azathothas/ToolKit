@@ -2189,12 +2189,12 @@ def _profile_quotas(pctx, args):
                 )
         except (BridgeError, OSError) as exc:
             report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
+        usage = report["dot"]["worker_usage"]
+        usage["new_warnings"] = dot_limits.new_warnings(home, usage, "quota")
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]
             worker, usage = dot["planes"]["worker"], dot["worker_usage"]
-            level = usage["estimated_percent"]
-            estimate = "unknown" if level is None else f"{level:g}%"
             state = worker.get("availability") or {"refused": "used up", "served": "open"}.get(
                 worker["state"], worker["state"]
             )
@@ -2203,15 +2203,26 @@ def _profile_quotas(pctx, args):
                 f"{name}  Dot {state}"
                 + (f"  {'reset' if worker.get('reset_at') else 'recheck'} {when}" if when else "")
             )
-            print(
-                f"  {usage['tokens']:,} observed tokens ({usage['basis']}, {usage['since'] or 'unknown'}), "
-                f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. "
-                f"Estimated level {estimate}" + ("  WARNING (80%)" if usage["warning"] else "")
-            )
+            print(_worker_estimate_text(usage))
             print("  Codex " + (codex_text(report["codex"]) if "codex" in report else report["codex_error"]))
     if args.as_json:
         _emit({"profiles": rows}, as_json=True)
     return 0
+
+
+def _worker_estimate_text(usage):
+    level = usage["estimated_percent"]
+    percent = "unknown" if level is None else f"{level:g}%"
+    empty = usage["estimated_empty_at"] or (
+        "beyond this window" if usage["last_hour_tokens"] else "unknown (no measured use in the last hour)"
+    )
+    warnings = "".join(f"  WARNING ({n}%)" for n in usage.get("new_warnings", []))
+    return (
+        f"  Dot worker window estimate {usage['since'] or 'unknown'} to {usage['estimated_end_at'] or 'unknown'}. "
+        f"{usage['tokens']:,} observed tokens of about {usage['estimated_limit_tokens']:,} ({usage['limit_basis']}), "
+        f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. Estimated level {percent}{warnings}. "
+        f"Estimated empty at last-hour pace: {empty}."
+    )
 
 
 def _emit_quota_report(report, as_json):
@@ -4321,6 +4332,10 @@ def main(argv: list[str] | None = None) -> int:
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
+                usage = snap["dot"]["worker_usage"]
+                usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
+                if not args.as_json:
+                    print(_worker_estimate_text(usage))
                 _emit_quota_report(snap, args.as_json)
                 return 0
 

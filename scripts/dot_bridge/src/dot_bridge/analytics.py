@@ -921,6 +921,7 @@ class AnalyticsLedger:
         metadata_incomplete: bool = False,
         first_output_ms: int | None = None,
         first_event_ms: int | None = None,
+        quota_log=None,
     ) -> dict[str, Any]:
         """Append one zero-PII telemetry record to analytics.jsonl."""
         if error_code == "unsupported_effort":
@@ -1085,6 +1086,7 @@ class AnalyticsLedger:
             # writer. The primary writer retains exclusive ownership of rollover.
             name = f"analytics.pending-{time.time_ns()}-{secrets.token_hex(12)}.jsonl"
             atomic_write_text(self.state_dir / name, line_bytes.decode("utf8"), private=True)
+            self._quota_warning(entry, quota_log)
             return entry
         with held:
             if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
@@ -1117,7 +1119,16 @@ class AnalyticsLedger:
                 os.close(fd)
             if created:
                 _chmod_private(self.ledger_path)
+        self._quota_warning(entry, quota_log)
         return entry
+
+    def _quota_warning(self, entry, quota_log):
+        from .dot_limits import warn_after_turn
+
+        try:
+            warn_after_turn(self.codex_home, entry, quota_log)
+        except Exception:
+            log.debug("Could not update Dot quota warnings", exc_info=True)
 
     def _segments(self):
         if not self.state_dir.exists():
@@ -1164,6 +1175,7 @@ class AnalyticsLedger:
         limit: int | None = None,
         client: str | None = None,
         surface: str | None = None,
+        with_turn_starts: bool = False,
         max_bytes: int = 0,
         max_records: int = 0,
         scope: dict[str, Any] | None = None,
@@ -1232,12 +1244,15 @@ class AnalyticsLedger:
         # Resolve persisted events once, before stats or a rollout join can consume them.
         # An exchange can have multiple attempts. Each has one immutable terminal.
         seen = {}
+        starts = {}
         rows = []
         for row in ring:
             key = _ledger_identity(row)
             if key is None:
                 rows.append(row)
                 continue
+            if with_turn_starts and row.get("status") == "started":
+                starts.setdefault(key, row.get("ts"))
             prior = seen.get(key)
             if prior is None:
                 seen[key] = row
@@ -1254,6 +1269,10 @@ class AnalyticsLedger:
                 continue
             rows.append(row)
         rows = [row for row in rows if row.get("status") != "started" or seen.get(_ledger_identity(row), row) is row]
+        if starts:
+            for row in rows:
+                if row.get("status") != "started" and (started := starts.get(_ledger_identity(row))):
+                    row["turn_started_at"] = started
         # A crashed loser can leave "started" behind, or two independent
         # writers can claim selection. Account for all the work, but expose
         # only the first selected terminal to stats and rollout matching.

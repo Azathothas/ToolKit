@@ -38,6 +38,8 @@ MESSAGES = {
     "worker.finished": "worker finished",
     "worker.failed": "worker failed",
     "worker.question": "worker asks for input",
+    "quota.estimate80": "Dot worker usage estimate reached 80%",
+    "quota.estimate95": "Dot worker usage estimate reached 95%",
     "gateway.started": "gateway started",
     "gateway.stopped": "gateway stopped",
     "gateway.limited": "gateway refused a request at a limit",
@@ -123,21 +125,31 @@ def _already_recorded(path, previous, key):
     return False
 
 
-def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=None):
+def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
     path = journal(home)
     previous = path.with_suffix(".1")
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with FileLock(str(path) + ".lock", timeout=5):
-            if once is not None:
+            if once is not None or since is not None:
                 # Sign-in warnings can come from several processes reading the same credential.
                 from .fileio import atomic_write_text
 
-                marker = path.with_name(kind + ".stamp")
+                marker, last = path.with_name(kind + ".stamp"), b""
                 if marker.exists():
                     with retry_sharing_violation(lambda: marker.open("rb")) as stream:
-                        if stream.read(256) == str(once).encode():
-                            return
+                        last = stream.read(256)
+            if since is not None:
+                # The estimated start can move a little. The time of the last record decides, not its exact period.
+                start = datetime.fromisoformat(since)
+                try:
+                    if datetime.fromisoformat(last.decode()) >= start:
+                        return
+                except (TypeError, ValueError):
+                    pass  # No record yet, or a stamp that nobody can read.
+            if once is not None:
+                if last == str(once).encode():
+                    return
                 key = hashlib.sha256(f"{kind}/{once}".encode()).hexdigest()
                 if _already_recorded(path, previous, key):
                     atomic_write_text(marker, str(once))
@@ -159,9 +171,11 @@ def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=
                 out.write(line)
             if on_recorded is not None:
                 on_recorded()
-            if once is not None:
+            if since is not None:
+                atomic_write_text(marker, max(start, datetime.fromtimestamp(row["at"], UTC)).isoformat())
+            elif once is not None:
                 atomic_write_text(marker, str(once))
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         pass
 
 
@@ -196,12 +210,13 @@ def _drain():
             pass
 
 
-def publish(home, kind, subject, value=None, *, once=None, on_recorded=None):
+def publish(home, kind, subject, value=None, *, once=None, since=None, on_recorded=None):
+    """`once` names one occasion. `since` is the start of a period, in ISO form, that gets one record of this kind."""
     global _writer
     with _guard:
         if len(_pending) >= 1024:
             return
-        _pending.append(((home, kind, subject, value), dict(once=once, at=time.time(), on_recorded=on_recorded)))
+        _pending.append(((home, kind, subject, value), dict(once=once, since=since, at=time.time(), on_recorded=on_recorded)))
         if _writer is None:
             _writer = threading.Thread(target=_drain, daemon=True, name="event-journal")
             try:

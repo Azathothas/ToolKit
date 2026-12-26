@@ -191,9 +191,11 @@ Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
-The estimated level divides measured tokens by the median observed at earlier refusals within the seven-day ledger view.
-An 80% warning uses that estimate. Unmeasured exchanges and work outside the gateway can affect it.
-Without a named reset the interval starts at the first observed success after refusal, or the start of retained activity.
+The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
+Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
+or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Missing turns and counters affect all estimates. Three operator observations support this rule.
+Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
 On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.
 
 A zone-less worker clock is read in UTC.

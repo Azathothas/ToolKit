@@ -953,6 +953,17 @@ class _ServerState:
     def client_version() -> str:
         return detect_codex_cli_version()
 
+    def quota_logger(self, home, request_id=None):
+        if not self.config.log_requests and self.config.log_file is None:
+            return None
+        context = {"req_id": request_id}
+        if self.dot_pool:
+            for index, member in enumerate(self.dot_pool.config.members):
+                if member.profile.codex_home == home:
+                    context["pool_index"] = index
+                    break
+        return lambda row: self.emit_access_log(row | context)
+
     def emit_access_log(self, entry: dict[str, Any]) -> None:
         self.note_generation(entry, home=entry.get("_home"))
         if entry.get("path") in ("/v1/responses", "/v1/chat/completions", "/v1/messages"):
@@ -1042,6 +1053,8 @@ class _ServerState:
             "error_code",
             "outcome",
             "limit_wait_ms",
+            "estimated_threshold",
+            "estimated_window_start",
         ):
             val = entry.get(key)
             if val is not None:
@@ -3014,7 +3027,9 @@ def create_http_server(
             try:
                 fields.setdefault("client", analytics.current_client())
                 fields.setdefault("client_home", self._client_home)
-                bundle.ledger.record_turn(profile=pctx.name, **fields)
+                bundle.ledger.record_turn(
+                    profile=pctx.name, quota_log=state.quota_logger(pctx.codex_home, self._request_id()), **fields
+                )
             except Exception as exc:  # noqa: BLE001 - analytics never changes a turn's outcome
                 state.emit_access_log(
                     {
@@ -5035,6 +5050,7 @@ def create_http_server(
                 account=member.account,
                 pool=pool_config.id,
                 plane="dot_worker",
+                quota_log=state.quota_logger(ctx.codex_home),
                 surface="probe",
                 probe=True,
                 reason="probe",

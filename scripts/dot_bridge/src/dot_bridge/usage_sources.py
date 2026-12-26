@@ -881,7 +881,7 @@ def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], Scan
     stats = ScanStats()
     records: list[UsageRecord] = []
     ledger = AnalyticsLedger(codex_home)
-    stats.ledger_rows = ledger.read_records(scope=stats.scope)
+    stats.ledger_rows = ledger.read_records(scope=stats.scope, with_turn_starts=True)
     if not stats.ledger_rows and not stats.scope.get("segments") and not stats.scope.get("read_error"):
         stats.scope["missing"] = True
     peaks = historical_peaks(codex_home, stats.ledger_rows)

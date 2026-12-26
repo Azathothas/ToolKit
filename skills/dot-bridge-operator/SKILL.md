@@ -2,11 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<<<<<<< HEAD
-<!-- bridge-sha256: PinnedSha256=558b851cadaee11376d11bf44fc67e688021b685f6bf30776705415f5518a0ef -->
-=======
-<!-- bridge-sha256: PinnedSha256=a29008a9381dae4e4c4ae45c001a9e63b9d3c3f75ae95cf2b59943728445dbeb -->
->>>>>>> 56586764 (Reserve a new configuration through its first start)
+<!-- bridge-sha256: PinnedSha256=4d9900b6dde61ddf9b131aba266a52b8168b89fc5c6d3dd41757141fec4db113 -->
 
 # dot-bridge-operator
 
@@ -235,9 +231,11 @@ Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
-The estimated level divides measured tokens by the median observed at earlier refusals within the seven-day ledger view.
-An 80% warning uses that estimate. Unmeasured exchanges and work outside the gateway can affect it.
-Without a named reset the interval starts at the first observed success after refusal, or the start of retained activity.
+The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
+Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
+or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+Missing turns and counters affect all estimates. Three operator observations support this rule.
+Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
 On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.
 
 A zone-less worker clock is read in UTC.

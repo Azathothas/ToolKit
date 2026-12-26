@@ -474,3 +474,19 @@ def test_oversized_complete_record_cannot_extend_the_journal(tmp_path):
     with pytest.raises(ValidationError, match="too long"):
         events.read(tmp_path, None)
     assert path.read_bytes() == original
+
+
+def test_next_quota_window_warns_across_rotation(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+
+    now = 1800000000
+    clock = Mock(return_value=now)
+    monkeypatch.setattr(events, "time", Mock(time=clock))
+    monkeypatch.setattr(events, "LIMIT", 1)
+    for window in (now, now + 86401):
+        clock.return_value = window
+        start = datetime.fromtimestamp(window, UTC).isoformat()
+        for _ in range(2):
+            events.publish(tmp_path, "quota.estimate80", "Dot worker", since=start)
+    assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]

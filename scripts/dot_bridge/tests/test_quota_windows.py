@@ -79,7 +79,9 @@ def test_profile_quota_estimates(tmp_path, capsys, services):
     assert (usage["tokens"], usage["tokens_at_refusals"], usage["estimated_percent"]) == (80, [100], 80)
     assert usage["requests"] == 1 and usage["warning"]
     assert main(cmd) == 0
-    assert "Estimated level 80%  WARNING" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert "Estimated level 80%" in text and "WARNING" not in text
+    assert usage["new_warnings"] == [80]
 
 
 def test_worker_usage_keeps_named_reset_after_success(tmp_path, monkeypatch):
@@ -99,7 +101,11 @@ def test_worker_usage_keeps_named_reset_after_success(tmp_path, monkeypatch):
         for n in (1, 1001)
     ]
     usage = dot_limits.snapshot(tmp_path, now=start + 1002, records=records)["worker_usage"]
-    assert (usage["tokens"], usage["basis"], usage["since"]) == (1001, "named reset", dot_limits._stamp(start + 900))
+    assert (usage["tokens"], usage["basis"], usage["since"]) == (
+        1001,
+        "first observed turn",
+        dot_limits._stamp(start + 1001),
+    )
 
 
 def test_missing_windows_are_not_zero():
@@ -267,4 +273,121 @@ def test_future_refusal_does_not_become_a_quota_sample(tmp_path, monkeypatch):
     dot_limits.remember_worker(tmp_path, typed("limit"))
     rows = [dict(ts=dot_limits._stamp(now - 60), plane="worker", status="completed", usage_known=True, total_tokens=10)]
     usage = dot_limits.snapshot(tmp_path, now=now, records=rows)["worker_usage"]
-    assert usage["tokens"] == 10 and usage["estimated_percent"] is None and not usage["warning"]
+    assert usage["tokens"] == 10 and usage["estimated_limit_tokens"] == 500000000 and not usage["warning"]
+
+
+def test_first_turn_window_idle_gap_and_pace():
+    from dot_bridge import dot_limits as limits
+
+    now = 1800000000
+
+    def turn(at, count):
+        return (at, dict(plane="worker", status="completed", total_tokens=count, usage_known=True))
+
+    rows = [turn(now - 91000, 499000000), turn(now - 4000, 300000000), turn(now - 60, 100000000)]
+    usage = limits._worker_usage(rows, {}, now)
+    assert usage["since"] == limits._stamp(now - 4000)
+    assert usage["estimated_end_at"] == limits._stamp(now - 4000 + 86400)
+    assert usage["tokens"] == 400000000
+    assert usage["estimated_empty_at"] == limits._stamp(now + 3600)
+    assert usage["limit_basis"] == "500M fallback"
+    assert usage["warning_threshold"] == 80
+    expired = limits._worker_usage(rows, {}, now - 4000 + 86400)
+    assert expired["since"] is expired["estimated_empty_at"] is None
+    assert expired["tokens"] == 0
+
+
+def test_thresholds_once_per_window_and_surface(tmp_path):
+    from dot_bridge import dot_limits, events
+    from dot_bridge.analytics import AnalyticsLedger
+
+    ledger = AnalyticsLedger(tmp_path)
+    calls = []
+    for count in (400000000, 75000000, 1):
+        ledger.record_turn(
+            profile="default", plane="worker", status="completed", usage={"total_tokens": count}, quota_log=calls.append
+        )
+    assert [r["estimated_threshold"] for r in calls] == [80, 95]
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["quota.estimate80", "quota.estimate95"]
+    usage = dot_limits.snapshot(tmp_path)["worker_usage"]
+    assert dot_limits.new_warnings(tmp_path, usage, "quota") == [80, 95]
+    assert dot_limits.new_warnings(tmp_path, usage, "quota") == []
+
+
+def test_paired_start_and_profile_median(tmp_path):
+    from dot_bridge import dot_limits
+    from dot_bridge.analytics import AnalyticsLedger
+
+    ledger = AnalyticsLedger(tmp_path)
+    now = 1800000000
+
+    def write(seconds, status, tokens=None, key=None, error=None):
+        ledger.record_turn(
+            profile="default",
+            plane="worker",
+            status=status,
+            usage={"total_tokens": tokens} if tokens else None,
+            response_id=key,
+            error_code=error,
+            ts=dot_limits._stamp(now + seconds),
+        )
+
+    write(-200000, "completed", 400)
+    write(-199900, "failed", error=dot_limits.WORKER)
+    write(-100000, "completed", 600)
+    write(-99900, "failed", error=dot_limits.WORKER)
+    write(-7200, "started", key="same")
+    write(-60, "completed", 475, key="same")
+    usage = dot_limits.snapshot(tmp_path, now=now)["worker_usage"]
+    assert usage["estimated_limit_tokens"] == 500
+    assert usage["warning_threshold"] == 95
+    assert usage["since"] == dot_limits._stamp(now - 7200)
+    assert usage["last_hour_tokens"] == 475
+
+
+def test_gateway_logs_estimate_on_the_turn_that_crosses(tmp_path):
+    from provider_harness import Harness
+    from test_worker_plane import done, notif
+    from dot_bridge.analytics import AnalyticsLedger
+
+    gateway = Harness(tmp_path)
+    try:
+        gateway.bundle.ledger = AnalyticsLedger(gateway.home)
+        gateway.bundle.ledger.record_turn(
+            profile="default", plane="worker", status="completed", usage={"total_tokens": 399999999}
+        )
+        gateway.asb.script = lambda thread, turn, text: [
+            notif("threadTokenUsageUpdated", threadId=thread, turnId=turn, tokenUsage={"last": {"inputTokens": 10}}),
+            done(thread, turn),
+        ]
+        for _ in range(2):
+            assert gateway.post("/v1/responses", dict(model="gpt-6.3-astra", input="test")).status_code == 200
+    finally:
+        gateway.stop()
+    rows = [json.loads(line) for line in gateway.log_path.read_text().splitlines()]
+    assert [r["estimated_threshold"] for r in rows if r.get("event") == "dot_quota_estimate"] == [80]
+
+
+def test_late_completion_revises_opening_without_repeating_warning(tmp_path):
+    from datetime import UTC, datetime
+    from dot_bridge import dot_limits, events
+    from dot_bridge.analytics import AnalyticsLedger
+
+    ledger = AnalyticsLedger(tmp_path)
+    now = datetime.now(UTC).timestamp()
+    calls = []
+    for start, count in ((now - 10, 400000000), (now - 20, 75000000)):
+        ledger.record_turn(
+            profile="default", plane="worker", status="started", response_id=str(count), ts=dot_limits._stamp(start)
+        )
+        ledger.record_turn(
+            profile="default",
+            plane="worker",
+            status="completed",
+            response_id=str(count),
+            usage={"total_tokens": count},
+            quota_log=calls.append,
+        )
+    assert [r["estimated_threshold"] for r in calls] == [80, 95]
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["quota.estimate80", "quota.estimate95"]
+    assert dot_limits.snapshot(tmp_path)["worker_usage"]["since"] == dot_limits._stamp(now - 20)
