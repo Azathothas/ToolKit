@@ -343,3 +343,28 @@ def test_copy_keeps_existing_empty_directory(folders):
         run_pair(source, destination, grant)
     assert existing.is_dir() and list(existing.iterdir()) == []
     assert (destination / source.name).read_bytes() == source.read_bytes()
+
+
+def test_distinct_names_on_case_insensitive_destination(folders, monkeypatch):
+    from dot_bridge import copy_files
+
+    root = folders[1]
+    # Model the lookup behavior of a case-insensitive volume using ordinary files.
+    lookup = copy_files.child
+    monkeypatch.setattr(copy_files, "child", lambda parent, parts: lookup(parent, [p.lower() for p in parts]))
+
+    class Pieces:
+        def send(self, request):
+            if request:
+                self.index, self.offset, _ = copy_files.REQUEST.unpack(request)
+
+        def recv(self):
+            if self.offset == copy_files.VERIFY:
+                return b"verified"
+            data = bytes([self.index])
+            return hashlib.sha256(data).digest() + data
+
+    rows = [([], None), (["x"], 1), (["X"], 1)]
+    with pytest.raises(OSError, match="same destination"):
+        copy_files.receive([Pieces()], root, {"entries": rows}, lambda event: None)
+    assert (root / "x").read_bytes() == b"\x01"

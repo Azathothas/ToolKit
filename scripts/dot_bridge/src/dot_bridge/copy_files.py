@@ -203,13 +203,25 @@ def receive(channels, target, manifest, event):
             event({"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)})
             last = now
 
+    # Actual filesystem identity also catches Unicode and short-name aliases.
+    published = set()
+
+    def identity(path):
+        info = path.lstat()
+        return (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(os.path.realpath(path))
+
     with ThreadPoolExecutor(max_workers=len(channels)) as pool:
         for index, (parts, size) in enumerate(rows):
             path = child(target, parts)
+            if published:
+                with contextlib.suppress(FileNotFoundError):
+                    if identity(path) in published:
+                        raise OSError("Two source entries have the same destination")
             if size is None:
                 if path.is_symlink():
                     raise OSError("Symlink in destination tree")
                 path.mkdir(exist_ok=True)
+                published.add(identity(path))
                 continue
             with contextlib.ExitStack() as stack:
                 file = stack.enter_context(staging(path))
@@ -257,6 +269,7 @@ def receive(channels, target, manifest, event):
                 channels[0].send(REQUEST.pack(index, VERIFY, bytes(32)))
                 if channels[0].recv() != b"verified":
                     raise OSError("Source verification failed")
+            published.add(identity(path))
     if rows[0][1] is None:
         channels[0].send(REQUEST.pack(0, VERIFY, bytes(32)))
         if channels[0].recv() != b"verified":
