@@ -244,6 +244,24 @@ def test_a_broken_supervisor_never_breaks_the_scheduled_check(place, monkeypatch
     assert "no openssl" in capsys.readouterr().err
 
 
+def test_a_list_that_is_missing_for_a_moment_ends_no_tunnel(place, monkeypatch):
+    """On Windows the file has no name for a moment while another process replaces it."""
+    register(place, "a")
+    place.supervisor = LocalSupervisor(place.home)
+    tasks = place.supervisor.value.tasks
+    until(lambda: "a" in tasks)
+    tunnel, path = tasks["a"], place.home / ".dot_bridge" / "machines" / "machines.json"
+    path.rename(path.with_suffix(".away"))
+    time.sleep(2.5)  # The supervisor looks once a second.
+    path.with_suffix(".away").rename(path)
+    time.sleep(1.5)
+    assert tasks.get("a") is tunnel and machines.supervisor(place.home)
+    monkeypatch.setattr(machine_supervisor, "MISSING_S", 1)
+    path.rename(path.with_suffix(".away"))
+    until(lambda: not machines.supervisor(place.home))
+    path.with_suffix(".away").rename(path)
+
+
 def test_one_supervisor_process_and_replacement_of_an_old_one(place, monkeypatch):
     from dot_bridge import gateway
 

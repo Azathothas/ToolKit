@@ -55,6 +55,7 @@ from .machine_link import (
 BEAT_S = 5
 SILENCE_S = 30
 MAX_DELAY_S = 60
+MISSING_S = 5  # So long the list of machines has to be missing before the tunnels end.
 STEADY_S = 60
 START_GAP_S = 0.25
 GATEWAY_WAIT_S = 60
@@ -277,7 +278,7 @@ class Supervisor:
         self.home, self.instance, self.version = home, instance, version
         self.root = home / ".dot_bridge" / "machines"
         self.gateway = Gateway(home)
-        self.machines, self.stamp = {}, None
+        self.machines, self.stamp, self.missing = {}, None, None
         self.tasks, self.wakes, self.streams, self.used = {}, {}, {}, {}
         self.servers, self.ports, self.notes = {}, {}, {}
         self.slots, self.recent = {}, {}
@@ -296,10 +297,14 @@ class Supervisor:
         try:
             info = path.stat()
         except FileNotFoundError:
-            self.machines, self.stamp = {}, None
+            # On Windows the file can be missing for a moment while another process replaces it.
+            self.missing = self.missing or time.monotonic()
+            if time.monotonic() - self.missing >= MISSING_S:
+                self.machines, self.stamp = {}, None
             return
         except OSError:
             return
+        self.missing = None
         if self.stamp != (stamp := (info.st_mtime_ns, info.st_size)):
             try:
                 rows = ours(json.loads(path.read_text(encoding="utf8"))["machines"], self.home)
