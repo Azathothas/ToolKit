@@ -6,6 +6,7 @@ it costs the same for one machine and for thirty. Each value is as old as the la
 answer says how old that is."""
 
 import json
+import stat
 import sys
 import time
 
@@ -121,10 +122,16 @@ def profile_machines(place, profile, now):
     from .env_access import Environments
 
     machines = []
-    if not (place / ".dot_bridge" / "env" / "leases.json").is_file():
-        return [], {}
+    path = place / ".dot_bridge" / "env" / "leases.json"
     unread = {}
     try:
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            pass  # The registry reader checks for a writer between renames.
+        else:
+            if not stat.S_ISREG(mode):
+                return [], {f"{profile}: leases": "invalid_registry"}
         rows = Environments(place, None, None).records(errors=unread)
     except Exception as exc:  # noqa: BLE001
         rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}

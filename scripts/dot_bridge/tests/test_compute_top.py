@@ -632,3 +632,10 @@ def test_operator_guide_shows_fleet_commands_and_copy_recovery():
         "compute down LEASE --skip-copy",
     ):
         assert command in guide
+
+
+def test_each_fails_when_the_registry_is_not_a_file(tmp_path, capsys):
+    (tmp_path / ".dot_bridge/env/leases.json").mkdir(parents=True)
+    code = cli.main(["--codex-home", str(tmp_path), "compute", "each", "--this-profile", "--", "true"])
+    answer = json.loads(capsys.readouterr().out)
+    assert code == 1 and answer["errors"] and not answer["machines"]
