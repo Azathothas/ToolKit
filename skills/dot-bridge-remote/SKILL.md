@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9ee9ff29c12312fd9d1509d4c7e76475cb530cd413ed2b1da87fad54e2bbaded -->
+<!-- bridge-sha256: PinnedSha256=dd5569e9ac05cf55c260492b88f089ac0c62b71c8b021b6fe15654f8272d5765 -->
 
 # dot-bridge-remote
 
@@ -23,7 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work while the lease timer runs. On Windows, a direct `uv tool install --force` does not, and leaves a broken installation. End the timer first in PowerShell: `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`. Start it again with `dot_bridge compute autostart check`.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 

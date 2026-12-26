@@ -162,7 +162,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work while the lease timer runs. On Windows, a direct `uv tool install --force` does not, and leaves a broken installation. End the timer first in PowerShell: `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`. Start it again with `dot_bridge compute autostart check`.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
 
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.0` on Unix or `-Ref dot-bridge-v0.2.0` on Windows.
 
