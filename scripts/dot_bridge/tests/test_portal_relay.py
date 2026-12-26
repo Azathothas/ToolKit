@@ -300,12 +300,19 @@ def children(m):
 def test_a_death_during_a_replacement_leaves_one_relay_that_serves(machine, router, victim):
     m, sshd = machine(), router()
     m.plain(sshd.pid)
-    old, program = m.record["pid"], m.home / ".local/bin/podportal"
-    m.digest = m.install("podportal.new", program.read_bytes() + b"\n# another build\n")
-    os.replace(m.home / ".local/bin/podportal.new", program)
+    program = m.home / ".local/bin/podportal"
     with ThreadPoolExecutor(1) as pool:
-        call = pool.submit(m.plain, sshd.pid)
-        fresh = until(lambda: [pid for pid in children(m) if pid != old] or call.done())
+        for _ in range(5):
+            old = m.record["pid"]
+            m.digest = m.install("podportal.new", program.read_bytes() + b"\n# another build\n")
+            os.replace(m.home / ".local/bin/podportal.new", program)
+            call = pool.submit(m.plain, sshd.pid)
+            fresh = until(lambda: [pid for pid in children(m) if pid != old] or call.done())  # noqa: B023
+            if fresh is not True:
+                break
+            assert call.result(60) == "", "a replacement that nobody disturbed"
+        else:
+            pytest.fail("each replacement was over before this test saw it")
         killed = old if victim == "the old one" else fresh[0]
         try:
             os.kill(killed, signal.SIGKILL)

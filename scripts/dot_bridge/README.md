@@ -162,6 +162,8 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
+
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.0` on Unix or `-Ref dot-bridge-v0.2.0` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
@@ -1656,6 +1658,7 @@ Supervisor checkpoints under `$CODEX_HOME/supervise`, and agent and delegation r
 - Room route: the model picker is cosmetic, cancellation does not interrupt the Dot, and messages from other triggers can appear in a reply.
 - Forks cannot use the Dot's own workspace. The bridge shares the account fork slot across profiles. Each owned configuration has a draft slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
 - Online containers use an egress proxy. Verify installed tools on the selected image.
+- A start whose request got no answer can leave a machine that nobody can find or end. It ends by itself at most about 6 hours later. The start says so with the time.
 - Check recent refusals in `agent_capabilities.quota.limits`. They give no account balance.
 - The Codex-credit quota gate uses a cached preflight. After the credit reset time shown by `doctor`, the cache may still refuse until it expires. Recheck with `doctor --live`.
 - Each spawn accepts up to <!--fact:agents.assignments-->4<!--/fact--> assignments. Each MCP session can run up to <!--fact:agents.running_workers-->8<!--/fact--> workers.
@@ -5900,6 +5903,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
+     The command shows the whole line. Take it as it is.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
@@ -6286,8 +6290,8 @@ within five minutes. Check the last tick in compute status. A failed final copy 
 `compute down` stays pending: the timer copies the outputs if the container comes back.
 
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft. Progress goes to stderr. After
-an acknowledged discard, the command polls the original lease for up to six minutes for deletion and by-ID absence.
-A pending result includes the cause and recovery command.
+an acknowledged discard, the command waits up to six minutes until the service calls the machine deleted. A pending
+result includes the cause and recovery command.
 
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
@@ -6313,7 +6317,7 @@ Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls
 
 `dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
 writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
-key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
+key for this share alone, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
 `ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
 of the lease or another lease.
 
@@ -6322,8 +6326,11 @@ One folder is for one receiver. Leases of several profiles and builds can go int
 at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a public key, and no private key is made.
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
-too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started on the lease end, also those of sudo and those in the background. Containers and services
+too.
+
+`compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
+programs that bob started on the lease end, also those of sudo and those in the background. A later login of bob with
+that folder says that the share is over. Containers and services
 that bob made stay, because the machine runs them. If it does not answer, or a program does not end, the lease timer
 repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
@@ -6340,7 +6347,8 @@ over:
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
 - While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
   bob left in the background.
-- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
+- Each share has a key of its own. After `--off` or its end the old folder opens nothing any more, also not the next
+  share with bob, so give bob the new one. A key that bob gave you with `--key` is bob's, and opens each share for it.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
 - The connections of bob count with yours for the limit of the relay.
@@ -6395,9 +6403,12 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
-After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
-between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
-in the hands of the old timer says so and waits 3 minutes at most.
+After `dot_bridge update` or an installer of the release, the running timer notices the new program within about 10
+seconds. It ends its visits between two steps and starts the new timer. A guest that boots at that moment delays this. A
+command that finds a lease in the hands of the old timer says so and waits 3 minutes at most.
+
+On Windows, a direct `uv tool install --force` cannot replace the files of a running timer. The installation text at the
+start of this document has the command that ends the timer first.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.
@@ -6419,15 +6430,16 @@ platform.
 Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
 question. `env stop` asks by the same rule if the handle is a compute lease.
 
-If the reply to the request for a container is lost, the start reports that one may exist. Bridge limit (fixed): 180
-seconds after the request, the lease timer or `compute reap HANDLE` settles it. If the configuration has no container,
-the name and the configuration are free again.
+If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
+record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute
+reap HANDLE` and `compute down HANDLE` say so with the time. Bridge limit (fixed): 180 seconds after the request, the
+lease timer or `compute reap HANDLE` frees the name and the configuration, and you can start again.
 
-If it has one, the bridge looks into it first, because another computer of yours can have started it. The lease of
-another computer is left alone, and this start is over. A container with programs or new files, or one that does not
-answer, is left alone too, and the start stays open until that container ends. A stopped container can come back with
-its files, so it counts as ended only when its grant is over. Only a container from the time of the request that nobody
-marked or used within 10 minutes is ended.
+If the configuration shows a container, the bridge looks into it first, because another computer of yours can have
+started it. The lease of another computer is left alone, and this start is over. A container with programs or new
+files, or one that does not answer, is left alone too, and the start stays open until that container ends. A stopped
+container can come back with its files, so it counts as ended only when its grant is over. Only a container from the
+time of the request that nobody marked or used within 10 minutes is ended.
 
 That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
 not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the

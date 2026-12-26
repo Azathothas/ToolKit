@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=1a022b400667101727f30815a9c84ded0433383a6fdfc3b4a2e096308a205e24 -->
+<!-- bridge-sha256: PinnedSha256=48c92b47e1ea8f97b414686d9cfcafedf9eb57aba7dcca7935f4db499dbe30df -->
 
 # dot-bridge-cloud
 
@@ -22,6 +22,8 @@ Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Regist
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
+
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -203,6 +205,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
+     The command shows the whole line. Take it as it is.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.

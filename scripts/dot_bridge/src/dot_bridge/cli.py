@@ -2516,6 +2516,14 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             issues.append(f"The check of leases and cloud machines failed ({code}). Run dot_bridge doctor again.")
     elif checks["environments"].get("pending"):
         issues.append(checks["environments"].get("recovery", "Environment cleanup pending. Retry dot_bridge env gc."))
+    from .compute_autostart import hint, timer_health
+
+    timer = checks["lease_timer"] = timer_health(pctx.codex_home)
+    if timer["leases"] and not timer["running"]:
+        issues.append(
+            f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "
+            f"Start it: {hint(pctx.codex_home, 'check')}"
+        )
     from .analytics import start_failure_advisory
     from .diagnostic_state import gateway_log_path, log_path, reported_log_path
 
@@ -2870,9 +2878,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "update":
+            from .compute_unsaved import terminal_question
             from .updater import update_release
 
-            result = update_release(args)
+            ask = None if args.as_json or args.unattended else terminal_question()
+            result = update_release(args, ask=ask)
             _emit(result, as_json=args.as_json)
             return int("error" in result)
 
@@ -3706,7 +3716,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = None, run_known_host(manager, args.handle)
                 elif args.compute_action == "ssh-config":
-                    from .compute_session import ssh_config, write_ssh_names
+                    from .compute_session import include_line, ssh_config, write_ssh_names
                     from .fileio import atomic_write_bytes
 
                     config = ssh_config(pctx.codex_home, route=args.route)
@@ -3718,6 +3728,9 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     if args.output is None:
                         sys.stdout.write(config)
+                    else:  # In two forms on Windows: Git's own ssh silently leaves out the first one.
+                        line = include_line(args.output.resolve())
+                        print(f"For ssh NAME.dbr, put this line at the top of ~/.ssh/config:\n{line}", file=sys.stderr)
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect

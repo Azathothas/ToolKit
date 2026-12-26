@@ -29,6 +29,7 @@ from .compute_draft import (
     require,
     service_time,
     undispatched,
+    unseen_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
 from .compute_record import clock_text, describe, holder, step
@@ -1133,6 +1134,11 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
         if row is None:
             state = {"status": "observed", "checkpoint": "refused"}.get(action, "released")
             out.update(state=state, reason=NO_ACTIVE_RECORD)
+            # The lease timer can have given up a start without an answer before anybody asked.
+            with suppress(OSError, ValueError, TypeError, AttributeError):  # A damaged receipt changes nothing.
+                until = (manager.released_status(worker) or {}).get("unseen_until", 0)
+                if until > time.time():
+                    out["detail"] = unseen_text(until)
             return out, int(action == "checkpoint")
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)

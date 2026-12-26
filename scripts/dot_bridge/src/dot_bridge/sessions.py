@@ -48,7 +48,7 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .fileio import _warn_not_private, atomic_write_text
+from .fileio import REPLACE_ATTEMPTS, _warn_not_private, atomic_write_bytes
 from .registry import process as bridge_env
 from .room_protocol import RoomUploads
 from .ws import DotsWsClient, TurnTiming
@@ -181,11 +181,11 @@ def parse_context_window_arg(value: Any, *, field_name: str = "context_window") 
     return parse_optional_int(value, field_name=field_name)
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, attempts: int = REPLACE_ATTEMPTS) -> None:
     """Private state files: owner-only (fileio.restrict_to_owner) before they appear under their name."""
     _ensure_private_dir(path.parent)
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    if atomic_write_text(path, serialized, private=True) is False:
+    if atomic_write_bytes(path, serialized.encode("utf-8"), private=True, attempts=attempts) is False:
         _warn_not_private(path)
 
 

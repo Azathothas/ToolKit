@@ -33,6 +33,7 @@ from dot_bridge.runtime_env import CodexCandidate
 AWAY = Unreachable("no answer from the portal (gaierror). Check the network")
 OPENED = SimpleNamespace(name="tunnel")
 UNOPENED = platform.Stream._unopened
+UNOPENED_FAULT = platform.unreachable("No.")
 
 
 @pytest.fixture
@@ -753,12 +754,36 @@ def test_only_a_plain_environment_id_gets_into_a_command(lease, name):  # noqa: 
         platform.server_argv(["client"], {**proven(lease, 5), "environment_id": name})
 
 
+NOTE = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE"
+
+
 def test_openssh_gets_no_note_about_the_handles_of_its_parent(tmp_path, monkeypatch):
     """OpenSSH on Windows starts `compute proxy` with this note, and `compute proxy` starts another OpenSSH. With the
     note that one never answered. Seen with a real server; without one both cases look the same."""
-    note = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE"
-    monkeypatch.setenv(note, "AAAAAAICAwA=")
-    assert note.upper() not in {name.upper() for name in platform.environment(tmp_path)}
+    monkeypatch.setenv(NOTE, "AAAAAAICAwA=")
+    assert NOTE.upper() not in {name.upper() for name in platform.environment(tmp_path)}
+
+
+@pytest.mark.parametrize("token", [None, "t"])
+def test_a_login_into_a_pipe_of_ours_gets_no_such_note(lease, monkeypatch, token):  # noqa: F811
+    """The whole bridge can run below a login to a Windows PC, and has the note then. A login that shows its output to
+    the user has the handles of the parent, so it keeps the note."""
+    proven(lease, 5)
+    monkeypatch.setenv(NOTE, "AAAAAAICAjI=")
+    seen = []
+    done = subprocess.CompletedProcess([], 0, b"", b"")
+    started = SimpleNamespace(**vars(subprocess))
+    started.run = started.Popen = lambda argv, **options: seen.append(options.get("env")) or done
+    monkeypatch.setattr(session, "subprocess", started)
+    monkeypatch.setattr(calls, "subprocess", started)
+    row = lease.m.record(HANDLE)
+    with session.ticket(token):
+        session.ssh(lease.m, HANDLE, row, "portal", ["true"], capture_output=True)
+        calls._spawn(*session.ssh_invocation(lease.m, HANDLE, row, "portal", ["true"]), None)
+        session.ssh(lease.m, HANDLE, row, "portal", ["true"])
+    has = [NOTE.upper() in {name.upper() for name in (os.environ if env is None else env)} for env in seen]
+    assert has == [False, False, True]
+    assert all(env.get(session.TICKET_ENV) == token and "PATH" in {n.upper() for n in env} for env in seen[:2])
 
 
 @pytest.mark.parametrize(
@@ -1066,6 +1091,52 @@ def test_when_all_fail_the_portal_has_the_last_word(lease, tunnel, home, monkeyp
     said = capsys.readouterr().err
     assert "the tailnet failed too: " in said and "the platform route failed too: " in said
     assert said.splitlines()[-1].startswith("dot_bridge compute proxy: portal_missing")
+
+
+OVER = BridgeError("The service has ended this lease.", code="environment_unverified", details={"reason": "deleted"})
+
+
+@pytest.mark.parametrize("left_out", [False, True])
+def test_no_guest_is_reached_past_the_service_that_ended_its_lease(race, home, capsys, left_out):
+    """The guest still runs, and the last proof is some seconds old. The portal asks the service again, and so does the
+    way that does not touch it: it must not be open before the answer is there."""
+    enrolled(race.m)
+    if left_out:
+        row = race.m.record(HANDLE)
+        row["compute"]["platform"] = {"ok": False, "at": time.time(), "paused_until": time.time() + 60, "fails": 1}
+        race.m._store(HANDLE, row)
+
+    def refused(*args, **options):
+        time.sleep(1.0)
+        raise session.Replaced("Gone.", code="environment_replaced", details={"reason": "replaced", "changed": []})
+
+    race.live.side_effect = refused
+    assert race.run(Way("tunnel", fault=UNOPENED_FAULT), Way("portal", fault=refusal(403))) == 77
+    assert race.pumped == [] and home.calls == 0 and "proof" not in race.m.record(HANDLE)["compute"]
+    assert "environment_replaced" in capsys.readouterr().err
+    # From now on nobody dials at all.
+    assert race.run(Way("tunnel"), Way("portal")) == 77 and race.pumped == [] and race.portal.calls == 0
+
+
+def test_a_service_that_is_away_does_not_close_the_tailnet(race, home):
+    """That is what this way is for: the proof of the last minutes counts, as for every login."""
+    enrolled(race.m)
+    race.live.side_effect = AWAY
+    assert race.run(Way("tunnel", fault=UNOPENED_FAULT), Way("portal", fault=AWAY)) == 0
+    assert race.pumped == ["tailnet"] and race.live.called
+
+
+@pytest.mark.parametrize("alone", ["named", "the only one"])
+def test_compute_ssh_over_the_tailnet_alone_asks_the_service(client, alone):
+    """No ProxyCommand runs on this way, so nothing behind it would find out that the lease is over."""
+    enrolled(client.m)
+    if alone != "named":
+        row = client.m.record(HANDLE)
+        row["compute"]["routes"]["portal"] = {"ok": False, "reason": "portal_closed"}
+        client.m._store(HANDLE, row)
+    client.live.side_effect = OVER
+    out, code = admission.connect(client.m, arguments("tailnet" if alone == "named" else "auto"))
+    assert code == 1 and out["state"] == "refused" and client.ran == [] and client.live.call_count == 1
 
 
 def test_two_ways_that_hang_get_the_tailnet_beside_them(race, home, capsys):

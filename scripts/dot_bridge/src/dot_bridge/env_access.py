@@ -1181,8 +1181,10 @@ def _unknown_create_action(row, worker):
     if age is not None and age <= DRAFT_SETTLE_S:
         due = dt.datetime.fromtimestamp(row.get("create_at", row.get("created")) + DRAFT_SETTLE_S + 1, dt.UTC)
         when = f"After {due:%H:%M:%S} UTC, run"
+    from .compute_draft import unseen_text, unseen_until
+
     return (
-        "The service did not confirm the new container, so one may exist. "
+        f"{unseen_text(None if age is None else unseen_until(row))} "
         f"{when} dot_bridge env gc --recheck {worker}. It checks only this request. "
         "An open worker server or gateway also checks by itself from then on."
     )
@@ -1453,10 +1455,22 @@ class Environments:
                     return rows
                 break
             except FileNotFoundError:
-                return {}
+                if self._no_map():
+                    return {}
             except (ValueError, OSError):
                 continue
         raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    def _no_map(self):
+        """No lease was stored yet. On Windows the file can also be missing for a moment while a writer replaces it,
+        and every writer holds the lock. Without the lock file there was none."""
+        if not os.path.exists(self.lock.lock_file):
+            return True
+        try:
+            with self.lock.acquire(timeout=0):
+                return not self.path.exists()
+        except Timeout:
+            return False
 
     @staticmethod
     def _validate_record(worker, row):
@@ -1544,6 +1558,8 @@ class Environments:
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
         from .worker_plane import _check_fork_publication, registry_publication
 
+        if "compute" in (row or {}):
+            row.setdefault("identity_conflict", OTHER_RELEASES)  # Also for a machine that a test build made.
         root = self.home / ".dot_bridge" / "workers"
         tid = (row or {}).get("thread_id")
         # 0.1.13: a thread publication is fenced against fork archival. Branch: validate only the rows this
@@ -2137,7 +2153,6 @@ class Environments:
             ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
             cfg = steady("Reading the configuration", lambda: service.read(ident))
             require(cfg.get("name") == compute_config, "Compute configuration name changed.")
-            row["identity_conflict"] = OTHER_RELEASES
             row["compute"] = {
                 "schema": SCHEMA,
                 "generation": worker,
@@ -2439,8 +2454,10 @@ class Environments:
         return started - slack <= created - server_clock_offset() <= ended + slack
 
     def _reconcile_draft(self, worker, row):
-        """After the grace period verify absence, or recover the exact draft observed during creation.
+        """After the grace period give up the start, or recover the exact draft observed during creation.
 
+        A configuration without a draft is no proof that no machine exists: it names none for a running one either.
+        Nothing finds such a machine, so holding the reservation for it would help nobody (compute_draft.unseen_until).
         A container that is there is looked into first. The time alone never ends one (found_container)."""
         from .cloud_worker_env import ConfigService, _field
 
@@ -2845,7 +2862,10 @@ class Environments:
 
     def _remove_released(self, slot, worker):
         row = self.record(worker)
-        if row and row["mode"] == "draft" and row.get("owner"):
+        member = (row or {}).get("compute") or {}
+        # A draft that the service still shows after its end, and until when a machine can run that nobody finds.
+        left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
+        if row and row["mode"] == "draft" and (row.get("owner") or left):
             from .sessions import _atomic_write_json
 
             directory = self.path.parent / "released"
@@ -2854,7 +2874,8 @@ class Environments:
                 directory / worker,
                 {
                     "worker": worker,
-                    "owner": row["owner"],
+                    "owner": row.get("owner"),
+                    **left,
                     "status": "released",
                     "phase": "deleted",
                     "released_at": time.time(),

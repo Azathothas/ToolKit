@@ -1,5 +1,6 @@
 """The door of a shared machine with a real OpenSSH server and client: `share_door` as it runs on a machine."""
 
+import contextlib
 import json
 import os
 import secrets
@@ -16,11 +17,32 @@ import pytest
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
 
+from test_compute_draft import lease  # noqa: E402, F401
+from test_compute_share import owner  # noqa: E402, F401
+from test_lease_locks import live  # noqa: E402, F401
+
 from dot_bridge import compute_share, share_door, share_folder
 
 PYTHON = "/usr/bin/python3"  # as on a machine
 # Of this run alone: a door ends every process with its mark, also those of another run on the same computer.
 A, B = secrets.token_hex(8), secrets.token_hex(8)
+
+
+HELD = "sleep 306"
+# A job of root on a machine whose sudo asks for a password: the system refuses each signal to it.
+HOLDS = """LOOK_S = 1
+def refusing(real, pid_of):
+    def signalled(target, number):
+        if Path("PLACE").exists():
+            with contextlib.suppress(FileNotFoundError):
+                if Path(f"/proc/{pid_of(target)}/cmdline").read_bytes() == b"sleep\\x00306\\x00":
+                    raise PermissionError
+        return real(target, number)
+    return signalled
+os.kill = refusing(os.kill, int)
+signal.pidfd_send_signal = refusing(signal.pidfd_send_signal, lambda handle: next(
+    line.split()[1] for line in Path(f"/proc/self/fdinfo/{handle}").read_text().splitlines() if line[:4] == "Pid:"))
+"""
 
 
 @pytest.fixture
@@ -35,11 +57,17 @@ def machine(tmp_path):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(tmp_path / who)], check=True)
         keys[who] = share_folder.public_key((tmp_path / f"{who}.pub").read_text())
     said, revision = {}, [0]
+    held = tmp_path / "held"  # While it is there, nobody ends a program with the words of HELD.
 
     def apply(shares, rev=None):
         revision[0] = rev or revision[0] + 1
         spec = json.dumps({"revision": revision[0], "shares": shares})
-        argv = [PYTHON, "-IB", "-c", compute_share.PROGRAM.read_text(), "apply", spec]
+        program = compute_share.PROGRAM.read_text()
+        if held.exists():
+            program = program.replace("LOOK_S = 30", HOLDS.replace("PLACE", str(held))).replace(
+                '"sudo", "-n"', '"false"'
+            )
+        argv = [PYTHON, "-IB", "-c", program, "apply", spec]
         done = subprocess.run(argv, env=env, cwd="/tmp", capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
         out = json.loads(done.stdout)
@@ -63,9 +91,9 @@ def machine(tmp_path):
         pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         return run(argv, env=env, **pipes, **options)
 
-    yield SimpleNamespace(
-        home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=home / ".local/state/dot-bridge-shares"
-    )
+    top = home / ".local/state/dot-bridge-shares"
+    yield SimpleNamespace(home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=top, env=env, held=held)
+    held.unlink(missing_ok=True)
     apply({})
 
 
@@ -76,6 +104,13 @@ def until(check, seconds=15):
             return True
         time.sleep(0.1)
     return False
+
+
+def commands():
+    for name in os.listdir("/proc"):
+        if name.isdigit() and running(name):
+            with contextlib.suppress(OSError):
+                yield Path(f"/proc/{name}/cmdline").read_bytes()
 
 
 def running(pid):
@@ -142,7 +177,9 @@ def test_taking_it_back_ends_everything_of_this_receiver_and_nothing_else(machin
 SUDO = "sudo -n" if subprocess.run(["sh", "-c", "sudo -n true"], capture_output=True).returncode == 0 else ""
 LOST = {
     "clean": "env -i /bin/sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'",
-    "own session": "env -i setsid /bin/sh -c 'setsid sleep 304 >/dev/null 2>&1 & sleep 0.3; pgrep -n -x sleep'",
+    # The job tells its own number. The newest `sleep` of the machine can be that of another test.
+    "own session": "env -i setsid /bin/sh -c '"
+    'setsid sh -c "echo \\$\\$; exec sleep 304 >/dev/null 2>&1" & sleep 0.3' + "'",
     **({"sudo": f"{SUDO} sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'"} if SUDO else {}),
 }
 
@@ -184,6 +221,70 @@ def test_a_connection_that_left_a_job_is_no_open_one(machine):
     assert until(lambda: not list((machine.top / A / "run").iterdir()), 5) and seen()["logins"] == 1
 
 
+@pytest.mark.parametrize("way", ["taken back", "taken back while connected", "its time"])
+def test_a_job_that_cannot_be_ended_is_told_until_it_is_gone(machine, way):
+    """The door alone, with a process that takes no signal of its user. `withdrawn` must not be said while it runs."""
+    machine.held.touch()
+    machine.apply({A: machine.door("bob", minutes=0.05 if way == "its time" else 10), B: machine.door("eve")})
+    start = f"env -i sh -c 'nohup {HELD} >/dev/null 2>&1 & echo $!'"
+    if way == "taken back while connected":
+        session = machine.ssh(A, "bob", start + "; sleep 60", popen=True)
+        job = int(session.stdout.readline())
+    else:
+        job = int(machine.ssh(A, "bob", start).stdout)
+    if way == "its time":
+        time.sleep(5)  # The time is over, and the door has tried it by itself.
+    for _ in range(3):
+        out = machine.apply({B: machine.door("eve")})
+        assert running(job) and "1 of its programs did not end" in out["failed"].get(A, "told as ended"), out
+        assert machine.ssh(A, "bob", "true").returncode == 255 and machine.ssh(B, "eve", "true").returncode == 0
+    if way == "taken back while connected":
+        assert session.wait(15) != 0 and session.communicate()
+    machine.held.unlink()
+    out = machine.apply({B: machine.door("eve")})
+    assert out["failed"] == {} and not (machine.top / A).exists() and until(lambda: not running(job), 5)
+    assert not any(b"door.py" in line and A.encode() in line for line in commands())
+
+
+def test_the_door_ends_such_a_job_by_itself_as_soon_as_it_can(machine):
+    machine.held.touch()
+    machine.apply({A: machine.door("bob", minutes=0.05)})
+    job = int(machine.ssh(A, "bob", f"env -i sh -c 'nohup {HELD} >/dev/null 2>&1 & echo $!'").stdout)
+    time.sleep(5)
+    assert running(job)
+    machine.held.unlink()
+    assert until(lambda: not running(job), 8) and until(lambda: not list((machine.top / A / "run").glob("*.jobs")), 5)
+
+
+@pytest.mark.parametrize("roots", [False, True])
+def test_a_number_that_went_to_another_process_is_not_hit(monkeypatch, roots):
+    """The process of the last look has ended, and the system gave its number to somebody else before the signal."""
+    other = subprocess.Popen(["sleep", "300"])
+    real, looks = share_door.birth, []
+    found = [{other.pid}]
+    monkeypatch.setattr(share_door, "birth", lambda pid: looks.append(pid) or ("1" if len(looks) == 1 else real(pid)))
+    helped, run = [], subprocess.run
+    if roots:  # The first signal is refused, and the helper of sudo is asked, here without sudo.
+
+        def closed(*words):
+            raise PermissionError
+
+        def helper(argv, **options):
+            helped.append(run([PYTHON if word == sys.executable else word for word in argv[2:]], **options))
+
+        monkeypatch.setattr(share_door.os, "pidfd_open", closed)
+        monkeypatch.setattr(share_door.subprocess, "run", helper)
+    try:
+        assert share_door.end(lambda: found.pop() if found else set())[0] == 1
+        assert other.poll() is None and len(helped) == roots
+        if roots:  # And with the right start time it does its work.
+            helper(["sudo", "-n", PYTHON, "-IB", "-c", share_door.source(), "strike", f"{other.pid}-{real(other.pid)}"])
+            assert other.wait(5) == -signal.SIGKILL
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path, monkeypatch):
     """As one of root on a machine whose sudo asks for a password. The door is shut all the same."""
     folder = tmp_path / A
@@ -194,7 +295,7 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     monkeypatch.setattr(share_door, "members", lambda ident: {job.pid})
     monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
     with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
-        patch.setattr(share_door.os, "kill", lambda pid, number: (_ for _ in ()).throw(PermissionError))
+        patch.setattr(share_door.os, "pidfd_open", lambda pid: (_ for _ in ()).throw(PermissionError))
         patch.setattr(share_door.subprocess, "run", lambda *a, **k: None)
         share_door.close(folder)
     assert folder.exists() and not (folder / "until").exists()
@@ -301,8 +402,52 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     # Taken back in the record alone: the machine was not told.
     record.write_text(json.dumps({"compute": {"shares": {"bob": {**entry, "ended": time.time()}}}}))
     assert session.wait(15) == 255 and "The owner ended this share" in session.communicate()[1]
-    done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
-    assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+    for told in (False, True):  # And the same words after `compute share dev --off`, for as long as he has the folder.
+        done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
+        assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+        assert "not shared with bob, or not any more" in done.stderr and "resolve" not in done.stderr
+        if not told:
+            share_folder.drop(folder, "dev", "0" * 12, host_key, ended=True)
+
+
+def test_the_folder_of_a_share_that_was_taken_back_opens_no_later_one(owner, machine, tmp_path, monkeypatch):  # noqa: F811
+    """Somebody has a copy of bob's old folder. bob gets the machine again, and only his new folder opens it."""
+
+    def on_machine(manager, row, argv, timeout=90):
+        done = subprocess.run(argv, env=machine.env, cwd="/tmp", capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    monkeypatch.setattr(compute_share, "on_machine", on_machine)
+
+    def login(folder, ident):
+        """The way of this folder's ssh_config, and whoever has the copy leaves out what stands in his way."""
+        (key,) = [path for path in folder.glob("key*") if not path.suffix]
+        argv = [
+            "ssh",
+            "-F",
+            str(folder / "ssh_config"),
+            "-i",
+            str(key),
+            "-o",
+            "BatchMode=yes",
+        ]
+        argv += ["-o", f"ProxyCommand=sh -c '{compute_share.SERVE}' _ {ident}", "-o", "StrictHostKeyChecking=no"]
+        argv += ["-o", "UserKnownHostsFile=/dev/null", "dev", "echo in"]
+        pipes = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return subprocess.run(argv, env=machine.env, **pipes)
+
+    copy = tmp_path / "copy"
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    first = owner.entry()["id"]
+    shutil.copytree(owner.folder, copy)
+    assert login(owner.folder, first).stdout == login(copy, first).stdout == "in\n"
+    assert owner.run("dev", "--off")[1] == 0 and login(copy, first).returncode == 255
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    second = owner.entry()["id"]
+    done = login(copy, second)
+    assert done.returncode == 255 and "Permission denied (publickey)" in done.stderr and done.stdout == "", done
+    assert login(owner.folder, second).stdout == "in\n"
 
 
 def test_the_owner_closes_the_way_over_the_tailnet_and_opens_it_again(machine):

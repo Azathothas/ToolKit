@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import threading
+import time
 import tomllib
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -148,7 +149,12 @@ def test_malformed_frames(server, encoding, encode):
     ) as c:
         for path in ("/v1/responses", "/mcp"):
             for raw in (data[:-3], data + b"junk", data + data):
-                response = c.post(path, content=raw)
+                # The server takes one request at a time here. The one before gives its place back after its answer.
+                for _ in range(100):
+                    response = c.post(path, content=raw)
+                    if response.status_code != 503:
+                        break
+                    time.sleep(0.02)
                 assert response.status_code == 400 and "invalid_compressed_body" in response.text
     server.dispatcher.handle_message.assert_not_called()
     server.bundle.delegates.delegate.assert_not_called()

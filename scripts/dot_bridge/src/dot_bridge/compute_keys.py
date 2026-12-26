@@ -56,6 +56,19 @@ def binary(name):
     return path
 
 
+# OpenSSH on Windows tells its children with this which kind of handles they got, and every program below a login to a
+# Windows PC, or below a ProxyCommand, inherits it. An OpenSSH that gets a pipe there takes the note for its own handles
+# and never ends (MEASURED with 9.5p2: a login into a pipe hangs with it and takes 0.4 s without).
+HANDLE_NOTE = "_POSIX_FD_STATE"
+
+
+def own_pipes(env=None):
+    """The environment (None: that of this process) for an OpenSSH that writes into a pipe of ours."""
+    given = bridge_env.copy() if env is None else env
+    kept = {name: value for name, value in given.items() if not name.upper().endswith(HANDLE_NOTE)}
+    return env if len(kept) == len(given) else kept
+
+
 def identity(home, worker):
     """Generate only on the PC. Return the public half through the keygen pipe."""
     with directory(home, worker, create=True) as parent:

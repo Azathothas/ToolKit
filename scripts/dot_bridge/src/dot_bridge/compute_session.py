@@ -927,6 +927,10 @@ def helper(verb, manager, host, body):
     except KeyboardInterrupt:
         return INTERRUPTED  # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say.
     except Exception as exc:
+        from .compute_admission import restart_words
+
+        with suppress(BridgeError, OSError, ValueError):
+            exc = restart_words(manager, resolve_handle(manager, host), exc)
         sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
         return failure(exc)[2]
 
@@ -1269,6 +1273,8 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
     extra = {**({"host_plane": True} if host_plane else {}), **({"forwards": forwards} if forwards else {})}
     argv, env = ssh_invocation(manager, worker, row, route, command, tty=tty, identity=identity, **extra)
+    if kwargs.get("capture_output"):
+        env = compute_keys.own_pipes(env)
     if env is not None:
         kwargs["env"] = env
     if kwargs.get("capture_output") and "stdin" not in kwargs and kwargs.get("input") is None:

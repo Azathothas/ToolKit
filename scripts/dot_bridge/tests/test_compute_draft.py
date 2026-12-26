@@ -17,7 +17,7 @@ from test_cloud_worker_env import ready_config
 
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import compute_draft as compute
-from dot_bridge import compute_portal
+from dot_bridge import compute_lifecycle, compute_portal
 from dot_bridge import env_access as env
 from dot_bridge.cloud_worker_env import ConfigService
 from dot_bridge.errors import AsbRpcError, BridgeError
@@ -79,7 +79,6 @@ def lease(tmp_path, monkeypatch):
         environment_config_id=cfg["id"],
         environment_id="env-id",
         draft_id="draft",
-        identity_conflict=env.OTHER_RELEASES,
         compute={
             "schema": compute.SCHEMA,
             "class": "dot_draft",
@@ -1053,7 +1052,9 @@ def test_a_start_waits_for_an_unfinished_build_of_its_configuration(lease):
         verify()
 
 
-def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
+def test_guest_discard_retries_original_id_and_needs_the_end_of_its_machine(lease):
+    """It demanded until 2026-12-26 that the draft is gone by its id. The service shows an ended one for good, so each
+    guest stayed pending. Now the machine and our discard decide, and the configuration can object."""
     from dot_bridge.errors import AsbRpcError
 
     f = lease
@@ -1082,14 +1083,117 @@ def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
     f.m.service.status.side_effect = lambda env: {"phase": "deleted" if deleted else "running", "status": "connected"}
     f.m._wait = Mock(return_value={"phase": "deleted"})
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    f.cfg["draft"] = {"id": "draft"}
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
     assert f.m.record(HANDLE)["discard_ack"] and revisions == [1, 2]
     absent = True
-    f.cfg["draft"] = {"id": "draft"}
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
     f.cfg.pop("draft")
     assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
     assert f.m.record(HANDLE) is None and revisions == [1, 2]
+
+
+@pytest.fixture
+def leaving(lease):
+    """A guest at its end, and the service as measured on 2026-12-26: the read by its id goes on as before, a discard is
+    accepted again and again, and the configuration names no draft, as for a living machine."""
+    f = lease
+    f.row["compute"]["guest_options"] = {"net": "podnet"}
+    f.row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, f.row)
+    f.phase, f.discards, f.ends = "running", [], True
+
+    def rpc(method, body):
+        if method != "DISCARD_ONBOARDING":
+            return f.reply
+        f.discards.append(body["draft_id"])
+        if f.ends:
+            f.phase = "deleted"
+        return {}
+
+    f.service._call.side_effect = rpc
+    f.m.service.status.side_effect = lambda env_id, **options: {"phase": f.phase, "status": "disconnected"}
+    f.m._wait = lambda env_id, starting: {"phase": f.phase}
+    f.stuck = lambda: f.m._store(HANDLE, {**f.m.record(HANDLE), "discard_ack": True, "discard_revision": 1})
+    f.reap = lambda: compute_lifecycle.command(f.m, "reap", HANDLE)
+    return f
+
+
+def test_a_guest_ends_although_the_service_still_shows_its_draft(leaving):
+    out, code = leaving.reap()
+    assert code == 0 and out["state"] == "released" and leaving.discards == ["draft"], out
+    assert leaving.m.record(HANDLE) is None
+    leaving.slot.release.assert_called_once()
+    assert leaving.m.released_status(HANDLE)["draft_listed"] == "draft"  # So that somebody can name it later.
+
+
+@pytest.mark.parametrize("by", ["reap", "the timer", "env gc"])
+def test_a_guest_that_was_stuck_like_this_is_released(leaving, by):
+    leaving.stuck()
+    leaving.phase = "deleted"
+    if by == "reap":
+        assert leaving.reap()[1] == 0
+    elif by == "the timer":
+        assert leaving.m._check_lease(HANDLE, leaving.m.record(HANDLE))
+    else:
+        assert leaving.m.gc(recheck=HANDLE)["released"] == [HANDLE]
+    assert leaving.m.record(HANDLE) is None and not leaving.discards
+
+
+def test_a_guest_whose_machine_ended_by_itself_sends_its_discard_once(leaving):
+    leaving.phase = "deleted"
+    assert leaving.reap()[1] == 0
+    assert leaving.discards == ["draft"] and leaving.m.record(HANDLE) is None
+
+
+OURS = {"id": "draft", "environment_id": "env-other"}
+ON_OUR_MACHINE = {"id": "another", "environment_id": "env-id"}
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["it runs on", "only stopped", "inferred", "not our discard", "our draft", "our machine", "no answer"],
+)
+def test_a_guest_waits_as_long_as_one_proof_is_missing(leaving, missing):
+    f = leaving
+    f.ends = False
+    f.stuck()
+    f.phase = {"it runs on": "running", "only stopped": "stopped"}.get(missing, "deleted")
+    if missing == "inferred":  # The service says nothing, and the grant is over.
+        f.phase = None
+        f.m._store(HANDLE, {**f.m.record(HANDLE), "compute": {**f.m.record(HANDLE)["compute"], "grant": 1.0}})
+    elif missing == "not our discard":
+        row = f.m.record(HANDLE)
+        del row["discard_revision"]
+        f.m._store(HANDLE, row)
+    elif missing in ("our draft", "our machine"):
+        f.cfg["draft"] = OURS if missing == "our draft" else ON_OUR_MACHINE
+    elif missing == "no answer":
+        f.service.read.side_effect = httpx.ConnectError("no route")
+    out, code = f.reap()
+    assert code == 1 and out["state"] == "pending" and f.m.record(HANDLE), out
+    f.slot.release.assert_not_called()
+    if missing == "no answer":
+        f.service.read.side_effect = None
+        assert out["cleanup_wait"] and f.reap()[1] == 0 and f.m.record(HANDLE) is None
+
+
+def test_a_new_draft_of_somebody_else_holds_nothing_back(leaving):
+    leaving.cfg["draft"] = {"id": "another", "environment_id": "env-other"}
+    assert leaving.reap()[1] == 0 and leaving.m.record(HANDLE) is None
+
+
+def test_a_draft_that_somebody_else_dropped_is_no_discard_of_ours(leaving):
+    """The first discard had no answer. Then the draft was gone and the machine stopped."""
+    row = leaving.m.record(HANDLE)
+    row["discard_revision"] = 1
+    leaving.m._store(HANDLE, row)
+    leaving.phase = "stopped"
+    leaving.service._call.side_effect = AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
+    leaving.cfg["draft"] = OURS  # Something else still keeps it.
+    leaving.reap()
+    row = leaving.m.record(HANDLE)
+    assert row is None or not compute.own_discard(row)
 
 
 @pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])

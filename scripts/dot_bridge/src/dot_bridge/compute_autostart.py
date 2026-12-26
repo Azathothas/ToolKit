@@ -6,6 +6,7 @@ check starts the timer if it is missing. The first `compute up` on the command l
 is removed with the last lease. A user who turned it off is never asked again and never finds it back."""
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -169,12 +170,58 @@ def disable(home):
             registration(home, "disable", service=Leases)
 
 
+def log(home, text):
+    """The scheduler runs the check without a terminal. So the log of the profile says what is wrong."""
+    from . import rpc_log
+    from .diagnostic_state import log_path
+
+    restore = rpc_log.configure(None, log_path(home))
+    try:
+        logging.getLogger("dot_bridge.compute").warning(text)
+    finally:
+        if restore:
+            restore()
+
+
+def check(home, dry_run=False):
+    """What the scheduler runs. Its receipt can be gone, or name another installation, while the leases of this home
+    still need their timer. So it starts the timer then, too, as each compute command does."""
+    from .compute_maintenance import ensure
+
+    try:
+        out = registration(home, "check", dry_run=dry_run, service=Leases)
+        if not out.get("refused") or dry_run:
+            return out
+        found = leases(home)
+        done = {"leases": len(found), "timer": ensure(home) if found else "not_needed", "autostart": state(home)}
+    except FAILURES as exc:
+        log(home, f"The scheduled check of the lease timer failed: {' '.join(str(exc).split())}")
+        raise
+    if done["timer"] == "started":
+        done["detail"] = (
+            "The check does not have its own registration here, and it started the lease timer all the same. "
+            f"Register it again: {hint(home, 'enable')}"
+        )
+        log(home, done["detail"])
+    return done
+
+
+def timer_health(home):
+    """For doctor: whether the leases of this home have the timer that renews them."""
+    from .compute_maintenance import alive
+
+    try:
+        return {"leases": len(leases(home)), "running": alive(home), "autostart": state(home)}
+    except FAILURES as exc:  # An unreadable lease map is named by the check of the environments.
+        return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}
+
+
 def command(home, action, *, dry_run=False, say=lambda text: None):
     """`compute autostart enable|disable|status|check`."""
     from .compute_maintenance import alive
 
     if action == "check":
-        return registration(home, "check", dry_run=dry_run, service=Leases)
+        return check(home, dry_run)
     if action == "disable" and not dry_run:
         disable(home)
     if action == "enable" and not dry_run:

@@ -148,6 +148,13 @@ def clock_text(seconds):
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def soon_text(seconds):
+    """`10:14 UTC (in 6 h)`, for a time of today or tomorrow."""
+    minutes = max(1, round((seconds - time.time()) / 60))
+    span = f"{minutes} min" if minutes < 90 else f"{round(minutes / 60)} h"
+    return f"{datetime.fromtimestamp(seconds, UTC):%H:%M} UTC (in {span})"
+
+
 def other_program(holder):
     """The holder runs another build of dot_bridge than this process, for example the one before an update.
 

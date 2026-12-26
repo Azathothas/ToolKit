@@ -426,7 +426,7 @@ def test_the_entry_point_hands_over_the_words_of_another_program(monkeypatch):
     from dot_bridge import __main__ as entry
 
     calls = []
-    monkeypatch.setattr(entry.subprocess, "call", lambda argv, env: calls.append((argv, env)) or 0)
+    monkeypatch.setattr("subprocess.call", lambda argv, env: calls.append((argv, env)) or 0)
     for words in (["run", "demo", "--", "codex", "-x:1", "--json", ""], ["check", "--json"]):
         monkeypatch.setattr("sys.argv", ["cg_profile", *words])
         assert entry.cg_profile() == 0

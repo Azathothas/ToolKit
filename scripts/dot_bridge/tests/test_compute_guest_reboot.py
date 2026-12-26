@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 from test_compute_dial import refusal
 from test_compute_draft import HANDLE, lease  # noqa: F401
-from test_compute_routes import ORIGIN, admitted_row
+from test_compute_routes import ORIGIN, admitted_row, args_for
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import (
@@ -323,6 +323,31 @@ def test_a_pass_that_failed_after_a_restart_is_repeated_without_help(guest, caps
     said = capsys.readouterr().err
     assert codes[-1] == 0 and set(codes[:-1]) == {75} and guest.passes == 3, said
     assert "the lease timer admits it again. This takes minutes. Not passed: R2" in said
+
+
+@pytest.mark.parametrize("what", [reboot, container])
+def test_every_login_in_the_first_seconds_of_a_restart_reads_the_same_sentence(guest, monkeypatch, capsys, what):
+    """Seen live: "Compute admission changed." and "Guest kit operation failed. ConnectionRefusedError"."""
+    sentence = "The guest restarts and is back in about 5 minutes. There is nothing to do."
+    what(guest)
+    for later in (20, 20, 100):  # The timer comes in the middle and begins its pass.
+        guest.now += later
+        capsys.readouterr()
+        assert session.run_proxy(guest.m, HANDLE) == 75
+        assert f"compute proxy: lease_restarted: {sentence}" in capsys.readouterr().err
+        out, code = admission.connect(guest.m, args_for())
+        assert code == 1 and out["reason"] == "lease_restarted" and out["detail"] == sentence, out
+        row = guest.m.record(HANDLE)
+        row["compute"].setdefault("restart", {"at": guest.now, "reason": "restarted"})
+        guest.m._store(HANDLE, row)
+    changed = admission.AdmissionChanged("Compute admission changed.", code="environment_unverified")
+    assert str(admission.restart_words(guest.m, HANDLE, changed)) == sentence
+    down = compute_guest.BridgeError("Guest kit operation failed. Disk full.", details={"reason": "guest_unavailable"})
+    guest.now += admission.GUEST_BACK_S  # It is not back in time: now the fault itself says more.
+    assert admission.restart_words(guest.m, HANDLE, down) is down
+    assert "This takes minutes" in str(admission.restart_words(guest.m, HANDLE, changed))
+    other = session.BridgeError("Something else.")
+    assert admission.restart_words(guest.m, HANDLE, other) is other
 
 
 def test_status_says_that_the_guest_restarted(guest):

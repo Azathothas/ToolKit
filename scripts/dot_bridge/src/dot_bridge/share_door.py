@@ -4,6 +4,7 @@
     apply SPEC   bring the doors in line with the owner's list, and print their state as JSON
     serve ID     one connection of a receiver, on this process's stdin and stdout
     listen ID FD accept connections on a loopback socket and serve each of them
+    strike ...   end processes of root, named by number and start time (`end`)
 
 A share is a folder with the public key of its receiver, a host key of its own and an end. `serve` starts OpenSSH for
 one connection, so nothing has to run while nobody is connected, and a restart of the machine changes nothing.
@@ -14,7 +15,9 @@ PC, and in the end of the machine."""
 
 import contextlib
 import ctypes
+import errno
 import fcntl
+import functools
 import json
 import os
 import re
@@ -128,6 +131,12 @@ def descendants(pids):
     return found
 
 
+def keepers(ident):
+    """The processes of `keep`, by their notes: .log of a connection, .jobs of what outlived one."""
+    notes = [note.stem for note in (root() / ident / "run").glob("*.*")]
+    return {int(note.split("-")[1]) for note in notes if alive(note)}
+
+
 def members(ident):
     """Every process of a share: its connections, and what carries its mark, with all that these started."""
     mark, first, closed = f"{MARK}={ident}", set(), []
@@ -145,39 +154,76 @@ def members(ident):
             argv = ["sudo", "-n", "grep", "-lszxF", "-e", mark, *closed]
             done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
-    for note in (root() / ident / "run").glob("*.*"):  # .log of a connection, .jobs of what outlived one
-        if alive(note.stem):
-            first.add(int(note.stem.split("-")[1]))
+    first |= keepers(ident)
     listener = read(root() / ident / "listener").strip()
     if listener and alive("0-" + listener):
         first.add(int(listener.split("-")[0]))
     return descendants(first)
 
 
-def end(find):
-    """End all processes that `find` names, and look again until there are none. Returns how many ended, and how many
-    did not."""
+def strike(pid, born, number):
+    """Signal this process, and never another one that got its number since the last look."""
+    try:
+        handle = os.pidfd_open(pid)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            raise
+        if birth(pid) == born:  # A system without such handles. The time between these two lines is all that is left.
+            os.kill(pid, number)
+        return
+    try:
+        if birth(pid) == born:
+            signal.pidfd_send_signal(handle, number)
+    finally:
+        os.close(handle)
+
+
+def end(find, spared=set):
+    """End all processes that `find` names and `spared` does not, and look again until there are none. Returns how many
+    ended, and those that did not."""
     seen, running, mine = set(), {}, {os.getpid(), os.getppid()}
     for attempt in range(30):
         # What was found once stays on the list: a keeper can end before the jobs that only it could name.
         before = [pid for pid, born in running.items() if birth(pid) == born]
-        running = {pid: born for pid in (find() | descendants(before)) - mine if (born := birth(pid))}
+        found = (find() | descendants(before)) - mine - spared()
+        running = {pid: born for pid in found if (born := birth(pid))}
         seen.update(running.items())
         if not running:
             break
         refused = []
-        for pid in running:
+        for pid, born in running.items():
             try:
-                os.kill(pid, signal.SIGTERM if attempt == 0 else signal.SIGKILL)
+                strike(pid, born, signal.SIGTERM if attempt == 0 else signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except PermissionError:
-                refused.append(str(pid))
+                refused.append(f"{pid}-{born}")
         if refused:  # Started with sudo, which a guest allows without a password.
             with contextlib.suppress(OSError):
-                subprocess.run(["sudo", "-n", "kill", "-KILL", *refused], capture_output=True, stdin=subprocess.DEVNULL)
+                argv = ["sudo", "-n", sys.executable, "-IB", "-c", source(), "strike", *refused]
+                subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
         time.sleep(0.1)
-    return len(seen) - len(running), len(running)
+    return len(seen) - len(running), set(running)
+
+
+def out_of_reach(pid):
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def finish(ident, *spared):
+    """`end` for a whole share. A job of root can stay, on a machine whose sudo asks for a password. Then its keeper
+    stays too, because nobody else can name the job at the next look. It goes by itself when it has no job left."""
+    ended, left = end(lambda: members(ident), lambda: keepers(ident) | {*spared})
+    if not any(map(out_of_reach, left)):
+        more, left = end(lambda: members(ident), lambda: {*spared})
+        ended += more
+    return ended, left
 
 
 # --- one connection -----------------------------------------------------------------------------------------
@@ -242,8 +288,9 @@ def keep(ident, folder, tell):
                 if gone == server.pid:
                     let_go(2)  # The login of the owner ends when nobody holds its output.
                     log.with_suffix(".jobs").touch()
-                    with contextlib.suppress(OSError):
-                        os.write(tell, b"0")
+                    if seconds_left(folder) > 0:  # Else the share is over, and `serve` says so.
+                        with contextlib.suppress(OSError):
+                            os.write(tell, b"0")
             heard = signal.sigtimedwait(signals, min(left, LOOK_S))
             if heard and heard.si_signo == signal.SIGTERM:
                 break
@@ -251,10 +298,16 @@ def keep(ident, folder, tell):
         pass  # Nothing of this connection runs any more.
     finally:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
-        end(lambda: descendants([pid]))
-        with contextlib.suppress(ChildProcessError):
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass  # A machine whose first process reaps nobody would keep them in its list.
+        while True:
+            _, left = end(lambda: descendants([pid]))
+            with contextlib.suppress(ChildProcessError):
+                while os.waitpid(-1, os.WNOHANG)[0]:
+                    pass  # A machine whose first process reaps nobody would keep them in its list.
+            if not left:
+                break
+            let_go(2, tell)
+            log.with_suffix(".jobs").touch()
+            time.sleep(LOOK_S)
         log.with_suffix(".jobs").unlink(missing_ok=True)
 
 
@@ -273,7 +326,7 @@ def listen(ident, fd):
                 if len(live) < CONNECTIONS:
                     argv = [sys.executable, "-IB", str(root() / "door.py"), "serve", ident]
                     live.append(subprocess.Popen(argv, stdin=peer, stdout=peer, stderr=subprocess.DEVNULL))
-    end(lambda: members(ident) - {os.getpid()})
+    finish(ident, os.getpid())
 
 
 # --- the owner's list ---------------------------------------------------------------------------------------
@@ -308,7 +361,8 @@ def close_listener(folder):
     """The way over the tailnet, with the connections that came over it."""
     note, port = read(folder / "listener").strip(), read(folder / "port")
     if note:
-        end(lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note) else set())
+        spared = functools.partial(keepers, folder.name)
+        end(lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note) else set(), spared)
     if port.isdecimal() and len(port) < 6:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             tailnet(port)
@@ -337,9 +391,9 @@ def close(folder):
     for name in ("until", "authorized_keys"):
         clear(folder / name)
     close_listener(folder)
-    ended, left = end(lambda: members(folder.name))
-    if left:  # For example a job of root on a machine where sudo asks for a password.
-        raise OSError(f"{left} of its programs did not end")
+    ended, left = finish(folder.name)
+    if left:
+        raise OSError(f"{len(left)} of its programs did not end")
     shutil.rmtree(folder)
     return ended
 
@@ -409,3 +463,7 @@ if __name__ == "__main__":
         sys.exit(serve(*words))
     elif verb == "listen":
         listen(*words)
+    elif verb == "strike":  # As root, for `end`.
+        for pid, born in (target.split("-") for target in words):
+            with contextlib.suppress(OSError):
+                strike(int(pid), born, signal.SIGKILL)

@@ -264,17 +264,37 @@ def missing_interpreter(launcher):
     return False
 
 
+def tell(home, kind, text):
+    """pythonw has no output streams. So the log of the profile gets the line, too, in the form of rpc_log."""
+    print(text, file=sys.stderr)
+    if kind != LEASES or not home.is_dir():
+        return
+    path = home / ".dot_bridge" / "logs" / "bridge.log"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 ERROR dot_bridge.compute {' '.join(text.split())}\n"
+            )
+    except OSError:
+        pass
+
+
 def check(home, launcher, kind=GATEWAY):
     kind = str(kind)
+    name = user_id(home, kind)
     try:
-        spec = json.loads((state_dir(user_id(home, kind)) / "receipt.json").read_bytes())
+        spec = json.loads((state_dir(name) / "receipt.json").read_bytes())
     except FileNotFoundError:
-        return 0  # A queued invocation can outlive successful removal.
-    if spec["launcher"] != str(launcher) or spec["home"] != str(home) or user_id(home, kind) != spec["name"]:
+        if kind != LEASES:
+            return 0  # A queued invocation can outlive successful removal.
+        spec = {}  # The leases of this home can still need their timer. The installed command looks.
+    known = not spec or kind == LEASES or spec["launcher"] == str(launcher)
+    if not known or spec and (spec["home"] != str(home) or spec["name"] != name):
         raise ValueError("Registration identity changed.")
     what = {LEASES: "Lease timer"}.get(kind, "Gateway")
     command = {LEASES: "compute"}.get(kind, "gateway")
-    failures = state_dir(spec["name"]) / "failures.json"
+    failures = state_dir(name) / "failures.json"
     permanent = False
     try:
         version = subprocess.run([launcher, "version", "--json"], capture_output=True, text=True, timeout=30, **QUIET)
@@ -300,7 +320,7 @@ def check(home, launcher, kind=GATEWAY):
             raise ValueError(f"Missing profile {home}")
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
         permanent = permanent or isinstance(exc, FileNotFoundError)
-        print(f"{what} version probe failed: {exc}", file=sys.stderr)
+        tell(home, kind, f"{what} version probe failed: {exc}")
         if permanent:
             now = time.time()
             try:
@@ -318,7 +338,7 @@ def check(home, launcher, kind=GATEWAY):
                 "TAG is the newest dot-bridge-v tag on https://github.com/Azathothas/ToolKit/releases?q=dot-bridge",
                 file=sys.stderr,
             )
-            if count + 1 >= 3 and now - first >= 1800:
+            if spec and count + 1 >= 3 and now - first >= 1800:
                 disable(spec)
         else:
             failures.unlink(missing_ok=True)
@@ -336,7 +356,7 @@ def check(home, launcher, kind=GATEWAY):
             **QUIET,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"{what} check failed: {exc}", file=sys.stderr)
+        tell(home, kind, f"{what} check failed: {exc}")
         return 1
     # pythonw has no output streams.
     print(result.stdout, end="", file=sys.stdout)

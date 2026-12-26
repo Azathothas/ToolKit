@@ -475,6 +475,26 @@ def wall(manager, row, in_guest):
     )
 
 
+# Can the user make a file in the folder that every text names for a copy? Its owner can have changed the rights, and
+# OWN_WORKSPACE cannot put them right where sudo asks for a password. It goes to the guest with CONTAINER_DRILL.
+FOLDER_DRILL = b"""if file=$(mktemp /workspace/.dot-bridge-XXXXXXXX 2>/dev/null) && rm -f "$file"
+then echo compute-workspace open; else echo compute-workspace closed; fi
+"""
+
+
+def workspace(output):
+    """The check that FOLDER_DRILL is, or nothing if it did not run."""
+    if "compute-workspace open" in output:
+        return {"ok": True, "at": time.time(), "reason": "verified"}
+    if "compute-workspace closed" not in output:
+        return {}
+    detail = (
+        "The user agent cannot make a file in /workspace, so a copy to it fails. Run in the guest: "
+        "sudo install -d -o agent -g agent /workspace"
+    )
+    return {"ok": False, "at": time.time(), "reason": "workspace_closed", "detail": detail}
+
+
 # The network around a guest can end HTTPS and make certificates of its own. The guest has got the one behind them, and
 # an image has not: its list is the public one, which the guest has as single files too. So this asks as a program in a
 # container would, without an image and without Docker. It goes to the guest in front of tls_drill.sh, in one login.

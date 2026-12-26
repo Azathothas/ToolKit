@@ -443,7 +443,7 @@ def test_the_word_of_the_life_before_says_nothing_about_this_one(vm):
     body = """
 room() { :; }; short() { :; }; enough() { :; }
 user() { case "$*" in */bin/passt*) exec bash "$W"/router ;; */bin/linux*) sleep 1; exit 11 ;; esac; }
-(sleep 4; touch "$R"/stop) &
+(until [ -s "$W"/ends.jsonl ]; do sleep 0.2; done; touch "$R"/stop) &
 run; [ -e "$R"/off ] || echo "it goes on"
 """
     code, said = bash(vm, body, timeout=30)

@@ -290,6 +290,7 @@ GUEST_ADVICE = {
     "guest_tls": "tls",
     "guest_wall": "container",
     "guest_containers": "container_https",
+    "guest_workspace": "workspace",
 }
 PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
@@ -471,7 +472,8 @@ def clock_sample(manager, worker, row, route, timeout=60):
 
     compute_session.require_no_platform_state(CLOCK_PROGRAM)
     argv, env = compute_session.ssh_invocation(manager, worker, row, route, ["sh", "-c", CLOCK_PROGRAM])
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes)
     timer = threading.Timer(timeout, proc.kill)
     timer.start()
     try:
@@ -1113,6 +1115,32 @@ def comes_back(member):
     )
 
 
+GUEST_BACK_S = 900  # A guest that is not back by then needs the longer words.
+GUEST_RESTARTS = "The guest restarts and is back in about 5 minutes. There is nothing to do."
+
+
+def restart_words(manager, worker, exc):
+    """In the first seconds after a restart of a guest, a login meets whatever is half there: a kit without an answer,
+    or a record that the timer has just changed. Return the one sentence for all of it, or `exc` as it is."""
+    down = reason_of(exc) == "guest_unavailable"
+    restarted = isinstance(exc, compute_session.Restarted)
+    if not (down or restarted or isinstance(exc, AdmissionChanged)):
+        return exc
+    try:
+        member = manager.record(worker)["compute"]
+    except (*FAILURES, TypeError, KeyError):
+        return exc
+    if restarted and "guest_options" not in member:
+        return exc  # It says what a restart of the platform kept.
+    known = member.get("restart") or member.get("guest_stopped") or member.get("replaced")
+    if down and not known and "guest_options" in member and was_admitted({"compute": member}):
+        return BridgeError(GUEST_RESTARTS, code="lease_restarted", details={"reason": "restarted"})
+    if comes_back(member):
+        said = not_admitted(manager, worker, member)
+        return said if not down or str(said) == GUEST_RESTARTS else exc  # Later the fault of the kit says more.
+    return exc
+
+
 def not_admitted(manager, worker, member, text="Lease admission incomplete."):
     """Why there is no login now: it passes by itself, or somebody has to do something."""
     failed = [name for name, check in (member.get("checks") or {}).items() if not check.get("ok")]
@@ -1121,8 +1149,11 @@ def not_admitted(manager, worker, member, text="Lease admission incomplete."):
     missing = " Not passed: " + ", ".join(sorted(failed)) + "." if failed else ""
     work = manager.work_holder(worker)
     if comes_back(member):
-        again = missing if (member.get("restart") or {}).get("incomplete") else ""
+        note = member.get("restart") or {}
+        again = missing if note.get("incomplete") else ""
         text = "The machine restarted, and the lease timer admits it again. This takes minutes." + again
+        if "guest_options" in member and not note.get("incomplete") and time.time() - note.get("at", 0) < GUEST_BACK_S:
+            text = GUEST_RESTARTS
         return BridgeError(text, code="lease_restarted", details={"reason": "restarted"})
     if member.get("guest_stopped"):
         text = "A command stopped the guest. Start it with compute guest up, then run compute up --resume."
@@ -1464,7 +1495,7 @@ def certification(manager, worker, row):
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
-            from .compute_guest import CONTAINER_DRILL, KIT, containers, wall
+            from .compute_guest import CONTAINER_DRILL, FOLDER_DRILL, KIT, containers, wall, workspace
             from .compute_guest_tailnet import enroll, settle
 
             verified_clients, inside = [], {}
@@ -1476,10 +1507,10 @@ def certification(manager, worker, row):
                     row,
                     available[0],
                     ["sh", "-s", "--", member.get("guest_engine", "inproc"), member.get("guest_ca_sha256", "")],
-                    input=CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
+                    input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
                 )
-                inside.update(containers(output))
+                inside.update(guest_workspace=workspace(output), guest_containers=containers(output))
                 verified_clients.extend(
                     line.removeprefix("compute-tls-ok ")
                     for line in output.splitlines()
@@ -1490,8 +1521,7 @@ def certification(manager, worker, row):
 
             step("checking TLS clients and the tailnet")
             checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
-            if inside:
-                checks["guest_containers"] = inside
+            checks.update({name: seen for name, seen in inside.items() if seen})
             checks["tool_tls"] = {
                 name + "_tls": {
                     "ok": name in verified_clients,
@@ -2257,7 +2287,12 @@ def connect(manager, args, *, attempt=0):
         # `standing`: the caller of a capture has just proven the lease (compute_share.carry).
         captured = getattr(args, "capture", None) is not None and not getattr(args, "standing", False)
         program = getattr(args, "as_json", False) or captured
-        standing = not program and standing_proof(member, worker)
+        # The ProxyCommand asks again when its way does not open. The tailnet alone has none, so nobody would ask.
+        ways = member.get("routes") or {}
+        asks = args.route != "tailnet" and any(
+            (ways.get(n) or {}).get("ok") for n in ("portal", compute_platform.ROUTE)
+        )
+        standing = not program and asks and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
         proven = member.get("admission_revision", 0)
         with state(manager, worker):
@@ -2325,6 +2360,8 @@ def connect(manager, args, *, attempt=0):
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
             return out, 1
+        exc = restart_words(manager, worker, exc)
+        reason = getattr(exc, "code", reason)
         out = dict(
             out,
             state="refused",

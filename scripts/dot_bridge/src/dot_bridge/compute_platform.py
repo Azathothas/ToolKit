@@ -63,9 +63,6 @@ PORTAL_CLOSED = (
     "as soon as it opens. compute up --resume checks it."
 )
 NOTED_S = 30
-# OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
-# OpenSSH that it starts takes the note for its own handles, and then never answers.
-HANDLE_NOTE = "_POSIX_FD_STATE"
 # The program would take it in place of the login of the profile, and the tunnel refuses it.
 OTHER_LOGIN = "CODEX_ACCESS_TOKEN"
 
@@ -80,7 +77,7 @@ def environment(home):
         name: value
         for name, value in codex_child_env().items()
         if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG", OTHER_LOGIN))
-        and not name.upper().endswith(HANDLE_NOTE)
+        and not name.upper().endswith(compute_keys.HANDLE_NOTE)
     }
     return {**env, "CODEX_HOME": str(home.resolve())}
 
@@ -478,10 +475,27 @@ def tailnet_certified(member):
     return bool(found.get("ok") and (member.get("guest_node") or {}).get("node_sha"))
 
 
-def over_tailnet(manager, member):
+def over_tailnet(manager, worker, deadline):
+    """The guest itself, past the service. The other ways end where the service ended the lease, but a guest that still
+    runs answers here for as long as it lives. So this way asks the service first. If that does not answer, the proof
+    of the last minutes counts, as for every login."""
+    from .compute_admission import LeaseRowChanged, authorize, prove
     from .compute_guest_tailnet import Wire, ssh_target  # The code of the workers comes with it, 0.15 s.
+    from .upstream import request_deadline
 
-    return Wire(ssh_target(manager, member))
+    with request_deadline(deadline):
+        for left in (2, 1, 0):
+            _, row = authorize(manager, worker, purpose="proxy")
+            try:
+                prove(manager, worker, row, renews=False)
+                break
+            except LeaseRowChanged:  # Another login stored something meanwhile, maybe a refusal. Look at that.
+                if not left:
+                    raise
+            except Exception as exc:
+                exc.from_the_proof = True
+                raise
+    return Wire(ssh_target(manager, row["compute"]))
 
 
 def race(manager, worker, row, deadline, over_portal):
@@ -508,7 +522,7 @@ def race(manager, worker, row, deadline, over_portal):
         openers = {
             PORTAL: lambda: over_portal(lanes.check, lambda exc: lanes.results.put((STUMBLED, exc))),
             ROUTE: lambda: connect(manager, worker, row, deadline, started=lanes.check, renew=False),
-            TAILNET: lambda: over_tailnet(manager, member),
+            TAILNET: lambda: over_tailnet(manager, worker, deadline),
         }
         ways, faults, trouble, beside = list(waiting), {}, None, 0
 

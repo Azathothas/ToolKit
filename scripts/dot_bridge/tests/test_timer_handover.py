@@ -14,10 +14,11 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
+from test_saved_ssh_config import Installation, builds  # noqa: F401
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_maintenance as maintenance
-from dot_bridge import compute_record, distribution
+from dot_bridge import compute_record, distribution, docs, updater
 from dot_bridge.errors import BridgeError
 from dot_bridge.release_layout import VERSIONS
 
@@ -45,21 +46,23 @@ def _visit(self, worker, row):
             with operation(self.manager(), worker, 5, "lease check by the timer"):
                 for _ in range(STEPS):
                     step("a part of the work")
-                    log.write(f"{BUILD} {os.getpid()} works\\n")
+                    log.write(f"{BUILD} {os.getpid()} works {time.time()}\\n")
                     log.flush()
                     time.sleep(0.2)
         except HandedOver:
             log.write(f"{BUILD} {os.getpid()} ended between two steps\\n")
 
 
-if os.name == "nt":  # The public command is a program there. Elsewhere it is a script, and the test has a real one.
+Visits.leases, Visits.visit = _leases, _visit
+"""
+# The public command is a program on Windows. Elsewhere it is a script, and `installed` has a real one.
+NO_COMMAND = """
+
+if os.name == "nt":
 
     def start_installed(home):
         if not (home / "broken").exists():
             spawn(home)
-
-
-Visits.leases, Visits.visit = _leases, _visit
 """
 
 
@@ -93,7 +96,7 @@ def installed(tmp_path):
     def build(name, steps=10_000):
         stand_in = STAND_IN.replace("WORKER", repr(WORKER)).replace("STEPS", str(steps)).replace('"one"', f'"{name}"')
         part = program.with_suffix(".new")
-        part.write_text(text[:at] + stand_in + "\n\n" + text[at:], encoding="utf8")
+        part.write_text(text[:at] + stand_in + NO_COMMAND + "\n\n" + text[at:], encoding="utf8")
         os.replace(part, program)
 
     def start():
@@ -108,8 +111,12 @@ def installed(tmp_path):
     this.log = lambda: (home / "log").read_text().splitlines() if (home / "log").exists() else []
     build("one")
     yield this
+    end_timers(home, this.log())
+
+
+def end_timers(home, lines):
     (home / "end").touch()
-    for pid in {int(line.split()[1]) for line in this.log()}:
+    for pid in {int(line.split()[1]) for line in lines}:
         try:
             import psutil
 
@@ -159,6 +166,120 @@ def test_without_a_new_timer_the_old_one_goes_on(installed):
     seen = len(installed.log())
     until(lambda: len(installed.log()) > seen + 3, 30, installed.log)
     assert {line.split()[0] for line in installed.log()} == {"one"} and first.poll() is None
+
+
+# --- the ways to update, with two real installations ---------------------------------------------------------------
+
+
+@pytest.fixture
+def pc(builds, tmp_path, monkeypatch):  # noqa: F811
+    """A computer with the first build and its lease timer. Only the leases and the visits are stand-ins."""
+    for version, source in builds.sources.items():
+        program = source / "src/dot_bridge/compute_maintenance.py"
+        text = program.read_text(encoding="utf8")
+        if "def _visit(self, worker, row)" not in text:
+            stand_in = STAND_IN.replace("WORKER", repr(WORKER)).replace("STEPS", "10_000")
+            at = text.index('if __name__ == "__main__":')
+            text = text[:at] + stand_in.replace('"one"', f'"{version}"') + "\n\n" + text[at:]
+            program.write_text(text, encoding="utf8")
+    this = Installation(builds, tmp_path / "pc")
+    write_auth_json(this.home, refresh_token="rt_0")
+    (this.home / ".dot_bridge/env").mkdir()
+    this.install("7.0.1")
+    this.root, this.bins = this.folder / "tools/dot-bridge", this.folder / "bin"
+    this.command = this.bins / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge")
+    for name in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME"):  # So the timer starts its successor as in real use.
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+
+    def start():
+        argv = [str(updater.python_for(this.root)), "-m", "dot_bridge.compute_maintenance", str(this.home)]
+        return subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=this.folder)
+
+    this.start = start
+    this.log = lambda: (this.home / "log").read_text().splitlines() if (this.home / "log").exists() else []
+    yield this
+    end_timers(this.home, this.log())
+
+
+def handed_over(pc, first):
+    """The new timer visits the lease, the old one is gone, and nobody missed a visit in between."""
+    until(lambda: pc.log()[-1].startswith("7.0.2"), 90, lambda: pc.log()[-3:])
+    until(lambda: len([line for line in pc.log() if line.startswith("7.0.2")]) > 3, 30, pc.log)
+    assert first.wait(20) == 0
+    visits = [line.split() for line in pc.log() if "works" in line]
+    builds_ = [line[0] for line in visits]
+    assert builds_ == sorted(builds_)  # Never both, and never back.
+    times = [float(line[3]) for line in visits]
+    longest = max(b - a for a, b in zip(times, times[1:], strict=False))
+    assert longest < 30, longest  # The timer visits a lease every 30 s.
+
+
+def test_dot_bridge_update_works_beside_the_timer_of_the_release_before(pc):
+    first = pc.start()
+    until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
+    folder = pc.versions / "dot-bridge-v7.0.2"
+    pc.versions.mkdir()
+    updater.check_windows_locks(pc.root)  # Refuses while a program holds a file in a way that forbids a rename.
+    source = str(pc.builds.sources["7.0.2"])
+    updater.install_version(folder, [updater.find_uv() or "uv", "tool", "install", "--python", sys.executable, source])
+    updater.verify(folder / "bin" / pc.command.name, folder.name)
+    updater.point(pc.versions, folder.name)
+    handed_over(pc, first)
+    assert json.loads(pc.builds.run(str(pc.command), "version", "--json").out)["version"].startswith("7.0.2")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows replaces no folder with a program that runs.")
+def test_an_installation_in_place_works_beside_the_timer(pc):
+    """install.sh does it like this."""
+    first = pc.start()
+    until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
+    pc.install("7.0.2")
+    handed_over(pc, first)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="install.ps1")
+def test_the_windows_installer_works_beside_the_timer(pc, tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    (user / "local").mkdir(parents=True)
+    places = dict(USERPROFILE=user, HOME=user, LOCALAPPDATA=user / "local", APPDATA=user / "roaming")
+    places.update(CODEX_HOME=pc.home, CLAUDE_CONFIG_DIR=user / "desktop", CG_PROFILES_CONFIG=user / "profiles.json")
+    places.update(UV_TOOL_DIR=pc.folder / "tools", UV_TOOL_BIN_DIR=pc.bins)
+    for name, word in (("UV_CACHE_DIR", "cache"), ("UV_PYTHON_INSTALL_DIR", "python")):
+        places[name] = subprocess.run(["uv", word, "dir"], capture_output=True, text=True, check=True).stdout.strip()
+    places["PATH"] = str(pc.bins) + os.pathsep + os.environ["PATH"]
+    for name, value in places.items():
+        monkeypatch.setenv(name, str(value))
+    first = pc.start()
+    until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
+    installer = Path(__file__).parents[1] / "install.ps1"
+    argv = ["pwsh.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(installer), "-Yes"]
+    done = subprocess.run(
+        [*argv, "-Source", str(pc.builds.sources["7.0.2"])], capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode in (0, 10), (done.returncode, done.stdout[-1500:], done.stderr[-1500:])
+    handed_over(pc, first)
+    assert "Close and reopen" not in done.stdout  # It names no program that takes care of itself.
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cannot replace files in use")
+def test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first(pc):
+    """What the guide says: end the timer, install, start it again."""
+    first = pc.start()
+    until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
+    with pytest.raises(AssertionError):
+        pc.install("7.0.2")
+    # The command of the guide finds this timer. It only says so here: another test can have a timer, too.
+    argv = ["pwsh.exe", "-NoProfile", "-Command", docs.END_TIMER + " -WhatIf"]
+    found = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    assert f"({pc.log()[0].split()[1]})" in found, found
+    end_timers(pc.home, pc.log())
+    first.wait(20)
+    (pc.home / "end").unlink()
+    pc.install("7.0.2")
+    done = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "check", "--json")
+    assert json.loads(done.out)["timer"] == "started", (done.out, done.err)
+    until(lambda: pc.log()[-1].startswith("7.0.2"), 60, lambda: pc.log()[-3:])
 
 
 # --- the parts ----------------------------------------------------------------------------------------------------

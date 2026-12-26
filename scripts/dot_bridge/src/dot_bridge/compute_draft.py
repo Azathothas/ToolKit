@@ -6,7 +6,7 @@ import time
 
 from .cloud_env import PHASE_STOPPED
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
-from .compute_record import LeaseRow, clock_text, reconcile, step
+from .compute_record import LeaseRow, clock_text, reconcile, soon_text, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 from .runtime_env import server_clock_offset
 
@@ -259,30 +259,48 @@ def reply_lost(row):
     return create_unconfirmed(row) and not (waiting and age < DRAFT_SETTLE_S)
 
 
+def unseen_until(row):
+    """A request that got no answer can have made a machine, and no read finds it: the service names no draft for a
+    configuration whose machine runs (measured 2026-12-26). No record extends such a machine, so it ends with its first
+    grant. The request does not say how long that one is. This is the longest."""
+    from .env_access import DRAFT_SETTLE_S
+    from .found_container import GRANT_S
+
+    return row.get("create_at", row.get("created", 0)) + DRAFT_SETTLE_S + GRANT_S
+
+
+def unseen_text(until):
+    """`until` is None for a record without a usable time."""
+    ends = "" if until is None else f" It ends by itself at {soon_text(until)} at the latest."
+    return "The start got no answer. A machine may exist that nobody can find." + ends
+
+
 def unconfirmed_text(row, worker):
     from .env_access import DRAFT_SETTLE_S
     from .found_container import text
 
     if found := text(row):
         return "The service did not confirm the new container. " + found
-    started = row.get("create_at", row.get("created", 0))
-    return (
-        "The service did not confirm the new container, so one may exist. "
-        f"From {clock_text(started + DRAFT_SETTLE_S)} on, the lease timer or dot_bridge compute reap {worker} settles "
-        "it. A container that somebody else marked or uses is left alone."
+    free = row.get("create_at", row.get("created", 0)) + DRAFT_SETTLE_S
+    who = f"he lease timer or dot_bridge compute reap {worker} frees its name and its configuration."
+    return f"{unseen_text(unseen_until(row))} " + (
+        f"From {soon_text(free)} on, t{who}" if free > time.time() else f"T{who}"
     )
 
 
 def settle_lost_create(manager, worker, row):
     """The rule for every draft with a lost reply (Environments._reconcile_draft). Some minutes after the request the
-    configuration shows no draft, or the marked one of another lease: then this start has none. A draft from the time of
-    this request that nobody has marked or used is taken over only to end it. Anything else stays open."""
+    configuration shows no draft, or the marked one of another lease: then this start is given up, and the user hears
+    that a machine may run unseen (unseen_until). A draft from the time of this request that nobody has marked or used
+    is taken over only to end it. Anything else stays open."""
     if not create_unconfirmed(row):
         return
     check_row(manager, worker, row)
     if manager._reconcile_draft(worker, row):
         row["create_intent"] = False
         row["compute"]["rejected"] = True
+        if not row.get("create_look"):
+            row["compute"]["unseen_until"] = unseen_until(row)
         manager._store(worker, row)
     elif create_unconfirmed(row):
         raise BridgeError(
@@ -608,6 +626,33 @@ def final_copy_open(manager, worker, row):
     )
 
 
+def own_discard(row):
+    """The service acknowledged a discard that this lease sent. Somebody else can have dropped the draft, too."""
+    return row.get("discard_ack") is True and row.get("discard_revision") is not None
+
+
+def draft_ended(manager, row, status):
+    """The end of a guest whose draft the service still shows. It does so for good, in the same words as for a living
+    one, and it accepts a second discard (measured 2026-12-26). So waiting for the draft to go cannot end.
+
+    What proves the end: the service itself calls exactly this machine `deleted`, and it acknowledged our discard. The
+    configuration is asked, too, but it can only object: it named no draft for a living machine either."""
+    from .cloud_worker_env import ConfigService
+    from .compute_admission import FAILURES
+
+    if status.get("phase") != "deleted" or status.get("inferred") or not own_discard(row):
+        return False
+    draft, env = identities(row)
+    service = ConfigService(manager.asb)  # Not below: a fault of the program must not look like a silent service.
+    try:
+        cfg = surviving_configuration(service, row["environment_config_id"]) or {}
+        named = field(cfg, "draft")
+        places = (field(named, "environment_id"), field(cfg, "environment_id")) if named else ()
+        return not named or field(named, "id") != draft and env not in places
+    except FAILURES:
+        return False  # Without this answer it waits as before.
+
+
 def stop(manager, worker, row):
     from .compute_admission import authority_check
     from .env_access import lifecycle
@@ -635,6 +680,8 @@ def stop(manager, worker, row):
                 require(not slot.owns(worker), "The original reservation is still held.")
                 manager._store(worker, None)
         found = {"left_alone": text(row)} if row.get("create_look") else {}
+        if until := row["compute"].get("unseen_until"):
+            found = {"left_alone": unseen_text(until) + " You can start again now."}
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft"), **found}
     guest = "guest_options" in row["compute"]
     replaced = bool(row["compute"].get("replaced"))
@@ -721,6 +768,7 @@ def stop(manager, worker, row):
     row["state"] = "cleanup_pending"
     if rev is None and status["phase"] in PHASE_STOPPED:
         row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
+        row.pop("discard_revision", None)  # So it is no answer to a discard of ours (own_discard).
     stopped = status["phase"] in PHASE_STOPPED
     unreachable = rev is None and not stopped and status["phase"] != "deleted"
     if unreachable:
@@ -732,7 +780,9 @@ def stop(manager, worker, row):
             code="cleanup_pending",
             details={"cleanup_wait": True, "reason": CONFIGURATION_DELETED},
         )
-    if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
+    # A guest whose machine ended by itself still has its draft. Without a discard nobody would ever drop it.
+    kept = "guest_options" in row["compute"] and not row.get("discard_ack")
+    if status["phase"] != "deleted" or rev is not None and (status.get("inferred") or kept):
         if not row.get("discard_ack"):
             from .cloud_worker_env import ConfigService
 
@@ -774,13 +824,17 @@ def stop(manager, worker, row):
     ended = {"deleted"} | (PHASE_STOPPED if row.get("discard_ack") else set())
     require(status.get("phase") in ended, "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
-        absent_revision, terminal = retirement_proof(manager, worker, row)
-        if absent_revision is not None or terminal.get("phase") not in ended:
+        revision, terminal = retirement_proof(manager, worker, row)
+        listed = revision is not None
+        if terminal.get("phase") not in ended or listed and not draft_ended(manager, row, terminal):
             raise BridgeError(
-                "Waiting for by-ID absence of the original guest draft.",
+                "Waiting for the end of the original guest draft.",
                 code="environment_unverified",
                 details={"cleanup_wait": True},
             )
+        if listed:
+            row["compute"]["draft_listed"] = row["draft_id"]  # For the receipt of the release.
+            manager._store(worker, row)
     from .direct_tailnet import retire as retire_road
 
     retire_road(manager, worker, row)

@@ -153,6 +153,7 @@ def test_only_a_new_configuration_a_start_and_an_end_look_at_the_service():
                 names = {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
                 if names & {"ConfigService", "surviving_configuration"}:
                     found.add(f"{path.stem}.{node.name}")
-    assert found == {"compute_configurations.add", "compute_draft.proof", "compute_draft.stop"}
+    ends = {"compute_draft.draft_ended", "compute_draft.stop"}  # The first one is called by the second one only.
+    assert found == {"compute_configurations.add", "compute_draft.proof", *ends}
     source = Path(compute.__file__).read_text(encoding="utf8")
     assert source.count("service.read(") == 1  # Only if the draft of a lease that ends is gone.

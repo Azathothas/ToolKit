@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """A scanner or reader that holds a state file for a moment must not fail the write (WinError 5 and 32)."""
 
+import json
 import os
 import threading
 import time
@@ -105,6 +106,15 @@ def test_remote_token_can_be_scanned_longer_than_three_seconds(tmp_path, held):
     held(5)
     assert remote_mcp._prepare(tmp_path / "bridge/remote.token")
     assert len((tmp_path / "bridge/remote.token").read_text()) == 64
+
+
+def test_a_build_outlives_a_program_that_holds_its_journal_for_ten_seconds(tmp_path, held):
+    """A start that had waited minutes for its image ended because of one small file."""
+    pending = cloud_worker_env._snapshot_pending(tmp_path)
+    waited = held(10)
+    cloud_worker_env._bind_pending(pending, cloud_worker_env.build_spec(), None)
+    assert json.loads(pending.read_text(encoding="utf-8"))["fingerprint"]
+    assert 10 <= sum(waited) < 60
 
 
 def test_held_worker_file_frees_the_shared_lock_before_other_sessions_give_up(tmp_path, held):

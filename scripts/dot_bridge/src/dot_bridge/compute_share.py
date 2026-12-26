@@ -245,13 +245,14 @@ def way_to(manager, row, worker, to, entry, folder, key):
         from .compute_guest_tailnet import ssh_target
 
         # This folder goes to another PC, so its files are named as seen from inside it.
-        own = "key" if key is None else None
+        own = share_folder.key_name(entry["id"]) if key is None else None
         return [f"HostName {ssh_target(manager, row['compute'])}", f"Port {entry['port']}"], own, "known_hosts"
     from .compute_session import alias_of, command_text, installed_argv
 
     host = alias_of(row["compute"]) or worker
     argv = [*installed_argv(manager.home), "compute", "proxy", "--share", to, host]
-    own = (folder / "key").resolve().as_posix() if key is None else share_folder.key_beside(key)
+    ours = (folder / share_folder.key_name(entry["id"])).resolve().as_posix()
+    own = ours if key is None else share_folder.key_beside(key)
     known = (folder / "known_hosts").resolve().as_posix()
     return ["ProxyCommand " + command_text(argv).replace("%", "%%")], own, known
 
@@ -268,6 +269,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
     from .compute_session import alias_of, resolve_handle, valid_alias
 
     out, worker, new, stored = result(manager.home), None, False, False
+    ident, before = secrets.token_hex(8), {}
     try:
         if not RECEIVER.fullmatch(to or ""):
             raise BridgeError(
@@ -301,8 +303,11 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             )
         prove(manager, worker, row)
         mark, before = share_folder.owner_mark(manager.home), shares(member).get(to) or {}
+        moves = before and is_open(before) and given is None and before["folder"] == str(folder)
         with share_folder.opened(folder):
-            public = given or share_folder.own_key(folder)
+            if moves and (folder / share_folder.key_name(before["id"])).exists():
+                ident = before["id"]  # Only its end moves, so the receiver goes on with the same key.
+            public = given or share_folder.own_key(folder, ident)
             name = share_folder.free_name(folder, name or before.get("as") or alias_of(member), mark)
         require(public != own_client_key(manager, worker), "This is the key of the lease itself. Use another one.")
         until = service_time() + length
@@ -315,7 +320,9 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             if tailnet and not port:
                 port = next(p for p in iter(lambda: secrets.choice(PORTS), None) if p not in taken)
             # Another key is another share: the door of the old one is closed with all its connections.
-            same = old if keep and old["key"] == public else {"id": secrets.token_hex(8)}
+            same = old if keep and old["key"] == public else {"id": ident}
+            # Somebody took it back meanwhile. Its key must not open it again.
+            require(keep or ident != old.get("id"), "The share changed meanwhile. Run the command again.")
             found[to] = {
                 **same,
                 "as": name,
@@ -370,6 +377,8 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
     except Exception as exc:
         if new:  # Half a share is none: nobody has its folder.
             take_back(manager, worker, to)
+        if isinstance(folder, Path) and (new or not stored) and ident != before.get("id"):
+            share_folder.forget_key(folder, ident)
         out = _refused(out, exc)
         if stored and not new:
             out["detail"] += " The new end is stored. The lease timer tells the lease when it answers."
@@ -407,7 +416,7 @@ def take_back(manager, lease, to=None):
         mark, names = share_folder.owner_mark(manager.home), ", ".join(sorted(ended))
         for entry in ended.values():
             with suppress(BridgeError, OSError):
-                share_folder.drop(Path(entry["folder"]), entry["as"], mark, entry.get("host_key"))
+                share_folder.drop(Path(entry["folder"]), entry["as"], mark, entry.get("host_key"), ended=True)
         try:
             row = sync(manager, worker)
             held = [found for who, found in shares(row["compute"]).items() if who in ended and not found.get("cleared")]

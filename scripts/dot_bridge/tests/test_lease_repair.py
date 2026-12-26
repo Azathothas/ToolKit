@@ -204,9 +204,20 @@ def test_no_test_can_start_a_timer_that_outlives_it(tmp_path):
     assert ran.returncode and "lease timer" in ran.stderr
 
 
+def test_one_look_without_a_lease_does_not_end_the_timer(tmp_path, monkeypatch):
+    """On Windows one look can miss the lease map while another process replaces it."""
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    replies, looks = [True, False, True, False, False], []
+    monkeypatch.setattr(maintenance, "PASS_S", 0.01)
+    monkeypatch.setattr(maintenance.Visits, "look", lambda visits: looks.append(1) or replies.pop(0))
+    thread = run_timer(monkeypatch, SimpleNamespace(home=tmp_path))
+    thread.join(20)
+    assert not thread.is_alive() and len(looks) == 5 and not replies
+
+
 def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     (tmp_path / ".dot_bridge/env").mkdir(parents=True)
-    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}]
+    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}, {}]
     reads = []
 
     def records(errors=None):
@@ -219,7 +230,7 @@ def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     monkeypatch.setattr(maintenance.time, "sleep", lambda s: None)
     thread = run_timer(monkeypatch, SimpleNamespace(home=tmp_path, records=records))
     thread.join(10)
-    assert len(reads) == 2 and not thread.is_alive()
+    assert len(reads) == 3 and not thread.is_alive()  # Two looks without a lease end it.
 
 
 def test_freshness_follows_the_number_of_leases(live, monkeypatch):  # noqa: F811
@@ -698,6 +709,25 @@ def test_a_clock_that_goes_back_hides_no_restart_and_no_new_file(machine, monkey
     saved = machine.compute()
     assert machine.passes == 1 and saved["ssh"]["boot_id"] == "boot-2" and "restart" not in saved
     assert saved["checkpoint"]["verified_at"] <= time.time()
+
+
+@pytest.mark.parametrize("case", ["at work", "at work and to be stopped", "cleanup"])
+def test_doctor_calls_a_machine_at_work_healthy_and_a_cleanup_pending(live, monkeypatch, case):  # noqa: F811
+    """Seen live: 11 of 23 runs met the lock of the timer or of a login, and called the machine a pending cleanup."""
+    m = live.m
+    monkeypatch.setattr(env_access.Environments, "_check_fork", lambda *a, **k: None)
+    if case == "cleanup":
+        row = m.record(HANDLE)
+        row["state"] = "cleanup_pending"
+        m._store(HANDLE, row)
+    elif case == "at work and to be stopped":
+        m._stop_request(HANDLE).write_text("1")
+    with work_lock_elsewhere(m.home):
+        report = env_access.doctor_environments(m.home, m.backend, m.asb)
+    if case == "at work":
+        assert report["active"] == [HANDLE] and not report["pending"] and "recovery" not in report, report
+    else:
+        assert report["pending"] == [HANDLE] and "cleanup remains pending" in report["recovery"], report
 
 
 def test_a_pause_of_the_timer_ends_when_the_clock_goes_back(live):  # noqa: F811
