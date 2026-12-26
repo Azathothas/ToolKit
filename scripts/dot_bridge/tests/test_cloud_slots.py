@@ -525,6 +525,17 @@ def test_the_default_needs_its_own_word(pool):
     assert slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, yes=True)[0]["deleted"] == 1
 
 
+def test_the_default_of_compute_can_go_with_the_same_word(make, releases):
+    """It could never be deleted: its use as a default was named as the reason, and no option helped."""
+    name = cloud.COMPUTE_CONFIG_NAME
+    home, asb = make(config(name, "compute", **releases["older"]))
+    with pytest.raises(ValidationError, match="default compute configuration. Add --default-configuration"):
+        slots.delete(asb, home, [name], yes=True)
+    report, code = slots.delete(asb, home, [name], default=True)
+    assert code == 11 and "--default-configuration" in report["next_call"] and not asb.deleted
+    assert slots.delete(asb, home, [name], default=True, yes=True)[0]["deleted"] == 1
+
+
 def test_a_name_alone_is_no_proof_that_it_is_ours(pool):
     """vm-pool 5 has a setup that no release made. Only a person who reads that can delete it."""
     home, asb = pool

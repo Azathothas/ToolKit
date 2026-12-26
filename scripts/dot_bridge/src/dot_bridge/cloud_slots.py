@@ -19,6 +19,7 @@ from filelock import FileLock, Timeout
 
 from . import __version__
 from .cloud_worker_env import (
+    COMPUTE_CONFIG_NAME,
     CONFIG_NAME,
     OFFLINE_CONFIG_NAME,
     CloudEnvConfigError,
@@ -299,7 +300,9 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     if read_selection(home) in (name, ident):
         return "this profile selected it. Run dot_bridge configuration select default first"
     uses = configured_uses()
-    if name not in (CONFIG_NAME, OFFLINE_CONFIG_NAME) and (use := uses.get(name) or uses.get(ident)):
+    # The defaults need --default-configuration in `delete`. The next worker or machine makes them again.
+    defaults = (CONFIG_NAME, OFFLINE_CONFIG_NAME, COMPUTE_CONFIG_NAME)
+    if name not in defaults and (use := uses.get(name) or uses.get(ident)):
         return use.rstrip(".")
     # Last, because the advice to say --not-in-use helps only if nothing else speaks against it.
     if not made_here(manager.asb, home, ident).exists():
@@ -317,9 +320,10 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
 
     names = list(dict.fromkeys(names))
     for name in names:
-        if name == CONFIG_NAME and not default:
+        if name in (CONFIG_NAME, COMPUTE_CONFIG_NAME) and not default:
+            kind = "worker" if name == CONFIG_NAME else "compute"
             raise ValidationError(
-                f"{name!r} is the default worker configuration. Add --default-configuration to delete it."
+                f"{name!r} is the default {kind} configuration. Add --default-configuration to delete it."
             )
         if not (name in (CONFIG_NAME, OFFLINE_CONFIG_NAME) or numbered_config_name(name) or compute_config_name(name)):
             raise ValidationError(f"{name!r} is no configuration of this program. Nothing was deleted.")
@@ -343,7 +347,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             targets += same
         rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
     report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
-    extra = ["--default-configuration"] if CONFIG_NAME in names else []
+    extra = ["--default-configuration"] if {CONFIG_NAME, COMPUTE_CONFIG_NAME} & set(names) else []
     if helps := _without_record(DELETE, rows, *extra):
         report["suggested_action"] = helps
     if any(row["action"] == "keep" for row in rows):

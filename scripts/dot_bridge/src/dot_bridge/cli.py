@@ -1372,7 +1372,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_delete.add_argument(
         "--default-configuration",
         action="store_true",
-        help="Allow the name of the default worker configuration.",
+        help="Allow the name of a default configuration.",
     )
     ce_delete.add_argument("--dry-run", action="store_true", help="Show what would be deleted. Delete nothing.")
     ce_delete.add_argument("--yes", action="store_true", help="Delete without a question.")

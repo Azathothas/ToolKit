@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=2af356dda634891d254d48ac01e92367d1c01d0d4f5c49452f4b415591c50313 -->
+<!-- bridge-sha256: PinnedSha256=6c9819d2858a2536b5b37a486193afbf4d29379f4d921e5a447994ed795c453f -->
 
 # dot-bridge-compute
 
@@ -1266,7 +1266,7 @@ dot_bridge configuration delete 'dot-bridge vm-pool 2' --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
-| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
+| `--default-configuration` | `optional` | `Allow the name of a default configuration.` |
 | `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
 | `--yes` | `optional` | `Delete without a question.` |
 | `--not-in-use` | `optional` | `I know that no other computer runs a machine on it. Delete it although this computer has no record that it made it. A machine that runs there all the same can no longer be used or stopped.` |
