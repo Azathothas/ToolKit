@@ -60,6 +60,7 @@ KEYS = [
     "expires_at",
     "remaining_seconds",
     "kept_until",
+    "assigned_to",
     "shares",
     "group",
     "warnings",
@@ -484,3 +485,16 @@ def test_each_runs_once_per_profile_even_when_aliases_match(live, tmp_path, monk
     results = json.loads(capsys.readouterr().out)["machines"]
     assert [(r["profile"], r["exit_code"]) for r in results] == [("first", 0), ("second", 1)]
     assert sorted(seen) == sorted((p, HANDLE, ["printf", "%s", "a b"]) for p in (live.m.home, second))
+
+
+def test_local_assignment_is_visible_without_granting_access(live, capsys):  # noqa: F811
+    facts(live.m)
+    args = ["--codex-home", str(live.m.home), "compute", "assign", "dev"]
+    assert cli.main([*args, "build team"]) == 0
+    capsys.readouterr()
+    assert top(live.m) == 0
+    assert "Assigned to build team" in capsys.readouterr().out
+    row = compute_top.look(live.m.home)["machines"][0]
+    assert row["assigned_to"] == "build team" and row["shares"] == []
+    assert cli.main([*args, "--clear"]) == 0
+    assert compute_top.look(live.m.home)["machines"][0]["assigned_to"] is None

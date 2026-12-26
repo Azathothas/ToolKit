@@ -30,6 +30,28 @@ def homes(home):
     return {home: known.get(home) or "current", **{k: name or k.parent.name for k, name in known.items() if k != home}}
 
 
+def assign(home, lease, who):
+    from .compute_draft import state
+    from .compute_session import resolve_handle
+    from .env_access import Environments
+    from .errors import ValidationError
+
+    if who is not None and not (who.isprintable() and who.strip() and len(who) <= 80):
+        raise ValidationError("Use 1 to 80 printable characters for the assignment.")
+    manager = Environments(home, None, None)
+    worker = resolve_handle(manager, lease)
+    with state(manager, worker):
+        row = manager.record(worker)
+        if not row or (row.get("compute") or {}).get("class") != "dot_draft" or other_build(row):
+            raise ValidationError("Choose a compute lease managed by this build.")
+        if who is None:
+            row["compute"].pop("assigned_to", None)
+        else:
+            row["compute"]["assigned_to"] = who.strip()
+        manager._store(worker, row)
+        return {"handle": worker, "assigned_to": row["compute"].get("assigned_to")}
+
+
 def timer_findings(lease):
     """The lease timer renews the lease and looks at its machine. What keeps it from that is the first thing to know."""
     from .compute_maintenance import problem_text
@@ -88,6 +110,7 @@ def machine(home, profile, handle, row, now):
         "expires_at": lease["expires_at"],
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
+        "assigned_to": row["compute"].get("assigned_to"),
         "shares": lease["shares"] or [],
         "group": lease["group"],
         "warnings": found,
@@ -172,6 +195,8 @@ def table(answer):
         lines = ["No compute lease on this PC. dot_bridge compute up NAME starts one."]
     for row in machines:
         told = [found["text"] for found in row["warnings"]] + compute_machine.shared(row)
+        if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
+            told.append(f"Assigned to {who}.")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 

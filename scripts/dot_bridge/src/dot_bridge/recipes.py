@@ -225,6 +225,7 @@ OWNERS = {
             "compute keep": "compute keep LEASE --for 48h --json",
             "compute list": "compute list --json",
             "compute top": "compute top --json",
+            "compute assign": 'compute assign LEASE "build team"',
             "compute each": "compute each -- uptime",
             "compute grow": "compute grow HANDLE 80 --json",
             "compute share": "compute share HANDLE --to bob --for 8h --json",

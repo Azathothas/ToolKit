@@ -753,6 +753,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
+    assign = compute_actions.add_parser(
+        "assign", parents=[sub_globals], help="Record who uses a lease in compute top. Grants no access."
+    )
+    assign.add_argument("lease", metavar="LEASE")
+    assignment = assign.add_mutually_exclusive_group(required=True)
+    assignment.add_argument("who", nargs="?", metavar="WHO", help="A local label of up to 80 printable characters.")
+    assignment.add_argument("--clear", action="store_true", help="Remove the assignment.")
     each = compute_actions.add_parser(
         "each",
         parents=[sub_globals],
@@ -3723,6 +3730,12 @@ def main(argv: list[str] | None = None) -> int:
             report = autostart_command(pctx.codex_home, args.autostart_action, dry_run=args.dry_run, say=tell)
             _emit(report, as_json=args.as_json)
             return int(bool(report.get("refused")))
+
+        if args.command == "compute" and args.compute_action == "assign":
+            from .compute_top import assign
+
+            _emit(assign(pctx.codex_home, args.lease, args.who), as_json=args.as_json)
+            return 0
 
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
