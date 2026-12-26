@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=607f4e09b934bf046bbb97e4d0e361aebab0c3bdf55c02c6ca8fd4c73804a015 -->
+<!-- bridge-sha256: PinnedSha256=0dee664cb788c410740b1aa0a2aa81f8d4007b20dfb9b78618b9cba7d25dfeaf -->
 
 # dot-bridge-operator
 
@@ -22,6 +22,8 @@ Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Regist
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
+
+`dot_bridge update` and `install.ps1` work while the lease timer runs. On Windows, a direct `uv tool install --force` does not, and leaves a broken installation. End the timer first in PowerShell: `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`. Start it again with `dot_bridge compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
