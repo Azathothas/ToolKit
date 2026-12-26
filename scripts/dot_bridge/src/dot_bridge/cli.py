@@ -390,11 +390,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     post.add_argument("--force", action="store_true", help="Back up and replace edited managed documents during setup.")
-    event_feed = _add("events", "Read changes already recorded by this profile.")
-    event_feed.add_argument("--all-profiles", action="store_true", help="Include every discovered profile.")
-    event_feed.add_argument("--since", metavar="CURSOR|DURATION", help="Resume after a cursor or look back, e.g. 30m.")
-    event_feed.add_argument("--follow", action="store_true", help="Wait for new changes until interrupted.")
-    event_feed.add_argument("--until", metavar="KIND[=SUBJECT]", help="Follow through the first matching change.")
+    from .events import add_arguments as add_event_arguments
+
+    add_event_arguments(_add("events", "Read changes already recorded by this profile."))
     p_profiles = _add("profiles", "List discovered cg_profile entries.")
     p_profiles.add_argument("--show-ids", action="store_true", help="Print e-mail addresses in full.")
 

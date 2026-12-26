@@ -127,3 +127,101 @@ def test_partial_append_repaired_before_next_writer(tmp_path):
     assert len(events.read(tmp_path, None)) == 1
     events.publish(tmp_path, "worker.finished", "unit", 2)
     assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]
+
+
+def test_follow_sleeps_through_rotation(tmp_path, monkeypatch, capsys):
+    from dot_bridge.cli import main
+
+    monkeypatch.setattr(events, "LIMIT", 410)
+    for i in range(5):
+        events.publish(tmp_path, "worker.finished", "old", i)
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            # More than fits at the old end, but fits in the retained generations.
+            for i in range(4):
+                events.publish(tmp_path, "worker.finished", "new", i)
+            events.publish(tmp_path, "machine.back", "unit")
+        assert len(sleeps) < 3
+
+    reads = []
+    read = events.read
+
+    def counted(*args, **kwargs):
+        reads.append(1)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(events, "read", counted)
+    monkeypatch.setattr(events.time, "sleep", sleep)
+    assert main(["events", "--codex-home", str(tmp_path), "--until", "machine.back=unit", "--json"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["seq"] for r in rows] == list(range(6, 11))
+    assert len(reads) <= 2
+    assert sleeps == [5, 5]
+
+
+def test_all_profiles_cursor_resumes_mid_batch(tmp_path, monkeypatch, capsys):
+    from dot_bridge.cli import main
+
+    base, other = tmp_path / "base", tmp_path / "other"
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps(
+            dict(
+                profiles={
+                    "default": dict(codexHomeDir=str(base)),
+                    "other": dict(codexHomeDir=str(other)),
+                    "shared": dict(codexHomeDir=str(other)),
+                }
+            )
+        )
+    )
+    monkeypatch.setenv("CODEX_HOME", str(base))
+    args = ["events", "--config", str(config), "--all-profiles", "--json"]
+    for home in (base, other, base):
+        events.publish(home, "worker.finished", "same")
+    assert main(args) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["profile"] for r in rows] == ["default", "other", "default"]
+    assert main([*args, "--since", rows[0]["cursor"]]) == 0
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows[1:]
+
+
+def test_console_reader_uses_no_network_or_server(tmp_path):
+    import subprocess
+    import sys
+
+    events.publish(tmp_path, "machine.back", "unit")
+    script = """
+import sys
+def guard(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
+        raise AssertionError(event)
+sys.addaudithook(guard)
+from dot_bridge.__main__ import run
+try:
+    run()
+finally:
+    assert "dot_bridge.http_server" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, "events", "--codex-home", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(result.stdout.splitlines()) == 1 and "machine answers again" in result.stdout
+
+
+def test_idle_follow_interrupts_cleanly(tmp_path, monkeypatch):
+    from dot_bridge.events import quick
+
+    def interrupt(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(events.time, "sleep", interrupt)
+    assert quick(["events", "--codex-home", str(tmp_path), "--follow"]) == 0
+    assert not (tmp_path / ".dot_bridge").exists()

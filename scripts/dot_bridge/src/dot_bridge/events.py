@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from .errors import ValidationError
+from .errors import BridgeError, ValidationError
 from .fileio import atomic_replace
 
 LIMIT = 512 * 1024
@@ -91,7 +91,9 @@ def publish(home, kind, subject, value=None, *, once=None):
         pass
 
 
-def read(home, after):
+def read(home, after, offsets=None):
+    """Read both generations under one lock. Cache byte offsets by first sequence,
+    so a follower can resume the same file after it moves to the previous name."""
     path = journal(home)
     previous = path.with_suffix(".1")
     if not path.exists() and not previous.exists():
@@ -100,15 +102,48 @@ def read(home, after):
         return []
     with FileLock(str(path) + ".lock", timeout=10):
         rows = []
+        earliest, latest = None, 0
+        ends = {}
         for part in (previous, path):
-            if part.exists():
-                with part.open("rb") as stream:
-                    rows.extend(json.loads(line) for line in stream if line.endswith(b"\n"))
-        if after is None:
-            return rows
-        if rows and not rows[0]["seq"] - 1 <= after <= rows[-1]["seq"]:
+            if not part.exists():
+                continue
+            with part.open("rb") as stream:
+                first = stream.readline()
+                if not first.endswith(b"\n"):
+                    continue
+                begin = json.loads(first)["seq"]
+                if earliest is None:
+                    earliest = begin
+                last, offset = (offsets or {}).get(begin, (begin - 1, 0))
+                stream.seek(offset)
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        break
+                    row = json.loads(line)
+                    last, offset = row["seq"], stream.tell()
+                    if after is None or last > after:
+                        rows.append(row)
+                ends[begin] = last, offset
+                latest = last
+        if after is not None and (after > latest or earliest is not None and after < earliest - 1):
             raise ValidationError("Event cursor expired: replay retained history with dot_bridge events.")
-        return [row for row in rows if row["seq"] > after]
+        if offsets is not None:
+            offsets.clear()
+            offsets.update(ends)
+        return rows
+
+
+def _stamp(home):
+    """Look before acquiring the lock. A racing append may cause an extra read."""
+    path = journal(home)
+    stamps = []
+    for part in (path, path.with_suffix(".1")):
+        try:
+            st = part.stat()
+            stamps.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        except FileNotFoundError:
+            stamps.append(None)
+    return stamps
 
 
 def _cursor(positions):
@@ -135,7 +170,47 @@ def _start(since, homes):
     raise ValidationError("Use a cursor from the same profiles, or a duration such as 30m or 1d.")
 
 
+def add_arguments(event_feed):
+    event_feed.add_argument("--all-profiles", action="store_true", help="Include every discovered profile.")
+    event_feed.add_argument("--since", metavar="CURSOR|DURATION", help="Resume after a cursor or look back, e.g. 30m.")
+    event_feed.add_argument("--follow", action="store_true", help="Wait for new changes until interrupted.")
+    event_feed.add_argument("--until", metavar="KIND[=SUBJECT]", help="Follow through the first matching change.")
+
+
+def quick(argv):
+    """Keep HTTP, MCP and the full command tree out of a long-lived follower."""
+    import argparse
+    from .msys_paths import MARKER_ENV
+    from .registry import process as bridge_env
+    from .status import add_profile_arguments
+
+    if "--" in argv or bridge_env.get(MARKER_ENV) or (os.name == "nt" and bridge_env.get("MSYSTEM")):
+        return None
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("command", nargs="?")
+    add_profile_arguments(parser)
+    add_arguments(parser)
+    try:
+        args, extra = parser.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return None
+    if args.command == "events" and not extra:
+        return run(args)
+    return None
+
+
 def run(args):
+    try:
+        return _run(args)
+    except BridgeError as exc:
+        if args.as_json:
+            print(json.dumps(dict(error=str(exc), code=exc.code)), file=sys.stderr)
+        else:
+            print(str(exc), file=sys.stderr)
+        return 1
+
+
+def _run(args):
     from .profiles import resolve_profile
 
     ctx = resolve_profile(
@@ -154,11 +229,18 @@ def run(args):
     if args.until and args.until.partition("=")[0] not in MESSAGES:
         raise ValidationError("Use an event kind or kind=subject with --until.")
     first = True
+    stamps = {}
+    offsets = {key: {} for key in homes}
     try:
         while True:
             batches = []
             for key, (_, home) in homes.items():
-                rows = read(home, positions[key])
+                if following:
+                    stamp = _stamp(home)
+                    if not first and stamp == stamps[key]:
+                        continue
+                    stamps[key] = stamp
+                rows = read(home, positions[key], offsets[key])
                 if positions[key] is None:
                     positions[key] = rows[0]["seq"] - 1 if rows else 0
                 if following and first and not args.since:
