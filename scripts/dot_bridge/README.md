@@ -2994,7 +2994,7 @@ dot_bridge compute down LEASE --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
-| `--save [DIR]` | `optional` | `Save unsaved work before retiring.` |
+| `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
@@ -6732,7 +6732,8 @@ lease running, including with `--yes`. A failed save exits with 1. A completed s
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `compute save LEASE --include-outputs`
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
-to a credential-excluding save. Stop writers before saving a lease that holds the only copy.
+to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
+Stop writers before saving because work written after the final check can still be lost.
 
 If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
 the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that

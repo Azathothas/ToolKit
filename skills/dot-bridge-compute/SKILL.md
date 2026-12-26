@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=1bdfe8d39fd161dcb49a1c9df00feb8380518fe4d34d3e437bcdef1df2c13cda -->
+<!-- bridge-sha256: PinnedSha256=649baf00241a3ee42afd5c7361f1958bcd498dee5ea13dc21a6f33c577fef608 -->
 
 # dot-bridge-compute
 
@@ -824,7 +824,7 @@ dot_bridge compute down LEASE --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
-| `--save [DIR]` | `optional` | `Save unsaved work before retiring.` |
+| `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
