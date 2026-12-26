@@ -15,6 +15,12 @@ def write_batch(home):
     events._flush(5)
 
 
+@pytest.fixture(autouse=True)
+def no_git_bash(monkeypatch):
+    """Under Git Bash the reader leaves its paths to the full command. These tests are about the reader."""
+    monkeypatch.delenv("MSYSTEM", raising=False)
+
+
 def test_parallel_append(tmp_path):
     with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
         list(pool.map(write_batch, [tmp_path, tmp_path]))
@@ -191,11 +197,9 @@ def test_all_profiles_cursor_resumes_mid_batch(tmp_path, monkeypatch, capsys):
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows[1:]
 
 
-def test_console_reader_uses_no_network_or_server(tmp_path, monkeypatch):
+def test_console_reader_uses_no_network_or_server(tmp_path):
     import subprocess
     import sys
-
-    monkeypatch.delenv("MSYSTEM", raising=False)  # Git Bash takes the full command.
 
     events.publish(tmp_path, "machine.back", "unit")
     script = """
@@ -226,7 +230,6 @@ def test_idle_follow_interrupts_cleanly(tmp_path, monkeypatch):
     def interrupt(seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.delenv("MSYSTEM", raising=False)  # Git Bash takes the full command.
     monkeypatch.setattr(events.time, "sleep", interrupt)
     assert quick(["events", "--codex-home", str(tmp_path), "--follow"]) == 0
     assert not (tmp_path / ".dot_bridge").exists()

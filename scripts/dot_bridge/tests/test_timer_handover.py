@@ -305,8 +305,8 @@ def test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first(pc):
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
     with pytest.raises(AssertionError):
         pc.install("7.0.2")
-    pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "stop")
-    first.wait(20)
+    ended = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "stop")
+    until(lambda: first.poll() is not None, 20, lambda: (ended.out, ended.err, pc.log()[-5:]))
     pc.install("7.0.2")
     done = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "check", "--json")
     assert json.loads(done.out)["timer"] == "started", (done.out, done.err)

@@ -337,13 +337,13 @@ def test_lost_owner_cannot_overwrite_later_turn(h, monkeypatch):
     handler = h.server.RequestHandlerClass
     outputs = handler._outputs
 
-    def stall(self, ex, *, await_headers=False):
+    def stall(self, ex, **options):
         if not entered.is_set():
             entered.set()
             # Commit the streaming response before stalling its producer.
             yield http_server.Out("keepalive")
             release.wait(12)
-        yield from outputs(self, ex, await_headers=await_headers)
+        yield from outputs(self, ex, **options)
 
     monkeypatch.setattr(handler, "_outputs", stall)
     h.asb.script = lambda *args: []

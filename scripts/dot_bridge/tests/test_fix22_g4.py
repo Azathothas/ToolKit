@@ -1459,7 +1459,8 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path)
         assert all(end not in reply.text for end in ("response.completed", "message_stop", "[DONE]"))
     else:
         assert reply.status_code == 400 and reply.json()["error"]["retryable"] is False
-    assert (spare if source == "primary" else first)["turn"] in h.asb.interrupts
+    loser = (spare if source == "primary" else first)["turn"]
+    _until(lambda: loser in h.asb.interrupts)  # The client has its answer before the other turn has ended.
     # The logical binding survives cancellation of the worker that owned it.
     h.restart()
     assert h.post(path, req, headers).status_code == 400

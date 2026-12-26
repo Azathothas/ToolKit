@@ -330,7 +330,11 @@ def serve(root, origin, verifier, digest, targets):
         same = now.get("argv") == argv and all(now.get(key) == value for key, value in facts.items())
         if not (same and runs(now) and running_pid(root) == now["pid"]):
             replace(root, argv, facts)
-    detach(lambda: keep(root))
+    # Nobody collects an ended process whose parent is gone in some containers, so only a missing keeper is started.
+    with alone(root, "portal-keeper.lock", wait=False) as missing:
+        pass
+    if missing:
+        detach(lambda: keep(root))
 
 
 def retire(record):

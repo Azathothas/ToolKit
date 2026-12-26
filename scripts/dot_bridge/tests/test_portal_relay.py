@@ -242,6 +242,30 @@ def test_the_keeper_follows_the_router_and_brings_the_relay_back(machine, router
 
 
 @LINUX
+def test_only_a_missing_keeper_is_started(machine, router):
+    """The timer calls this every few minutes. In some containers nobody collects an ended process without a parent,
+    and each needless keeper stayed there for good."""
+    import fcntl
+
+    def kept():
+        with open(m.root / "portal-keeper.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+
+    m, sshd = machine(), router()
+    count = '    with open(os.path.expanduser("~/keepers"), "a") as f:\n        f.write("k")\n'
+    m.program = m.program.replace("    router = guest_router(root)\n", count + "    router = guest_router(root)\n", 1)
+    m.plain(sshd.pid)
+    until(lambda: (m.root / "portal-keeper.lock").exists() and kept())
+    m.plain(sshd.pid)
+    m.plain(sshd.pid)
+    time.sleep(0.5)
+    assert (m.home / "keepers").read_text() == "k"
+
+
+@LINUX
 def test_a_new_podportal_takes_the_port_over_and_the_old_one_is_not_started_again(machine, router):
     m, sshd = machine(), router()
     m.plain(sshd.pid)

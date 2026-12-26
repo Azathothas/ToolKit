@@ -689,7 +689,8 @@ def test_slow_limit_probe_respects_the_request_deadline(config, monkeypatch, exi
     monkeypatch.setattr(dot_limits, "health", lambda _: {"probe_due": True})
     with pytest.raises(PoolError):
         run(router, request(), deadline=time.monotonic() + 0.1)
-    assert len(waits) == 1 and 0 < waits[0] <= 0.1
+    # Windows ends a wait up to a tick early. What is left of the time can then become a second, tiny wait.
+    assert 0 < waits[0] <= 0.1 and sum(waits[1:]) < 0.02
 
 
 def test_enabled_canary_skips_cold_and_idle_members(config, monkeypatch):

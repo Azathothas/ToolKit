@@ -230,6 +230,7 @@ def test_canary_policy_stops_before_another_member(config, admission):
             raise PolicyRefusal("service reason")
         return ProbeResult("failed", "cyber_policy")
 
+    pool_cases.prior_canary_failure(config)  # Only a member that failed is tested.
     with pytest.raises(PolicyRefusal):
         run(DotPool(replace(config, probe=True), probe=probe, queue_s=0), request(), submit=unexpected)
     assert len(calls) == 1
