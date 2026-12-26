@@ -206,7 +206,9 @@ def signal_all(pids, number):
 
 def find_client(root, chosen=None):
     """The client and its companion must share a folder: without the companion no shell tool works."""
-    places = [chosen] if chosen else [root / "bin" / CLIENT, shutil.which(CLIENT)]
+    places = (
+        [chosen] if chosen else [(root / "bin/current").resolve() / CLIENT, root / "bin" / CLIENT, shutil.which(CLIENT)]
+    )
     if not chosen:
         places += [Path.home() / ".local/bin" / CLIENT, "/usr/local/bin/" + CLIENT, "/opt/codex/bin/" + CLIENT]
     half = None
@@ -1060,6 +1062,33 @@ def op_install(request):
     if not files:
         raise Refusal("machine_client_missing", f"No client release is known for {platform.machine()}.")
     target = private(root / "bin")
+    release_id = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    installed = target / release_id
+    with locked(target, "install.lock"):
+        # A killed download never becomes current. Its successor can reclaim its staging space.
+        stage = target / ".installing"
+        if stage.exists():
+            shutil.rmtree(stage)
+        private(stage)
+        try:
+            download_pair(files, stage)
+            if installed.is_dir():
+                # Reinstalling the same release also repairs damaged executables.
+                for item in files:
+                    (stage / item["name"]).replace(installed / item["name"])
+            else:
+                stage.rename(installed)
+            pointer = target / ".next"
+            pointer.unlink(missing_ok=True)
+            pointer.symlink_to(installed.name)
+            pointer.replace(target / "current")
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+    return dict(installed=str(installed / CLIENT), version=client_version(str(installed / CLIENT)))
+
+
+def download_pair(files, target):
     for item in files:
         archive = target / (".download-" + item["name"])
         try:
@@ -1074,16 +1103,14 @@ def op_install(request):
                 member = next((m for m in bundle if m.isfile() and Path(m.name).name.startswith(item["name"])), None)
                 if member is None:
                     raise Refusal("machine_not_ready", f"The release holds no {item['name']}.")
-                staged = target / (".new-" + item["name"])
+                staged = target / item["name"]
                 with bundle.extractfile(member) as source, open(staged, "wb") as out:
                     shutil.copyfileobj(source, out)
             os.chmod(staged, 0o700)
-            os.replace(staged, target / item["name"])
         except (OSError, tarfile.TarError) as exc:
             raise Refusal("machine_not_ready", f"Could not download {item['name']}: {exc}") from None
         finally:
             archive.unlink(missing_ok=True)
-    return dict(installed=str(target / CLIENT), version=client_version(str(target / CLIENT)))
 
 
 OPS = {
