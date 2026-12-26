@@ -279,6 +279,35 @@ def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
     assert not list((home / ".dot_bridge").glob("cloud-snapshot.*"))
 
 
+@pytest.mark.parametrize(
+    "step, goes_on", [("UpdateConfigDraft", False), ("CreateOnboardingDraft", True), ("ReadEnvironmentOperation", True)]
+)
+def test_a_build_that_this_computer_began_needs_no_record(pool, step, goes_on):
+    """The setup is already written, so only the end of the build is missing. Before that nothing has changed yet."""
+    home, asb = pool
+    name = f"{POOL} 2"
+    asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, [name], yes=True)[1] == 130
+    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
+    cloud.made_here(asb, home, "asenvcfg_two").unlink()
+    row = slots.update(asb, home, [name], dry_run=True)[0]["configurations"][0]
+    assert (row["reason"] != slots.NO_RECORD) == goes_on
+    if step == "ReadEnvironmentOperation":
+        asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
+        assert slots.update(asb, home, [name], yes=True)[0]["updated"] == 1 and setups(asb)[name]
+
+
+def test_a_journal_of_an_earlier_configuration_with_the_same_name_opens_nothing(pool):
+    """The first one was deleted, and another computer made this one."""
+    home, asb = pool
+    asb.fail["ReadEnvironmentOperation", "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, [f"{POOL} 2"], yes=True)[1] == 130
+    old = next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two")
+    asb.configs[asb.configs.index(old)] = {k: v for k, v in old.items() if k != "draft"} | {"id": "asenvcfg_later"}
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
+    assert code == 1 and report["configurations"][0]["reason"] == slots.NO_RECORD
+
+
 @pytest.mark.parametrize("fault", [AsbRpcError("broken", status_code=500), httpx.ConnectError("refused")])
 def test_one_that_fails_each_time_keeps_no_other_from_its_update(pool, fault):
     home, asb = pool

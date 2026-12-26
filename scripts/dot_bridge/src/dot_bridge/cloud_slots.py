@@ -79,10 +79,14 @@ def _shown(cfg):
 def _decide(asb, home, cfg, spec):
     """What an update does with this configuration: (action, reason, revision that the update is bound to)."""
     pending = _snapshot_pending(home, spec.name)
-    current = verify(cfg, spec)["ok"]
-    if not (current and not pending.exists()) and not made_here(asb, home, cfg["id"]).exists():
-        return "skip", NO_RECORD, None
     journal = _pending_record(pending)
+    current = verify(cfg, spec)["ok"]
+    # This computer has already written the new setup to this configuration. Only the end of its build is missing. The
+    # journal is found by the name, which a later configuration can have too.
+    begun = journal.get("config") == cfg["id"] and (journal.get("generation") or current)
+    done = current and not pending.exists()
+    if not (begun or done or made_here(asb, home, cfg["id"]).exists()):
+        return "skip", NO_RECORD, None
     if journal.get("generation"):
         return "update", "finishes a build that has begun", None
     if shown := _shown(cfg):
