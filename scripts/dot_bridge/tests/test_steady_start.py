@@ -349,3 +349,10 @@ def test_the_checks_end_within_the_bound(first, monkeypatch):
     assert code == 1 and setup.call_count == 3 and out["detail"].startswith("offline. Tried 3 times. The machine "), out
     assert out["detail"].endswith(f"To end it now: dot_bridge compute down {HANDLE}.")
     assert out["next_argv"][-2:] == ["status", HANDLE]
+
+
+def test_inventory_retry_explains_a_service_failure(start):
+    start.faults["computers"] = [AsbRpcError("upstream payload", status_code=503)]
+    assert start.run()["worker"] == HANDLE
+    assert any("HTTP 503" in line and "Trying again" in line for line in start.said)
+    assert all("upstream payload" not in line for line in start.said)

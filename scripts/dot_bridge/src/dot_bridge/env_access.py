@@ -990,15 +990,28 @@ _HANDLE = re.compile(r"env-[0-9a-f]{32}")
 
 
 def _computer_inventory(backend):
-    from .compute_errors import InventoryReadError
+    from .compute_errors import InventoryReadError, Outcome, classify_failure
+    from .errors import SignInMissing, UpstreamForbidden
 
     incomplete = "Incomplete computer inventory. Check connected computers before retrying."
     try:
         listed = backend.list_computers(include_cloud=True)
-    except AuthError:
-        raise  # The sign-in is the fault, not the list. Its message has the next step.
+    except (AuthError, SignInMissing, UpstreamForbidden):
+        raise  # Keep the diagnosis and recovery command from the authentication layer.
     except Exception as exc:
-        raise InventoryReadError(incomplete) from exc
+        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        detail = f" (HTTP {status})" if type(status) is int and 100 <= status < 600 else ""
+        if classify_failure(exc) == Outcome.TRANSIENT:
+            raise InventoryReadError(
+                f"The computer inventory service is temporarily unavailable{detail}. Retry shortly.",
+                reason="computer_inventory_unavailable",
+            ) from exc
+        if isinstance(exc, BridgeError):
+            raise
+        raise InventoryReadError(
+            f"The computer inventory request failed{detail}. Retry or run dot_bridge doctor --live.",
+            reason="computer_inventory_unavailable",
+        ) from exc
     keys = [k for k in ("items", "computers") if isinstance(listed, dict) and k in listed]
     if (
         len(keys) != 1

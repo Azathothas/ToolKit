@@ -109,8 +109,8 @@ class ConfirmedRefusal(BridgeError):
 class InventoryReadError(BridgeError):
     """The list of the account's computers could not be read (the cause is attached) or came in part (no cause)."""
 
-    def __init__(self, message):
-        super().__init__(message, code="environment_unverified", details={"reason": "computer_inventory_incomplete"})
+    def __init__(self, message, *, reason="computer_inventory_incomplete"):
+        super().__init__(message, code="environment_unverified", details={"reason": reason})
 
 
 DENIED_RPC = {"7", "16", "PERMISSION_DENIED", "UNAUTHENTICATED"}
