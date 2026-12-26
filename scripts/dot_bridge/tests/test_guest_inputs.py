@@ -91,6 +91,13 @@ def test_failed_stop_prevents_restart(tmp_path, monkeypatch):
     assert requests == ["stop"]
 
 
+@pytest.fixture(autouse=True)
+def no_processes_to_read_on_windows(monkeypatch):
+    """The guest's own program looks through /proc. The lifecycle tests run on Windows, too."""
+    if os.name == "nt":
+        monkeypatch.setattr(guest_up, "retire_legacy_forward", lambda: False)
+
+
 @pytest.mark.parametrize("first_boot", [False, True])
 def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
     import sys
