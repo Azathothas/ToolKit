@@ -171,3 +171,20 @@ def test_a_fork_lease_without_a_configuration_id_is_unknown(tmp_path, capsys, ac
         "dot-bridge compute 4": None,
     }
     assert out["status"] == "complete" and out["unknown_link_count"] == 2
+
+
+def test_compute_list_includes_idle_publications_of_this_profile(tmp_path, capsys, account):
+    path = tmp_path / ".dot_bridge/cloud-readiness.json"
+    path.write_text(
+        json.dumps(
+            {
+                "account": compute_root(tmp_path, account).name,
+                "publications": {"asenvcfg_compute1": {"name": "dot-bridge compute 3"}},
+            }
+        )
+    )
+    _, out = invoke(tmp_path, capsys, "compute", "list")
+    assert {r["name"] for r in out["resources"] if r["kind"] == "configuration"} == {
+        "vm-pool 2",
+        "dot-bridge compute 3",
+    }

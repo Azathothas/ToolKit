@@ -170,6 +170,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             for lease in leases.values()
             if account and lease.get("account") == account.name
         }
+        from .compute_configurations import published
+
+        if account:
+            local_ids.update(read("profile publications", lambda: published(manager), {}).values())
         selected_id = selection
         local_ids.add(pending.get("config"))
         samples = read("leases", lambda: manager.records(errors=errors), {})
