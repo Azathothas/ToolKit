@@ -1455,7 +1455,7 @@ def _finish_attached_turn(client, thread_id, turn_id, images):
     if images.text:
         messages.verify(images)
         return
-    if (messages.visible or images.images) and not messages.pending.strip():
+    if (messages.visible and not messages.pending) or (images.images and not messages.pending.strip()):
         return
     outcome = "no scoped history"
     if turn_id and callable(getattr(client, "list_items", None)):
@@ -1467,7 +1467,8 @@ def _finish_attached_turn(client, thread_id, turn_id, images):
             outcome = "history unavailable"
         else:
             outcome = "no matching message"
-            draft = messages.text
+            tail = messages.fragments + messages.pending
+            draft = messages.answer.prefix + tail if tail else messages.text
             if text and text.startswith(draft):
                 messages._send(text[len(draft) :], messages.ident)
                 messages.result_text = text

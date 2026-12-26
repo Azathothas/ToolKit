@@ -425,14 +425,16 @@ def test_direct_source_is_opt_in_shared_and_never_archived(tmp_path):
 # --- turn driver ---
 
 
-@pytest.mark.parametrize("draft", ["", "part"])
-def test_itemless_completion_checks_the_turn_history(fakes, draft, caplog):
+@pytest.mark.parametrize(
+    ("draft", "answer"), [("", "partial answer"), ("part", "partial answer"), ("  ", "  indented")]
+)
+def test_itemless_completion_checks_the_turn_history(fakes, draft, answer, caplog):
     pool, asb, _ = fakes
     looked = []
 
     def history(thread, *, turn_id, limit):
         looked.append((thread, turn_id))
-        return {"items": [{"turnId": turn_id, "agentMessage": {"text": "partial answer"}}]}
+        return {"items": [{"turnId": turn_id, "agentMessage": {"text": answer}}]}
 
     asb.list_items = history
     asb.script = lambda thread, turn, _: [
@@ -444,7 +446,7 @@ def test_itemless_completion_checks_the_turn_history(fakes, draft, caplog):
     )
     handle = session.start_turn("task", model="gpt-6.3-astra", effort="high")
     events = drain(handle)
-    assert events[-1].text == "partial answer"
+    assert events[-1].text == answer
     assert "".join(e.text for e in events if e.type == "text_delta") == events[-1].text
     assert looked == [(session.thread_id, handle.turn_id)]
     assert "without a completed message" in caplog.text
