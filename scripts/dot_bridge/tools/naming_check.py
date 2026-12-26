@@ -1105,8 +1105,14 @@ def fixture_fields(value, prefix=()):
     return paths
 
 
+# These were null without a refusal of the profile itself. Now they hold an estimate, and limit_basis names its source.
+NOW_ESTIMATED = {"estimated_limit_tokens", "estimated_percent"}
+
+
 def preserves_fixture_value(key, old, new):
     """A refresh may change wording, but must preserve populated fields on fixed inputs."""
+    if old is None and key in NOW_ESTIMATED:
+        return type(new) in (int, float)
     if type(old) is not type(new):
         return False
     if key.endswith("_argv") and isinstance(old, list):

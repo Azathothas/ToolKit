@@ -48,17 +48,28 @@
       "unmeasured": 1,
       "window": "24h"
     },
+    "policy_refusals": {
+      "count": 0,
+      "last_at": null,
+      "window": "7d"
+    },
     "worker_usage": {
       "tokens": 17,
       "requests": 1,
       "unmeasured": 0,
       "since": "2024-01-02T11:00:00+00:00",
-      "basis": "retained activity",
+      "basis": "first observed turn",
+      "estimated_at": "2024-01-02T12:00:00+00:00",
       "tokens_at_refusals": [],
-      "estimated_limit_tokens": null,
-      "estimated_percent": null,
+      "estimated_limit_tokens": 500000000,
+      "limit_basis": "500M fallback",
+      "estimated_end_at": "2024-01-03T11:00:00+00:00",
+      "estimated_empty_at": null,
+      "last_hour_tokens": 0,
+      "estimated_percent": 0.0,
       "warning": false,
-      "coverage": "observed worker traffic in the last 7 days"
+      "warning_threshold": null,
+      "coverage": "retained local worker traffic"
     },
     "state": "served",
     "limit_type": null,

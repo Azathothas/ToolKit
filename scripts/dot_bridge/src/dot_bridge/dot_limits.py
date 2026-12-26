@@ -1077,7 +1077,7 @@ def _worker_usage(rows, worker, now):
     if start is not None and now >= start + WINDOW_SECONDS:
         start = None
         tokens = requests = unmeasured = recent = 0
-    level = statistics.median(samples) if samples else FALLBACK_TOKENS
+    level = round(statistics.median(samples)) if samples else FALLBACK_TOKENS
     percent = 100 * tokens / level if start is not None else None
     end = start + WINDOW_SECONDS if start is not None else None
     empty = None
