@@ -330,3 +330,16 @@ def test_silent_helper_times_out(folders, monkeypatch):
     sleepy = [sys.executable, "-c", "import time; time.sleep(4)"]
     with pytest.raises(TimeoutError, match="progress"):
         copy.transfer(ends, [sleepy, sleepy], None, None, 1)
+
+
+def test_copy_keeps_existing_empty_directory(folders):
+    source, destination = folders
+    source = source / "note"
+    source.write_bytes(b"contents")
+    tag = hashlib.sha256(os.fsencode(source.name)).hexdigest()[:32]
+    existing = destination / (".dot-bridge-copy-" + tag)
+    existing.mkdir(mode=0o700)
+    with relay() as (_, grant):
+        run_pair(source, destination, grant)
+    assert existing.is_dir() and list(existing.iterdir()) == []
+    assert (destination / source.name).read_bytes() == source.read_bytes()

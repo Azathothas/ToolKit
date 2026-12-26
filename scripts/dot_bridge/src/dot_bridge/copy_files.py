@@ -111,14 +111,18 @@ def staging(target):
             raise OSError("Expected a regular file at the destination")
     tag = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:32]
     folder = target.parent / (".dot-bridge-copy-" + tag)
-    folder.mkdir(mode=0o700, exist_ok=True)
+    try:
+        folder.mkdir(mode=0o700)
+        created = True
+    except FileExistsError:
+        created = False
     info = folder.lstat()
     if not stat.S_ISDIR(info.st_mode) or (os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077)):
         raise OSError("Unsafe copy staging directory")
     guard, part = folder / "lock", folder / "data"
 
-    def private(path):
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    def private(path, flags=os.O_CREAT):
+        fd = os.open(path, os.O_RDWR | flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
         file = os.fdopen(fd, "r+b", buffering=0)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not os.path.samestat(st, path.lstat()):
@@ -126,17 +130,28 @@ def staging(target):
             raise OSError("Unsafe copy staging file")
         return file
 
-    with private(guard) as held:
+    try:
+        guard_file = private(guard, os.O_CREAT | os.O_EXCL)
+        fresh = True
+    except FileExistsError:
+        guard_file = private(guard, 0)
+        fresh = False
+    with guard_file as held:
         lock(held)
         if not os.path.samestat(guard.lstat(), os.fstat(held.fileno())):
             raise OSError("Concurrent copy to destination")
         marker = b"dot_bridge compute copy v1\n" + os.fsencode(target.name)
-        stored = held.read(len(marker) + 1)
-        if stored != marker:
-            if stored or part.exists():
+        keep_dir = marker + b"\x00keep directory"
+        stored = held.read(len(keep_dir) + 1)
+        if fresh:
+            if part.exists():
                 raise OSError("Destination staging name is already in use")
-            held.write(marker)
+            stored = marker if created else keep_dir
+            if held.write(stored) != len(stored):
+                raise OSError("Short write of copy staging marker")
             os.fsync(held.fileno())
+        elif stored not in (marker, keep_dir):
+            raise OSError("Destination staging name is already in use")
         with private(part) as file:
             yield file
             if os.name != "nt":
@@ -148,8 +163,9 @@ def staging(target):
     if os.name == "nt":
         with contextlib.suppress(PermissionError, FileNotFoundError):
             guard.unlink()
-    with contextlib.suppress(OSError):
-        folder.rmdir()
+    if stored == marker:
+        with contextlib.suppress(OSError):
+            folder.rmdir()
 
 
 def windows_reserved(name):
