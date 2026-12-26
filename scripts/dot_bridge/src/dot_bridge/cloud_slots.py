@@ -301,7 +301,7 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
             return f"the lease {handle} uses it"
     if ContainerLock.compute(root, ident).holder():
         return "another profile on this computer holds it"
-    if not compute_config_name(name) and _container_on(manager, root, home, ident):
+    if _container_on(manager, root, home, ident):
         return "a managed container can still run on it. Close that worker first"
     journal = _pending_record(_snapshot_pending(home, name))
     if journal.get("generation") and journal.get("config") == ident:
@@ -394,9 +394,8 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             return {**report, "status": "stopped"}
         return {**report, "status": "refused", "detail": "Nothing was deleted."}
 
-    # The mutex keeps drafts of this computer away, but no fork and no other computer, and the service refuses nothing.
-    # So look at all of them once more, and at each one again right before it goes.
-    with draft_mutex(root):
+    # Hold the same mutex a fork needs to claim its slot across the final checks and deletion.
+    with draft_mutex(root), ContainerLock.compute(root).mutex:
         for row, cfg in zip(rows, targets, strict=True):
             if kept := stays(row, cfg):
                 return kept, 1

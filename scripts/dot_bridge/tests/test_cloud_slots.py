@@ -3,6 +3,7 @@
 
 import json
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -685,14 +686,16 @@ def test_a_setup_that_somebody_edits_after_the_decision_stays(pool, monkeypatch,
     assert "changed after the decision" in report["configurations"][0]["reason"]
 
 
-@pytest.mark.parametrize("runs_on, code", [("asenvcfg_two", 1), (None, 1), ("asenvcfg_main", 0)])
-def test_a_managed_container_keeps_the_configuration_that_it_runs_on(pool, runs_on, code):
+@pytest.mark.parametrize("name, ident", [(f"{POOL} 2", "asenvcfg_two"), ("dot-bridge compute 2", "asenvcfg_compute2")])
+@pytest.mark.parametrize("binding, code", [("target", 1), (None, 1), ("asenvcfg_main", 0)])
+def test_a_managed_container_keeps_the_configuration_that_it_runs_on(pool, name, ident, binding, code):
+    runs_on = ident if binding == "target" else binding
     home, asb = pool
     ContainerLock.compute(compute_root(home, asb)).acquire(client="one", session="s" * 32, worker="w" * 64)
     if runs_on:
         row = {"confirmed": {"environment_config": {"config": slots.short_hash(runs_on)}}}
         slots.WorkerRegistry(home / ".dot_bridge/workers").update("w" * 64, lambda old: row)
-    report, found = slots.delete(asb, home, [f"{POOL} 2"], yes=True)
+    report, found = slots.delete(asb, home, [name], yes=True)
     assert found == code and len(asb.deleted) == 1 - code
     assert not code or "managed container" in report["configurations"][0]["reason"]
 
@@ -898,3 +901,44 @@ def test_an_old_copy_never_makes_an_ending_lease_run_again(leased):
     manager._store(worker, {**before, "state": "cleanup_pending"})
     manager._store(worker, dict(before))
     assert manager.records()[worker]["state"] == "cleanup_pending"
+
+
+def test_delete_compute_template_after_its_machine_finished(pool, capsys, monkeypatch):
+    from dot_bridge import cli
+
+    home, asb = pool
+    cfg = next(cfg for cfg in asb.configs if cfg["name"] == "dot-bridge compute 2")
+    worker = "env-" + "a" * 32
+    slot = ContainerLock.compute(compute_root(home, asb), cfg["id"])
+    slot.acquire(client="env", session=worker, worker=worker)
+    assert slot.release(session=worker, worker=worker, stopped=True) == "released"
+    manager = env.Environments(home, None, asb)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    manager.path.write_text(
+        json.dumps(
+            {
+                worker: dict(
+                    mode="draft", state="unverified_stopped", environment_config_id=cfg["id"], reservation_released=True
+                )
+            }
+        )
+    )
+    monkeypatch.setattr(cli, "AsbClient", lambda *args, **kwargs: nullcontext(asb))
+    code, report = invoke(home, capsys, "configuration", "delete", cfg["name"], "--yes")
+    assert code == 0 and report["deleted"] == 1, report
+    assert asb.names() == ["ListConfigs", "ReadConfig", "ReadConfig"]
+    assert asb.deleted == [("DELETE", "/v1/environment-configs/" + cfg["id"])]
+
+
+def test_fork_cannot_claim_during_delete(pool):
+    home, asb = pool
+    request = asb._client.request
+
+    def deleting(*args, **kwargs):
+        fork = ContainerLock.compute(compute_root(home, asb))
+        with pytest.raises(CloudEnvBusyError):
+            fork.acquire(client="env", session="s", worker="w", timeout=0)
+        return request(*args, **kwargs)
+
+    asb._client.request = deleting
+    assert slots.delete(asb, home, [f"{POOL} 2"], yes=True)[1] == 0
