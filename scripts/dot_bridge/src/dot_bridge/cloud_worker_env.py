@@ -84,13 +84,13 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.1.18": "b5cb550aeb6eeb3f",
     "dot-bridge-v0.1.19": "c19e5318c8884ae1",
     "dot-bridge-v0.1.20": "c19e5318c8884ae1",
-    "dot-bridge-v0.2.0": "a13ab2fa47e37a98",
+    "dot-bridge-v0.2.0": "8d98c7cef4186930",
 }
 # A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
 # Name the version that changes the setup on purpose and the reason. Otherwise test_setup_recipe.py refuses the change.
 SETUP_CHANGE = ("0.2.0", "Leased machines need the login service, the relay and the tool manifest in the container.")
 # Setups of the compute line that were never in a release.
-PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
+PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "a13ab2fa47e37a98", "db0e0c3a10a48da0"}
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # The current manifest verifier accepts the manifests of these releases.
 BOUND_RECIPES = {
