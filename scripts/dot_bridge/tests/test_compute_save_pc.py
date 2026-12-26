@@ -209,13 +209,24 @@ def test_full_destination_preserves_previous_receipt(pc, monkeypatch):
 
 
 def test_credential_save_sets_private_directory_and_files(pc):
+    # Start with an empty, readable folder. Use a SID so this works on localized Windows.
+    pc.dest.mkdir(parents=True)
+    if os.name == "nt":
+        subprocess.run(["icacls", str(pc.dest), "/grant", "*S-1-1-0:(OI)(CI)RX"], check=True, capture_output=True)
+    else:
+        pc.dest.chmod(0o755)
+    assert owner_only.shared(pc.dest)
     code, receipt = pc.command("save", "--include-credentials")
     assert code == 0, receipt
     obj = pc.dest / "objects" / hashlib.sha256(b"fixture private bytes").hexdigest()
     assert obj.read_bytes() == b"fixture private bytes"
-    assert all(
-        not owner_only.shared(p) for p in (pc.dest, pc.dest / "objects", obj, Path(receipt["snapshot_manifest"]))
-    )
+    recipe = Path(receipt["snapshot_manifest"]).parent
+    assert all(not owner_only.shared(p) for p in (pc.dest, pc.dest / "objects", obj, recipe, recipe / "manifest.json"))
+    if os.name == "nt":
+        assert all(
+            not owner_only.shared(p)
+            for p in (recipe / "files.tar", recipe / "steps", pc.dest / ".includes-credentials")
+        )
 
 
 def test_brief_sharing_violation_on_publication(pc, monkeypatch):
