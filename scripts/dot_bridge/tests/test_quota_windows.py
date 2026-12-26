@@ -232,3 +232,25 @@ def test_asb_admission_matches_original_envelope(tmp_path, services, by_id):
         with pytest.raises(BridgeError) as error:
             require_quota(preflight)
         assert error.value.code == "out_of_credits"
+
+
+def test_quota_counts_legacy_utc_timestamps_in_local_timezone(tmp_path, monkeypatch):
+    import time
+    from datetime import UTC, datetime, timedelta
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("requires POSIX timezone selection")
+    now = datetime.now(UTC)
+    stamp = (now - timedelta(minutes=1)).replace(tzinfo=None).isoformat()
+    AnalyticsLedger(tmp_path).record_turn(
+        profile="default", plane="worker", status="completed", usage={"input_tokens": 12}, ts=stamp
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "UTC+8")
+            time.tzset()
+            assert snapshot(tmp_path, now=now.timestamp())["worker_usage"]["tokens"] == 12
+    finally:
+        time.tzset()

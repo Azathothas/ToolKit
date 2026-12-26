@@ -925,7 +925,10 @@ def _planes(home, now, *, since, scope=None, records=None):
         if row.get("probe"):
             continue
         try:
-            at = datetime.fromisoformat(row["ts"]).timestamp()
+            instant = datetime.fromisoformat(row["ts"])
+            if instant.tzinfo is None:
+                instant = instant.replace(tzinfo=UTC)
+            at = instant.timestamp()
             if at <= now:
                 rows.append((at, row))
         except (ValueError, KeyError, TypeError, OverflowError, OSError):
