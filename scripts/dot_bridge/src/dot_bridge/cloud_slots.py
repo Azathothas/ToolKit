@@ -101,13 +101,17 @@ def _decide(asb, home, cfg, spec, not_in_use=False):
     begun = journal.get("config") == cfg["id"] and (journal.get("generation") or current)
     done = current and (foreign or not pending.exists())
     if not (begun or done or not_in_use or made_here(asb, home, cfg["id"]).exists()):
-        return "skip", NO_RECORD, None
+        # Only if the word of the user would change something. Else the other reason is the one that helps.
+        action, reason, _ = _decide(asb, home, cfg, spec, not_in_use=True)
+        return "skip", NO_RECORD if action == "update" else reason, None
     if journal.get("generation"):
         return "update", "finishes a build that has begun", None
     if shown := _shown(cfg):
         return "skip", shown, None
     if _slot_busy(asb, home, cfg, cfg["id"]):
-        return "skip", "a lease on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
+        held = (ContainerLock.compute(compute_root(home, asb), cfg["id"]).holder() or {}).get("worker")
+        who = f"the lease {held}" if held else "a lease"
+        return "skip", f"{who} on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
     if done:
         return "current", "has the setup of this version", None
     if foreign:
@@ -279,11 +283,6 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     ident, name = cfg["id"], cfg["name"]
     if shown := _shown(cfg):
         return shown
-    if not made_here(manager.asb, home, ident).exists():
-        if not not_in_use:
-            return NO_RECORD
-        if _foreign_setup(cfg):
-            return "this computer has no record of it and its setup is unknown, so it can hold work of somebody"
     for handle, row in manager.records().items():
         if row.get("reservation_released"):
             continue
@@ -302,6 +301,12 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     uses = configured_uses()
     if name not in (CONFIG_NAME, OFFLINE_CONFIG_NAME) and (use := uses.get(name) or uses.get(ident)):
         return use.rstrip(".")
+    # Last, because the advice to say --not-in-use helps only if nothing else speaks against it.
+    if not made_here(manager.asb, home, ident).exists():
+        if _foreign_setup(cfg):
+            return "this computer has no record of it and its setup is unknown, so it can hold work of somebody"
+        if not not_in_use:
+            return NO_RECORD
     return None
 
 
