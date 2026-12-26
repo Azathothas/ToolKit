@@ -228,7 +228,7 @@ def receive(channels, target, manifest, event):
             if size is None:
                 if path.is_symlink():
                     raise OSError("Symlink in destination tree")
-                path.mkdir(exist_ok=True)
+                path.mkdir(mode=0o700, exist_ok=True)
                 published.add(identity(path))
                 progress()
                 continue

@@ -6212,8 +6212,11 @@ library and releases the pairing at the end.
 
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
-It publishes each file with private permissions after checking its pieces and the source identity. Quote paths
-with spaces in the shell. In an SSH URL, use `%0A` for a newline.
+Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
+older files. Use a fresh destination directory when you need a separate copy. On POSIX, published files have
+mode 0600 and new directories are private. Copy uses destination timestamps. Restore executable bits or
+source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
+name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
 The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
 and the payload rate. A stream interruption can reconnect twice automatically. Repeat the same command to resume

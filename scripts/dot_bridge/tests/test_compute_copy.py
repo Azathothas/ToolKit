@@ -396,3 +396,18 @@ def test_empty_tree_entries_report_progress(tmp_path, monkeypatch):
     events = []
     copy_files.receive([Verify()], tmp_path, {"entries": [([], None), (["empty"], 0)]}, events.append)
     assert len(events) >= 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_new_destination_directory_is_private(folders):
+    source, parent = folders
+    (source / "private").mkdir(mode=0o700)
+    target = parent / "new"
+    before = os.umask(0o022)
+    try:
+        with relay() as (_, grant):
+            run_pair(source, target, grant)
+    finally:
+        os.umask(before)
+    for folder in (target, target / "private"):
+        assert folder.stat().st_mode & 0o077 == 0
