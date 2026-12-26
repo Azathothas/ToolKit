@@ -1496,6 +1496,21 @@ class Environments:
         self._store(worker, row)
         return True
 
+    def _at_work(self, worker, row, exc):
+        """A machine that runs is no cleanup, also while another process holds its lock or a check of it fails. The
+        same holds for a start in another process. Only a lease that is to end is one."""
+        if row.get("state") == "starting":
+            return isinstance(exc, Timeout)
+        return row.get("state") == "running" and not self._stop_request(worker).exists()
+
+    def busy(self, worker):
+        """Whether a process works on this lease now, for example its start."""
+        try:
+            with self._operation(worker):
+                return False
+        except Timeout:
+            return True
+
     def _operation(self, worker, kind=None):
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
             raise BridgeError("Unknown standalone environment.", code="unknown_id")
@@ -3435,8 +3450,9 @@ class Environments:
                         stopped[worker] = receipt
                     else:
                         released.append(worker)
-            except (Timeout, BridgeError, OSError):
-                pending.append(worker)
+            except (Timeout, BridgeError, OSError) as exc:
+                at_work = recheck is None and self._at_work(worker, self.records().get(worker, {}), exc)
+                (active if at_work else pending).append(worker)
         result = {"released": released, "pending": pending, "active": sorted(active)}
         if stopped:
             result["unverified_stopped"] = stopped
@@ -3457,9 +3473,13 @@ class Environments:
                     continue
                 held = ContainerLock(folder, durable=True).holder()
                 if held and any(not self._matches_draft(folder, e, known) for e in (held, *held.get("retiring", []))):
-                    result["status"] = "cleanup_pending"
                     entry = self._draft_entry(folder, held)
                     name = "draft" if entry["state"] == "owner_unverified" else folder.name[:14]
+                    if entry["state"] in ("starting", "running"):
+                        result["active"].append(name)
+                        result.setdefault("other_leases", {})[name] = entry
+                        continue
+                    result["status"] = "cleanup_pending"
                     result["pending"].append(name)
                     result.setdefault("cleanup", {})[name] = entry
                     result.setdefault("recovery", entry["recovery"])
@@ -3632,14 +3652,19 @@ def doctor_cleanup(home, args):
     try:
         local = getattr(args, "local_only", False)
         try:
-            records = Environments(home, None, None).records()
+            manager = Environments(home, None, None)
+            records = manager.records()
         except BridgeError as exc:
             records = {}
             pending = ["leases"]
             report = {"released": [], "pending": pending, "active": [], "error_code": exc.code}
             local = True
         else:
-            pending = [name for name, row in records.items() if row.get("state") != "running"]
+            pending = [
+                name
+                for name, row in records.items()
+                if row.get("state") != "running" and not (row.get("state") == "starting" and manager.busy(name))
+            ]
             report = {"released": [], "pending": sorted(pending), "active": sorted(records.keys() - set(pending))}
         stopping = (ContainerLock(home).holder() or {}).get("state") == "stopping"
         if args is None:

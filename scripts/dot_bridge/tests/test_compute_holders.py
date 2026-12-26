@@ -345,7 +345,8 @@ def test_cleanup_draft_names_follow_ownership(two_profiles_env, monkeypatch):
     viewer = Environments(alpha, None, asb)
     monkeypatch.setattr(viewer, "_check_fork", lambda _: None)
     alias = slot.dir.name[:14]
-    assert viewer.gc()["cleanup"][alias]["owner_profile"] == "beta"
+    out = viewer.gc()
+    assert out["other_leases"][alias]["owner_profile"] == "beta" and out["active"] == [alias] and not out["pending"]
     claims.chatgpt_user_id = "another-member"
     out = viewer.gc()
     assert alias not in str(out) and HANDLE not in str(out)
