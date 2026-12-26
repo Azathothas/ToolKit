@@ -31,7 +31,7 @@ tag by [`../.github/workflows/herdr-nightly.yml`](../.github/workflows/herdr-nig
 is how the compiled half is built.
 
 The `dot-bridge-v*` tags publish the `dot-bridge` Python package. The package ships `dot_bridge` and `cg_profile` together.
-The pinned release is `dot-bridge-v0.1.19`.
+The pinned release is `dot-bridge-v0.1.20`.
 The tag starts no release workflow. Keep the GitHub release off Latest.
 
 Install from the [pinned Git URL](consumers.md#bridge-installation).

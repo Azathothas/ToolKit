@@ -3,4 +3,4 @@
 SPDX-License-Identifier: 0BSD
 """
 
-__version__ = "0.1.19"
+__version__ = "0.1.20"
