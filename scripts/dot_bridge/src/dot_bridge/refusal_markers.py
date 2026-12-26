@@ -55,12 +55,14 @@ class RefusalMarkers:
         except OSError:
             return True
 
-    def check(self, path):
+    def check(self, path, *, legacy=None):
         now = time.time()
         try:
             if _recent(path, now - MARKER_TTL):
                 raise PolicyRefusal(replayed=True)
-            if not self._possible([path], now):
+            if not (legacy and _recent(legacy, now - MARKER_TTL)) and not self._possible(
+                [path, legacy] if legacy else [path], now
+            ):
                 return
         except OSError:
             pass

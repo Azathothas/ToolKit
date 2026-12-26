@@ -1504,7 +1504,7 @@ def test_earlier_policy_stops_repeat_and_suppresses_conversation_race(h, monkeyp
     assert h.post(RESPONSES, req | {"input": "sdk repeat"}, {"x-stainless-retry-count": "1"}).status_code == 200
     assert delays == [0, 0.02, 0]
     markers = list((h.home / ".dot_bridge" / "hedge-refusals").iterdir())
-    assert len(markers) == 3 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
+    assert len(markers) == 2 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
 
 
 def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, overload_on_reservation):

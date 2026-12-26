@@ -300,7 +300,7 @@ def test_marker_pressure_and_expiry(tmp_path, monkeypatch):
     history("fresh").remember()
     assert not first.known()
     first.check_request()
-    assert len(list(first.root.iterdir())) == 2
+    assert len(list(first.root.iterdir())) == 1
 
 
 def test_adopter_replays_refused_key_after_owner_exit(dispatcher, tmp_path, monkeypatch):
@@ -370,3 +370,21 @@ def test_restart_prunes_old_markers_without_another_refusal(tmp_path):
         assert not old.exists() and recent.exists()
     finally:
         h.stop()
+
+
+def test_legacy_refusal_marker_stops_a_new_thread(tmp_path):
+    import json
+    from dot_bridge import hedge
+    from dot_bridge.provider_bridge import item_hash
+
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        items=["same history"], instructions="", tools=[], tool_note=None, conv_id="new", previous_response_id=None
+    )
+    history = hedge.RefusalHistory(tmp_path, "caller", request, {})
+    legacy = hedge._digest("hedge-refusal", json.dumps(["caller", "request", [item_hash("same history")]]))
+    history.root.mkdir(parents=True)
+    (history.root / legacy).touch()
+    with pytest.raises(BridgeError, match="prior decision"):
+        history.check_request()

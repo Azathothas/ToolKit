@@ -52,6 +52,10 @@ class RefusalHistory:
         self.attachments = attachments
 
     @cached_property
+    def item_hashes(self):
+        return [item_hash(item) for item in self.req.items]
+
+    @cached_property
     def exact(self):
         work = [
             self.principal,
@@ -61,22 +65,26 @@ class RefusalHistory:
             self.req.instructions,
             self.req.tools,
             self.req.tool_note,
-            [item_hash(item) for item in self.req.items],
+            self.item_hashes,
         ]
         return self.root / _digest("refused-work", json.dumps(work, sort_keys=True))
 
     @cached_property
     def paths(self):
-        keys = [("request", [item_hash(item) for item in self.req.items])]
+        keys = []
         if self.req.conv_id:
             keys.append(("conversation", self.req.conv_id))
         return [self.root / _digest("hedge-refusal", json.dumps([self.principal, kind, value])) for kind, value in keys]
 
     def known(self):
-        return self.markers.known(self.paths)
+        return self.markers.known([self.exact, self.legacy_input, *self.paths])
+
+    @cached_property
+    def legacy_input(self):
+        return self.root / _digest("hedge-refusal", json.dumps([self.principal, "request", self.item_hashes]))
 
     def check_request(self):
-        self.markers.check(self.exact)
+        self.markers.check(self.exact, legacy=self.legacy_input)
 
     def remember(self):
         self.markers.remember([self.exact, *self.paths])
