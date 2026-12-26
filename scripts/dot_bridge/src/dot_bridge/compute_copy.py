@@ -24,7 +24,8 @@ from .rendezvous import rdvlib
 
 # Anonymous zip on Linux. The fd closes on exit, including SIGKILL. SSH stdin
 # remains the control channel and never carries remote-to-remote file content.
-BOOT = """import sys,tempfile
+BOOT = """import os,sys,tempfile
+if not os.path.isdir('/proc/self/fd'): raise SystemExit('compute copy needs Linux on the other computer. Use scp for this one.')
 f=tempfile.TemporaryFile()
 b=sys.stdin.buffer
 n=int(b.readline())

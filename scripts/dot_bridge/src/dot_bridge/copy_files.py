@@ -20,6 +20,9 @@ VERIFY = (1 << 64) - 1
 
 
 def stamp(st):
+    if os.name == "nt":
+        # An open file and its path report different ctimes, and only the path knows that .exe means executable.
+        return st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode), st.st_size, st.st_mtime_ns, st.st_birthtime_ns
     return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 

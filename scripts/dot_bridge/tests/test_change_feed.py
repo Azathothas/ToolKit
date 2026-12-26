@@ -189,9 +189,11 @@ def test_all_profiles_cursor_resumes_mid_batch(tmp_path, monkeypatch, capsys):
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows[1:]
 
 
-def test_console_reader_uses_no_network_or_server(tmp_path):
+def test_console_reader_uses_no_network_or_server(tmp_path, monkeypatch):
     import subprocess
     import sys
+
+    monkeypatch.delenv("MSYSTEM", raising=False)  # Git Bash takes the full command.
 
     events.publish(tmp_path, "machine.back", "unit")
     script = """
@@ -222,6 +224,7 @@ def test_idle_follow_interrupts_cleanly(tmp_path, monkeypatch):
     def interrupt(seconds):
         raise KeyboardInterrupt
 
+    monkeypatch.delenv("MSYSTEM", raising=False)  # Git Bash takes the full command.
     monkeypatch.setattr(events.time, "sleep", interrupt)
     assert quick(["events", "--codex-home", str(tmp_path), "--follow"]) == 0
     assert not (tmp_path / ".dot_bridge").exists()

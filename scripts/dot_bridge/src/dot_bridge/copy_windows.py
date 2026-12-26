@@ -51,11 +51,12 @@ def open_fd(path: Path, flags, *, directory=False, share_delete=False):
     # FILE_FLAG_OPEN_REPARSE_POINT opens a link itself. BACKUP_SEMANTICS permits directories.
     attributes = 0x00200000 | (0x02000000 if directory else 0)
     # Include FILE_LIST_DIRECTORY so the directory open participates in sharing
-    # checks. Keep parents open without FILE_SHARE_WRITE or FILE_SHARE_DELETE.
+    # checks. Without FILE_SHARE_DELETE nobody can rename or replace a held parent.
+    # A rename into a folder opens that folder for writing, so FILE_SHARE_WRITE stays.
     access = 0x81 if directory else 0x80000000
     if flags & os.O_RDWR:
         access |= 0x40000000
-    sharing = 1 if directory else 3
+    sharing = 3
     if share_delete:
         sharing |= 4
     disposition = 3  # OPEN_EXISTING

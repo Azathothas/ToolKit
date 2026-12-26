@@ -43,10 +43,27 @@ def relay(delay=0):
         proc.stdout.close()
 
 
+def boot():
+    """The remote start. Windows has no /proc, so there the same bytes run from a file with a name."""
+    if os.name != "nt":
+        return copy.BOOT
+    lines = [line for line in copy.BOOT.splitlines() if not line.startswith("if not os.path.isdir")]
+    program = "\n".join(lines).replace("f=tempfile.TemporaryFile()", "f=tempfile.NamedTemporaryFile(delete=False)")
+    return program.replace("'/proc/self/fd/'+str(f.fileno())", "f.name")
+
+
+def written(path):
+    """Bytes of random content that arrived. Windows does not report the blocks of a file."""
+    if os.name != "nt":
+        return path.stat().st_blocks * 512
+    with path.open("rb") as file:
+        return sum(PIECE for data in iter(lambda: file.read(PIECE), b"") if any(data[:64]))
+
+
 def run_pair(src, dst, grant, streams=4, kinds=("lease", "ssh")):
     ends = [copy.Endpoint(k, str(p)) for k, p in zip(kinds, (src, dst))]
     # Execute the bytes a remote SSH session receives. Isolated Python has no bridge installed via PYTHONPATH.
-    argv = [sys.executable, "-IB", "-c", copy.BOOT]
+    argv = [sys.executable, "-IB", "-c", boot()]
     return copy.transfer(ends, [argv, argv], None, grant, streams)
 
 
@@ -64,7 +81,7 @@ def test_remote_tree(folders, kinds):
     src, dst = folders
     (src / "empty").touch()
     (src / "sub dir").mkdir()
-    odd = Path("sub dir", "two words\nand a line")
+    odd = Path("sub dir", "two words and a line" if os.name == "nt" else "two words\nand a line")
     (src / odd).write_bytes(os.urandom(3 * PIECE + 21))
     with relay() as (_, grant):
         result = run_pair(src, dst, grant, kinds=kinds)
@@ -73,21 +90,44 @@ def test_remote_tree(folders, kinds):
     assert sorted(f.relative_to(dst) for f in dst.rglob("*")) == sorted(f.relative_to(src) for f in src.rglob("*"))
 
 
+@pytest.mark.parametrize("name", ["note.txt", "tool.exe", "run.cmd"])
+def test_an_untouched_file_looks_the_same_by_path_and_when_open(tmp_path, name):
+    from dot_bridge import copy_files
+
+    path = tmp_path / name
+    path.write_bytes(b"one")
+    time.sleep(0.05)
+    with path.open("ab") as file:
+        file.write(b"two")
+    before = copy_files.stamp(path.lstat())
+    with path.open("rb") as file:
+        assert copy_files.stamp(os.fstat(file.fileno())) == before
+    with path.open("ab") as file:
+        file.write(b"three")
+    assert copy_files.stamp(path.lstat()) != before
+
+
 def test_large_sparse(folders):
     a, b = (path / "sparse" for path in folders)
-    size = 3 << 30
+    size = 64 << 20 if os.name == "nt" else 3 << 30  # NTFS fills the gap with zeros.
     with a.open("wb") as file:
         file.seek(size - 1)
         file.write(b"!")
     with relay() as (_, grant):
         result = run_pair(a, b, grant)
     assert result["bytes"] == size and result["sent"] == PIECE
-    assert b.stat().st_size == size and b.stat().st_blocks * 512 < 4 * PIECE
+    assert b.stat().st_size == size and (os.name == "nt" or b.stat().st_blocks * 512 < 4 * PIECE)
     with b.open("rb") as file:
         file.seek(size - 2)
         assert file.read() == b"\0!"
     with a.open("rb") as source, b.open("rb") as target:
         assert hashlib.file_digest(source, "sha256").digest() == hashlib.file_digest(target, "sha256").digest()
+
+
+@pytest.mark.skipif(Path("/proc/self/fd").is_dir(), reason="needs a computer without /proc")
+def test_other_computer_without_proc_says_what_to_use():
+    result = subprocess.run([sys.executable, "-IB", "-c", copy.BOOT], input=b"0\n", capture_output=True)
+    assert result.returncode == 1 and b"needs Linux on the other computer. Use scp" in result.stderr
 
 
 @pytest.mark.parametrize("change", [False, True])
@@ -100,7 +140,7 @@ def test_interrupted_or_changed(folders, change):
         until = time.monotonic() + 30
         while time.monotonic() < until:
             parts = list(b.parent.glob(".dot-bridge-copy-*/data"))
-            if parts and parts[0].stat().st_blocks >= 4 * PIECE // 512:
+            if parts and written(parts[0]) >= 4 * PIECE:
                 break
             if attempt.done():
                 attempt.result()
