@@ -681,3 +681,29 @@ def test_empty_directories_are_restored(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     after = restored / "home/nested/empty"
     assert list(after.iterdir()) == [] and after.stat().st_mode == folder.stat().st_mode
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="needs descriptor names")
+def test_delayed_disk_error_preserves_the_previous_manifest(machine, tmp_path, monkeypatch):
+    import errno
+
+    note = machine.work / "note"
+    note.write_text("previous")
+    assert machine.save()[0] == 0
+    previous = (machine.dest / "manifest.json").read_bytes()
+    note.write_text("replacement")
+    sync = os.fsync
+
+    def full(fd):
+        if os.readlink(f"/proc/self/fd/{fd}").endswith("/files.tar"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", full)
+    code, receipt = machine.save()
+    assert code == 1 and "No space" in receipt["detail"]
+    assert (machine.dest / "manifest.json").read_bytes() == previous
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/note").read_text() == "previous"

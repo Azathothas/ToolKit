@@ -17,7 +17,7 @@ from filelock import FileLock
 from httpx import TransportError
 
 from .guest_kit import save_collect
-from .save_restore import prepare_restore
+from .save_restore import prepare_restore, sync_directory
 from .compute_checkpoint import check_machine, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
@@ -253,7 +253,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 seconds(deadline)
                 data = prepare_restore(dest, manifest, data, atomic)
                 seconds(deadline)
+                sync_directory(objects)
+                sync_directory(dest)
+                sync_directory(dest.parent)
                 atomic(dest / "manifest.json", data)
+                sync_directory(dest)
             finally:
                 with suppress(Exception):
                     run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=5000)

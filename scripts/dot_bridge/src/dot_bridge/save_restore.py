@@ -101,6 +101,15 @@ def commands(manifest):
     yield 'tar -xkpf "$recipe/files.tar"'
 
 
+def sync_directory(path):
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def prepare_restore(dest, manifest, data, atomic):
     recipes = dest / "recipes"
     recipes.mkdir(mode=0o700, exist_ok=True)
@@ -137,7 +146,8 @@ def prepare_restore(dest, manifest, data, atomic):
         (directory / "steps").write_bytes(os.fsencode("\n".join(commands(manifest)) + "\n"))
         hashes = {}
         for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
-            with (directory / name).open("rb") as stream:
+            with (directory / name).open("r+b") as stream:
+                os.fsync(stream.fileno())
                 hashes[field] = hashlib.file_digest(stream, "sha256").hexdigest()
         snapshot = hashlib.sha256(
             data + bytes.fromhex(hashes["archive_sha256"]) + bytes.fromhex(hashes["steps_sha256"])
@@ -149,7 +159,9 @@ def prepare_restore(dest, manifest, data, atomic):
                     if hashlib.file_digest(stream, "sha256").hexdigest() != hashes[field]:
                         raise ValueError("Damaged recovery recipe. Choose a new save directory.")
         else:
+            sync_directory(directory)
             directory.rename(recipe)
+        sync_directory(recipes)
     atomic(dest / "restore.sh", START.encode(), 0o700)
     header = json.dumps(dict(snapshot=snapshot, **hashes), separators=(",", ":")).encode()
     return header[:-1] + b",\n" + data[1:]
