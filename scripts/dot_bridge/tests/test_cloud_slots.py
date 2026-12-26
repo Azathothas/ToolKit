@@ -554,6 +554,23 @@ def test_one_that_is_taken_during_the_question_keeps_all(pool):
     assert cloud.made_here(asb, home, "asenvcfg_two").exists()
 
 
+def test_one_that_is_taken_while_another_goes_is_kept(pool):
+    """A deletion can take a minute, and nothing keeps another computer or a fork away meanwhile."""
+    home, asb = pool
+    request = asb._client.request
+
+    def delete(verb, url, **kw):
+        reply = request(verb, url, **kw)
+        next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_six")["draft"] = {"id": "new"}
+        return reply
+
+    asb._client.request = delete
+    report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], yes=True)
+    assert code == 1 and [url.rsplit("_", 1)[1] for _, url in asb.deleted] == ["two"]
+    assert report["status"] == "stopped" and report["deleted"] == 1 and "detail" not in report
+    assert actions(report) == {f"{POOL} 2": "deleted", f"{POOL} 6": "keep"}
+
+
 @pytest.mark.parametrize("options", [{"dry_run": True}, {}])
 def test_nothing_is_deleted_without_a_yes(pool, options):
     home, asb = pool

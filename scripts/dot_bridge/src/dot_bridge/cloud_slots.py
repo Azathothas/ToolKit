@@ -377,21 +377,32 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             return {**report, "status": "needs_confirmation", "next_call": call}, NEEDS_CONFIRMATION
         if not ask(question):
             return {**report, "status": "declined", "detail": "Nothing was deleted."}, 1
-    # The mutex keeps drafts of this computer away. The service refuses nothing, so look at all of them once more right
-    # before. Only a fault of the service can still leave some of them.
+
+    def stays(row, cfg):
+        """The report if this one must stay after all, or None."""
+        fresh = service.read(cfg["id"])
+        if _identity_error(fresh, cfg["id"]) or fresh.get("name") != row["name"]:
+            reason = "the configuration changed"
+        else:
+            reason = _in_use(manager, root, home, fresh, not_in_use)
+            if not reason and _foreign_setup(fresh) and _setup(fresh) != _setup(cfg):
+                reason = "its setup changed after the decision, so it can hold work of somebody"
+        if not reason:
+            return None
+        row.update(action="keep", reason=reason)
+        if report["deleted"]:
+            return {**report, "status": "stopped"}
+        return {**report, "status": "refused", "detail": "Nothing was deleted."}
+
+    # The mutex keeps drafts of this computer away, but no fork and no other computer, and the service refuses nothing.
+    # So look at all of them once more, and at each one again right before it goes.
     with draft_mutex(root):
         for row, cfg in zip(rows, targets, strict=True):
-            fresh = service.read(cfg["id"])
-            if _identity_error(fresh, cfg["id"]) or fresh.get("name") != row["name"]:
-                reason = "the configuration changed"
-            else:
-                reason = _in_use(manager, root, home, fresh, not_in_use)
-                if not reason and _foreign_setup(fresh) and _setup(fresh) != _setup(cfg):
-                    reason = "its setup changed after the decision, so it can hold work of somebody"
-            if reason:
-                row.update(action="keep", reason=reason)
-                return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
+            if kept := stays(row, cfg):
+                return kept, 1
         for row, cfg in zip(rows, targets, strict=True):
+            if kept := stays(row, cfg):
+                return kept, 1
             try:
                 _delete(asb, service, cfg["id"])
             except (BridgeError, httpx.HTTPError, OSError) as exc:
