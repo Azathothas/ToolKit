@@ -105,7 +105,9 @@ def rest(thread, turn):
 
 def test_healthy_turn_makes_no_additional_read(tmp_path):
     service = Service()
+    # A healthy Attach includes the completed message. A bare delta requires final-item verification.
     service.script = lambda thread, turn, text: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="echo:" + text),
         notif("itemCompleted", threadId=thread, turnId=turn, item=message("echo:" + text, FINAL)),
         done(thread, turn),
     ]

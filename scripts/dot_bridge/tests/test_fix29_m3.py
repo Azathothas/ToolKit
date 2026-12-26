@@ -23,7 +23,7 @@ def test_lost_start(dispatcher, history):
     rpc = bundle.asb
     add = rpc.add_user_message
     sent, reads = [], []
-    original = rpc.list_turns
+    original, original_items = rpc.list_turns, rpc.list_items
 
     def lost(thread, text, **kwargs):
         sent.append((thread, kwargs["client_user_message_id"]))
@@ -86,6 +86,9 @@ def test_lost_start(dispatcher, history):
         assert set(args) <= step["arguments"].keys() | set(step["required"])
         rpc.add_user_message = add
         rpc.list_items = lambda *a, **kw: {"items": []}
+
+
+        rpc.list_turns, rpc.list_items = original, original_items
         call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"
         assert len(rpc.added) == 1
