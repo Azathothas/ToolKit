@@ -1455,7 +1455,7 @@ def _finish_attached_turn(client, thread_id, turn_id, images):
     if images.text:
         messages.verify(images)
         return
-    if messages.visible or (images.images and not messages.pending.strip()):
+    if (messages.visible or images.images) and not messages.pending.strip():
         return
     outcome = "no scoped history"
     if turn_id and callable(getattr(client, "list_items", None)):

@@ -1099,3 +1099,21 @@ def test_itemless_completion_with_conflicting_history_fails(fakes):
     )
     events = drain(session.start_turn("task", model="gpt-6.3-astra", effort="high"))
     assert (events[-1].type, events[-1].code) == ("failed", "stream_lost")
+
+
+def test_itemless_final_message_after_a_completed_message(fakes):
+    pool, asb, _ = fakes
+    intro = {"agentMessage": {"id": "intro", "text": "First. "}}
+    answer = {"agentMessage": {"id": "answer", "text": "Second."}}
+    asb.list_items = lambda *a, **kw: {"items": [intro, answer]}
+    asb.script = lambda thread, turn, _: [
+        notif("itemCompleted", threadId=thread, turnId=turn, item=intro),
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, itemId="answer", delta="Sec"),
+        done(thread, turn),
+    ]
+    session = pool.acquire(
+        "job", model="gpt-6.3-astra", effort="high", context_window=872000, tools=[], developer_instructions=None
+    )
+    events = drain(session.start_turn("task", model="gpt-6.3-astra", effort="high"))
+    assert events[-1].text == "First. Second."
+    assert "".join(e.text for e in events if e.type == "text_delta") == events[-1].text
