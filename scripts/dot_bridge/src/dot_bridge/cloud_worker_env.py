@@ -33,7 +33,6 @@ import base64
 import datetime as dt
 import gzip
 import hashlib
-import io
 import json
 import math
 import re
@@ -228,6 +227,9 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("AGENTS.md", "AGENTS.md", "644"),
     ("skills/cloud-worker-ops/SKILL.md", "cloud-worker-ops.md", "644"),
 )
+# The largest text goes packed into the script, to stay within MAX_SCRIPT_BYTES. Two builds of zlib pack the same text
+# into different bytes, so each computer would make another setup. The packed text is therefore a source file too.
+PACKED_FILES = {"session.go": "relay/session.go.gz.b64"}
 PIN_FIELDS = ("name", "version", "url", "sha256", "kind", "member", "only")
 PIN_KINDS = frozenset({"bin", "tgz", "txz", "zip", "tree", "script", "rustup", "toolchain", "image"})
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -297,6 +299,7 @@ class Sources:
     start_skill: str
     files: dict[str, tuple[str, str]]  # payload name -> (mode, text)
     pins: list[dict[str, str]]
+    packed: dict[str, str]  # payload name -> its text as gzip and base64
 
 
 def _read_text(path: Path) -> str:
@@ -370,6 +373,7 @@ def load_sources(source_dir: Path | None = None) -> Sources:
         start_skill=_read_text(base / "start-skill.md").strip() + "\n",
         files=files,
         pins=parse_pins(files["pins.tsv"][1]),
+        packed={name: "".join(_read_text(base / rel).split()) for name, rel in PACKED_FILES.items()},
     )
 
 
@@ -382,12 +386,10 @@ def render_install_script(sources: Sources, skill_dirs: tuple[str, ...] = SKILL_
     for name in sorted(sources.files):
         mode, text = sources.files[name]
         data = text.encode("utf-8")
-        # Compress the largest relay source to stay within the publication budget.
-        if name == "session.go":
-            payload = io.BytesIO()
-            with gzip.GzipFile(fileobj=payload, mode="wb", compresslevel=9, mtime=0) as stream:
-                stream.write(data)
-            b64 = "gz:" + base64.b64encode(payload.getvalue()).decode("ascii")
+        if packed := sources.packed.get(name):
+            if gzip.decompress(base64.b64decode(packed)) != data:
+                raise CloudEnvConfigError(f"The packed text of {name} is not its source. Run tools/pack_payload.py.")
+            b64 = "gz:" + packed
         else:
             b64 = base64.b64encode(data).decode("ascii")
         lines.append(f"{name} {mode} {hashlib.sha256(data).hexdigest()} {b64}")
