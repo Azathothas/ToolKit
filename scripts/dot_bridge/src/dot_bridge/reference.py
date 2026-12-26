@@ -2197,6 +2197,27 @@ else is reported and never refuses: `advice` in status has one line for each par
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
 
+**HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
+trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
+chain`, and `advice` has a line `container_https`. Image pulls and `apt` over http work. Docker has no setting that
+hands a certificate to every container and build, so give them the list of the guest:
+
+```sh
+docker run -v $SSL_CERT_FILE:$SSL_CERT_FILE:ro -e SSL_CERT_FILE -e CURL_CA_BUNDLE -e REQUESTS_CA_BUNDLE \\
+  -e NODE_EXTRA_CA_CERTS IMAGE
+docker build --secret id=ca,src=$SSL_CERT_FILE .
+```
+
+In the Dockerfile each step that downloads over HTTPS names the secret. The image keeps nothing of it:
+
+```dockerfile
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 pip install -r requirements.txt
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 \\
+  NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm ci
+```
+
+A step that installs or updates the package ca-certificates writes that file itself, so it goes without the secret.
+
 A guest-tools.json in the inbox replaces the packaged list of image programs. `guest_end` in status says when and
 why the guest last ended, for example a kernel fault or no sign of life. The bridge supplies a fresh lease public
 key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged

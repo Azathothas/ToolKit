@@ -288,6 +288,7 @@ GUEST_ADVICE = {
     "R7": "sudo",
     "guest_tls": "tls",
     "guest_wall": "container",
+    "guest_containers": "container_https",
 }
 PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
@@ -1114,7 +1115,8 @@ def comes_back(member):
 def not_admitted(manager, worker, member, text="Lease admission incomplete."):
     """Why there is no login now: it passes by itself, or somebody has to do something."""
     failed = [name for name, check in (member.get("checks") or {}).items() if not check.get("ok")]
-    failed = [name for name in failed if member["checks"][name].get("reason") != "skipped_unconfigured"]
+    known = ("skipped_unconfigured", "container_certificate")  # As delivered, so nothing that somebody has to repair.
+    failed = [name for name in failed if member["checks"][name].get("reason") not in known]
     missing = " Not passed: " + ", ".join(sorted(failed)) + "." if failed else ""
     work = manager.work_holder(worker)
     if comes_back(member):
@@ -1454,10 +1456,10 @@ def certification(manager, worker, row):
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
-            from .compute_guest import KIT, wall
+            from .compute_guest import CONTAINER_DRILL, KIT, containers, wall
             from .compute_guest_tailnet import enroll, settle
 
-            verified_clients = []
+            verified_clients, inside = [], {}
 
             def tls():
                 output = remote(
@@ -1466,9 +1468,10 @@ def certification(manager, worker, row):
                     row,
                     available[0],
                     ["sh", "-s", "--", member.get("guest_engine", "inproc"), member.get("guest_ca_sha256", "")],
-                    input=(KIT / "tls_drill.sh").read_bytes(),
+                    input=CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
                 )
+                inside.update(containers(output))
                 verified_clients.extend(
                     line.removeprefix("compute-tls-ok ")
                     for line in output.splitlines()
@@ -1479,6 +1482,8 @@ def certification(manager, worker, row):
 
             step("checking TLS clients and the tailnet")
             checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
+            if inside:
+                checks["guest_containers"] = inside
             checks["tool_tls"] = {
                 name + "_tls": {
                     "ok": name in verified_clients,

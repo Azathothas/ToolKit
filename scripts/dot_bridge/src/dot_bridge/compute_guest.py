@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import time
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -471,6 +472,39 @@ def wall(manager, row, in_guest):
         "A program in the guest reaches the SSH server of the container, which asks for no key. Run nothing in this "
         "guest that you do not trust, and do not share it.",
     )
+
+
+# The network around a guest can end HTTPS and make certificates of its own. The guest has got the one behind them, and
+# an image has not: its list is the public one, which the guest has as single files too. So this asks as a program in a
+# container would, without an image and without Docker. It goes to the guest in front of tls_drill.sh, in one login.
+CONTAINER_DRILL = b"""/usr/bin/python3 -IB -c '
+import glob, ssl, urllib.request
+public = glob.glob("/usr/share/ca-certificates/mozilla/*.crt")
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+for path in public:
+    context.load_verify_locations(path)
+try:
+    urllib.request.urlopen("https://pypi.org/simple/pip/", timeout=20, context=context).close()
+    print("compute-containers trusted")
+except OSError as exc:
+    if public and isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
+        print("compute-containers stranger")
+' </dev/null
+"""
+
+
+def containers(output):
+    """The check that CONTAINER_DRILL is, or nothing if it got no answer. Docker has no setting that gives a
+    certificate to every container and build, and an image can have its own list or none. So the user gets the lines."""
+    if "compute-containers trusted" in output:
+        return {"ok": True, "at": time.time(), "reason": "verified"}
+    if "compute-containers stranger" not in output:
+        return {}
+    detail = (
+        "HTTPS inside Docker ends with a certificate error here: the network makes certificates that only the guest "
+        "itself trusts. The lines for docker run and build are in the README, HTTPS in containers."
+    )
+    return {"ok": False, "at": time.time(), "reason": "container_certificate", "detail": detail}
 
 
 def router_only(listener, observed):
