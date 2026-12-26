@@ -3487,7 +3487,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -3496,13 +3496,13 @@ dot_bridge cloudenv pool update --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -7282,6 +7282,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
+| `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
