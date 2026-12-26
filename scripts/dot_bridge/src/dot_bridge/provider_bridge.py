@@ -2710,17 +2710,7 @@ class WorkerBridge:
                 ):
                     raise _conflict("Conversation advanced. Retrieve the earlier result.", "conversation_advanced")
                 try:
-                    session = st.pool.acquire(
-                        binding.worker_key or binding.key,
-                        model=req.model,
-                        effort=req.effort,
-                        context_window=req.context_window,
-                        tools=req.tools,
-                        developer_instructions=developer_instructions(req, environment),
-                        origin=PLANE_ORIGINS[plane],
-                        environment=environment,
-                        binding=saved,
-                    )
+                    session = self._saved_worker(st, binding, req, plane, environment, saved)
                 except BridgeError as exc:
                     if exc.code != "worker_lost":
                         raise
@@ -3065,6 +3055,32 @@ class WorkerBridge:
             return live, None
         return live, waiting
 
+    @staticmethod
+    def _saved_worker(st, binding, req, plane, environment, saved):
+        """The worker of an open receipt.
+
+        The pool refuses new instructions or tools during a turn. If the worker is ours and still in this very turn,
+        the turn keeps what it started with, and _continue tells it about new instructions.
+        """
+        key = binding.worker_key or binding.key
+        try:
+            return st.pool.acquire(
+                key,
+                model=req.model,
+                effort=req.effort,
+                context_window=req.context_window,
+                tools=req.tools,
+                developer_instructions=developer_instructions(req, environment),
+                origin=PLANE_ORIGINS[plane],
+                environment=environment,
+                binding=saved,
+            )
+        except BridgeError as exc:
+            own = st.pool.get(key) if exc.code == "busy" else None
+            if own is None or own.environment != environment or not own.matches_binding(saved):
+                raise
+            return own
+
     def _reconcile(self, st, binding, req, plane, environment):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
         from .upstream import current_deadline, request_deadline
@@ -3083,17 +3099,7 @@ class WorkerBridge:
             receipt.rejected()
             return
         try:
-            session = st.pool.acquire(
-                binding.worker_key or binding.key,
-                model=req.model,
-                effort=req.effort,
-                context_window=req.context_window,
-                tools=req.tools,
-                developer_instructions=developer_instructions(req, environment),
-                origin=PLANE_ORIGINS[plane],
-                environment=environment,
-                binding=saved,
-            )
+            session = self._saved_worker(st, binding, req, plane, environment, saved)
         except BridgeError as exc:
             if replay.transport_failure(exc):
                 raise
