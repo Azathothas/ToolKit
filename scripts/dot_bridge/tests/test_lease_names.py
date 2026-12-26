@@ -172,3 +172,7 @@ def test_a_session_does_not_learn_whose_lease_holds_the_name(live):  # noqa: F81
     dispatcher._env_owner = lambda ctx: json.dumps(["first", "session"])
     mcp_compute.scope_slot_refusal(dispatcher, ctx, live.m, out)
     assert HANDLE not in json.dumps(out) and "does not manage" in out["detail"] and out["next_argv"][-1] == "list"
+
+
+def test_plain_lease_reports_an_explicit_null_guest_name(lease):  # noqa: F811
+    assert lifecycle.projection(lease.m.home, HANDLE, lease.row)["guest_name"] is None

@@ -959,9 +959,9 @@ def projection(home, worker, row):
     out.update(lease_class="draft", observed_at=utc(time.time()))
     prefix = out["next_argv"][:-1]
     member = row["compute"]
+    out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None
     if "guest_options" in member:
         out["ssh_target"] = "guest"
-        out["guest_name"] = (member.get("uml_identity") or {}).get("name")
         out["guest_network"] = member.get("guest_net")
         out["guest_engine"] = member.get("guest_engine")
         if out["guest_engine"] in {"smp", "one", "qemu"}:
