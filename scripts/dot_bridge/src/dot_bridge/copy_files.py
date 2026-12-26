@@ -74,6 +74,10 @@ def serve(channel, root, rows):
             if stamp(path.lstat()) != expected:
                 raise OSError(f"Source changed during copy: {str(path)!r}")
             if offset == VERIFY:
+                if index == 0 and size is None:
+                    for names, _, original in rows[1:]:
+                        if stamp(root.joinpath(*names).lstat()) != original:
+                            raise OSError("Source tree changed during copy")
                 channel.send(b"verified")
                 continue
             if current != index:
@@ -231,6 +235,10 @@ def receive(channels, target, manifest, event):
                 channels[0].send(REQUEST.pack(index, VERIFY, bytes(32)))
                 if channels[0].recv() != b"verified":
                     raise OSError("Source verification failed")
+    if rows[0][1] is None:
+        channels[0].send(REQUEST.pack(0, VERIFY, bytes(32)))
+        if channels[0].recv() != b"verified":
+            raise OSError("Source tree verification failed")
     for channel in channels:
         channel.send(b"")
     progress(True)

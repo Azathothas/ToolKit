@@ -270,3 +270,18 @@ def test_mint_is_scoped_and_revoked_after_failure(monkeypatch):
         raise OSError("interrupted")
     mint.assert_called_once_with(origin=origin, ttl_s=3600, max_clients=16, max_legs=16)
     revoke.assert_called_once_with(lease, "p", origin=origin)
+
+
+def test_source_directory_changes_after_inventory(folders, monkeypatch):
+    source, target = folders
+    (source / "first").write_bytes(b"first")
+    send = copy.send
+
+    def add_file(process, value):
+        if "manifest" in value:
+            (source / "late").touch()
+        send(process, value)
+
+    monkeypatch.setattr(copy, "send", add_file)
+    with relay() as (_, grant), pytest.raises(OSError):
+        run_pair(source, target, grant)
