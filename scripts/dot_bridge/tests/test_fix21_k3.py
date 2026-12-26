@@ -138,7 +138,7 @@ def test_followup_expires_without_running(tmp_path):
     try:
         tool(d, "spawn", name="one", backend="codex", prompt="first")
         until(lambda: calls)
-        queued = tool(d, "send", name="one", message="second", queue_timeout_s=1)["structuredContent"]
+        queued = tool(d, "send", name="one", message="second", queue_timeout_s=2)["structuredContent"]
         assert queued["queue_reason"] == "active_turn" and queued["queue_position"] == 1
         until(lambda: "one" not in d.team.pending)
         result = tool(d, "result", name="one", turn=2)["structuredContent"]

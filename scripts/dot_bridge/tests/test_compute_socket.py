@@ -112,8 +112,11 @@ def test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_nev
                 left -= len(payload)
             if opcode == 9:
                 sock.sendall(frame(10, payload))
-        pipe.end.set()  # ssh was at its end.
-        sock.sendall(frame(2, b"done") + frame(8, b""))
+        sock.sendall(frame(2, b"done"))
+        while not sink.getvalue().endswith(b"done") and not peer.stop.wait(0.05):
+            pass
+        pipe.end.set()  # ssh ends after the last byte of the machine, never before it.
+        sock.sendall(frame(8, b""))
 
     sink, pipe = io.BytesIO(), Pipe(b"".join(chunks)) if size == 20 else Pipe(*chunks)
     ended, result = pumped(quick(peer(session).port), pipe, sink, 40)
@@ -147,8 +150,11 @@ def test_a_machine_that_stands_still_keeps_its_session(peer, quick, size):
                 got.update(payload)
                 left -= len(payload)
                 sock.sendall(frame(9, b"alive"))  # Reading 40 MB takes a while on a busy PC.
-        pipe.end.set()  # ssh was at its end.
-        sock.sendall(frame(2, b"done") + frame(8, b""))
+        sock.sendall(frame(2, b"done"))
+        while not sink.getvalue().endswith(b"done") and not peer.stop.wait(0.05):
+            pass
+        pipe.end.set()  # ssh ends after the last byte of the machine, never before it.
+        sock.sendall(frame(8, b""))
         while read_frame(sock)[0] != 8:  # The answers to our pings. Closing before them would cut off the end.
             pass
 
