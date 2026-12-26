@@ -2172,6 +2172,8 @@ def _emit_quota_report(report, as_json):
         if workspace := dot.get("workspace"):
             print(workspace["message"])
         worker = dot.get("planes", {}).get("worker", {})
+        if worker.get("availability"):
+            print(f"Dot worker {worker['availability']} after its named reset at {worker['reset_at']}.")
         if worker.get("probe_due"):
             print(f"Dot worker probe due. Run {worker['probe_command']} for this profile.")
     _emit(report, as_json=as_json)

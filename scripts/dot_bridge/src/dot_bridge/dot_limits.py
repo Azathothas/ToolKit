@@ -132,6 +132,7 @@ def _retry_fields(hint, observed, now, source="ListTurns", *, since=None):
         observed_at=_stamp(observed),
         age_s=max(0, int(now - observed)),
         probe_due=recheck <= now,
+        **({"availability": "probably open again"} if now >= target else {}),
     )
 
 
@@ -896,6 +897,7 @@ def quota(home):
                 "reset_source",
                 "reset_basis",
                 "reset_precision",
+                "availability",
                 "daily",
                 "service_code",
                 "probe_due",

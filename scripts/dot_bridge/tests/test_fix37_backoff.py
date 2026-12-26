@@ -35,6 +35,15 @@ def test_past_worker_clock_rolls_to_tomorrow_utc(account):
     assert state["retry_after_source"] == "bridge recheck" and not state["probe_due"]
 
 
+def test_named_reset_becomes_probably_open_only_after_its_clock(account):
+    home, clock = account
+    clock.return_value = REFUSED + 3601
+    assert limits.health(home)["probe_due"] and "availability" not in limits.health(home)
+    clock.return_value = datetime(2026, 12, 18, 12, 45, tzinfo=UTC).timestamp()
+    assert limits.snapshot(home)["planes"]["worker"]["availability"] == "probably open again"
+    assert limits.health(home)["probe_due"]
+
+
 def test_refused_within_the_hour_then_one_probe(account):
     home, clock = account
     from dot_bridge.worker_plane import DotWorkerLimitError

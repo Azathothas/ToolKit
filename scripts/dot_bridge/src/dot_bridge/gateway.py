@@ -1719,6 +1719,7 @@ def _pool_status(home, name):
         for label, member in zip(pool.labels, pool.members, strict=True):
             state = health(member.profile.codex_home)
             fields = (
+                "availability",
                 "reset_source",
                 "reset_precision",
                 "reset_basis",
