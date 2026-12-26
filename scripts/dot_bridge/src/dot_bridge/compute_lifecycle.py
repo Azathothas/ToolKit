@@ -1075,7 +1075,7 @@ def retired_report(manager, worker, retired):
         out["retirement"]["incomplete_copy"] = loss
         out["detail"] = redact_text(copy_loss_text(loss))[:400]
     if retired.get("left_alone"):
-        out["detail"] = retired["left_alone"]
+        out["detail"] = " ".join(filter(None, [out.get("detail"), retired["left_alone"]]))
     return out
 
 

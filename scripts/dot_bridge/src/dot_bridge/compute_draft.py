@@ -356,11 +356,21 @@ CONTAINER_STOPPED = "container_stopped"
 CONFIGURATION_DELETED = "configuration_deleted"
 
 
+def own_end(grant=None):
+    return f"at {clock_text(grant)}" if isinstance(grant, (int, float)) else "at most 6 hours after its last renewal"
+
+
 def deleted_text(grant=None):
-    until = f"at {clock_text(grant)}" if isinstance(grant, (int, float)) else "at most 6 hours after its last renewal"
     return (
         "Its configuration was deleted, and without it the service does not end the machine. The machine ends with "
-        f"its grant, {until}. The bridge settles the lease then."
+        f"its grant, {own_end(grant)}. The bridge settles the lease then."
+    )
+
+
+def unproven_text(grant=None):
+    return (
+        "The service calls the machine stopped and has no draft of it any more, so there was nothing to end. If the "
+        f"platform starts it again, it ends by itself with its grant, {own_end(grant)}."
     )
 
 
@@ -383,29 +393,32 @@ def has_ended(manager, worker, row, phase):
 
 
 def grant_over(manager, row):
-    """For a stopped machine whose stored end has passed. That end can be old, because another PC can have extended the
-    lease: a later end at the service keeps it. So does a service that is out of reach. An answer that names no end
-    does not."""
-    from .compute_admission import FAILURES, unavailable
-    from .compute_errors import reason_of
+    """For a machine whose stored end has passed. That end can be old, because another PC can have extended the lease.
+    Only the service ends it: it names an end that has passed, or it says that it knows no such machine. No answer, a
+    refusal and an answer that nobody can read are no end. A fault of this program is raised, so that it is seen."""
+    import httpx
+
     from .compute_lifecycle import grant_deadline
 
     try:
         grant = grant_deadline(manager, row)  # Its answer also sets the clock that is used next.
-    except FAILURES as exc:
-        return not unavailable(exc) or reason_of(exc) == "unreadable_answer"
+    except AsbRpcError as exc:
+        return absent(exc)
+    except (*FAILURES, httpx.HTTPError):
+        return False
     return service_time() >= grant
 
 
 def environment_status(manager, row, env, *, running):
-    """The service's status of this lease's environment. After the end of its grant the service may forget it."""
+    """The service's status of this lease's environment. After the end of its grant the service may forget it: then it
+    says so. An answer without a phase says nothing, so the service is asked for the end of the grant, too."""
     try:
         status = manager.service.status(env)
     except AsbRpcError as exc:
-        if running or not grant_ended(row) or str(exc.rpc_code).upper() not in ABSENT_RPC:
+        if running or not grant_ended(row) or not absent(exc):
             raise
-        status = {"phase": None}
-    if not running and not identity(status.get("phase")) and grant_ended(row):
+        return {"phase": "deleted", "inferred": "grant_ended"}
+    if not running and not identity(status.get("phase")) and grant_ended(row) and grant_over(manager, row):
         return {**status, "phase": "deleted", "inferred": "grant_ended"}
     return status
 
@@ -637,20 +650,21 @@ def draft_ended(manager, row, status):
 
     What proves the end: the service itself calls exactly this machine `deleted`, and it acknowledged our discard. The
     configuration is asked, too, but it can only object: it named no draft for a living machine either."""
+    import httpx
+
     from .cloud_worker_env import ConfigService
-    from .compute_admission import FAILURES
 
     if status.get("phase") != "deleted" or status.get("inferred") or not own_discard(row):
         return False
     draft, env = identities(row)
-    service = ConfigService(manager.asb)  # Not below: a fault of the program must not look like a silent service.
+    service = ConfigService(manager.asb)
     try:
         cfg = surviving_configuration(service, row["environment_config_id"]) or {}
         named = field(cfg, "draft")
         places = (field(named, "environment_id"), field(cfg, "environment_id")) if named else ()
         return not named or field(named, "id") != draft and env not in places
-    except FAILURES:
-        return False  # Without this answer it waits as before.
+    except (*FAILURES, httpx.HTTPError):
+        return False  # Without this answer it waits as before. A fault of this program is raised, so that it is seen.
 
 
 def stop(manager, worker, row):
@@ -766,6 +780,13 @@ def stop(manager, worker, row):
             retire(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
+    # Without a draft nothing can be discarded, and a stopped machine can come back until its grant is over.
+    unproven = (
+        rev is None
+        and status["phase"] in PHASE_STOPPED - {"deleted"}
+        and not own_discard(row)
+        and not (grant_ended(row, 0) and grant_over(manager, row))
+    )
     if rev is None and status["phase"] in PHASE_STOPPED:
         row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
         row.pop("discard_revision", None)  # So it is no answer to a discard of ours (own_discard).
@@ -856,4 +877,6 @@ def stop(manager, worker, row):
         manager._remove_released(slot, worker)
     if row["compute"].get("incomplete_copy"):
         status = {**status, "incomplete_copy": row["compute"]["incomplete_copy"]}
+    if unproven:
+        status = {**status, "left_alone": unproven_text(row["compute"].get("grant"))}
     return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
