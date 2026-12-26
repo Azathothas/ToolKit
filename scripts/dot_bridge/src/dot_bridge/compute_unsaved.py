@@ -168,7 +168,7 @@ def walk(root,omit):
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
-if home!=work: walk(home,lambda name: name in (".local",".config") or name==".git")
+if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git"))
 if shm not in (work,home): walk(shm,lambda name: False)
 while queue:
     if left()<=0:

@@ -513,3 +513,15 @@ def test_corrupt_recipe_cannot_be_restored_or_recertified(machine, tmp_path):
     assert not list(restored.iterdir())
     code, receipt = machine.save()
     assert code == 1 and "recipe" in receipt["detail"]
+
+
+def test_local_home_files_and_private_platform_state(machine, tmp_path):
+    data = machine.home / ".local/share/notes"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"user work")
+    assert machine.save()[0] == 0
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "home/.local/share/notes").read_bytes() == data.read_bytes()
+    assert not (restored / "home/.local/state/dot-bridge-cloud-worker").exists()
