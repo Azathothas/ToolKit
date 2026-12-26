@@ -347,3 +347,35 @@ def test_signal_batch_checks_the_saved_birth_time_before_delivery(monkeypatch):
                 assert len(delivered) == 1
         finally:
             child.terminate()
+
+
+def test_copied_registration_command_preserves_the_selected_ssh_program_and_arguments(tmp_path):
+    from dot_bridge.machine_link import owner_mark
+
+    original, copied = tmp_path / "original", tmp_path / "copy"
+    program = tmp_path / "ssh wrapper"
+    program.symlink_to(sys.executable)
+    config = tmp_path / "config with $HOME and a 'quote'"
+    config.touch()
+    directory = "/work/line one\nline two"
+    machines.add(original, "m", ssh_program=str(program), ssh_config=config, directory=directory, client="-client")
+    shutil.copytree(original, copied)
+    [row] = machines.listing(copied)["machines"]
+    command = row["problem"].partition("Run dot_bridge ")[2].removesuffix(" to register it anew for this one.")
+    # Run the suggested shell words against a harmless argv recorder.
+    args = json.loads(
+        subprocess.check_output(
+            [
+                "sh",
+                "-c",
+                "exec "
+                + shlex.quote(sys.executable)
+                + " -c 'import json,sys;print(json.dumps(sys.argv[1:]))' "
+                + command,
+            ]
+        )
+    )
+    parsed = cli._build_parser().parse_args(args)
+    assert parsed.ssh_program == str(program) and parsed.ssh_config == config
+    assert parsed.machine_folder == directory and parsed.machine_client == "-client"
+    assert machines.machine(original, "m")["owner"] == owner_mark(original)

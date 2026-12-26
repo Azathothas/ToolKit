@@ -165,13 +165,16 @@ def _change(home, change):
 
 def _foreign(name, row):
     """Why this PC does not use the registration, with the one command that makes a new one."""
+    from .remote_mcp import _quote
+
     base = str(row.get("dir", "")).rpartition("/")[0]
     host = row.get("host")
     options = dict(host=host if host != name else None, ssh_config=row.get("ssh_config"), client=row.get("client"))
     if row.get("lease"):
         options = dict(lease=row["lease"], client=row.get("client"))
+    options["ssh_program"] = row.get("ssh_program")
     options["dir"] = base if base != DEFAULT_DIR else None
-    given = [f'--{key.replace("_", "-")} "{value}"' for key, value in options.items() if value]
+    given = [_quote(f"--{key.replace('_', '-')}={value}") for key, value in options.items() if value]
     return (
         f"Another PC or another copy of this profile registered machine {name}, and only that one uses it. "
         f"Run dot_bridge machine add {' '.join([name, *given])} to register it anew for this one."
@@ -538,9 +541,12 @@ def add(home, name, *, host=None, ssh_config=None, ssh_program=None, lease=None,
         raise ValidationError(
             f"No executable found for --ssh-program {ssh_program!r}. Supply its path or a program in PATH."
         )
+    if ssh_program and Path(ssh_program).name != ssh_program:
+        ssh_program = str(Path(ssh).absolute())
     row = dict(
         host=host,
         ssh=str(Path(ssh).absolute()),
+        ssh_program=ssh_program,
         ssh_config=ssh_config.as_posix() if ssh_config else None,
         lease=lease,
         client=client,
