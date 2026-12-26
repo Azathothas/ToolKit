@@ -8376,3 +8376,54 @@ Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 
 - MEASURED with the full suite on six Linux machines: 7,694 tests, 7,533 passed, 113 skipped. The other 48 need PowerShell and passed on Windows.
 - MEASURED on Windows: the files that need PowerShell and the files of this entry passed.
 - MEASURED on Windows with the release gate: 2,018 tests passed and one failed. That test reads a worker record without the lock while the bridge replaces the file. Its whole file passed in the next run.
+
+## TOOL-110. Send a tool result again that the service did not take
+
+**Source** An unsteady test of the pool on 2026-12-26, traced to a fault of the gateway.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+The gateway could lose the result of a tool call. The model was told "The client returned no result for this call", although the client had sent it.
+
+## Premise
+
+MEASURED on 2026-12-26 with the source of 0.1.19 and a stand-in for the service. Two faults in a row are needed. The service takes a result, but its reply gets lost. Then the next result meets a service that is offline. The local reader still shows the first call as open. The gateway took that old call for the proof that the turn goes on, and counted the second result as delivered. A new reader that repeats older output of the turn for more than two seconds before it shows the open call had the same effect. As long as the service stayed away, the gateway repeated the wrong answer without a pause, 37,018 to 57,161 calls in 7 to 15 seconds.
+
+## Approach
+
+Accept only an open call that is not answered yet, or the end of the turn, as proof. Do not answer a call again whose result the service has. Test this with a service that loses one reply and is then offline, that repeats older output, and after a restart. The stand-in notes each result at the moment it takes it. Make the test with sixteen clients independent of the speed of the machine, so that it shows faults and not load.
+
+## Consumers
+
+Everybody who sends model requests through a gateway. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree released
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_setup_recipe.py tests/test_pool_recovery.py -k "setup or recipe or release or lost_reply or older_output or sixteen"
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-26 07:12 UTC.** Repaired. The setup of the cloud containers is the one of 0.1.19.
+
+```text
+Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 179 inputs, 253 files, 226 codes, 990 examples
+124 released fixtures verified
+58 passed, 1 skipped, 89 deselected in 61.85s (0:01:01)
+```
+
+- MEASURED with the full suite on six Linux machines: 7,704 tests on 8aa0d396, 7,597 passed, 107 skipped, none failed.
+- MEASURED with the full suite and the static checks on Windows: 7,705 tests on 8aa0d396, 7,673 passed, 29 skipped, 24 of 24 static checks passed. Three tests failed. Two expect that `uv tool list` fails, which uv 0.14 no longer does. Both pass with uv 0.12.0. The third got a 503 on a busy machine and passed when its whole file ran again.
+- MEASURED on Linux under load, before the last repair: the test with sixteen clients passed 60 of 60 times, 20 at once. Without the first repair about 1 of 20 failed.
+- MEASURED live on one account: with 8aa0d396, two turns without a fault and four with a network cut of 20 s while a result was on its way. Two of the four also lost the reply to the result before. Each step ran once and each answer had all three results. 0.1.19 lost the second result in both tries of the last kind, and passed both with only a cut.
+- UNKNOWN: how often the fault met a real user.

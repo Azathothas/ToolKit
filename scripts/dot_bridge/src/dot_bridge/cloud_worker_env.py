@@ -82,6 +82,7 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.1.17": "c19e5318c8884ae1",
     "dot-bridge-v0.1.18": "b5cb550aeb6eeb3f",
     "dot-bridge-v0.1.19": "c19e5318c8884ae1",
+    "dot-bridge-v0.1.20": "c19e5318c8884ae1",
     "dot-bridge-v0.2.0": "a13ab2fa47e37a98",
 }
 # A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
