@@ -739,7 +739,7 @@ def _policy_refusal(error, *, method=None):
             "contentfilter",
         }:
             message = error.get("message")
-            reason = redact_text(message)[:500] if isinstance(message, str) else value
+            reason = redact_text(message)[:500] if isinstance(message, str) else ""
             return PolicyRefusal(reason, method=method, codex_error_info=value)
     return None
 

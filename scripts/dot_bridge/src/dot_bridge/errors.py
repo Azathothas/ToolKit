@@ -607,10 +607,7 @@ class PolicyRefusal(AsbRpcError):
 
     code = "cyber_policy"
     retryable = False
-    message = (
-        "The service refused this request under its rules. Repeating it, including in a new thread, "
-        "will also be refused and may have consequences for your account."
-    )
+    message = "The service declined this request under its rules. You can ask for help with a different task."
 
     def __init__(self, reason="", *, replayed=False, **rpc):
         self.replayed = replayed

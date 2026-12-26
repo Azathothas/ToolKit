@@ -250,8 +250,11 @@ def test_distinct_threads_receive_the_service_decision(tmp_path):
         for name in ("first", "second"):
             r = h.post("/v1/responses", {"model": "gpt-6.2-sol", "input": "same history"}, {"thread-id": name})
             message = r.json()["error"]["message"]
-            assert r.status_code == 400 and "rules" in message and "account" in message
-            assert "new thread" in message and "also be refused" in message
+            assert r.status_code == 400
+            assert (
+                message
+                == "The service declined this request under its rules. You can ask for help with a different task."
+            )
         assert len(h.asb.added) == len({r["thread"] for r in h.asb.added}) == 2
     finally:
         h.stop()

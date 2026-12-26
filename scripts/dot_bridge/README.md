@@ -7917,7 +7917,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
 | `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
 | `conversation_conflict` | `provider_bridge replay` | `Conversation or delivery evidence conflicts. Check the prior result and replay status before resending.` |
-| `cyber_policy` | `agent_spec` | `The service refused this request under its rules. Repeating it, including in a new thread, will also be refused and may have consequences for your account.` |
+| `cyber_policy` | `agent_spec` | `The service declined this request under its rules. You can ask for help with a different task.` |
 | `delegation_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
