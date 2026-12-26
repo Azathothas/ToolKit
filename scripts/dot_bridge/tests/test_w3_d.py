@@ -721,8 +721,8 @@ def test_recovered_receipt_rejects_changed_media(tmp_path):
         owner.close()
 
 
-def test_first_output_race_uses_real_handoff_and_isolated_fork(tmp_path):
-    from test_worker_plane import notif
+def test_first_output_race_uses_real_handoff_and_isolated_fork(tmp_path, monkeypatch):
+    from test_worker_plane import notif, overloaded
 
     from dot_bridge import hedge
     from dot_bridge.analytics import AnalyticsLedger
@@ -747,6 +747,15 @@ def test_first_output_race_uses_real_handoff_and_isolated_fork(tmp_path):
         pool.spares_target = 1
         pool._refill(req.context_window, req.model)
         pool.spares_target = 0
+        acquire = pool.acquire_spare
+
+        def reserve(*args, **kwargs):
+            spare = acquire(*args, **kwargs)
+            first = asb.added[0]
+            asb.feed(first["thread"]).put(overloaded(first["thread"], first["turn"]))
+            return spare
+
+        monkeypatch.setattr(pool, "acquire_spare", reserve)
         started = time.monotonic()
         race = hedge.prepare(
             primary,
