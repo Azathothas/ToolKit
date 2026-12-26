@@ -1393,6 +1393,9 @@ FAILURES = {
     "empty_bearer_token": Failure(
         "other", "http_server", "Inspect the redacted cause and operation status before retrying."
     ),
+    "command_too_long": Failure(
+        "other", "cloud_env compute_admission", "Send long data as a file, for example with dot_bridge env push."
+    ),
     "env_bad_response": Failure(
         "other", "cloud_env env_access", "Correct the input or enable the required server feature."
     ),

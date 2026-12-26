@@ -848,7 +848,7 @@ def creation_call(site, f, patch, fail):
 def setup_call(site, f, patch, fail):
     row = f.m.record(HANDLE)
     patch.setattr(lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
-    patch.setattr(session, "access", fail if site == "access" else lambda *a: "platform")
+    patch.setattr(session, "access", fail if site == "access" else lambda *a, **k: "platform")
     patch.setattr(session.compute_keys, "identity", lambda *a: "public")
     patch.setattr(session.compute_keys, "fingerprint", lambda *a: "daemon")
     patch.setattr(session, "identity", fail)

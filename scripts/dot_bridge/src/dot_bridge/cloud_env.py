@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import wire
-from .errors import AsbRpcError, BridgeError, ValidationError
+from .errors import AsbRpcError, BridgeError, CommandTooLong, ValidationError
 from .input_staging import stage_write, staging_step, staging_target
 from .registry import process as bridge_env
 from .wire import RPC_METHODS
@@ -257,6 +257,35 @@ def _exit_code(value: Any) -> int | None:
     return None
 
 
+# Linux takes no longer argument and no longer variable. Measured 2026-12-26: 131,071 bytes work. With one more the
+# service answers HTTP 500 "Something went wrong" each time, which looks like a fault of the moment.
+ARGUMENT_BYTES = 131_071
+# All arguments and variables together. Measured: 1,800,000 bytes work and 2,400,000 do not.
+COMMAND_BYTES = 1_800_000
+
+
+def check_command(argv, environment=None) -> None:
+    """Refuse a command that Linux cannot start."""
+    parts = [(f"Argument {n} of this command", value) for n, value in enumerate(argv)]
+    parts += [(f"The variable {name}", f"{name}={value}") for name, value in (environment or {}).items()]
+    total = 0
+    for what, value in parts:
+        size = len(str(value).encode("utf-8", "surrogatepass"))
+        total += size
+        if size > ARGUMENT_BYTES:
+            raise CommandTooLong(
+                f"{what} has {size:,} bytes. Linux takes at most {ARGUMENT_BYTES:,} in one. Nothing was sent. "
+                "Send long data as a file.",
+                details={"bytes": size, "limit": ARGUMENT_BYTES},
+            )
+    if total > COMMAND_BYTES:
+        raise CommandTooLong(
+            f"This command has {total:,} bytes in {len(parts)} arguments and variables. At most {COMMAND_BYTES:,} are "
+            "safe. Nothing was sent. Send long data as a file.",
+            details={"bytes": total, "limit": COMMAND_BYTES},
+        )
+
+
 class EnvService:
     """Thin typed wrapper over EnvironmentService unary calls. Request fields are snake_case (measured)."""
 
@@ -277,6 +306,7 @@ class EnvService:
         output_bytes_cap: int | None = None,
         environment: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        check_command(argv, environment)
         # The server refuses sandbox_policy and permission_profile here ("remote command/exec does not
         # support sandboxPolicy"); they are never sent.
         req: dict[str, Any] = {"environment_id": env_id, "command": {"values": list(argv)}, "timeout_ms": timeout_ms}

@@ -492,15 +492,24 @@ def proof(manager, worker, row, *, running=False, ending=None):
     return int(rev), status
 
 
-def access(manager, worker, row, *, refresh_guest=False):
+def access(manager, worker, row, *, admitting=False):
+    """Ownership, snapshot and the key of the platform's own SSH server. Returns that key.
+
+    The platform makes a new one at each start of the container. So another key is accepted by an admission
+    (`admitting`), after the proof that this is our machine in a new boot. Everybody else hears that it restarted. In
+    the same boot another key is a refusal."""
     from .compute_portal import host_key_pin
 
     proof(manager, worker, row, running=True)
     lease_manifest(manager, row)
     local(manager, worker, row)
     pin = host_key_pin(manager.service, row["environment_id"])
-    if row["state"] == "running" and not (refresh_guest and "guest_options" in row["compute"]):
-        require(row["compute"].get("portal_host_key") == pin, "Portal SSH host key changed.")
+    if row["state"] == "running" and row["compute"].get("portal_host_key") != pin:
+        from .compute_session import new_boot
+
+        restarted = new_boot(manager, worker, row)
+        if not admitting:
+            raise restarted
     local(manager, worker, row)
     return pin
 

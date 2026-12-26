@@ -68,6 +68,11 @@ def run() -> None:
     from .release_layout import forward
 
     forward("dot_bridge")
+    if sys.argv[1:2] == ["_lease-timer"]:  # From the timer of the program before an update (compute_maintenance).
+        from .compute_maintenance import spawn
+
+        spawn(Path(sys.argv[2]))
+        raise SystemExit(0)
     _ensure_streams()
     try:
         # The local overview does not need the HTTP server or MCP runtime.

@@ -3,6 +3,9 @@
 Every lease has its own visit in its own thread, with a deadline, so a dead lease delays no other. A visit first renews
 the service grant, which needs no lock, and then checks, repairs, copies or retires the lease under its work lock. A
 visit that finds the lock taken waits some seconds and then writes down who held it.
+
+An update replaces the program while the timer runs. The timer notices that, ends its visits between two steps and
+starts the new program. If that one does not come, the old one goes on.
 """
 
 import os
@@ -16,11 +19,11 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from .auth import AuthManager
-from .compute_record import clock_text, describe
+from .compute_record import HandedOver, clock_text, describe, leaving
 from .diagnostic_state import auth_stamp, revoked_sign_in
 from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
-from .upstream import current_deadline, own_deadline, request_deadline
+from .upstream import current_deadline, extend_deadline, own_deadline, request_deadline
 
 PASS_S = 5  # Pause between two looks at the due leases.
 LOCK_WAIT_S = 20
@@ -31,6 +34,10 @@ REPAIR_BUDGET_S = 2700
 BACKOFF_S = 300
 UNREADABLE_S = 600
 GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
+# How long the visits may take to end after an update. A guest that boots right now cannot be interrupted.
+HAND_OVER_S = 120
+SUCCESSOR_S = 60
+HAND_OVER_AGAIN_S = 300
 _in_timer = False
 
 
@@ -71,12 +78,17 @@ def time_for_repair():
 
 @contextmanager
 def long_work():
-    """A repair or an output copy that a short check started gets its own deadline, in the timer only."""
+    """A repair or an output copy that a short check started gets its own deadline, in the timer only. The budget of the
+    check stands still meanwhile. Else its last step, which admits the repaired lease, would come too late each time."""
     if not _in_timer:
         yield
         return
-    with own_deadline(time.monotonic() + REPAIR_BUDGET_S):
-        yield
+    begun = time.monotonic()
+    try:
+        with own_deadline(begun + REPAIR_BUDGET_S):
+            yield
+    finally:
+        extend_deadline(time.monotonic() - begun)
 
 
 def spawn(home):
@@ -100,6 +112,19 @@ def spawn(home):
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
     except OSError:  # The job does not allow it.
         return subprocess.Popen(argv, creationflags=flags, **options)
+
+
+def start_installed(home):
+    """The timer of the installation that a new command would run now."""
+    from .install_mcp import launcher_command
+
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        quiet["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        subprocess.run([launcher_command(), "_lease-timer", str(home.resolve())], timeout=SUCCESSOR_S, **quiet)
+    except (OSError, subprocess.SubprocessError):
+        pass  # The caller looks whether it runs.
 
 
 def note(manager, worker, **fields):
@@ -183,6 +208,8 @@ class Visits:
                 failed = dict(step="renewal", **self.reason(exc))
             with request_deadline(time.monotonic() + VISIT_BUDGET_S):
                 manager._check_lease(worker, row, wait=LOCK_WAIT_S)
+        except HandedOver:
+            return
         except Timeout as exc:
             # Another command works on the lease. Say so, and look again soon.
             who = describe(getattr(exc, "work", None))
@@ -264,6 +291,53 @@ class Home:
         return self.missed >= GONE_LOOKS
 
 
+class Program:
+    """The program of this timer, and whether an update has replaced it."""
+
+    def __init__(self):
+        from . import distribution
+
+        self.own = self.seen = distribution.program_files()
+        distribution.running_build()
+        self.again = 0
+
+    def replaced(self):
+        """Two equal looks, because an update writes its files one after the other."""
+        from . import distribution
+
+        try:
+            now = distribution.program_files()
+        except OSError:
+            now = None
+        settled, self.seen = now is not None and now == self.seen, now
+        return settled and time.monotonic() >= self.again and (now != self.own or not distribution.is_selected())
+
+
+def hand_over(home, lock, visits):
+    """Let the new program take the leases. False: a visit cannot end now, or no new timer came."""
+    leaving.set()
+    try:
+        until = time.monotonic() + HAND_OVER_S
+        while any(thread.is_alive() for thread in visits.threads.values()):
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.2)
+        lock.release()
+        start_installed(home)
+        until = time.monotonic() + SUCCESSOR_S
+        while time.monotonic() < until:
+            if alive(home):
+                return True
+            time.sleep(0.2)
+        try:
+            lock.acquire()
+        except Timeout:
+            return True
+        return False
+    finally:
+        leaving.clear()
+
+
 def run(home):
     global _in_timer
     if not (home / ".dot_bridge/env").is_dir():
@@ -282,8 +356,12 @@ def run(home):
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
             readable = time.monotonic()
-            files = Home(lock)
+            files, program = Home(lock), Program()
             while not files.gone():
+                if program.replaced():
+                    if hand_over(home, lock, visits):
+                        return
+                    files, program.again = Home(lock), time.monotonic() + HAND_OVER_AGAIN_S
                 try:
                     if not visits.look():
                         from .compute_autostart import settle_quietly

@@ -79,6 +79,7 @@ def lease(tmp_path, monkeypatch):
         environment_config_id=cfg["id"],
         environment_id="env-id",
         draft_id="draft",
+        identity_conflict=env.OTHER_RELEASES,
         compute={
             "schema": compute.SCHEMA,
             "class": "dot_draft",

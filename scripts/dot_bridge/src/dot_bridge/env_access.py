@@ -1188,6 +1188,12 @@ def _unknown_create_action(row, worker):
     )
 
 
+# The releases before 0.2.0 can share this home, for example under a tool that extends their drafts. They do not know
+# outputs, and their env gc, doctor and env stop would end a leased machine before its files are copied. Each of them
+# leaves a row with this field alone, or only marks it as ending, and then the lease timer copies and ends it.
+OTHER_RELEASES = "a leased machine of 0.2.0 or later"
+
+
 def cleanup_report(row, worker=None, *, home=None):
     phase = row.get("last_phase") or "unknown"
     if row.get("reservation_released"):
@@ -1218,7 +1224,7 @@ def cleanup_report(row, worker=None, *, home=None):
         reason = "create_unconfirmed"
         action = text(row)
         next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
-    elif row.get("identity_conflict"):
+    elif row.get("identity_conflict") and "compute" not in row:
         action = "Onboarding identities conflict. Ask cloud support to check the original draft."
         next_call = None
     elif row.get("approval_conflict"):
@@ -2131,6 +2137,7 @@ class Environments:
             ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
             cfg = steady("Reading the configuration", lambda: service.read(ident))
             require(cfg.get("name") == compute_config, "Compute configuration name changed.")
+            row["identity_conflict"] = OTHER_RELEASES
             row["compute"] = {
                 "schema": SCHEMA,
                 "generation": worker,

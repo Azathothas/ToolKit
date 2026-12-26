@@ -242,6 +242,12 @@ def own_deadline(deadline: float):
         _deadline.reset(marker)
 
 
+def extend_deadline(seconds: float) -> None:
+    """Give the present budget the time back that work with a budget of its own has taken."""
+    if (deadline := _deadline.get()) is not None:
+        _deadline.set(deadline + seconds)
+
+
 def closing_server():
     return _closing.get()
 

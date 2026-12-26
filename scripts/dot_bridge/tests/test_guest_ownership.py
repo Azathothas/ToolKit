@@ -385,8 +385,7 @@ def container(tmp_path, monkeypatch):
     known = {"pins.env": [sha(text), sha(b"earlier pins")], "guest_up.py": [sha(b"newer"), sha(b"earlier")]}
 
     def run():
-        payload = {name: base64.b64encode(data).decode() for name, data in kit.items()}
-        assert stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, payload, "podnet", known) == "c" * 64
+        assert stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, kit, "podnet", known) == "c" * 64
         return workspace / HANDLE
 
     return run

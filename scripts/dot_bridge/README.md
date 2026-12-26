@@ -6368,6 +6368,10 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
+After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
+between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
+in the hands of the old timer says so and waits 3 minutes at most.
+
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.
 
@@ -7330,6 +7334,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |

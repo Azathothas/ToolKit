@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: 0BSD
+"""An update replaces the program while the lease timer runs. Two builds, one after the other, in one home."""
+
+import json
+import os
+import shutil
+import site
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from conftest import write_auth_json
+
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_maintenance as maintenance
+from dot_bridge import compute_record, distribution
+from dot_bridge.errors import BridgeError
+from dot_bridge.release_layout import VERSIONS
+
+WORKER = "env-" + "a" * 32
+# In place of the leases and of the service. A visit holds the real work lock and goes from step to step.
+STAND_IN = """
+
+BUILD = "one"
+PASS_S = 0.5
+
+
+def _leases(self):
+    if (Path(sys.argv[1]) / "end").exists():
+        return {}
+    return {WORKER: {"state": "running", "compute": {"admission": "admitted"}}}
+
+
+def _visit(self, worker, row):
+    from .compute_draft import operation
+    from .compute_record import step
+
+    home = Path(sys.argv[1])
+    with open(home / "log", "a") as log:
+        try:
+            with operation(self.manager(), worker, 5, "lease check by the timer"):
+                for _ in range(STEPS):
+                    step("a part of the work")
+                    log.write(f"{BUILD} {os.getpid()} works\\n")
+                    log.flush()
+                    time.sleep(0.2)
+        except HandedOver:
+            log.write(f"{BUILD} {os.getpid()} ended between two steps\\n")
+
+
+if os.name == "nt":  # The public command is a program there. Elsewhere it is a script, and the test has a real one.
+
+    def start_installed(home):
+        if not (home / "broken").exists():
+            spawn(home)
+
+
+Visits.leases, Visits.visit = _leases, _visit
+"""
+
+
+@pytest.fixture
+def installed(tmp_path):
+    """An installation of its own, so that a new build can replace its files under a running timer."""
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "tool")], check=True, timeout=120)
+    python = tmp_path / "tool" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    found = [sys.executable, "-c", "import site; print(site.getsitepackages()[-1])"]
+    packages = Path(
+        subprocess.run([str(python), *found[1:]], capture_output=True, text=True, check=True).stdout.strip()
+    )
+    here = Path(distribution.__file__).parent
+    shutil.copytree(here, packages / "dot_bridge", ignore=shutil.ignore_patterns("__pycache__"))
+    (packages / "others.pth").write_text("\n".join(p for p in site.getsitepackages() if "site-packages" in p))
+    info = packages / "dot_bridge-9.9.9.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: dot-bridge\nVersion: 9.9.9\n")
+    command = python.with_name("dot_bridge")
+    if os.name != "nt":
+        command.write_text(f"#!{python} -I\nfrom dot_bridge.__main__ import run\nrun()\n")
+        command.chmod(0o700)
+    program = packages / "dot_bridge/compute_maintenance.py"
+    text = program.read_text(encoding="utf8")
+    at = text.index('if __name__ == "__main__":')
+    home = tmp_path / "home"
+    write_auth_json(home, refresh_token="rt_0")
+    (home / ".dot_bridge/env").mkdir(parents=True)
+    this = SimpleNamespace(home=home, program=program, python=python, command=command)
+
+    def build(name, steps=10_000):
+        stand_in = STAND_IN.replace("WORKER", repr(WORKER)).replace("STEPS", str(steps)).replace('"one"', f'"{name}"')
+        part = program.with_suffix(".new")
+        part.write_text(text[:at] + stand_in + "\n\n" + text[at:], encoding="utf8")
+        os.replace(part, program)
+
+    def start():
+        # Its successor starts as in real use. The guard of the tests, which comes through PYTHONPATH, forbids that.
+        env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+        argv = [str(python), "-m", "dot_bridge.compute_maintenance", str(home)]
+        with open(tmp_path / "first.txt", "w") as out:
+            return subprocess.Popen(argv, stdout=out, stderr=out, env=env, cwd=tmp_path)
+
+    this.build, this.start = build, start
+    this.said = lambda: (tmp_path / "first.txt").read_text()[-1500:]
+    this.log = lambda: (home / "log").read_text().splitlines() if (home / "log").exists() else []
+    build("one")
+    yield this
+    (home / "end").touch()
+    for pid in {int(line.split()[1]) for line in this.log()}:
+        try:
+            import psutil
+
+            process = psutil.Process(pid)
+            if str(home) in process.cmdline():  # Only a timer of this test.
+                process.kill()
+        except psutil.Error:
+            pass
+
+
+def until(condition, seconds, what):
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, what()
+        time.sleep(0.1)
+
+
+def test_a_new_build_takes_the_leases_within_seconds(installed):
+    first = installed.start()
+    until(lambda: len(installed.log()) > 3, 60, lambda: (first.poll(), installed.said()))
+    note = json.loads((installed.home / f".dot_bridge/env/{WORKER}.work").read_text())
+    assert note["pid"] == int(installed.log()[0].split()[1]) and note["build"]
+    installed.build("two")
+    replaced = time.monotonic()
+    until(lambda: installed.log()[-1].startswith("two"), 40, installed.log)
+    assert time.monotonic() - replaced < 30
+    lines = installed.log()
+    (end,) = [line for line in lines if "ended between" in line]
+    assert end.startswith("one") and not [
+        line for line in lines[lines.index(end) :] if line.startswith("one ") and "works" in line
+    ]
+    assert first.wait(10) == 0
+    # The new one goes on, and the lock names it as the program of the present installation.
+    later = json.loads((installed.home / f".dot_bridge/env/{WORKER}.work").read_text())
+    assert later["build"] != note["build"] and later["pid"] != note["pid"]
+
+
+def test_without_a_new_timer_the_old_one_goes_on(installed):
+    (installed.home / "broken").touch()
+    installed.command.unlink(missing_ok=True)
+    text = installed.program.read_text(encoding="utf8").replace("SUCCESSOR_S = 60", "SUCCESSOR_S = 2")
+    installed.program.write_text(text, encoding="utf8")
+    first = installed.start()
+    until(lambda: len(installed.log()) > 3, 60, lambda: (first.poll(), installed.said()))
+    installed.build("two")
+    until(lambda: [line for line in installed.log() if "ended between" in line], 30, installed.log)
+    seen = len(installed.log())
+    until(lambda: len(installed.log()) > seen + 3, 30, installed.log)
+    assert {line.split()[0] for line in installed.log()} == {"one"} and first.poll() is None
+
+
+# --- the parts ----------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def layout(tmp_path, monkeypatch):
+    """An installation as uv makes it: the public command is a copy (Windows) or a link of the private one."""
+    root, scripts = tmp_path / "tools/dot-bridge", tmp_path / "tools/dot-bridge/bin"
+    scripts.mkdir(parents=True)
+    public = tmp_path / "public/dot_bridge.exe"
+    public.parent.mkdir()
+    for path in (public, scripts / public.name):
+        path.write_bytes(b"first installation")
+    monkeypatch.setattr(distribution, "installed_command", lambda: public)
+    monkeypatch.setattr(distribution.sysconfig, "get_path", lambda name: str(scripts))
+    monkeypatch.setattr(distribution.sys, "prefix", str(root))
+    return SimpleNamespace(root=root, public=public)
+
+
+def test_an_update_that_leaves_the_old_files_in_place_is_noticed(layout, monkeypatch):
+    assert distribution.is_selected()
+    before = distribution.program_files()
+    layout.public.write_bytes(b"second installation, with another Python")
+    assert not distribution.is_selected() and distribution.program_files() != before
+
+
+def test_a_selected_release_replaces_the_first_installation_and_back(layout, monkeypatch):
+    before = distribution.program_files()
+    versions = layout.root / VERSIONS
+    versions.mkdir()
+    (versions / "current").write_text("dot-bridge-v0.2.1")
+    assert not distribution.is_selected() and distribution.program_files() != before
+    monkeypatch.setattr(distribution.sys, "prefix", str(versions / "dot-bridge-v0.2.1/tools/dot-bridge"))
+    assert distribution.is_selected()
+    (versions / "current").write_text("dot-bridge-v0.2.2")
+    assert not distribution.is_selected()
+    (versions / "current").unlink()
+    assert not distribution.is_selected()
+
+
+def test_files_that_still_change_are_no_new_program_yet(monkeypatch):
+    looks = [["a"], ["a"], ["b"], ["c"], OSError(), ["c"], ["c"]]
+    monkeypatch.setattr(distribution, "program_files", Mock(side_effect=looks))
+    monkeypatch.setattr(distribution, "is_selected", lambda: True)
+    distribution.running_build.cache_clear()
+    monkeypatch.setattr(distribution, "running_build", lambda: "x")
+    program = maintenance.Program()
+    assert [program.replaced() for _ in range(6)] == [False, False, False, False, False, True]
+
+
+def test_the_entry_point_starts_the_timer_for_the_program_before_it(tmp_path, monkeypatch):
+    from dot_bridge import __main__ as entry
+    from dot_bridge import release_layout
+
+    started = []
+    monkeypatch.setattr(release_layout, "forward", lambda name: None)
+    monkeypatch.setattr(maintenance, "spawn", started.append)
+    monkeypatch.setattr(sys, "argv", ["dot_bridge", "_lease-timer", str(tmp_path)])
+    with pytest.raises(SystemExit) as end:
+        entry.run()
+    assert end.value.code == 0 and started == [tmp_path]
+
+
+@pytest.mark.parametrize("other", ["another", "without a name", None])
+def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp_path, other):
+    clock = [0.0]
+    monkeypatch.setattr(admission.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(admission.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + 10))
+    work = dict(action="lease check by the timer", pid=4120, since=1.0, repairing=True)
+    if other != "without a name":  # A timer from before this rule writes none.
+        work["build"] = "0" * 12 if other else distribution.running_build()
+    row = {"state": "running", "compute": {"schema": "x", "admission": "allocating", "publication": {}}}
+    manager = SimpleNamespace(home=tmp_path, record=lambda w: row, work_holder=lambda w: work)
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.compute_config_name", lambda name: True)
+    monkeypatch.setattr("dot_bridge.compute_draft.other_build", lambda row: False)
+    said = []
+    with pytest.raises(BridgeError) as refused:
+        admission.resume(manager, WORKER, SimpleNamespace(), None, said.append)
+    assert refused.value.code == "lease_busy"
+    if other:
+        assert clock[0] <= admission.OTHER_BUILD_S + 20 and "End process 4120" in str(refused.value)
+        assert "process 4120, another build of dot_bridge" in said[0]
+    else:
+        assert clock[0] >= admission.JOIN_S and "another build" not in said[0]
+
+
+def test_a_step_of_another_program_is_never_interrupted():
+    assert not compute_record.leaving.is_set()
+    compute_record.step("goes on")

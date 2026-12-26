@@ -169,4 +169,4 @@ def test_a_start_that_finds_another_key_or_workspace_is_refused(server, monkeypa
 
     monkeypatch.setattr(session, "shell", replaced)
     out, code = admission.launch(server.m, SimpleNamespace(resume=HANDLE, config_name=None))
-    assert code == 1 and out["detail"] == "Lease SSH identity changed.", out
+    assert code == 1 and out["detail"].startswith("Lease SSH identity changed. compute status "), out

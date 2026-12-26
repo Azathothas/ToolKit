@@ -47,7 +47,7 @@ from .compute_draft import (
     unconfirmed_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
-from .compute_record import describe, step
+from .compute_record import describe, other_program, step
 from .errors import BridgeError, redact_text
 from .upstream import current_deadline, request_deadline
 
@@ -1313,8 +1313,11 @@ def live_proof(manager, worker, row):
             raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
         if "identity" in results:
             compute_session.same_machine(member, results["identity"])
-        if "pin" in results:
-            require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+        # Without the boot beside it, another key says nothing.
+        if "identity" in results and results.get("pin", member.get("portal_host_key")) != member.get("portal_host_key"):
+            raise compute_session.late_key(member, results["identity"]) or BridgeError(
+                "Portal SSH host key changed.", code="environment_unverified"
+            )
         if "origin" in results:
             if member.get("restart") and not (member.get("ssh") or {}).get("origin"):
                 raise compute_session.Restarted(
@@ -1601,7 +1604,8 @@ def commit(manager, worker, before):
             raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
-        if note := member.pop("restart", None):
+        note = member.pop("restart", None)
+        if note and note.get("changed") != ["platform_key"]:  # A key that came late is no restart.
             compute_session.count_restart(member, note["at"], note.get("reason"))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
@@ -1619,6 +1623,7 @@ def commit(manager, worker, before):
         member["admission"] = "incomplete"
     if note := member.get("restart"):
         member["restart"] = {**note, "incomplete": note.get("incomplete", 0) + 1}
+    member.pop("recovery_certifying", None)
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
@@ -1639,6 +1644,12 @@ def end_certification(manager, worker):
         pass
 
 
+def was_admitted(row):
+    """Somebody could work on this machine already, so nobody is told to end it."""
+    member = row.get("compute") or {}
+    return bool(member.get("admitted_at")) or member.get("admission") == "admitted"
+
+
 def recovery(manager, worker, reason):
     """The next action for a handled failure, chosen from the lease's current local state."""
     pre = prefix(manager)
@@ -1647,6 +1658,8 @@ def recovery(manager, worker, reason):
         return pre + ["ls"]
     if reason == "environment_replaced" or (row.get("compute") or {}).get("replaced"):
         return pre + ["down", worker]
+    if reason == "command_too_long":  # The same start would fail again.
+        return pre + ["status" if was_admitted(row) else "down", worker]
     if row.get("state") == "running":
         return pre + ["up", "--resume", worker]
     if row.get("state") == "cleanup_pending":
@@ -1722,6 +1735,7 @@ def fenced(manager, worker):
 
 LEASE_CHANGED_RETRY_S = 15
 JOIN_S = 2700  # As long as the timer's own repair may take.
+OTHER_BUILD_S = compute_maintenance.HAND_OVER_S + compute_maintenance.SUCCESSOR_S
 FIRST_TICK_S = 20
 # One visit of the timer can come first. It is bounded, and `up` never gives up a machine that it just allocated.
 ADMISSION_WAIT_S = compute_maintenance.VISIT_BUDGET_S + 30
@@ -1743,12 +1757,12 @@ def login_refusal(manager, worker):
 
 def resume(manager, worker, args, kept, say):
     """`up --resume` beside other work. A report for an admitted lease or a joined repair; None to certify here."""
+    from .cloud_worker_env import compute_config_name
     from .compute_draft import other_build
     from .compute_maintenance import ensure
 
     until = time.monotonic() + JOIN_S
-    from .cloud_worker_env import compute_config_name
-
+    old_until = None
     said = None
     joined = False
     while True:
@@ -1795,6 +1809,15 @@ def resume(manager, worker, args, kept, say):
         joined = True
         if time.monotonic() >= until:
             raise lease_busy(SimpleNamespace(work=work))
+        if other_program(work):
+            old_until = old_until or time.monotonic() + OTHER_BUILD_S
+            if time.monotonic() >= old_until:
+                raise BridgeError(
+                    f"The lease is busy: {describe(work)}. A timer from before an update ends by itself within "
+                    f"minutes, and this one did not. End process {work['pid']}, then repeat the command.",
+                    code="lease_busy",
+                    details={"reason": "lease_busy", "retry_after_s": 60},
+                )
         if (text := describe(work)) != said:
             said = text
             say("joined: " + text)
@@ -1835,7 +1858,39 @@ def unconfirmed_start(manager, worker):
     return unconfirmed_text(row, worker) if row and create_unconfirmed(row) else None
 
 
+def what_stays(manager, worker, added):
+    """What a failed start leaves behind and how to end it, for the report."""
+    try:
+        row = manager.record(worker) if worker else None
+    except FAILURES:
+        row = None
+    text = ""
+    if row and row.get("state") == "running" and not was_admitted(row):
+        member = row.get("compute") or {}
+        called, config = compute_session.alias_of(member) or worker, (member.get("publication") or {}).get("name")
+        place = f" and occupies the configuration {config!r}" if config else ""
+        text = f"The machine {called} exists{place}. To end it: dot_bridge compute down {called}."
+    if added:
+        text += f" The new configuration {added!r} stays. To delete it: dot_bridge cloudenv delete {added!r}."
+    return text.strip()
+
+
 def launch(manager, args):
+    """`compute up`. The next step of its report is never the command that has just failed."""
+    out, code = launched(manager, args)
+    following = out.get("next_argv") or []
+    if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
+        out["next_argv"] = [*following[:-3], "status", following[-1]]
+        refused = out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused"
+        if refused and was_admitted(manager.record(following[-1]) or {}):  # For the others see what_stays.
+            out["detail"] = (
+                f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
+                "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
+            )
+    return out, code
+
+
+def launched(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
         try:
@@ -1845,7 +1900,7 @@ def launch(manager, args):
             out.update(error_class=classify_failure(exc).value, detail=redact_text(str(exc))[:400])
             return out, 1
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
-    name = None
+    name = added = None
     foreign = began = False
     say = getattr(args, "progress", None) or (lambda text: None)
     try:
@@ -1937,6 +1992,7 @@ def launch(manager, args):
                     say=say,
                 )
             worker = allocation["worker"]
+            added = name if allocation.get("configuration_added") else None
             if alias is not None:
                 publish_names(manager)
         from .compute_maintenance import spawn
@@ -1988,6 +2044,8 @@ def launch(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
+        if out["state"] != "ready" and not out["ssh_argv"] and (stays := what_stays(manager, worker, added)):
+            out["detail"] = f"{out.get('detail') or 'The checks did not pass.'} {stays}"
         if checked and (group := group or (row["compute"].get("group") or {}).get("name")):
             arrive(manager, worker, group, say, out)
         return out, int(out["state"] != "ready")
@@ -1995,6 +2053,7 @@ def launch(manager, args):
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
         name = getattr(exc, "compute_config", name)
+        added = name if getattr(exc, "configuration_added", False) else added
         reason = getattr(exc, "code", type(exc).__name__)
         if began:
             end_certification(manager, worker)
@@ -2013,6 +2072,8 @@ def launch(manager, args):
         if args.resume is None and worker and (lost := unconfirmed_start(manager, worker)):
             out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {lost}"
             compute_maintenance.ensure_for_leases(manager)
+        elif reason != "lease_busy" and (stays := what_stays(manager, worker, added)):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {stays}"
         if isinstance(exc, LeaseRowChanged):
             out.update(
                 error_class=Outcome.TRANSIENT.value,
@@ -2024,6 +2085,8 @@ def launch(manager, args):
             out["state"] = "pending"
         if (wait := getattr(exc, "retry_after", None) or getattr(exc, "details", {}).get("retry_after_s")) is not None:
             out["retry_after_s"] = wait
+        if reason == "command_too_long":
+            out["error_class"] = Outcome.REFUSED.value
         if reason == "invalid_input":
             out.update(next_argv=None, error_class=Outcome.REFUSED.value)
         elif worker and foreign:
@@ -2159,7 +2222,8 @@ def connect(manager, args, *, attempt=0):
         member = row["compute"]
         if member.get("replaced"):
             raise replaced_error(member)
-        require(session_admitted(member), "Lease admission incomplete.")
+        if not session_admitted(member):
+            raise not_admitted(manager, worker, member)
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
         # `standing`: the caller of a capture has just proven the lease (compute_share.carry).

@@ -2,6 +2,7 @@
 """Resolve resources and command paths for a wheel or an editable checkout."""
 
 import filecmp
+import functools
 import hashlib
 import json
 import os
@@ -44,6 +45,50 @@ def installed_command() -> Path:
             if target.is_absolute() and target.name == filename:
                 return target
     return Path(sysconfig.get_path("scripts")) / filename
+
+
+def program_files():
+    """The files of this package, the public command and the selected release. An update replaces one of them, and a
+    process that started before it goes on with the old program."""
+    from .release_layout import VERSIONS, install_root
+
+    found = []
+    for folder in (Path(__file__).parent, Path(__file__).parent / "guest_kit"):
+        with os.scandir(folder) as entries:
+            marks = ((entry.path, entry.stat()) for entry in entries if entry.is_file())
+            found += [(path, mark.st_mtime_ns, mark.st_size) for path, mark in marks]
+    for path in (installed_command(), install_root() / VERSIONS / "current"):
+        try:
+            mark = path.stat()
+            found.append((str(path), mark.st_mtime_ns, mark.st_size))
+        except OSError:
+            found.append((str(path), 0, -1))
+    return sorted(found)
+
+
+@functools.cache
+def running_build() -> str:
+    """Tells the program of this process from another one. Asked first when the process starts its work."""
+    try:
+        return hashlib.sha256(repr(program_files()).encode()).hexdigest()[:12]
+    except OSError:
+        return ""  # An update replaces the files right now.
+
+
+def is_selected() -> bool:
+    """False: a new command would run another installation than this process. An update can keep the old one."""
+    from .release_layout import VERSIONS, install_root, selected
+
+    try:
+        root = install_root()
+        if tag := selected(root / VERSIONS):
+            return Path(sys.prefix) == root / VERSIONS / tag / "tools/dot-bridge"
+        public = installed_command()
+        own = Path(sysconfig.get_path("scripts")) / public.name
+        # uv links on POSIX and copies on Windows, where the file names the Python of its installation.
+        return Path(sys.prefix) == root and (public.samefile(own) or filecmp.cmp(public, own, shallow=False))
+    except (OSError, ValueError, KeyError):
+        return True  # An update that is under way, or no installation of uv.
 
 
 def verify_tool(root: str, bin_dir: str) -> str:

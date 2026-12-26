@@ -348,6 +348,56 @@ def same_machine(member, seen):
         )
 
 
+def late_key(member, seen):
+    """`Restarted` if this boot was admitted while the platform still showed the key of the boot before: that key may
+    change once more. The caller has compared our host key and the boot (`same_machine`)."""
+    boot, workspace = member.get("platform_key_of_last_boot"), member.get("workspace_id")
+    if not boot or not workspace or (boot, workspace) != (seen.get("boot_id"), seen.get("workspace")):
+        return None
+    return Restarted(
+        "The platform wrote its new SSH key after this lease was admitted. The lease timer admits it again.",
+        code="lease_restarted",
+        details={"reason": "restarted", "changed": ["platform_key"]},
+    )
+
+
+def new_boot(manager, worker, row):
+    """The platform's key is another one. Return `Restarted` if this is our machine in a new boot: its own host key,
+    its workspace and our client key are the stored ones. Raise for anything else. It only reads, so nothing of ours
+    runs on a machine that is not proven."""
+    member = row["compute"]
+    guest = "guest_options" in member
+    known = {"ssh": member.get("host_ssh" if guest else "ssh"), "workspace_id": member.get("workspace_id")}
+    # A machine that never had a server of ours has nothing to compare.
+    require(guest or known["ssh"], "Portal SSH host key changed.", "platform_key_changed")
+    seen = read_identity(manager, row, worker)
+    if guest and not known["ssh"]:
+        # The container of this guest never had an SSH server of ours. The guest behind it proves itself before its
+        # key is stored (compute_guest.setup), and the workspace with its disk has the name that this lease gave it.
+        if known["workspace_id"] not in (None, seen.get("workspace")):
+            changed = {"reason": "replaced", "changed": ["workspace"]}
+            raise Replaced("The container of the guest was replaced.", code="environment_replaced", details=changed)
+        return Restarted(
+            "The container of the guest restarted. The lease timer admits it again before the next login.",
+            code="lease_restarted",
+            details={"reason": "restarted", "changed": ["platform_key"]},
+        )
+    try:
+        same_machine(known, seen)
+    except Restarted as restarted:
+        client = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
+        require(known["ssh"].get("client_pin") in (None, client), "The client key of this lease changed.")
+        return restarted
+    if late := late_key(member, seen):
+        return late
+    raise ConfirmedRefusal(
+        "The platform's SSH key of this lease changed without a restart. Somebody else can be behind it, so nothing "
+        "is sent there.",
+        code="environment_unverified",
+        details={"reason": "platform_key_changed"},
+    )
+
+
 def same_files(manager, worker, row):
     """Before the final copy of a lease that is being retired: this is still the machine with its files.
 
@@ -408,7 +458,7 @@ def origin(manager, row):
 
 def setup(manager, worker, row):
     if "guest_options" in row["compute"]:
-        platform_key = access(manager, worker, row, refresh_guest=True)
+        platform_key = access(manager, worker, row, admitting=True)
         from . import compute_guest
         from .compute_draft import legacy_guest_relay
 
@@ -428,7 +478,7 @@ def setup(manager, worker, row):
         row["compute"].pop("host_route", None)
         manager._store(worker, row)
         return
-    return setup_container(manager, worker, row, access(manager, worker, row))
+    return setup_container(manager, worker, row, access(manager, worker, row, admitting=True))
 
 
 def mark_workspace(manager, row):
@@ -492,6 +542,12 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
         same_machine({"ssh": row["compute"].get(field), "workspace_id": row["compute"].get("workspace_id")}, seen)
     except Restarted:
         restarted = True
+    if restarted:
+        # Read after the boot was, so that it is never older than the boot that is stored with it.
+        from .compute_portal import host_key_pin
+
+        platform_key = host_key_pin(manager.service, row["environment_id"])
+        require(host_pin != platform_key, "Lease daemon identity conflicts with platform SSH.")
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker + ("-host" if host_plane else ""), host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
@@ -524,8 +580,12 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"][field] = {**(previous or {}), **observed}
-    if not host_plane:
+    if not host_plane or restarted:
+        late = restarted and not host_plane and row["compute"].get("portal_host_key") == platform_key
         row["compute"]["portal_host_key"] = platform_key
+        row["compute"].pop("platform_key_of_last_boot", None)
+        if late:
+            row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:
         count_restart(row["compute"], time.time())
