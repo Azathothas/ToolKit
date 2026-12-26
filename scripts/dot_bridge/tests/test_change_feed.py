@@ -302,3 +302,55 @@ def test_private_labels_and_legacy_rows(tmp_path, capsys):
         assert events.quick(["events", "--codex-home", str(home), *options]) == 0
         said = capsys.readouterr().out
         assert said and all(word not in said for word in (address, email, token, "private body"))
+
+
+def test_ten_writers_and_reader_retry_windows_sharing(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from types import SimpleNamespace
+    from dot_bridge import fileio
+
+    path = events.journal(tmp_path)
+    barrier = threading.Barrier(10)
+    local = threading.local()
+    open_fd, open_file, replace = events.os.open, Path.open, events.os.replace
+
+    def deny():
+        exc = PermissionError("sharing violation")
+        exc.winerror = 32
+        raise exc
+
+    def append(file, flags, *args):
+        if file == path and flags & events.os.O_APPEND and not getattr(local, "opened", False):
+            local.opened = True
+            deny()
+        return open_fd(file, flags, *args)
+
+    def rotate(*args):
+        if not getattr(local, "rotated", False):
+            local.rotated = True
+            deny()
+        return replace(*args)
+
+    def open_part(file, mode="r", *args, **kwargs):
+        if file == path and mode in ("rb", "r+b") and not getattr(local, "read", False):
+            local.read = True
+            deny()
+        return open_file(file, mode, *args, **kwargs)
+
+    def write(i):
+        barrier.wait(timeout=10)
+        events._append(tmp_path, "worker.finished", "unit", i)
+
+    monkeypatch.setattr(fileio, "os", SimpleNamespace(name="nt", replace=rotate))
+    monkeypatch.setattr(fileio, "REPLACE_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(events.os, "open", append)
+    monkeypatch.setattr(Path, "open", open_part)
+    monkeypatch.setattr(events, "LIMIT", 650)
+    with ThreadPoolExecutor(10) as pool:
+        list(pool.map(write, range(10)))
+    rows = events.read(tmp_path, None)
+    assert path.with_suffix(".1").exists()
+    assert [row["seq"] for row in rows] == list(range(1, 11))
+    assert sorted(row["value"] for row in rows) == list(range(10))

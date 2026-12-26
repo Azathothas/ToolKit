@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 log = logging.getLogger("dot_bridge.fileio")
 
@@ -46,12 +47,14 @@ def _transient(exc: OSError) -> bool:
     return code in _TRANSIENT_WINERRORS or (code is None and exc.errno == errno.EACCES)
 
 
-def retry_sharing_violation(operation: Callable[[], None], *, attempts: int = REPLACE_ATTEMPTS) -> None:
+_T = TypeVar("_T")
+
+
+def retry_sharing_violation(operation: Callable[[], _T], *, attempts: int = REPLACE_ATTEMPTS) -> _T:
     """Retry only transient Windows sharing errors while the caller retains ownership."""
     for attempt in range(1, max(1, attempts) + 1):
         try:
-            operation()
-            return
+            return operation()
         except OSError as exc:
             if attempt >= attempts or not _transient(exc):
                 raise

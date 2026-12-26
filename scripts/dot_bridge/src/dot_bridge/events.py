@@ -20,7 +20,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from .errors import BridgeError, ValidationError, redact_text
-from .fileio import atomic_replace
+from .fileio import atomic_replace, read_shared, retry_sharing_violation
 
 LIMIT = 512 * 1024
 MAX_LINE = 4096
@@ -89,7 +89,7 @@ def _decode(line):
 def _tail(path, *, repair=False):
     if not path.exists():
         return 0
-    with path.open("r+b" if repair else "rb") as f:
+    with retry_sharing_violation(lambda: path.open("r+b" if repair else "rb")) as f:
         size = f.seek(0, 2)
         start = max(0, size - 2 * MAX_LINE)
         f.seek(start)
@@ -112,7 +112,7 @@ def _append(home, kind, subject, value=None, *, once=None, at=None):
             if once is not None:
                 # Sign-in warnings can come from several processes reading the same credential.
                 marker = path.with_name(kind + ".stamp")
-                if marker.exists() and marker.read_text() == str(once):
+                if marker.exists() and read_shared(marker) == str(once):
                     return
             seq = _tail(path, repair=True) or _tail(previous)
             row = dict(
@@ -123,7 +123,8 @@ def _append(home, kind, subject, value=None, *, once=None, at=None):
             line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
             if path.exists() and path.stat().st_size + len(line) > LIMIT:
                 atomic_replace(path, previous)
-            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+            flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            fd = retry_sharing_violation(lambda: os.open(path, flags, 0o600))
             with os.fdopen(fd, "ab") as out:
                 out.write(line)
             if once is not None:
@@ -208,7 +209,7 @@ def read(home, after, offsets=None):
         for part in (previous, path):
             if not part.exists():
                 continue
-            with part.open("rb") as stream:
+            with retry_sharing_violation(lambda: part.open("rb")) as stream:
                 first = stream.readline()
                 if not first.endswith(b"\n"):
                     continue
