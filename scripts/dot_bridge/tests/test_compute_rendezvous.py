@@ -498,12 +498,11 @@ def test_legacy_relay_uses_first_effective_proxy(first, second, expected):
 def test_legacy_selector_skips_unparseable_url(tmp_path):
     import shutil
 
-    from test_compute_isolation import SH, environment, posix
+    from test_compute_isolation import SH, environment, posix, require_go
 
     from dot_bridge import cloud_worker_env
 
-    if not shutil.which("go"):
-        pytest.skip("needs the legacy relay's Go toolchain")
+    require_go(tmp_path / "version-probe")
     share = tmp_path / ".local/share/dot-bridge-cloud-worker"
     share.mkdir(parents=True)
     shutil.copy2(cloud_worker_env.SOURCE_DIR / "isolate.sh", share)

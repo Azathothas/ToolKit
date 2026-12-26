@@ -15,9 +15,8 @@ import pytest
 
 from dot_bridge import cloud_worker_env as cwe
 
-GO = shutil.which("go")
 SH = shutil.which("sh") or shutil.which("bash")
-pytestmark = pytest.mark.skipif(not (GO and SH), reason="needs a local Go toolchain and a POSIX shell")
+pytestmark = pytest.mark.skipif(not SH, reason="needs a POSIX shell")
 PLATFORM_DIRS = (".config", ".codex", ".docker")
 
 
@@ -45,15 +44,20 @@ def platform_entries(home):
     return sorted(str(p) for p in found)
 
 
-def go_version(home):
-    out = subprocess.run([GO, "env", "GOVERSION"], capture_output=True, text=True, env=environment(home))
-    return out.stdout.strip()
+def require_go(home):
+    go = shutil.which("go")
+    if go:
+        result = subprocess.run([go, "env", "GOVERSION"], capture_output=True, text=True, env=environment(home))
+        if result.returncode == 0 and re.fullmatch(r"go\d+\.\d+[^\s]*", result.stdout.strip()):
+            return go, result.stdout.strip()
+    pytest.skip("needs the Go compiler toolchain on PATH (go env GOVERSION)")
 
 
 def test_control_unisolated_go_writes_the_user_config_directory(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    subprocess.run([GO, "version"], env=environment(home), capture_output=True, check=True)
+    go, _ = require_go(tmp_path / "version-probe")
+    subprocess.run([go, "version"], env=environment(home), capture_output=True, check=True)
     if not (home / ".config").exists():
         pytest.skip("Go telemetry is off for this toolchain; the probe has nothing to detect here")
     assert any("telemetry" in p for p in platform_entries(home))
@@ -63,7 +67,8 @@ def test_isolated_go_and_version_commands_leave_platform_directories_untouched(t
     home, base = tmp_path / "home", tmp_path / "lease" / "xdg"
     home.mkdir()
     isolate = posix(cwe.SOURCE_DIR / "isolate.sh")
-    for argv in ([GO, "version"], [GO, "env", "GOVERSION"], [GO, "env", "GOCACHE"]):
+    go, _ = require_go(tmp_path / "version-probe")
+    for argv in ([go, "version"], [go, "env", "GOVERSION"], [go, "env", "GOCACHE"]):
         result = subprocess.run(
             [SH, isolate, posix(base), posix(argv[0]), *argv[1:]], env=environment(home), capture_output=True, text=True
         )
@@ -78,7 +83,7 @@ def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
     home, build = tmp_path / "home", tmp_path / "build"
     home.mkdir()
     shutil.copytree(cwe.SOURCE_DIR / "relay", build)
-    version = go_version(tmp_path / "version-probe")
+    _, version = require_go(tmp_path / "version-probe")
     major = re.match(r"go(\d+\.\d+(?:\.\d+)?)", version)
     if not major:
         pytest.skip("unrecognised local Go version")

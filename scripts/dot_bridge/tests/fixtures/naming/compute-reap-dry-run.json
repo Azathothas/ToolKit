@@ -110,8 +110,8 @@
         "kind": "draft"
       },
       "observed_at": "2024-01-02T12:00:00Z",
-      "ssh_target": "guest",
       "guest_name": "fixture",
+      "ssh_target": "guest",
       "guest_network": "passt",
       "guest_engine": "inproc"
     }

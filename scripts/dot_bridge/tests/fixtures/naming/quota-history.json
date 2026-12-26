@@ -30,6 +30,18 @@
       "unmeasured": 1,
       "window": "24h"
     },
+    "worker_usage": {
+      "tokens": 17,
+      "requests": 1,
+      "unmeasured": 0,
+      "since": "2024-01-02T11:00:00+00:00",
+      "basis": "retained activity",
+      "tokens_at_refusals": [],
+      "estimated_limit_tokens": null,
+      "estimated_percent": null,
+      "warning": false,
+      "coverage": "observed worker traffic in the last 7 days"
+    },
     "state": "served",
     "limit_type": null,
     "first_hit_at": null,

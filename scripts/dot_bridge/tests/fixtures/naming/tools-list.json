@@ -2443,7 +2443,7 @@
     },
     {
       "name": "worker_spawn",
-      "description": "Start a worker (name+prompt) or a batch (assignments, named <first assignment>-batch). Spends Dot credits. Limits: 4 per spawn, 8 running per session, 2 starting per profile",
+      "description": "Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2730,7 +2730,7 @@
     },
     {
       "name": "worker_list",
-      "description": "List your workers and unread answers",
+      "description": "List workers and unread answers",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2814,7 +2814,7 @@
     },
     {
       "name": "worker_result",
-      "description": "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof",
+      "description": "Read a turn, batch or member answer. Page to eof or save files.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2926,7 +2926,7 @@
     },
     {
       "name": "worker_adopt",
-      "description": "Take over a worker whose session ended",
+      "description": "Take over an ended session's worker or a finished worker on your HTTP bearer",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2951,7 +2951,7 @@
     },
     {
       "name": "worker_close",
-      "description": "Archive a worker and free its name",
+      "description": "Archive a worker to free its name",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2992,7 +2992,7 @@
     },
     {
       "name": "bridge_capabilities",
-      "description": "List models, limits and file roots. refresh=true asks the service",
+      "description": "List models, limits and file roots. Use refresh for live data",
       "inputSchema": {
         "type": "object",
         "properties": {
