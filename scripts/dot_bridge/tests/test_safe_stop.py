@@ -88,7 +88,8 @@ def test_a_stop_without_a_terminal_refuses_with_the_list(box, capsys):
         assert words in report["detail"], report["detail"]
     assert "/workspace/app (branch main): 3 uncommitted files (a, b, c), 2 commits that no remote has, 1 stash" in err
     assert "/workspace/data: 12 files, 3.4 GB, outside the outputs (outputs)" in err and "at most 45 s" in err
-    assert box.m.record(HANDLE)["state"] == "running" and report["next_argv"][-2:] == ["ssh", "dev"]
+    assert box.m.record(HANDLE)["state"] == "running" and report["next_argv"][-2:] == ["save", "dev"]
+    assert "dot_bridge compute save dev" in err and "dot_bridge compute save dev" in report["detail"]
 
 
 def test_the_names_on_a_machine_give_the_terminal_no_orders(box, capsys):
@@ -304,6 +305,7 @@ def test_skip_copy_names_the_outputs_that_it_leaves_behind(box, capsys):
     argv = box.asked[-1][0]
     assert json.loads(argv[4]) == []  # the outputs are searched like everything else
     out, err = capsys.readouterr()
+    assert "compute save dev --include-outputs" in err
     assert "4 files that --skip-copy leaves behind" in json.loads(out)["detail"]
     assert "/workspace/outputs: 4 files, 2.0 kB, not copied because of --skip-copy" in err
     assert box.main("--skip-copy", "--yes") == 0 and box.stopped == [("dev", {"skip_copy": True})]
@@ -614,3 +616,13 @@ def test_a_repository_that_git_cannot_read_is_not_called_clean(work):
     (work.folder / "broken/.git").write_text("gitdir: /nowhere")
     (row,) = work.look()["repositories"]
     assert row["problem"] and "not checked" in compute_unsaved.repository_line(row)
+
+
+@pytest.mark.parametrize("save_code", [0, 1, 2])
+def test_down_only_retires_after_a_complete_requested_save(box, tmp_path, monkeypatch, save_code):
+    save = Mock(return_value=({"handle": HANDLE, "path": str(tmp_path)}, save_code))
+    monkeypatch.setattr("dot_bridge.compute_save.save", save)
+    assert box.main("--save", str(tmp_path), "--yes") == save_code
+    save.assert_called_once_with(box.m, "dev", str(tmp_path), credentials=False)
+    assert box.stopped == ([] if save_code else [(HANDLE, {})])
+    assert not box.asked

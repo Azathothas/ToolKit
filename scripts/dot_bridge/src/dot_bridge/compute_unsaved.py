@@ -395,16 +395,22 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         return None
     kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
     listed = "\n".join("  " + text for text in lines(found, kept))
-    say(f"These exist only on {lease} and would be lost:\n{listed}")
+    extra = ["--include-outputs"] if skip_copy else []
+    hint = " ".join(["dot_bridge", "compute", "save", lease, *extra])
+    say(f"These exist only on {lease} and would be lost:\n{listed}\nSave them with {hint}")
     if ask is not None:
         if ask(f"Stop {lease} and lose this?"):
             return None
-        return refusal(manager, row, worker, "not_confirmed", "Nothing was stopped.", "ssh", unsaved=found)
-    detail = (
-        f"Nothing was stopped, because {lease} has {summary(found, skip_copy)}, and they exist only there. Save them, "
-        "or stop it anyway with --yes."
-    )
-    return refusal(manager, row, worker, UNSAVED, detail, "ssh", unsaved=found, error_class="local_precondition")
+        report, code = refusal(
+            manager, row, worker, "not_confirmed", f"Nothing was stopped. Save with {hint}", "save", unsaved=found
+        )
+    else:
+        detail = f"Nothing was stopped, because {lease} has {summary(found, skip_copy)}. Save with {hint}, or stop it anyway with --yes."
+        report, code = refusal(
+            manager, row, worker, UNSAVED, detail, "save", unsaved=found, error_class="local_precondition"
+        )
+    report["next_argv"].extend(extra)
+    return report, code
 
 
 def terminal_question():

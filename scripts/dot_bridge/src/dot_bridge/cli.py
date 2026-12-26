@@ -819,6 +819,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         )
         if verb == "save":
             action.add_argument("directory", nargs="?", metavar="DIR", help="Local recovery directory.")
+            action.add_argument(
+                "--include-outputs", action="store_true", help="Include declared outputs under the save limits."
+            )
         if verb in ("save", "down"):
             action.add_argument(
                 "--include-credentials", action="store_true", help="Include credential-like files in the save."
@@ -3844,7 +3847,13 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "save":
                     from .compute_save import save
 
-                    report, code = save(manager, args.handle, args.directory, credentials=args.include_credentials)
+                    report, code = save(
+                        manager,
+                        args.handle,
+                        args.directory,
+                        credentials=args.include_credentials,
+                        skip_copy=args.include_outputs,
+                    )
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
                     from .compute_unsaved import guard, terminal_question
