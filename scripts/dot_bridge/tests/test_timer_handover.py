@@ -154,6 +154,41 @@ def test_a_new_build_takes_the_leases_within_seconds(installed):
     assert later["build"] != note["build"] and later["pid"] != note["pid"]
 
 
+# The real choice of the leases and the real visit. Only what a visit asks the service is a stand-in.
+VISITS = """
+
+def _check(self, worker, row, **options):
+    note(self, worker, last_tick=time.time(), visitor=os.getpid())
+
+
+Environments._check_lease = _check
+"""
+
+
+def test_the_timer_of_another_installation_serves_the_machines_of_this_one(installed):
+    """Two installations in one home. The timer of the other one runs, and this one starts a machine."""
+    home, now = installed.home, time.time()
+    member = {"schema": 2, "admission": "admitted", "admitted_at": now, "grant": now + 20_000, "ttl_seconds": 7200}
+    row = {"mode": "draft", "state": "running", "created": now - 600, "create_at": now - 600, "compute": member}
+    leases = home / ".dot_bridge/env/leases.json"
+    leases.write_text(json.dumps({WORKER: row}))
+    text = installed.program.read_text(encoding="utf8").split("\n\nBUILD = ")[0]
+    tail = '\n\nif __name__ == "__main__":\n    from dot_bridge import compute_maintenance\n\n'
+    installed.program.write_text(text + VISITS + tail + "    compute_maintenance.run(Path(sys.argv[1]))\n", "utf8")
+    first = installed.start()
+    try:
+        stored = lambda: json.loads(leases.read_text())[WORKER]  # noqa: E731
+        until(lambda: stored()["compute"].get("timer"), 60, lambda: (first.poll(), installed.said()))
+        note = compute_record.holder(maintenance.timer_lock(home).lock_file)
+        assert note["schema"] == 2 and note["pid"] == stored()["compute"]["timer"]["visitor"] != os.getpid()
+        assert maintenance.alive(home) and maintenance.spawn(home) is None  # `compute up` starts no second one.
+        assert admission.timer_check(stored()["compute"], stored())["ok"]
+        assert maintenance.held(home, stored(), "box") is None and first.poll() is None
+    finally:
+        leases.write_text("{}")
+    assert first.wait(40) == 0 and not compute_record.note_path(home / ".dot_bridge/env/compute-timer.lock").exists()
+
+
 def test_without_a_new_timer_the_old_one_goes_on(installed):
     (installed.home / "broken").touch()
     installed.command.unlink(missing_ok=True)
