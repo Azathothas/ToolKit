@@ -80,6 +80,11 @@ class RefusalMarkers:
             log.warning("Cannot persist a refusal marker")
             return False
 
+    def prune(self):
+        if self.root.is_dir():
+            with FileLock(str(self.root.with_suffix(".lock")), mode=0o600):
+                self._prune()
+
     def _prune(self):
         now = time.time()
         epoch = int(now // MARKER_TTL)

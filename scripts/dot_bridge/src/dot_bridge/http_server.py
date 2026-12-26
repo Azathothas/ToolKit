@@ -5255,6 +5255,9 @@ def create_http_server(
         targets = (
             [(m.profile, m.account) for m in pool_config.members] if pool_config else [(dispatcher.profile_ctx, None)]
         )
+        for home in {ctx.codex_home for ctx, _ in [*targets, (dispatcher.profile_ctx, None)]}:
+            if isinstance(home, Path):
+                hedge.RefusalMarkers(home / ".dot_bridge" / "hedge-refusals", state.unsaved_hedge_refusals).prune()
         for ctx, account in targets:
             if isinstance(ctx.codex_home, Path) and (ctx.codex_home / ".dot_bridge" / "hedge-cleanup").is_dir():
                 bundle = dispatcher._get_clients(ctx)

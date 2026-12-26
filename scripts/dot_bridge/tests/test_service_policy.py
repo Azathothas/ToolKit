@@ -350,3 +350,23 @@ def test_transient_rpc_is_still_retried(fault, monkeypatch):
     monkeypatch.setattr(asb, "backoff", lambda *_: 0)
     assert asb.retry_rpc(service) == "accepted"
     assert service.call_count == 2
+
+
+def test_restart_prunes_old_markers_without_another_refusal(tmp_path):
+    import os
+    import time
+    from provider_harness import Harness
+
+    h = Harness(tmp_path)
+    try:
+        root = h.home / ".dot_bridge" / "hedge-refusals"
+        root.mkdir(parents=True, exist_ok=True)
+        old, recent = root / ("1" * 64), root / ("2" * 64)
+        old.touch()
+        recent.touch()
+        stamp = time.time() - 8 * 86400
+        os.utime(old, (stamp, stamp))
+        h.restart()
+        assert not old.exists() and recent.exists()
+    finally:
+        h.stop()
