@@ -134,7 +134,9 @@ def test_a_repair_or_copy_has_more_time_than_a_check(monkeypatch):
         monkeypatch.setattr(maintenance, "_in_timer", True)
         with maintenance.long_work():
             assert current_deadline() > short + 1000
-        assert current_deadline() == short
+            time.sleep(0.3)
+        assert short + 0.3 <= current_deadline() < short + 3  # The check has the time that it had before.
+    assert current_deadline() is None
 
 
 def test_the_timer_process_ends_without_a_lease(tmp_path):
@@ -505,6 +507,15 @@ def test_a_late_platform_key_goes_only_with_our_machine(machine, change):
         assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
     assert all(session.GUEST_IDENTITY in argv for argv in machine.ran)
     assert machine.compute()["portal_host_key"] == "platform-key-of-boot-1"
+
+
+def test_a_command_beside_the_new_admission_of_a_guest_hears_that_it_comes_back(machine):
+    """A guest is not admitted in these minutes, and `compute ssh` said only that its admission is incomplete."""
+    row = machine.m.record(HANDLE)
+    row["compute"].update(admission="certifying", admitted_at=1.0, restart={"at": time.time(), "reason": "restarted"})
+    machine.m._store(HANDLE, row)
+    out, code = admission.connect(machine.m, args_for())
+    assert code and out["reason"] == "lease_restarted" and "timer admits it again. This takes minutes" in out["detail"]
 
 
 def test_another_client_key_does_not_go_with_a_new_boot(machine):

@@ -1618,6 +1618,7 @@ def commit(manager, worker, before):
         member["admission"] = "incomplete"
     if note := member.get("restart"):
         member["restart"] = {**note, "incomplete": note.get("incomplete", 0) + 1}
+    member.pop("recovery_certifying", None)
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
@@ -2165,7 +2166,8 @@ def connect(manager, args, *, attempt=0):
         member = row["compute"]
         if member.get("replaced"):
             raise replaced_error(member)
-        require(session_admitted(member), "Lease admission incomplete.")
+        if not session_admitted(member):
+            raise not_admitted(manager, worker, member)
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
         # `standing`: the caller of a capture has just proven the lease (compute_share.carry).
