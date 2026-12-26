@@ -2342,7 +2342,9 @@ at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a p
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
 too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started on the lease end. If it does not answer, the lease timer repeats that part.
+programs that bob started on the lease end, also those of sudo and those in the background. Containers and services
+that bob made stay, because the machine runs them. If it does not answer, or a program does not end, the lease timer
+repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
 days.
 
@@ -2355,8 +2357,8 @@ over:
   access in your tailnet policy.
 - Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
-- While this PC is off, no way through it is open, and a session ends at its time. A program that bob left in the
-  background goes on until the lease timer looks at the lease again.
+- While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
+  bob left in the background.
 - A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.

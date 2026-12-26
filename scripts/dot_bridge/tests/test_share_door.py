@@ -138,6 +138,69 @@ def test_taking_it_back_ends_everything_of_this_receiver_and_nothing_else(machin
     assert until(lambda: not any(map(running, eves)))
 
 
+# A job whose parent has ended and whose environment has no mark any more. sudo leaves exactly that behind.
+SUDO = "sudo -n" if subprocess.run(["sh", "-c", "sudo -n true"], capture_output=True).returncode == 0 else ""
+LOST = {
+    "clean": "env -i /bin/sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'",
+    "own session": "env -i setsid /bin/sh -c 'setsid sleep 304 >/dev/null 2>&1 & sleep 0.3; pgrep -n -x sleep'",
+    **({"sudo": f"{SUDO} sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'"} if SUDO else {}),
+}
+
+
+@pytest.mark.parametrize("how", LOST)
+@pytest.mark.parametrize("connected", [False, True])
+def test_a_job_that_nothing_names_ends_with_the_share(machine, how, connected):
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    eves = int(machine.ssh(B, "eve", LOST[how]).stdout)
+    if connected:
+        session = machine.ssh(A, "bob", LOST[how] + "; sleep 60", popen=True)
+        job = int(session.stdout.readline())
+    else:
+        job = int(machine.ssh(A, "bob", LOST[how]).stdout)  # The login returns although the job goes on.
+    assert running(job) and running(eves)
+    out = machine.apply({B: machine.door("eve")})
+    assert out["ended"] >= 1 and until(lambda: not running(job), 5) and running(eves)
+    if connected:
+        assert session.wait(15) != 0 and session.communicate()
+    machine.apply({})
+    assert until(lambda: not running(eves), 5)
+
+
+def test_a_job_ends_with_the_time_of_its_share_also_without_the_owner(machine):
+    machine.apply({A: machine.door("bob", minutes=0.05)})
+    job = int(machine.ssh(A, "bob", LOST["clean"]).stdout)
+    assert running(job) and until(lambda: not running(job), 8)
+
+
+def test_a_connection_that_left_a_job_is_no_open_one(machine):
+    machine.apply({A: machine.door("bob")})
+    job = int(machine.ssh(A, "bob", LOST["clean"]).stdout)
+
+    def seen():
+        return machine.apply({A: machine.door("bob")})["shares"][A]
+
+    assert until(lambda: not seen()["sessions"], 5) and seen()["logins"] == 1 and running(job)
+    os.kill(job, signal.SIGKILL)
+    assert until(lambda: not list((machine.top / A / "run").iterdir()), 5) and seen()["logins"] == 1
+
+
+def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path, monkeypatch):
+    """As one of root on a machine whose sudo asks for a password. The door is shut all the same."""
+    folder = tmp_path / A
+    (folder / "run").mkdir(parents=True)
+    (folder / "until").write_text(str(time.time() + 60))
+    job = subprocess.Popen(["sleep", "300"])
+    monkeypatch.setattr(share_door, "root", lambda: tmp_path)
+    monkeypatch.setattr(share_door, "members", lambda ident: {job.pid})
+    monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
+    with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
+        patch.setattr(share_door.os, "kill", lambda pid, number: (_ for _ in ()).throw(PermissionError))
+        patch.setattr(share_door.subprocess, "run", lambda *a, **k: None)
+        share_door.close(folder)
+    assert folder.exists() and not (folder / "until").exists()
+    assert share_door.close(folder) == 1 and not folder.exists() and job.wait(5) < 0
+
+
 def test_the_end_cuts_a_running_session_and_a_later_end_does_not(machine):
     machine.apply({A: machine.door("bob", minutes=0.05), B: machine.door("eve", minutes=0.05)})
     mine, other = (machine.ssh(i, who, "echo up; sleep 60", popen=True) for i, who in ((A, "bob"), (B, "eve")))

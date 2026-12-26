@@ -30,12 +30,12 @@ These are Linux machines that somebody shares with you. Use them as any other SS
 
 - Keep your files below /workspace. The machine can restart: that ends programs and keeps files.
 - If a connection fails or ends with exit code 255, wait some seconds and try it again.
-- At the end of the time your login ends, and so does every program that you started. Save your results before, and ask
-  the owner if you need longer. You cannot move the end yourself.
+- At the end of the time your login ends, and so does every program that you started, also with sudo or in the
+  background. Save your results before, and ask the owner if you need longer. You cannot move the end yourself.
 - `ssh -L` opens a port on your computer, and `ssh -R` one on the machine, there for programs of that machine only.
 - The owner can read everything on these machines. So can everybody else who has the same machine, and nothing keeps
   you apart there. Put no password or key on it that must stay yours, and never connect with `ssh -A`.
-- What you leave on a machine can stay there after your time.
+- Files, containers and services that you leave on a machine stay there after your time.
 """
 
 
