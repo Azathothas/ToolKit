@@ -25,7 +25,7 @@ from . import agent_spec, dot_limits, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
-from .machine_link import outcome_path, read_json
+from .machine_link import ANSWER_CAP, outcome_path, read_json
 
 # How long one call waits for the machine before it answers "still working on it".
 REPLY_S = 25
@@ -770,7 +770,7 @@ class MachineWorkers:
                 page[key] = turn[key]
         if turn.get("usage"):
             page["usage_total"] = turn["usage"]
-        if turn.get("answer_bytes", 0) > len(text.encode()):
+        if turn.get("answer_bytes", 0) > min(ANSWER_CAP, len(text.encode())):
             page["answer_cut"] = f"The answer has {turn['answer_bytes']} bytes. The whole file is on the machine."
         if turn.get("error"):
             lost = turn["error_code"] == "worker_lost"
@@ -961,11 +961,19 @@ class MachineWorkers:
         if not roots:
             raise BridgeError(agent_spec.ERROR_CODES["file_output_disabled"], code="file_output_disabled")
         page = self.page(row, turn)
+        if page.get("answer_cut") and not args.get("allow_partial"):
+            raise ValidationError(page["answer_cut"] + " Set allow_partial=true to save the cached portion.")
         whole = self._answer_path(turn).read_text(encoding="utf8") if turn.get("answer_bytes") else page["text"]
         page.pop("text")
         written = ResultWriter(roots[0]).write_many([(args["save_to"], whole)], overwrite=args.get("overwrite") is True)
         self._collect([(row, turn)], ctx)
-        page.update(result_root=str(roots[0]), written=written, text_omitted=True, save_scope="full_answer", eof=True)
+        page.update(
+            result_root=str(roots[0]),
+            written=written,
+            text_omitted=True,
+            save_scope="partial_answer" if page.get("answer_cut") else "full_answer",
+            eof=True,
+        )
         page.pop("next_offset")
         return page
 
@@ -1122,7 +1130,6 @@ def cli_command(home, args):
     from types import SimpleNamespace
 
     from .agents import AgentTeam
-    from .machine_link import ANSWER_CAP
     from .sessions import validate_project_id
 
     machines.machine(home, args.name)

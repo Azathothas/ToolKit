@@ -275,3 +275,17 @@ def test_cli_operates_machine_without_switching_provider(farm, capsys, monkeypat
     until(marker.exists)
     assert cli("kill", "m1", "task")["stopped"]
     assert config.read_bytes() == before
+
+
+def test_large_answer_is_never_delivered_as_complete(farm, capsys):
+    from dot_bridge.cli import main
+
+    farm.add("m1")
+    farm.spawn(prompt=f"BIG {1 << 20}")
+    farm.one(include_text=False)
+    assert main(["--codex-home", str(farm.home), "machine", "answer", "m1", "w"]) == 0
+    assert "whole file" in capsys.readouterr().err
+    refused = farm.tool("result", name="w", save_to="out/answer.md")
+    assert "whole file" in refused["error"] and not (farm.folder / "out/answer.md").exists()
+    partial = farm.good("result", name="w", save_to="out/answer.md", allow_partial=True)
+    assert partial["save_scope"] == "partial_answer" and partial["answer_cut"]

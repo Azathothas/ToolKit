@@ -731,6 +731,8 @@ def run(args, home, emit):
         from .machine_workers import cli_command
 
         result = cli_command(home, args)
+        if action == "answer" and not args.as_json and result.get("answer_cut"):
+            print(result["answer_cut"], file=sys.stderr)
         emit(
             result["text"] if action == "answer" and not args.as_json and result.get("text") else result,
             as_json=args.as_json,
