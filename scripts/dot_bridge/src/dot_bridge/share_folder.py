@@ -140,9 +140,16 @@ def blocks(folder):
     return {m[1]: (m[2], text[m.start() : end].rstrip() + "\n") for m, end in zip(starts, ends, strict=True)}
 
 
+ENDED = "Ended."
+
+
+def still_open(known):
+    return {name: (mark, text) for name, (mark, text) in known.items() if BLOCK.match(text)[3] != ENDED}
+
+
 def free_name(folder, wanted, mark):
     """The name of the machine for the receiver, or lease-N. Another profile's machine keeps its name."""
-    known = blocks(folder)
+    known = still_open(blocks(folder))
     if wanted is None:
         wanted = next(name for n in range(1, len(known) + 2) if (name := f"lease-{n}") not in known)
     if known.get(wanted, (mark, ""))[0] != mark:
@@ -184,6 +191,7 @@ def block(name, mark, told, *, key, where, known):
 
 def save(folder, known, hosts):
     """Write all files anew from the blocks."""
+    known, every = still_open(known), known
     portable = all("ProxyCommand" not in text for _, text in known.values())
     config = "ssh_config" if portable else (folder / "ssh_config").resolve().as_posix()
     rows = []
@@ -204,7 +212,7 @@ def save(folder, known, hosts):
         text += "\n\nThis works on the computer where the folder was made."
     files = {
         "ssh_config": "# Written by the owner of these machines. Use it with ssh -F.\n\n"
-        + "\n".join(text for _, (_, text) in sorted(known.items())),
+        + "\n".join(text for _, (_, text) in sorted(every.items())),
         "known_hosts": "".join(f"{name} {key}\n" for name, key in sorted(hosts.items())),
         "README.md": README.format(table=table, commands=text),
     }
@@ -229,19 +237,22 @@ def put(folder, name, mark, text, host_key):
     save(folder, {**blocks(folder), name: (mark, text)}, {**hosts(folder), name: host_key})
 
 
-def drop(folder, name, mark, host_key):
+def drop(folder, name, mark, host_key, *, ended=False):
     """Take one machine out. A folder that somebody deleted or moved needs nothing, and a name that another machine has
-    by now stays: its host key is another one."""
+    by now stays: its host key is another one.
+
+    `ended`: the owner took it back. Without its name ssh says that it cannot resolve it, which sounds like a fault. So
+    the line that leads through this PC stays, and tells each login that the share is over."""
     if not (folder / "ssh_config").is_file():
         return
     with opened(folder):
         known = blocks(folder)
         if known.get(name, (None, ""))[0] == mark and hosts(folder).get(name) == host_key:
-            save(
-                folder,
-                {k: v for k, v in known.items() if k != name},
-                {k: v for k, v in hosts(folder).items() if k != name},
-            )
+            _, text = known.pop(name)
+            way = [line for line in text.splitlines() if line.startswith("    ProxyCommand ")]
+            if ended and way:
+                known[name] = (mark, "\n".join([f"# machine {name} {mark}: {ENDED}", f"Host {name}", *way]) + "\n")
+            save(folder, known, {k: v for k, v in hosts(folder).items() if k != name})
 
 
 def key_beside(path):

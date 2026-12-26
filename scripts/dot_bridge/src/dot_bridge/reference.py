@@ -2367,8 +2367,11 @@ One folder is for one receiver. Leases of several profiles and builds can go int
 at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a public key, and no private key is made.
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
-too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started on the lease end, also those of sudo and those in the background. Containers and services
+too.
+
+`compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
+programs that bob started on the lease end, also those of sudo and those in the background. A later login of bob with
+that folder says that the share is over. Containers and services
 that bob made stay, because the machine runs them. If it does not answer, or a program does not end, the lease timer
 repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30

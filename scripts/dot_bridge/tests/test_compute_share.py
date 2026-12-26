@@ -193,9 +193,10 @@ def test_machines_of_several_profiles_share_one_folder(owner, monkeypatch):
         "build": "f" * 12,
     }
     assert owner.run("dev", "--to", "bob", "--off")[1] == 0
-    assert (
-        list(share_folder.blocks(owner.folder)) == ["dev"] and "build" not in (owner.folder / "README.md").read_text()
-    )
+    left = share_folder.still_open(share_folder.blocks(owner.folder))
+    assert list(left) == ["dev"] and "build" not in (owner.folder / "README.md").read_text()
+    monkeypatch.setattr(share_folder, "owner_mark", lambda home: "e" * 12)
+    assert owner.run("dev", "--to", "bob", "--as", "build")[1] == 0  # A name whose share is over is free for all.
 
 
 def test_taking_it_back_works_at_once_also_while_the_machine_is_away(owner):
@@ -207,7 +208,7 @@ def test_taking_it_back_works_at_once_also_while_the_machine_is_away(owner):
     with pytest.raises(BridgeError, match="not shared with bob"):
         compute_share.permission(owner.m, HANDLE, "bob")
     assert compute_share.permission(owner.m, HANDLE, "tool-7")["as"] == "dev"
-    assert "Host dev" not in (owner.folder / "ssh_config").read_text()
+    assert "IdentityFile" not in (owner.folder / "ssh_config").read_text()
     assert [(s["to"], s["state"]) for s in out["shares"]] == [("bob", "ending"), ("tool-7", "open")]
     owner.machine.away = False
     compute_share.tend(owner.m, HANDLE, owner.m.record(HANDLE))  # the next visit of the lease timer
@@ -220,15 +221,22 @@ def test_taking_it_back_works_at_once_also_while_the_machine_is_away(owner):
 
 
 def test_after_the_last_share_ended_the_same_command_opens_a_new_one(owner):
-    """The folder stays with its key, and for a moment it has no machine at all."""
+    """The folder stays, and for a moment it has no machine that is open, or none at all."""
     owner.run("dev", "--to", "bob")
-    old = owner.entry()
-    for _ in range(2):
-        assert owner.run("dev", "--off")[1] == 0 and "Host " not in (owner.folder / "ssh_config").read_text()
-        assert share_folder.blocks(owner.folder) == {}
+    old, config = owner.entry(), owner.folder / "ssh_config"
+    way = next(line for line in config.read_text().splitlines() if "ProxyCommand" in line)
+    for none in (False, True):
+        assert owner.run("dev", "--off")[1] == 0 and share_folder.hosts(owner.folder) == {}
+        assert share_folder.still_open(share_folder.blocks(owner.folder)) == {}
+        # What is left of it only tells the receiver's ssh that the share is over.
+        assert config.read_text().split("Ended.\n")[1] == f"Host dev\n{way}\n"
+        assert "`dev`" not in (owner.folder / "README.md").read_text()
+        if none:
+            config.write_text(config.read_text().split("# machine")[0])
+            assert share_folder.blocks(owner.folder) == {}
         out, code = owner.run("dev", "--to", "bob")
         assert code == 0 and out["reason"] == "lease_shared", out
-        assert "\nHost dev\n" in (owner.folder / "ssh_config").read_text()
+        assert config.read_text().count("\nHost dev\n") == 1 and "Ended." not in config.read_text()
     assert owner.entry()["key"] != old["key"] and owner.entry()["id"] != old["id"]
 
 
@@ -401,11 +409,13 @@ def test_another_pc_comes_over_the_tailnet_without_the_owners_pc(owner, monkeypa
     assert code == 0 and "100.64" not in json.dumps(out), out
     config, entry = (owner.folder / "ssh_config").read_text(), owner.entry()
     assert f"HostName 100.64.0.9\n    Port {entry['port']}\n" in config and "ProxyCommand" not in config
-    assert 'IdentityFile "key"' in config and 'UserKnownHostsFile "known_hosts"' in config
+    assert f'IdentityFile "{owner.key().name}"' in config and 'UserKnownHostsFile "known_hosts"' in config
     assert "Run these commands in this folder" in (owner.folder / "README.md").read_text()
     assert owner.machine.doors[entry["id"]]["port"] == entry["port"]
     with pytest.raises(BridgeError):  # That share is no way through this PC.
         compute_share.permission(owner.m, HANDLE, "bob")
+    owner.run("dev", "--off")
+    assert share_folder.blocks(owner.folder) == {}  # The folder is on another PC, and nothing here answers it.
 
 
 @pytest.mark.parametrize(

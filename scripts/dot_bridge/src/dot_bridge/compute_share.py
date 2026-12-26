@@ -416,7 +416,7 @@ def take_back(manager, lease, to=None):
         mark, names = share_folder.owner_mark(manager.home), ", ".join(sorted(ended))
         for entry in ended.values():
             with suppress(BridgeError, OSError):
-                share_folder.drop(Path(entry["folder"]), entry["as"], mark, entry.get("host_key"))
+                share_folder.drop(Path(entry["folder"]), entry["as"], mark, entry.get("host_key"), ended=True)
         try:
             row = sync(manager, worker)
             held = [found for who, found in shares(row["compute"]).items() if who in ended and not found.get("cleared")]

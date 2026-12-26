@@ -400,8 +400,12 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     # Taken back in the record alone: the machine was not told.
     record.write_text(json.dumps({"compute": {"shares": {"bob": {**entry, "ended": time.time()}}}}))
     assert session.wait(15) == 255 and "The owner ended this share" in session.communicate()[1]
-    done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
-    assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+    for told in (False, True):  # And the same words after `compute share dev --off`, for as long as he has the folder.
+        done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
+        assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+        assert "not shared with bob, or not any more" in done.stderr and "resolve" not in done.stderr
+        if not told:
+            share_folder.drop(folder, "dev", "0" * 12, host_key, ended=True)
 
 
 def test_the_folder_of_a_share_that_was_taken_back_opens_no_later_one(owner, machine, tmp_path, monkeypatch):  # noqa: F811
