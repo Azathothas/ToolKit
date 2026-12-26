@@ -16,6 +16,10 @@ import pytest
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
 
+from test_compute_draft import lease  # noqa: E402, F401
+from test_compute_share import owner  # noqa: E402, F401
+from test_lease_locks import live  # noqa: E402, F401
+
 from dot_bridge import compute_share, share_door, share_folder
 
 PYTHON = "/usr/bin/python3"  # as on a machine
@@ -63,9 +67,8 @@ def machine(tmp_path):
         pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         return run(argv, env=env, **pipes, **options)
 
-    yield SimpleNamespace(
-        home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=home / ".local/state/dot-bridge-shares"
-    )
+    top = home / ".local/state/dot-bridge-shares"
+    yield SimpleNamespace(home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=top, env=env)
     apply({})
 
 
@@ -303,6 +306,46 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     assert session.wait(15) == 255 and "The owner ended this share" in session.communicate()[1]
     done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+
+
+def test_the_folder_of_a_share_that_was_taken_back_opens_no_later_one(owner, machine, tmp_path, monkeypatch):  # noqa: F811
+    """Somebody has a copy of bob's old folder. bob gets the machine again, and only his new folder opens it."""
+
+    def on_machine(manager, row, argv, timeout=90):
+        done = subprocess.run(argv, env=machine.env, cwd="/tmp", capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    monkeypatch.setattr(compute_share, "on_machine", on_machine)
+
+    def login(folder, ident):
+        """The way of this folder's ssh_config, and whoever has the copy leaves out what stands in his way."""
+        (key,) = [path for path in folder.glob("key*") if not path.suffix]
+        argv = [
+            "ssh",
+            "-F",
+            str(folder / "ssh_config"),
+            "-i",
+            str(key),
+            "-o",
+            "BatchMode=yes",
+        ]
+        argv += ["-o", f"ProxyCommand=sh -c '{compute_share.SERVE}' _ {ident}", "-o", "StrictHostKeyChecking=no"]
+        argv += ["-o", "UserKnownHostsFile=/dev/null", "dev", "echo in"]
+        pipes = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return subprocess.run(argv, env=machine.env, **pipes)
+
+    copy = tmp_path / "copy"
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    first = owner.entry()["id"]
+    shutil.copytree(owner.folder, copy)
+    assert login(owner.folder, first).stdout == login(copy, first).stdout == "in\n"
+    assert owner.run("dev", "--off")[1] == 0 and login(copy, first).returncode == 255
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    second = owner.entry()["id"]
+    done = login(copy, second)
+    assert done.returncode == 255 and "Permission denied (publickey)" in done.stderr and done.stdout == "", done
+    assert login(owner.folder, second).stdout == "in\n"
 
 
 def test_the_owner_closes_the_way_over_the_tailnet_and_opens_it_again(machine):

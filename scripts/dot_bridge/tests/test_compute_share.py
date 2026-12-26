@@ -75,24 +75,27 @@ def owner(live, tmp_path, monkeypatch, capsys):  # noqa: F811
         code = cli.main(["--codex-home", str(live.m.home), "compute", "share", *argv, "--json"])
         return json.loads(capsys.readouterr().out), code
 
+    folder = tmp_path / "me/dot-bridge-shares/bob"
+
     def entry(to="bob"):
         return live.m.record(HANDLE)["compute"]["shares"][to]
 
-    return SimpleNamespace(
-        m=live.m, machine=machine, run=run, entry=entry, folder=tmp_path / "me/dot-bridge-shares/bob"
-    )
+    def key(half=""):
+        return folder / f"key-{entry()['id']}{half}"
+
+    return SimpleNamespace(m=live.m, machine=machine, run=run, entry=entry, key=key, folder=folder)
 
 
 def test_the_receiver_gets_a_folder_that_needs_nothing_but_ssh(owner):
     out, code = owner.run("dev", "--to", "bob", "--for", "8h")
     assert code == 0 and out["reason"] == "lease_shared", out
     names = {path.name for path in owner.folder.iterdir()} - {".lock"}
-    assert names == {"ssh_config", "known_hosts", "key", "key.pub", "README.md"}
+    assert names == {"ssh_config", "known_hosts", owner.key().name, owner.key(".pub").name, "README.md"}
     config = (owner.folder / "ssh_config").read_text()
     assert "\nHost dev\n" in config and "compute proxy --share bob dev" in config.replace('"', "")
     entry = owner.entry()
     assert (owner.folder / "known_hosts").read_text() == f"dev {entry['host_key']}\n"
-    assert entry["key"] == " ".join((owner.folder / "key.pub").read_text().split()[:2])
+    assert entry["key"] == " ".join(owner.key(".pub").read_text().split()[:2])
     assert abs(entry["until"] - time.time() - 8 * 3600) < 60 and owner.machine.doors[entry["id"]]["key"] == entry["key"]
     readme = (owner.folder / "README.md").read_text()
     assert (
@@ -124,7 +127,7 @@ def test_no_key_of_the_owner_leaves_and_no_secret_is_told(owner, capsys):
     ):
         cli.main(["--codex-home", str(owner.m.home), *argv, "--json"])
         said.append(capsys.readouterr().out)
-    private = (owner.folder / "key").read_text().splitlines()[4]
+    private = owner.key().read_text().splitlines()[4]
     lease_key = compute_keys.identity(owner.m.home, HANDLE).split()[1]
     own = (owner.m.home / f".dot_bridge/compute-ssh/{HANDLE}.dbr/client").read_text().splitlines()[4]
     stored, files = json.dumps(owner.m.record(HANDLE)), "".join(p.read_text() for p in owner.folder.glob("[!.]*"))
@@ -132,14 +135,14 @@ def test_no_key_of_the_owner_leaves_and_no_secret_is_told(owner, capsys):
     assert all(owner.entry()["key"] not in text and owner.entry()["id"] not in text for text in said)
     assert json.loads(said[1])["shares"][0]["to"] == "bob" and '"shares"' in said[2] and "bob" in said[3] + said[4]
     if os.name == "posix":
-        assert (owner.folder / "key").stat().st_mode & 0o777 == 0o600
+        assert owner.key().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_receiver_with_an_own_key_gets_no_private_one(owner, tmp_path):
     mine = tmp_path / "id"
     subprocess.run([compute_keys.binary("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-f", str(mine)], check=True)
     out, code = owner.run("dev", "--to", "bob", "--key", str(mine) + ".pub")
-    assert code == 0 and not (owner.folder / "key").exists(), out
+    assert code == 0 and not list(owner.folder.glob("key*")), out
     assert f'IdentityFile "{mine.resolve().as_posix()}"' in (owner.folder / "ssh_config").read_text()
     lease_key = tmp_path / "lease.pub"
     lease_key.write_text(compute_keys.identity(owner.m.home, HANDLE))
@@ -151,16 +154,14 @@ def test_a_receiver_with_an_own_key_gets_no_private_one(owner, tmp_path):
 
 def test_the_same_command_moves_the_end_and_keeps_key_and_name(owner):
     owner.run("dev", "--to", "bob", "--as", "box", "--for", "1h")
-    before, key = owner.entry(), (owner.folder / "key").read_text()
+    before, key = owner.entry(), owner.key().read_text()
     out, code = owner.run("dev", "--to", "bob", "--for", "48h")
     after = owner.entry()
-    assert (
-        code == 0 and after["id"] == before["id"] and after["as"] == "box" and (owner.folder / "key").read_text() == key
-    )
+    assert code == 0 and after["id"] == before["id"] and after["as"] == "box" and owner.key().read_text() == key
     assert after["until"] > before["until"] + 40 * 3600 and len(owner.machine.doors) == 1
     owner.run("dev", "--to", "bob", "--as", "other")
     config = (owner.folder / "ssh_config").read_text()
-    assert "Host other" in config and "Host box" not in config
+    assert "Host other" in config and "Host box" not in config and owner.key().read_text() == key
 
 
 def test_a_replaced_machine_gets_the_same_name_and_the_receiver_changes_nothing(owner):
@@ -171,8 +172,10 @@ def test_a_replaced_machine_gets_the_same_name_and_the_receiver_changes_nothing(
     owner.m._store(HANDLE, row)
     owner.machine.__init__()
     assert owner.run("dev", "--to", "bob")[1] == 0
-    assert (owner.folder / "ssh_config").read_text().split("Host dev")[1] == old[0].split("Host dev")[1]
+    now = (owner.folder / "ssh_config").read_text()
+    assert now.split("Host dev")[1] == re.sub(r"key-\w+", owner.key().name, old[0].split("Host dev")[1])
     assert (owner.folder / "known_hosts").read_text() != old[1]
+    assert {path.name for path in owner.folder.glob("key*")} == {owner.key().name, owner.key(".pub").name}
 
 
 def test_machines_of_several_profiles_share_one_folder(owner, monkeypatch):
@@ -226,7 +229,30 @@ def test_after_the_last_share_ended_the_same_command_opens_a_new_one(owner):
         out, code = owner.run("dev", "--to", "bob")
         assert code == 0 and out["reason"] == "lease_shared", out
         assert "\nHost dev\n" in (owner.folder / "ssh_config").read_text()
-    assert owner.entry()["key"] == old["key"] and owner.entry()["id"] != old["id"]
+    assert owner.entry()["key"] != old["key"] and owner.entry()["id"] != old["id"]
+
+
+@pytest.mark.parametrize("how", ["--off", "its end"])
+def test_a_new_share_has_a_new_key_and_the_old_one_is_gone(owner, how):
+    """Whoever has a copy of the old folder must not get into the next share."""
+    owner.run("dev", "--to", "bob")
+    first, private = owner.entry(), owner.key().read_text()
+    if how == "--off":
+        owner.run("dev", "--off")
+        assert not list(owner.folder.glob("key*"))
+    else:
+        row = owner.m.record(HANDLE)
+        row["compute"]["shares"]["bob"]["until"] = time.time() - 5
+        owner.m._store(HANDLE, row)
+    assert owner.run("dev", "--to", "bob")[1] == 0
+    doors = [door["key"] for door in owner.machine.doors.values()]
+    assert doors == [owner.entry()["key"]] != [first["key"]] and owner.key().read_text() != private
+    assert len(list(owner.folder.glob("key*"))) == 2
+
+
+def test_a_share_that_did_not_come_about_leaves_no_key(owner):
+    owner.machine.away = True
+    assert owner.run("dev", "--to", "bob")[1] == 1 and not list(owner.folder.glob("key*"))
 
 
 def test_a_share_is_over_at_its_end_without_a_command(owner):

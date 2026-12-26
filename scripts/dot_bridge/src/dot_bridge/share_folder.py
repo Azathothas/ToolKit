@@ -9,7 +9,7 @@ import hashlib
 import os
 import re
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -90,9 +90,24 @@ def given_key(path):
     return public_key(text)
 
 
-def own_key(folder):
-    """The key of this receiver, made once for the folder. Returns its public half."""
-    private = folder / "key"
+def key_name(ident):
+    """Each share has a key of its own. So one that was taken back opens nothing any more, also not the next share of
+    the same machine with the same person."""
+    return f"key-{ident}"
+
+
+KEYS = re.compile(r"\bkey-([0-9a-f]{16})\b")
+
+
+def forget_key(folder, ident):
+    for name in (key_name(ident), key_name(ident) + ".pub"):
+        with suppress(OSError):
+            (folder / name).unlink(missing_ok=True)
+
+
+def own_key(folder, ident):
+    """The key of the receiver for this share. Returns its public half."""
+    private = folder / key_name(ident)
     if not private.exists():
         subprocess.run(
             [compute_keys.binary("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(private)],
@@ -193,8 +208,13 @@ def save(folder, known, hosts):
         "known_hosts": "".join(f"{name} {key}\n" for name, key in sorted(hosts.items())),
         "README.md": README.format(table=table, commands=text),
     }
+    gone = set(KEYS.findall("".join(text for _, text in blocks(folder).values()))) - set(
+        KEYS.findall(files["ssh_config"])
+    )
     for name, content in files.items():
         atomic_write_bytes(folder / name, content.encode(), require_private=True)
+    for ident in gone:
+        forget_key(folder, ident)
 
 
 def hosts(folder):

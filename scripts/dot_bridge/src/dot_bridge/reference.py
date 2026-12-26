@@ -2357,7 +2357,7 @@ Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls
 
 `dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
 writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
-key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
+key for this share alone, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
 `ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
 of the lease or another lease.
 
@@ -2384,7 +2384,8 @@ over:
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
 - While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
   bob left in the background.
-- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
+- Each share has a key of its own. After `--off` or its end the old folder opens nothing any more, also not the next
+  share with bob, so give bob the new one. A key that bob gave you with `--key` is bob's, and opens each share for it.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
 - The connections of bob count with yours for the limit of the relay.
