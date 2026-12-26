@@ -103,7 +103,7 @@ def none_free(exc, count):
     if is_gone(exc):
         exc.args = (f"{exc} Or let compute up --add-configuration make one.",)
         return exc
-    more = f"All {count} compute configurations of this profile are taken. " if count > 1 else ""
+    more = "No compute configuration of this profile is free. " if count > 1 else ""
     text = f"{more}{exc} Or let compute up --add-configuration add one."
     if isinstance(exc, ConfirmedRefusal):
         return ConfirmedRefusal(text, code=exc.code, details=exc.details)
@@ -122,7 +122,7 @@ def next_name(manager, names):
     raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
 
 
-def add(manager, count, say, *, none=False):
+def add(manager, say, *, none=False):
     """Create and publish one configuration. Returns its name."""
     from types import SimpleNamespace
 
@@ -130,11 +130,7 @@ def add(manager, count, say, *, none=False):
 
     service = ConfigService(manager.asb)
     name = next_name(manager, {c.get("name") for c in steady("Reading the configurations", service.list)})
-    why = (
-        "This profile has no compute configuration yet."
-        if none
-        else f"No compute configuration is free ({count} taken)."
-    )
+    why = "This profile has no compute configuration yet." if none else "No compute configuration is free."
     say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
     phase("making the image", COMPUTE_IMAGE_MINUTES)
     try:
@@ -198,17 +194,19 @@ def allocate(manager, start, *, name, named, adding, say):
         raise none_free(refused, max(count, len(names)))
     (manager.home / ".dot_bridge" / "env").mkdir(parents=True, exist_ok=True)
     try:
-        with take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S):
-            # Another start can have added one, or a lease can have ended, while this one waited.
-            names, count = candidates(manager, name)
-            done, refused = attempt(names)
-            if done:
-                return done
-            added = add(manager, count, say, none=is_gone(refused))
-            try:
-                return added, {**start(added), "configuration_added": True}
-            except Exception as exc:
-                exc.compute_config, exc.configuration_added = added, True
-                raise
-    except Timeout as exc:
+        alone = take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S)
+    except Timeout as exc:  # Only of this lock. The image and the start have locks of their own.
         raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
+    with alone:
+        # Another start can have added one, or a lease can have ended, while this one waited.
+        names, count = candidates(manager, name)
+        done, refused = attempt(names)
+        if done:
+            return done
+        # One with a lease is no candidate, so a missing candidate alone does not say that there is none.
+        added = add(manager, say, none=is_gone(refused) and len(names) >= count)
+        try:
+            return added, {**start(added), "configuration_added": True}
+        except Exception as exc:
+            exc.compute_config, exc.configuration_added = added, True
+            raise

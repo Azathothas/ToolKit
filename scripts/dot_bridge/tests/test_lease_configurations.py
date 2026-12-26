@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from filelock import FileLock, Timeout
@@ -137,7 +137,7 @@ def test_without_the_option_nothing_is_added_and_the_refusal_names_it(account):
     account.refuse[BASE] = held(BASE)
     out, code = account.up()
     assert code == 1 and out["reason"] == "compute_slot_held" and not account.created
-    assert "All 2 compute configurations of this profile are taken" in out["detail"]
+    assert "No compute configuration of this profile is free. " in out["detail"]
     assert "--add-configuration" in out["detail"]
 
 
@@ -278,7 +278,47 @@ def test_a_deleted_configuration_beside_a_taken_one_is_no_first_one(account, mon
     account.refuse[BASE] = held(BASE)
     out, _ = account.up("--add-configuration")
     assert [made[1] for made in account.created] == [f"{BASE} 3"] and out["reason"] == "stand_in"
-    assert "No compute configuration is free (2 taken)" in " ".join(account.said)
+    said = " ".join(account.said)
+    assert "No compute configuration is free." in said and "taken" not in said  # One of the two is gone.
+
+
+def test_a_lease_beside_a_deleted_configuration_is_not_called_none(account, monkeypatch):
+    """One with a lease is not tried, so only the deleted one refuses."""
+    account.publish(BASE, f"{BASE} 2")
+    account.lease(BASE)
+    service_has(account, monkeypatch, BASE)
+    account.up("--add-configuration")
+    said = " ".join(account.said)
+    assert BASE not in account.starts and account.starts[-1] == f"{BASE} 3"
+    assert "No compute configuration is free." in said
+
+
+@pytest.mark.parametrize("where", ["image", "start"])
+def test_a_time_limit_of_the_work_is_not_called_another_start(account, monkeypatch, where):
+    """The new configuration stays. Without its name in the report the next try adds another one."""
+    account.publish(BASE)
+    account.lease(BASE)
+    if where == "image":
+        monkeypatch.setattr(configurations, "cloudenv_command", Mock(side_effect=Timeout("cloud-config.lock")))
+
+    def start(name):
+        raise held(BASE) if name == BASE else Timeout("draft.lock")
+
+    options = dict(name=BASE, named=False, adding=True, say=account.said.append)
+    with pytest.raises(Timeout) as failed:
+        configurations.allocate(account, start, **options)
+    assert failed.value.compute_config == f"{BASE} 2"
+    assert getattr(failed.value, "build_failed" if where == "image" else "configuration_added")
+
+
+def test_a_start_that_waits_too_long_for_another_addition_says_so(account, monkeypatch):
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse[BASE] = held(BASE)
+    monkeypatch.setattr(configurations, "ADD_WAIT_S", 0.1)
+    with taken(account.home / ".dot_bridge/env/compute-configuration.lock"):
+        out, code = account.up("--add-configuration")
+    assert code == 1 and "Another start still adds a configuration" in out["detail"] and not account.created
 
 
 def test_a_free_configuration_comes_before_a_new_one(account, monkeypatch):
@@ -529,7 +569,7 @@ def test_the_intent_that_is_written_first_fits_the_real_creation(tmp_path, monke
 
     publish.side_effect = finish
     manager = SimpleNamespace(home=tmp_path, asb=service)
-    assert configurations.add(manager, 1, lambda text: None) == name
+    assert configurations.add(manager, lambda text: None) == name
     assert created == [name] and set(seen[0]) == {"fingerprint", "guest_inbox"} and not pending.exists()
 
 
