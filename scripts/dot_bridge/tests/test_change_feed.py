@@ -245,3 +245,23 @@ def test_gateway_limit_returns_with_a_faulty_journal(tmp_path, journal_fault):
         state.emit_access_log(dict(path="/v1/responses", status=429))
         assert time.monotonic() - start < 1
         assert tmp_path in state.limited_homes
+
+
+def test_follow_duration_survives_clock_rollback(tmp_path, monkeypatch, capsys):
+    from dot_bridge.events import quick
+
+    clock = [9000]
+    monkeypatch.setattr(events.time, "time", lambda: clock[0])
+    events._append(tmp_path, "worker.finished", "old")
+    clock[0] += 100
+    sleeps = []
+
+    def rollback(_):
+        assert not sleeps
+        sleeps.append(1)
+        clock[0] -= 3600
+        events._append(tmp_path, "machine.back", "unit")
+
+    monkeypatch.setattr(events.time, "sleep", rollback)
+    assert quick(["events", "--codex-home", str(tmp_path), "--since", "1s", "--until", "machine.back", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["seq"] == 2

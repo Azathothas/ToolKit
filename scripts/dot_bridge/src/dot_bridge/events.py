@@ -327,6 +327,7 @@ def _run(args):
                     return 0
             if not following:
                 return 0
+            cutoff = None  # --since filters history. New appends follow sequence across clock changes.
             first = False
             time.sleep(5)
     except (KeyboardInterrupt, BrokenPipeError):
