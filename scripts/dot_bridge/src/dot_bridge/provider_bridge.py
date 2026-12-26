@@ -3622,6 +3622,7 @@ class WorkerBridge:
             state == "matched"
             and binding.failed >= BROKEN_THREAD_TURNS
             and binding.restarted != full_hashes
+            and binding.environment == "none"
             and environment.mode == "none"
             and _whole_history(req)
         ):

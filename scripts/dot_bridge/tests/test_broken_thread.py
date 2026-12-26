@@ -240,3 +240,16 @@ def test_pool_replacement_starts_its_own_failure_count(worker):
     replacement.close()
     assert replacement.session.thread_id != ex.session.thread_id
     assert replacement.binding.failed == 1
+
+
+def test_switch_from_managed_history_after_failures(worker):
+    start, _, _ = worker
+    ex = start()
+    ex.handle.wait(2)
+    ex.close()
+    ex.binding.environment = "managed"
+    ex.binding.failed = 2
+    next_turn = start(("first", "next"))
+    next_turn.handle.wait(2)
+    next_turn.close()
+    assert next_turn.handle.status == "completed"
