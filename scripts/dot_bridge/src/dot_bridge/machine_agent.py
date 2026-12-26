@@ -715,6 +715,11 @@ def op_lookup(request):
 def op_start(request):
     root = root_of(request)
     folder = worker_folder(root, request["worker"], create=True)
+    with locked(folder, "submission.lock"):
+        return start_turn(root, folder, request)
+
+
+def start_turn(root, folder, request):
     turn = request["turn"]
     if not re.fullmatch("[0-9a-f]{32}", turn):
         raise Refusal("validation_error", "Invalid turn id.")
@@ -831,6 +836,22 @@ def op_stop(request):
     folder = worker_folder(root, request["worker"], create=bool(request.get("close")))
     if not folder.is_dir():
         return dict(stopped=False, processes_left=0)
+    with locked(folder, "submission.lock"):
+        through = request.get("through")
+        if through is not None:
+            turns = turns_of(folder)
+            path = next((path for _, name, path in turns if name == through), None)
+            if path and (prior := read_json(path / "stop.json")):
+                return prior
+            if not path or path != turns[-1][2]:
+                raise Refusal("validation_error", "The worker changed before the stop arrived. Check machine status.")
+        result = stop_work(folder, request)
+        if through is not None:
+            write(path / "stop.json", json.dumps(result))
+        return result
+
+
+def stop_work(folder, request):
     try:
         if request.get("close"):
             with locked(folder):

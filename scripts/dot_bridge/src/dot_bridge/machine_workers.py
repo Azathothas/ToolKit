@@ -1176,6 +1176,10 @@ def cli_command(home, args):
             return workers.result(params, ctx)
         if any(turn["state"] in ("preparing", "sending") for turn in _active(row)):
             raise ValidationError("A submission is still pending. Check status before stopping it.")
-        return machines.call(home, args.name, "stop", dict(worker=row["id"]), timeout=CLOSE_S)
+        if not row["turns"]:
+            return dict(stopped=False, processes_left=0)
+        return machines.call(
+            home, args.name, "stop", dict(worker=row["id"], through=row["turns"][-1]["id"]), timeout=CLOSE_S
+        )
     finally:
         team.close()

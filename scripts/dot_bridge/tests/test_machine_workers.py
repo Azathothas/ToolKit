@@ -341,3 +341,29 @@ def test_spawn_preserves_an_unreadable_reservation(farm, contents):
     receipt = farm.tool("spawn", environment="machine", machine="m1", name="w", prompt=farm.count("w"))
     assert receipt.get("code") == "invalid_registry"
     assert reservation.read_text() == contents and farm.runs("w") == 0
+
+
+def test_repeated_cli_kill_leaves_a_new_followup_running(farm, monkeypatch, capsys):
+    from dot_bridge import machines
+    from dot_bridge.cli import main
+
+    farm.add("m1")
+    farm.spawn(prompt="SLEEP 60")
+    requests = []
+    original = machines.call
+
+    def capture(home, name, op, request=None, **options):
+        if op == "stop":
+            requests.append(request.copy())
+        return original(home, name, op, request, **options)
+
+    monkeypatch.setattr(machines, "call", capture)
+    assert main(["--codex-home", str(farm.home), "machine", "kill", "m1", "w", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["stopped"]
+    farm.one()
+    release = farm.folder / "finish"
+    farm.good("send", name="w", message=f"UNTIL {release}")
+    # The first stop was delivered but its reply was lost. Replay the exact wire request.
+    original(farm.home, "m1", "stop", requests[0])
+    release.touch()
+    assert farm.one()["status"] == "completed"
