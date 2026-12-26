@@ -289,6 +289,7 @@ GUEST_ADVICE = {
     "guest_tls": "tls",
     "guest_wall": "container",
     "guest_containers": "container_https",
+    "guest_workspace": "workspace",
 }
 PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
@@ -1459,7 +1460,7 @@ def certification(manager, worker, row):
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
-            from .compute_guest import CONTAINER_DRILL, KIT, containers, wall
+            from .compute_guest import CONTAINER_DRILL, FOLDER_DRILL, KIT, containers, wall, workspace
             from .compute_guest_tailnet import enroll, settle
 
             verified_clients, inside = [], {}
@@ -1471,10 +1472,10 @@ def certification(manager, worker, row):
                     row,
                     available[0],
                     ["sh", "-s", "--", member.get("guest_engine", "inproc"), member.get("guest_ca_sha256", "")],
-                    input=CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
+                    input=FOLDER_DRILL + CONTAINER_DRILL + (KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
                 )
-                inside.update(containers(output))
+                inside.update(guest_workspace=workspace(output), guest_containers=containers(output))
                 verified_clients.extend(
                     line.removeprefix("compute-tls-ok ")
                     for line in output.splitlines()
@@ -1485,8 +1486,7 @@ def certification(manager, worker, row):
 
             step("checking TLS clients and the tailnet")
             checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
-            if inside:
-                checks["guest_containers"] = inside
+            checks.update({name: seen for name, seen in inside.items() if seen})
             checks["tool_tls"] = {
                 name + "_tls": {
                     "ok": name in verified_clients,

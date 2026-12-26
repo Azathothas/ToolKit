@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -430,8 +431,8 @@ def test_passt_forward_retires_only_lease_control_master(monkeypatch, tmp_path):
     assert str(tmp_path / "proxy-ssh.sock") in open_forward.call_args.args
 
 
-@pytest.mark.parametrize("damaged", [None, "git", "node", "absent", "full"])
-def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, capsys, damaged):
+@pytest.mark.parametrize("damaged", [None, "git", "node", "absent", "full", "folder"])
+def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, capsys, tmp_path, damaged):
     from test_compute_routes import admitted_row, args_for
 
     from dot_bridge import compute_admission as admission
@@ -443,6 +444,8 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
         guest_engine="smp",
         guest_net="podnet",
     )
+    folder = tmp_path / "work"
+    folder.mkdir(mode=0o555 if damaged == "folder" else 0o755)
     declared = json.loads(bake.inputs()["guest-tools.json"])
     if damaged == "full":
         declared.update({n: {"sha256": "1" * 64, "version": "fixture"} for n in ("rg", "codex", "claude", "uv", "gh")})
@@ -465,14 +468,19 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
             clients = ["certificate", *admission.BASE_TLS_CLIENTS]
             if damaged == "full":
                 clients += ["node", "uv"]
-            return "\n".join("compute-tls-ok " + client for client in clients)
+            said = ""
+            if os.name == "posix":  # The user of the guest makes a file, or cannot: sudo asked for a password.
+                lines = kwargs["input"].split(guest.CONTAINER_DRILL)[0].replace(b"/workspace", bytes(folder))
+                said = subprocess.run(["sh", "-s"], input=lines, capture_output=True).stdout.decode()
+                assert not list(folder.iterdir())
+            return said + "\n".join("compute-tls-ok " + client for client in clients)
         return "nonce"
 
     monkeypatch.setattr(admission, "remote", remote)
     monkeypatch.setattr(admission, "proof", Mock())
     monkeypatch.setattr(admission, "certify", Mock())
     monkeypatch.setattr(node, "enroll", Mock())
-    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    monkeypatch.setattr(admission, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": Mock()}))
     admission.certification(lease.m, HANDLE, row)
     row["compute"]["timer"]["last_tick"] = admission.time.time()
     monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
@@ -487,7 +495,12 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     connected, status = admission.connect(lease.m, args_for(command=["hostname"]))
     assert (connected, status) == (None, 0) and ssh.call_args.args[-1] == ["hostname"]
     tools = report["tool_checks"]
-    assert committed["compute"]["tool_checks"] == tools and report["advice"] == []
+    assert committed["compute"]["tool_checks"] == tools
+    if damaged == "folder" and os.name == "posix":
+        (line,) = report["advice"]
+        assert line.startswith("workspace: The user agent cannot make a file in /workspace") and "sudo install" in line
+    else:
+        assert report["advice"] == []
     assert all(v["ok"] for v in report["core_checks"].values())
     assert tools["git"]["ok"] and tools["git"]["attested"] == (damaged != "git")
     assert tools["node"]["ok"] == (damaged != "absent") and tools["codex"]["ok"] == (damaged == "full")
