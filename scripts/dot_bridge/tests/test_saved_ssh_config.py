@@ -4,6 +4,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,7 +16,8 @@ import pytest
 from dot_bridge import compute_session as session
 from dot_bridge import install_mcp, login_entry, updater
 from dot_bridge.compute_keys import binary
-from dot_bridge.release_layout import VERSIONS
+from dot_bridge.errors import ValidationError
+from dot_bridge.release_layout import TAG, VERSIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 UV_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv"
@@ -157,16 +159,51 @@ def test_a_login_goes_straight_to_the_selected_release(switched, verb):
     assert switched.started == [[str(switched.python), "-I", "-m", "dot_bridge", *argv]]
 
 
-@pytest.mark.parametrize("case", ["another command", "not selected", "no such release", "outside", "no lease"])
+def test_a_home_with_the_name_of_a_verb_is_no_login(switched):
+    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "ls"]) is None
+    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "ls", "known-host"]) is None
+    assert not switched.started
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "dot-bridge-v0.2.0",
+        "dot-bridge-v10.0.19",
+        "..",
+        ".",
+        "",
+        "dot-bridge-v1.2",
+        "dot-bridge-v1.2.3/..",
+        "dot-bridge-v1.2.x",
+    ]
+    + [
+        "dot-bridge-v1..3",
+        "dot-bridge-v1.2.3.4",
+        "x-dot-bridge-v1.2.3",
+        "dot-bridge-v\u0661.2.3",
+        "dot-bridge-v1.2.3-v1.2.3",
+    ],
+)
+def test_the_short_way_and_the_updater_know_the_same_releases(tag):
+    assert login_entry._is_release(tag) == bool(TAG.fullmatch(tag))
+
+
+def test_no_pointer_leads_out_of_the_folder_of_the_releases(switched):
+    """Everything that a release has lies one folder higher too."""
+    shutil.copytree(switched.release, switched.root, dirs_exist_ok=True)
+    (switched.root / VERSIONS / "current").write_text("..")
+    assert login_entry.hand_over(LOGIN) is None and not switched.started
+
+
+@pytest.mark.parametrize("case", ["another command", "not selected", "no such release", "no lease"])
 def test_everything_else_goes_the_ordinary_way(switched, case):
     pointer = switched.root / VERSIONS / "current"
-    argv = ["compute", "ls"] if case == "another command" else LOGIN
+    argv = ["--codex-home", "HOME", "compute", "ls", "--json"] if case == "another command" else LOGIN
     if case == "not selected":
         pointer.unlink()
     elif case == "no such release":
         pointer.write_text("dot-bridge-v7.0.9")
-    elif case == "outside":
-        pointer.write_text("../" + VERSIONS + "/dot-bridge-v7.0.1")
     elif case == "no lease":
         (switched.release / "lease").unlink()
     assert login_entry.hand_over(argv) is None and not switched.started
@@ -203,3 +240,30 @@ def test_the_blocks_name_the_command_of_an_installation(tmp_path, monkeypatch, i
     split = (lambda text: text.split()) if os.name == "nt" else shlex.split
     found = [split(line)[1] for line in text.splitlines() if "compute proxy" in line or "compute known-host" in line]
     assert [name.strip('"') for name in found] == [program, program], json.dumps(found)
+    if installed:  # The Python of one release would work only until the next update.
+        launcher.unlink()
+        with pytest.raises(ValidationError, match="which is missing. Install it again"):
+            session.ssh_config(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["with space", "pct %h end", "100% me", "non-ascii \u00e9"])
+def test_openssh_finds_the_key_in_every_home(tmp_path, monkeypatch, name):
+    """OpenSSH replaces %h in the path of a key, and newer versions also in the Include with the names of the leases."""
+    handle = "env-" + "a" * 32
+    home = tmp_path / name
+    client = home / ".dot_bridge/compute-ssh" / (handle + session.SUFFIX) / "client"
+    client.parent.mkdir(parents=True)
+    argv = [binary("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-f", str(client)]
+    subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, timeout=30)
+    monkeypatch.setattr(session, "guest_aliases", lambda rows: {"box": handle})
+    session.write_ssh_names(home, {})
+    saved = tmp_path / "saved.conf"
+    saved.write_text(session.ssh_config(home), encoding="utf-8")
+    ends = "ProxyCommand=" + session.command_text([sys.executable, "-c", "pass"])
+    for host in (handle, "box"):
+        log = tmp_path / f"{host}.log"  # The ssh of Windows never ends with -v and a pipe.
+        argv = [binary("ssh"), "-v", "-E", str(log), "-F", str(saved), "-o", ends, host + session.SUFFIX, "true"]
+        subprocess.run(argv, capture_output=True, timeout=60, input=b"")
+        said = log.read_text(encoding="utf-8", errors="replace")
+        used = [line.partition("identity file ")[2] for line in said.splitlines() if "identity file " in line]
+        assert any("client type " in line and not line.endswith(" type -1") for line in used), (host, said[-1500:])

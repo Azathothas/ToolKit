@@ -279,33 +279,81 @@ def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
     assert not list((home / ".dot_bridge").glob("cloud-snapshot.*"))
 
 
-@pytest.mark.parametrize(
-    "step, goes_on", [("UpdateConfigDraft", False), ("CreateOnboardingDraft", True), ("ReadEnvironmentOperation", True)]
-)
-def test_a_build_that_this_computer_began_needs_no_record(pool, step, goes_on):
-    """The setup is already written, so only the end of the build is missing. Before that nothing has changed yet."""
+BUILDS = ["CreateOnboardingDraft", "ReadEnvironmentOperation"]
+
+
+def stop_build(home, asb, step):
+    """A build of "vm-pool 2" that ends at this step, and later its container too."""
+    asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, [f"{POOL} 2"], yes=True)[1] == 130
+    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
+    asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
+
+
+def forget_start(home, asb):
+    """The start whose answer was lost made nothing. The cleanup sees that after its waiting time."""
+    manager = env.Environments(home, FakeBackend(), asb)
+    for handle, row in manager.records().items():
+        manager._store(handle, {**row, "create_at": 1.0, "created": 1.0})
+    assert not manager.gc()["pending"]
+
+
+@pytest.mark.parametrize("step", BUILDS)
+def test_a_build_that_this_computer_began_is_finished_without_a_record(pool, step):
+    """The setup is already written, so only the end of the build is missing."""
     home, asb = pool
     name = f"{POOL} 2"
-    asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
-    assert slots.update(asb, home, [name], yes=True)[1] == 130
-    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
+    stop_build(home, asb, step)
     cloud.made_here(asb, home, "asenvcfg_two").unlink()
-    row = slots.update(asb, home, [name], dry_run=True)[0]["configurations"][0]
-    assert (row["reason"] != slots.NO_RECORD) == goes_on
-    if step == "ReadEnvironmentOperation":
-        asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
-        assert slots.update(asb, home, [name], yes=True)[0]["updated"] == 1 and setups(asb)[name]
+    if step == "CreateOnboardingDraft":
+        row = slots.update(asb, home, [name], yes=True)[0]["configurations"][0]
+        assert row["action"] == "skip" and row["reason"].startswith("a lease on this computer holds it")
+        forget_start(home, asb)
+    report, code = slots.update(asb, home, [name], yes=True)
+    assert code == 0 and report["updated"] == 1 and setups(asb)[name], report
+    assert not cloud._snapshot_pending(home, name).exists()
 
 
-def test_a_journal_of_an_earlier_configuration_with_the_same_name_opens_nothing(pool):
-    """The first one was deleted, and another computer made this one."""
+def test_a_build_that_wrote_nothing_needs_the_record(pool):
     home, asb = pool
-    asb.fail["ReadEnvironmentOperation", "asenvcfg_two"] = KeyboardInterrupt()
-    assert slots.update(asb, home, [f"{POOL} 2"], yes=True)[1] == 130
-    old = next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two")
-    asb.configs[asb.configs.index(old)] = {k: v for k, v in old.items() if k != "draft"} | {"id": "asenvcfg_later"}
-    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
-    assert code == 1 and report["configurations"][0]["reason"] == slots.NO_RECORD
+    stop_build(home, asb, "UpdateConfigDraft")
+    cloud.made_here(asb, home, "asenvcfg_two").unlink()
+    row = slots.update(asb, home, [f"{POOL} 2"], yes=True)[0]["configurations"][0]
+    assert (row["action"], row["reason"]) == ("skip", slots.NO_RECORD)
+
+
+@pytest.mark.parametrize("setup", ["older", "present"])
+@pytest.mark.parametrize("recorded", [True, False], ids=["made here", "made elsewhere"])
+@pytest.mark.parametrize("step", BUILDS)
+def test_the_journal_of_an_earlier_configuration_says_nothing_about_the_next(pool, releases, step, recorded, setup):
+    """The first one was deleted, and the next one has its name. Each update failed for ever, and so did a deletion."""
+    home, asb = pool
+    name = f"{POOL} 2"
+    stop_build(home, asb, step)
+    over = releases["older"] if setup == "older" else {}
+    asb.configs = [cfg for cfg in asb.configs if cfg["id"] != "asenvcfg_two"] + [
+        config(name, "later", version_revision=1, **over)
+    ]
+    record = cloud.made_here(asb, home, "asenvcfg_later")
+    if recorded:
+        record.touch()
+    journal = cloud._snapshot_pending(home, name)
+    before = len(asb.names())
+    for options in ({"dry_run": True}, {"yes": True}):
+        row = slots.update(asb, home, [name], **options)[0]["configurations"][0]
+        if setup == "present":
+            assert row["action"] == "current"
+        elif recorded:
+            assert row["action"] == "skip" and row["reason"].endswith(f"delete the file {journal}")
+        else:
+            assert (row["action"], row["reason"]) == ("skip", slots.NO_RECORD)
+    assert set(asb.names()[before:]) <= {"ListConfigs", "ReadConfig", "ReadEnvironmentStatuses"}
+    if recorded:
+        assert slots.delete(asb, home, [name], dry_run=True)[1] == 0
+        if setup == "older":  # The way out that the reason names.
+            journal.unlink()
+            report = slots.update(asb, home, [name], yes=True)[0]
+            assert report["updated"] == 1, report
 
 
 @pytest.mark.parametrize("fault", [AsbRpcError("broken", status_code=500), httpx.ConnectError("refused")])

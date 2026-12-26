@@ -80,11 +80,14 @@ def _decide(asb, home, cfg, spec):
     """What an update does with this configuration: (action, reason, revision that the update is bound to)."""
     pending = _snapshot_pending(home, spec.name)
     journal = _pending_record(pending)
+    # The journal is found by the name, which a later configuration can have too. Then it says nothing about this one.
+    foreign = journal.get("config") not in (None, cfg["id"])
+    if foreign:
+        journal = {}
     current = verify(cfg, spec)["ok"]
-    # This computer has already written the new setup to this configuration. Only the end of its build is missing. The
-    # journal is found by the name, which a later configuration can have too.
+    # This computer has already written the new setup to this configuration. Only the end of its build is missing.
     begun = journal.get("config") == cfg["id"] and (journal.get("generation") or current)
-    done = current and not pending.exists()
+    done = current and (foreign or not pending.exists())
     if not (begun or done or made_here(asb, home, cfg["id"]).exists()):
         return "skip", NO_RECORD, None
     if journal.get("generation"):
@@ -93,8 +96,13 @@ def _decide(asb, home, cfg, spec):
         return "skip", shown, None
     if _slot_busy(asb, home, cfg, cfg["id"]):
         return "skip", "a lease on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
-    if current and not pending.exists():
+    if done:
         return "current", "has the setup of this version", None
+    if foreign:
+        reason = (
+            "a build of an earlier configuration with this name is not finished. If that one is gone, delete the file"
+        )
+        return "skip", f"{reason} {pending}", None
     if revision := _upgrade_revision(cfg, spec, rebake=current):
         return "update", "repeats a build that was stopped" if current else "has an older setup", revision
     reason = _why_unusable(cfg, spec, None) or "cannot be attributed to a version"
@@ -263,7 +271,8 @@ def _in_use(manager, root, home, cfg):
         return "another profile on this computer holds it"
     if not compute_config_name(name) and _container_on(manager, root, home, ident):
         return "a managed container can still run on it. Close that worker first"
-    if _pending_record(_snapshot_pending(home, name)).get("generation"):
+    journal = _pending_record(_snapshot_pending(home, name))
+    if journal.get("generation") and journal.get("config") == ident:
         return "a build of it is not finished"
     if read_selection(home) in (name, ident):
         return "this profile selected it. Run dot_bridge cloudenv select default first"
