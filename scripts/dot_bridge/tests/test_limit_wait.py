@@ -781,3 +781,22 @@ def test_setting_reaches_the_managed_gateway(tmp_path):
     for bad in ("-1", "nan", "1e9"):
         with pytest.raises(SystemExit):
             parser.parse_args(["--limit-wait", bad])
+
+
+def test_limit_probe_verifies_configured_member_before_dispatch(h, clock, monkeypatch, tmp_path):
+    from dot_bridge import limit_wait
+    from dot_bridge.profiles import Member
+
+    pooled(h, monkeypatch, tmp_path)
+    member = h.server.state.dot_pool.config.members[0]
+    events = []
+    verify = Member.verify_account
+
+    def checked(self, identity):
+        verify(self, identity)
+        events.append(self)
+
+    monkeypatch.setattr(Member, "verify_account", checked)
+    monkeypatch.setattr(limit_wait, "probe", lambda *_: events.append("probe") or "completed")
+    h.server.state.limit_waits._probe(member.profile)
+    assert events == [member, "probe"]
