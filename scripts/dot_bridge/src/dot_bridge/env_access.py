@@ -1229,6 +1229,11 @@ def cleanup_report(row, worker=None, *, home=None):
         name = row.get("config_name")
         action = name_update_calls("Run dot_bridge cloudenv update to reconcile the original approval.", name, home)
         next_call = name_update_calls("dot_bridge cloudenv update", name, home)
+    elif reason == "configuration_deleted" and phase != "deleted":
+        from .compute_draft import deleted_text
+
+        action = deleted_text((row.get("compute") or {}).get("grant"))
+        next_call = None
     elif (
         reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
         and phase != "deleted"
@@ -2283,14 +2288,18 @@ class Environments:
         except AsbRpcError as exc:
             # Only typed absence on the exact, previously journaled draft can
             # replace an acknowledgement. _stop still verifies the environment.
-            if (
-                "discard_revision" in row
-                and str(exc.rpc_code).upper() in ("5", "NOT_FOUND")
-                and exc.status_code in (None, 200, 404)
-                and not exc.__cause__
-            ):
+            from .compute_draft import CONFIGURATION_DELETED, absent, deleted_text, surviving_configuration
+
+            if not absent(exc):
+                raise
+            if "discard_revision" in row:
                 return
-            raise
+            if surviving_configuration(service, request["environment_config_id"]) is not None:
+                raise
+            # Nothing is left to discard. From now on only the machine itself is watched.
+            row.update(discard_ack=True, cleanup_reason=CONFIGURATION_DELETED)
+            self._store(worker, row)
+            raise BridgeError(deleted_text(), code="cleanup_pending") from exc
         if row.get("snapshot"):
             from .cloud_worker_env import _check_onboarding, _check_thread
 
