@@ -2138,6 +2138,10 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
     # it, so it settles as unknown (final) and nothing is archived.
     trimmed = settleable and previous.get("remote_archive") == "unknown" and not earlier and not row.get("turns")
     managed = (row.get("environment") or {}).get("mode") == "managed"
+    # The state that an earlier close saw, with the archive confirmed. Without a container there is no stop to report.
+    had_container = previous.get("remote_archive") == "confirmed" and bool(
+        {"still_running", "stopping", "unverified", "stopped"} & set((previous.get("container") or "").split(","))
+    )
     helpers = [n for n in row.get("helpers") or [] if n not in row.get("released_names", ())]
     refs = [*earlier, *(ref for name in helpers for ref in _fork_refs(row, name))]
     settled = settle_forks(pool, refs) if settleable else None
@@ -2146,7 +2150,7 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
         res = pool.release(
             worker_key(row, name), verify_container_s=verify_container_s, binding=(row.get("workers") or {}).get(name)
         )
-        if managed and res == {"remote_archive": "not_needed"} and previous.get("remote_archive") == "confirmed":
+        if managed and had_container and res == {"remote_archive": "not_needed"}:
             # An earlier close archived it. The janitor forgets a worker only after it verified the stop and returned the
             # slot, and a slot that is still taken would be in this answer. Without this the proof of the row got lost.
             res = {"remote_archive": "confirmed", "container": "stopped"}
