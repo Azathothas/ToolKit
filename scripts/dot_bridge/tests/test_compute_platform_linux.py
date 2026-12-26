@@ -21,7 +21,7 @@ from urllib.request import ProxyHandler, build_opener
 import pytest
 from portal_peer import Peer, frame, read_frame
 from test_compute_proxy_contract import closed_port, helper_argv, standing  # noqa: F401
-from test_compute_spare import ready
+from test_compute_spare import placed, ready
 
 from dot_bridge import compute_keys as keys
 from dot_bridge.cloud_worker_env import SOURCE_DIR
@@ -296,10 +296,7 @@ def test_logins_over_the_connection_that_waits(lab, monkeypatch):
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL) as helper:
         try:
             for turn in (1, 2, 3):
-                until = time.monotonic() + 20
-                while portal.ahead < turn and time.monotonic() < until:
-                    time.sleep(0.05)
-                time.sleep(0.5)
+                placed(lab.home, turn)
                 done = login(lab, "cat", port=portal.port, input=data)
                 assert (done.returncode, done.stderr, done.stdout == data) == (0, b"", True)
             assert len(portal.upgrades) == portal.ahead >= 3 and counted(lab) == 0

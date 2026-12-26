@@ -97,7 +97,8 @@ def main():
     """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS...
 
     With PEER_PROOF_S the service proves the lease in so many seconds. Else no proof can be made. The arguments
-    `--helper HOME HANDLE` are the helper that holds connections ahead."""
+    `--helper HOME HANDLE` are the helper that holds connections ahead. It writes one letter into HOME/placed for each
+    one that waits."""
     import os
     import sys
     import time
@@ -134,6 +135,16 @@ def main():
         self, f"ws://127.0.0.1:{port}/" + uri.split("/", 3)[3], **options
     )
     if sys.argv[1] == "--helper":
+        prepare = compute_spare.Helper.prepare
+
+        def noted(self, worker):
+            before = self.spares.get(worker)
+            prepare(self, worker)
+            if self.spares.get(worker, before) is not before:
+                with open(os.path.join(self.home, "placed"), "a") as stream:
+                    stream.write("x")
+
+        compute_spare.Helper.prepare = noted
         return compute_spare.main(sys.argv[2:])
     run()
 

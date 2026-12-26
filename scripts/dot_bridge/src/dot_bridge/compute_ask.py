@@ -19,7 +19,8 @@ from . import __version__
 from .owner_only import shared
 from .registry import process as bridge_env
 
-WAIT_S = 0.5  # For the whole answer of the helper, which asks nobody.
+WAIT_S = 0.5  # Until the helper has proven who it is.
+ANSWER_S = 1  # Then for its answer. It asks nobody, but a busy PC takes its time: 6 to 30 ms else (MEASURED).
 FIRST_S = 1.5  # Until the first byte of the machine, one round trip away: 0.3 s in 160 logins (MEASURED).
 CHUNK = 65536
 TALK, DATA, SAY, END = range(4)
@@ -208,6 +209,7 @@ def ask(home, verb, host):
         who, same, its = unpack(secret, read_frame(sock, MOST, until)[1])
         if (who, same) != ("helper", once):
             raise ValueError
+        until = time.monotonic() + ANSWER_S
         sock.sendall(frame(TALK, pack(secret, "login", its, verb, host, bridge_env.get(TICKET) or "", BUILD)))
         who, same, answer, text = unpack(secret, read_frame(sock, MOST, until)[1])
         if (who, same, answer) != ("answer", once, "yes"):

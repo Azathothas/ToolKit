@@ -183,8 +183,8 @@ class Helper:
 
     def hear(self, sock):
         """The answer to one login, and what `carry` needs if it gets the connection."""
-        sock.settimeout(compute_ask.WAIT_S)
-        until = time.monotonic() + compute_ask.WAIT_S
+        sock.settimeout(compute_ask.ANSWER_S)
+        until = time.monotonic() + compute_ask.ANSWER_S
         once, its = read_frame(sock, compute_ask.MOST, until)[1].decode(), secrets.token_hex(16)
         Wire(sock).put(TALK, pack(self.secret, "helper", once, its))
         who, same, *asked, build = unpack(self.secret, read_frame(sock, compute_ask.MOST, until)[1])

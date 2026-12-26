@@ -56,6 +56,11 @@ def wait_for(check, seconds=20):
 # --- real processes -------------------------------------------------------------------------------------------------
 
 
+def placed(home, count, seconds=20):
+    """Until the helper has put so many connections in their place (portal_peer)."""
+    wait_for(lambda: (home / "placed").is_file() and len((home / "placed").read_text()) >= count, seconds)
+
+
 def echo(peer, sock):
     """A machine that greets at the first byte, as an SSH server behind `dial=lazy`, and sends everything back."""
     greeted = False
@@ -82,7 +87,8 @@ def held(standing, peer):  # noqa: F811
         seen.processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env))
         if ready:
             wait_for(lambda: spare.door(home).is_file() and portal.ahead >= ready)
-            time.sleep(0.5)  # Until the helper has put it in its place.
+            if portal.lazy:
+                placed(home, ready)
         return seen.processes[-1]
 
     def login(data=b"hello", *argv):
@@ -107,8 +113,7 @@ def test_a_login_takes_the_connection_that_waits_and_the_next_one_too(held, peer
     held.start(lazy(peer))
     data = os.urandom(3 << 20) + b"\r\n\x1a\n\0"
     for turn in (1, 2):
-        wait_for(lambda turn=turn: held.portal.ahead == turn)
-        time.sleep(0.5)
+        placed(held.home, turn)
         done = held.login(data)
         assert (done.returncode, done.stderr) == (0, b"") and done.stdout == b"SSH-2.0-x\r\n" + data
     assert len(held.portal.upgrades) == held.portal.ahead  # No login has dialed by itself.
@@ -229,8 +234,7 @@ def test_the_repair_of_one_machine_ends_no_login(held, peer):  # noqa: F811
         client.stdin.write(b"hello\n")
         client.stdin.flush()
         assert client.stdout.readline() == b"SSH-2.0-x\r\n" and client.stdout.readline() == b"hello\n"
-        wait_for(lambda: held.portal.ahead == 2)
-        time.sleep(1)  # Until the next one waits.
+        placed(held.home, 2)
         path = held.home / ".dot_bridge/env/leases.json"
         rows = json.loads(path.read_text())
         rows[held.handle]["compute"]["ssh"].pop("origin")
@@ -481,6 +485,7 @@ def test_a_clock_that_goes_back_keeps_no_helper(desk, clock):
             self.turns += 1
             clock.go(1)
             clock.wall -= 3 * 3600 if self.turns == 3 else 0
+            wait_for(lambda: not desk.helper.busy)  # Its threads need real time, and here a second takes none.
             raise TimeoutError
 
     server = Server()
@@ -632,11 +637,15 @@ def served(desk):
         def connect():
             sock = socket.socket(socket.AF_INET if os.name == "nt" else socket.AF_UNIX)
             sock.settimeout(5)
-            if os.name == "nt":
-                sock.connect(server.getsockname())
-            else:
-                ask.reach(str(desk.m.home), sock.connect)
-            return sock
+            while True:
+                try:
+                    if os.name == "nt":
+                        sock.connect(server.getsockname())
+                    else:
+                        ask.reach(str(desk.m.home), sock.connect)
+                    return sock
+                except BlockingIOError:  # Linux, while 64 others wait at the door.
+                    time.sleep(0.01)
 
         desk.connect = connect
         yield desk
@@ -975,10 +984,9 @@ def test_the_app_that_started_the_helper_can_close(held, peer):  # noqa: F811
     portal, job = lazy(peer), closing_job()
     first = app(held, portal, job)
     try:
-        wait_for(lambda: spare.door(held.home).is_file() and portal.ahead == 1, 60)
+        placed(held.home, 1, 60)
     except AssertionError:
         pytest.skip("This computer does not let a service of Windows start a process.")
-    time.sleep(0.5)
     other = app(held, portal)
     assert len(portal.upgrades) - portal.ahead == 1  # Only the first one has dialed by itself.
     copied, over = [], threading.Event()
@@ -1009,7 +1017,8 @@ def test_the_app_that_started_the_helper_can_close(held, peer):  # noqa: F811
 
 
 def held_login(held, portal):
-    wait_for(lambda: len(portal.upgrades) - portal.ahead == 1 and portal.ahead == 2)
+    placed(held.home, 2)
+    assert len(portal.upgrades) - portal.ahead == 1 and portal.ahead == 2
     done = helper(held.home, "compute", "proxy", held.handle, peer=portal, stdin=b"hello")
     assert len(portal.upgrades) - portal.ahead == 1
     return done.stdout

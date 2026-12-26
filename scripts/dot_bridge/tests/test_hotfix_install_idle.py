@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """uv removes half of a tool that is in use on Windows. The installer must refuse before that."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -25,6 +26,20 @@ def test_the_refusal_says_what_to_close_and_that_nothing_changed():
 
 
 ROOT = r"C:\tool"
+MOCKS = r"""
+$script:all = @(ConvertFrom-Json 'ROWS' | ForEach-Object { $_ })
+function Get-BridgeRoot { 'C:\tool' }
+function Get-CimInstance { $script:all }
+function Stop-Process {
+    [CmdletBinding()] param($Id, [switch]$Force)
+    Write-Output "ended $Id" | Out-Host
+    $script:all = @($script:all | Where-Object ProcessId -ne $Id)
+}
+function Assert-BridgeIdleBODY
+}
+Assert-BridgeIdle
+'idle'
+"""
 HELPER = r"pythonw.exe -I -m dot_bridge.compute_spare C:\home env-1"
 
 
@@ -42,24 +57,9 @@ HELPER = r"pythonw.exe -I -m dot_bridge.compute_spare C:\home env-1"
 def test_the_helper_that_waits_for_a_login_stops_no_uninstall(commands, ended, idle):
     """Nobody can close it, and it lives for 10 minutes after the last login."""
     body = TEXT.split("function Assert-BridgeIdle", 1)[1].split("\n}\n", 1)[0]
-    rows = ", ".join(
-        f"[pscustomobject]@{{ProcessId={n}; ExecutablePath='{ROOT}\\Scripts\\x.exe'; CommandLine='{line}'}}"
-        for n, line in enumerate(commands)
-    )
-    script = f"""
-$script:all = @({rows})
-function Get-BridgeRoot {{ '{ROOT}' }}
-function Get-CimInstance {{ $script:all }}
-function Stop-Process {{
-    [CmdletBinding()] param($Id, [switch]$Force)
-    Write-Output "ended $Id" | Out-Host
-    $script:all = @($script:all | Where-Object {{ $_.ProcessId -ne $Id }})
-}}
-function Assert-BridgeIdle{body}
-}}
-Assert-BridgeIdle
-'idle'
-"""
+    names = ("ProcessId", "ExecutablePath", "CommandLine")
+    rows = [dict(zip(names, (n, ROOT + r"\Scripts\x.exe", line), strict=True)) for n, line in enumerate(commands)]
+    script = MOCKS.replace("ROWS", json.dumps(rows)).replace("BODY", body)
     shell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     call = [shell, "-NoProfile", "-NonInteractive", "-Command", script]
     done = subprocess.run(call, capture_output=True, text=True, timeout=60)
