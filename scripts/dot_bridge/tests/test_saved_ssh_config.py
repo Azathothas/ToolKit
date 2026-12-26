@@ -4,7 +4,6 @@
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -87,7 +86,8 @@ class Installation:
         self.uv(version, self.versions / tag)
         updater.point(self.versions, tag)
         if before:
-            shutil.rmtree(self.versions / before)
+            # Windows deletes no file that a program has loaded, also through another name in the cache of uv.
+            (self.versions / before).rename(self.folder / before)
 
     def save(self):
         """The lines of a saved file that start a program."""
