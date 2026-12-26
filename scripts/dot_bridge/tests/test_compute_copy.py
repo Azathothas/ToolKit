@@ -297,3 +297,18 @@ def test_existing_destination_fifo(folders):
     with relay() as (_, grant), pytest.raises(OSError):
         run_pair(source, target, grant)
     assert stat.S_ISFIFO(target.lstat().st_mode)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_resumed_file_is_published_privately(folders):
+    from dot_bridge import copy_files
+
+    source, target = (folder / "file" for folder in folders)
+    source.write_bytes(b"finished")
+    with pytest.raises(InterruptedError), copy_files.staging(target) as partial:
+        partial.write(b"part")
+        raise InterruptedError()
+    next(target.parent.glob(".dot-bridge-copy-*/data")).chmod(0o644)
+    with relay() as (_, grant):
+        run_pair(source, target, grant)
+    assert target.stat().st_mode & 0o077 == 0

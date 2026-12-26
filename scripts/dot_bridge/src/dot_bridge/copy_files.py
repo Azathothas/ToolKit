@@ -139,6 +139,8 @@ def staging(target):
             os.fsync(held.fileno())
         with private(part) as file:
             yield file
+            if os.name != "nt":
+                os.fchmod(file.fileno(), 0o600)
             os.fsync(file.fileno())
         os.replace(part, target)
         if os.name != "nt":
