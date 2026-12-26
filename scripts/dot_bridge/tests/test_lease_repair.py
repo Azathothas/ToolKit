@@ -2062,3 +2062,16 @@ def test_timer_renews_with_a_faulty_journal(cut_off, journal_fault):
         assert time.monotonic() - start < 1
         assert cut_off.seen == [31_600]
         assert cut_off.visits.renewals[HANDLE].failed is None
+
+
+def test_timer_reports_failure_before_a_new_resume(cut_off):
+    from dot_bridge.events import read
+
+    row = cut_off.wake(4500, httpx.ConnectError("offline"))
+    row["compute"]["renewal"] = {"observed_grant": row["compute"]["grant"], "dispatched": True}
+    cut_off.m._store(HANDLE, row)
+    for _ in range(2):
+        cut_off.visit()
+        cut_off.now[0] += 60
+    assert cut_off.m.record(HANDLE)["compute"]["timer"]["failed"]["step"] == "renewal"
+    assert [r["kind"] for r in read(cut_off.m.home, None)].count("lease.renewal_failed") == 1

@@ -53,6 +53,11 @@ def lease_changes(worker, old, new, now):
             state["renewal_failed"] = True
         elif not failed:
             state.pop("renewal_failed", None)
+    failure = (new.get("timer") or {}).get("failed") or {}
+    new_failure = failure != (old.get("timer") or {}).get("failed")
+    if new_failure and failure.get("step") == "renewal" and not state.get("renewal_failed"):
+        add("lease.renewal_failed")
+        state["renewal_failed"] = True
     if grant and old.get("grant") and grant > old["grant"]:
         add("lease.renewed")
         state.pop("renewal_failed", None)
@@ -61,8 +66,7 @@ def lease_changes(worker, old, new, now):
         add("lease.ending")
     facts = new.get("machine") or {}
     before = old.get("machine") or {}
-    failure = (new.get("timer") or {}).get("failed") or {}
-    if failure.get("contact_lost") and failure != (old.get("timer") or {}).get("failed"):
+    if failure.get("contact_lost") and new_failure:
         sample("lost", True, "machine.lost")
     elif new.get("first_look_missed_at") and new["first_look_missed_at"] != old.get("first_look_missed_at"):
         sample("lost", True, "machine.lost")
