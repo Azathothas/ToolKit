@@ -810,3 +810,18 @@ def test_receipt_explains_screening_scope(machine):
         assert manifest["credential_policy"] == receipt["credential_policy"]
         assert ("included" if args else "filename") in receipt["credential_policy"]
         assert "contents" in receipt["credential_policy"]
+
+
+def test_credential_named_ancestor_of_home(machine, tmp_path):
+    # The fixture root inherits this test's name. Its parent is outside the recovery namespace.
+    assert "credential" in str(machine.home.parent)
+    note = machine.home / "notes"
+    note.write_text("keep")
+    repo = repository(machine.work / "project")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    dest = tmp_path / "after"
+    dest.mkdir()
+    subprocess.run([machine.dest / "restore.sh", dest], check=True)
+    assert (dest / "home/notes").read_bytes() == note.read_bytes()
+    assert git_bytes(dest / "workspace/project", "log", "--all") == git_bytes(repo, "log", "--all")

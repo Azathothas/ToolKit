@@ -97,6 +97,9 @@ class Collection:
     def exclusion(self, path):
         if any(path == output or output in path.parents for output in self.scan["declared"]):
             return "declared output"
+        for root in self.scan["roots"]:
+            if path.is_relative_to(root):
+                return self.scan["path_exclusion"](path.relative_to(root))
         return self.scan["path_exclusion"](path)
 
     def file(self, path, *, replace_tracked=False):
@@ -419,7 +422,7 @@ class Collection:
         for found in self.scan["lost"]:
             repo = Path(found["path"])
             try:
-                if why := self.scan["path_exclusion"](repo):
+                if why := self.exclusion(repo):
                     self.omit(repo, why)
                     continue
                 if found.get("problem"):
