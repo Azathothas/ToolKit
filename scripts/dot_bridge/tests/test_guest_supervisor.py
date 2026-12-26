@@ -48,16 +48,25 @@ def vm(tmp_path):
     return home
 
 
-def bash(home, body, *, timeout=40, standins=STANDINS):
+# The first process of some containers is a program that collects no children. This one takes its place for the test:
+# what loses its parent goes to it and stays as a zombie.
+KEEPS = """
+import ctypes, subprocess, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+sys.exit(subprocess.Popen(sys.argv[1:]).wait())
+"""
+first_process = pytest.mark.parametrize("keeps", [False, True], ids=["this machine", "keeps zombies"])
+
+
+def bash(home, body, *, timeout=40, standins=STANDINS, keeps=False):
     """Run a few lines of shell with the functions of the shipped script."""
     source = SETUP.read_text(encoding="utf8")
     program = home.parent / "program.sh"
     program.write_text(source[: source.index("\ncase ${1:-} in\n")] + standins + body)
     env = {**os.environ, "DOT_BRIDGE_GUEST_HOME": str(home), "DOT_BRIDGE_GUEST_CONTENT": str(home.parent / "none")}
     with (home.parent / "out").open("w+") as out:
-        proc = subprocess.Popen(
-            ["bash", str(program)], cwd=home, env=env, stdout=out, stderr=out, start_new_session=True
-        )
+        argv = [*([sys.executable, "-c", KEEPS] if keeps else []), "bash", str(program)]
+        proc = subprocess.Popen(argv, cwd=home, env=env, stdout=out, stderr=out, start_new_session=True)
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -110,14 +119,21 @@ machine || true; [ -e "$W"/still ] && echo "it went on"
 
 
 def test_a_guest_that_waits_for_the_disk_gets_more_time(vm):
+    """The limit for the disk is far until the guard has seen the wait, however slow the machine is. Then it is near."""
     body = """
+DISK=60
 eval "$(declare -f lives | sed '1s/lives/real_lives/')"
-lives() { [ "$1" = disk ] || real_lives "$@"; }
+lives() {
+  [ "$1" != disk ] || return 0
+  [ "$3" != "waits for the disk" ] || { DISK=$((quiet + 3)); echo "until $DISK"; }
+  real_lives "$@"
+}
 s=$SECONDS; machine || true; echo "lived $((SECONDS - s))"
 """
     code, said = bash(vm, body, timeout=40)
     assert code == 0, said
-    assert int(re.search(r"lived (\d+)", said)[1]) >= 8
+    until = int(re.search(r"until (\d+)", said)[1])
+    assert int(re.search(r"lived (\d+)", said)[1]) >= until >= 6
     assert said.count("waits for the disk of the runtime") == 1 and len(list((vm / "ends").glob("*.txt"))) == 2
 
 
@@ -145,19 +161,20 @@ def test_a_dead_network_program_ends_the_life_in_order(vm):
     assert code == 0 and "rc 143" in said and "the network program ended" in said, said
 
 
-def test_a_new_router_alone_brings_the_guest_back(vm):
+@first_process
+def test_a_new_router_alone_brings_the_guest_back(vm, keeps):
     """The router dies under a guest that runs. Only the supervisor starts it again, once, and the guest goes on."""
     (vm / "answers").touch()
     (vm / "router").write_text('echo $$ >> "$DOT_BRIDGE_GUEST_HOME"/run/routers\n' + ROUTER)
     body = """
 touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
 (sleep 2; kill -KILL "$(cat "$R"/passt.pid)"; sleep 3
- cat "$R"/linux.pid > "$W"/still; ls -d /proc/$(cat "$R"/passt.pid) > "$W"/router-runs
+ cat "$R"/linux.pid > "$W"/still; runs "$(cat "$R"/passt.pid)" && echo yes > "$W"/router-runs
  sleep 1; touch "$R"/stop; kill -KILL "$(cat "$R"/linux.pid)") &
 machine || true
-for p in $(cat "$R"/routers); do [ ! -d /proc/$p ] || echo "left $p"; done
+for p in $(cat "$R"/routers); do ! runs "$p" || echo "left $p"; done
 """
-    code, said = bash(vm, body, timeout=30)
+    code, said = bash(vm, body, timeout=30, keeps=keeps)
     assert code == 0 and "it is started again, and the guest goes on" in said and "has its network again" in said, said
     routers = (vm / "run/routers").read_text().split()
     assert len(routers) == 2 and "left" not in said
@@ -182,7 +199,7 @@ def test_a_router_that_the_kit_ends_twice_leaves_the_guest_alone(vm):
     body = """
 touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
 (for _ in 1 2; do sleep 2.5; touch "$R"/router-asked; kill "$(cat "$R"/passt.pid)"; done; sleep 3
- [ ! -d "/proc/$(cat "$R"/linux.pid)" ] || echo "it goes on"; [ ! -e "$R"/router-asked ] || echo "still asked"
+ ! runs "$(cat "$R"/linux.pid)" || echo "it goes on"; [ ! -e "$R"/router-asked ] || echo "still asked"
  kill -KILL "$(cat "$R"/passt.pid)") &
 machine || rc=$?; echo "rc $rc"
 """
@@ -190,7 +207,8 @@ machine || rc=$?; echo "rc $rc"
     assert code == 0 and "it goes on" in said and "still asked" not in said and "rc 143" in said, said
 
 
-def test_stop_ends_the_kernel_and_the_router_of_a_killed_supervisor(vm):
+@first_process
+def test_stop_ends_the_kernel_and_the_router_of_a_killed_supervisor(vm, keeps):
     standins = STANDINS.replace("gssh() { false; }", 'gssh() { kill -KILL "$(cat "$W"/run/linux.pid)"; }')
     body = """
 answers() { true; }; watch() { :; }; enough() { :; }
@@ -199,10 +217,55 @@ until [ -s "$R"/linux.pid ]; do sleep 0.1; done; sleep 0.5
 all="$(cat "$R"/linux.pid) $(cat "$R"/passt.pid)"
 kill -KILL $s
 stop; sleep 0.5
-for p in $all; do [ ! -d /proc/$p ] || echo "left $p"; done
+for p in $all; do ! runs "$p" || echo "left $p"; done
 """
-    code, said = bash(vm, body, timeout=60, standins=standins)
+    code, said = bash(vm, body, timeout=60, standins=standins, keeps=keeps)
     assert code == 0 and "stopped" in said and "left" not in said, said
+
+
+@first_process
+def test_the_guard_of_a_killed_supervisor_ends_with_the_kernel(vm, keeps):
+    """It goes on alone. If it missed that end, it would later write a cause into the record of the next life."""
+    body = """
+SILENT=600 FIRST=600; watch() { :; }; enough() { :; }
+eval "$(declare -f guard | sed '1s/guard/real_guard/')"
+guard() { real_guard "$@"; touch "$W"/guard-ended; }
+run & s=$!
+until [ -s "$R"/linux.pid ]; do sleep 0.1; done; sleep 0.5
+kill -KILL $s; kill -KILL "$(cat "$R"/linux.pid)"; sleep 2
+[ -e "$W"/guard-ended ] && echo "the guard ended"; [ ! -e "$R"/why ] && echo "no cause"
+"""
+    code, said = bash(vm, body, timeout=40, keeps=keeps)
+    assert code == 0 and "the guard ended" in said and "no cause" in said, said
+
+
+@first_process
+def test_the_watcher_of_a_killed_supervisor_ends(vm, keeps):
+    """Two of them would act on the shared storage at the same time."""
+    body = """
+own="W=$W R=$R host_content=/no; room() { :; }; short() { :; }; $(declare -f runs watch | sed 's/sleep 4/sleep .2/')"
+( bash -c "$own; watch & echo \\$! > $W/watcher; echo \\$\\$ > $W/super; sleep 300; :" & )
+until [ -s "$W"/super ]; do sleep 0.1; done; sleep 0.5; p=$(cat "$W"/watcher)
+runs "$p" && echo "it watches"; kill -KILL "$(cat "$W"/super)"; sleep 1.5; runs "$p" || echo "it ended too"
+"""
+    code, said = bash(vm, body, timeout=20, keeps=keeps)
+    assert code == 0 and "it watches\nit ended too" in said, said
+
+
+@first_process
+@pytest.mark.parametrize("name", ["plain", "a) Z (b"])
+def test_only_a_process_that_runs_counts(vm, name, keeps):
+    """Its name can hold brackets and spaces, and look like a state."""
+    program = vm / "bin" / name
+    shutil.copy(shutil.which("sleep"), program)
+    body = f"""
+( "$W/bin/{name}" 300 & echo $! > "$W"/pid ); p=$(cat "$W"/pid); sleep 0.2
+runs "$p" && echo "it runs"; kill -KILL "$p"; sleep 0.5; runs "$p" || echo "it has ended"
+[ ! -d "/proc/$p" ] || echo "its folder is there"; runs 999999999 || echo "nobody"; runs $$ && echo "this one runs"
+"""
+    code, said = bash(vm, body, keeps=keeps)
+    assert code == 0 and said.count("it runs\nit has ended\n") == 1 and "nobody\nthis one runs" in said, said
+    assert "its folder is there" in said or not keeps
 
 
 KERNEL_LINE = STANDINS.replace('exec "$W"/bin/linux 300', 'printf "%s\\n" "$@" > "$W"/kernel; exec "$W"/bin/linux 300')
@@ -263,7 +326,7 @@ def test_a_stop_during_the_start_of_the_router_ends_the_router(vm):
     body = """
 (sleep 1; touch "$R"/stop) &
 machine && echo "life over"
-[ -d "/proc/$(cat "$R"/passt.pid)" ] && echo left || echo gone
+runs "$(cat "$R"/passt.pid)" && echo left || echo gone
 [ -e "$R"/router ] || echo "no fault"
 """
     code, said = bash(vm, body, timeout=15)

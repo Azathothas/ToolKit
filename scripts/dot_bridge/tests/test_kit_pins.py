@@ -1,13 +1,16 @@
 """tools/kit_pins.py: one command moves one pin, and what ran before stays accepted."""
 
+import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from dot_bridge import compute_guest
 from dot_bridge.guest_kit import release_cache, verify
 
 HERE = Path(verify.__file__).parents[3]
@@ -27,7 +30,10 @@ def tree(tmp_path, monkeypatch):
     """A copy of the files of the pins with a history, and a release for each program."""
     if not shutil.which("git"):
         pytest.skip("needs git")
-    for name in ("src/dot_bridge/guest_kit/pins.env", "cloud_worker/pins.tsv", "tools/kit_pins.py"):
+    shutil.copytree(
+        HERE / "src/dot_bridge/guest_kit", tmp_path / "src/dot_bridge/guest_kit", ignore=lambda d, names: ["vm"]
+    )
+    for name in ("src/dot_bridge/compute_guest.py", "cloud_worker/pins.tsv", "tools/kit_pins.py"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(HERE / name, tmp_path / name)
     (tmp_path / "src/dot_bridge/guest_kit/vm").mkdir()
@@ -66,9 +72,25 @@ def tree(tmp_path, monkeypatch):
 
 
 def test_the_committed_pins_are_those_of_the_committed_files(tree):
-    before = tree.pins_now()
+    before, guest = tree.pins_now(), tree.GUEST.read_text(encoding="utf-8")
     tree.settle()
     assert tree.pins_now() == before == verify.read_pins()
+    assert tree.GUEST.read_text(encoding="utf-8") == guest
+
+
+def test_the_kit_before_stays_known_as_a_whole(tree):
+    before = compute_guest.KIT_DIGEST
+    tree.podnet("NEXT")
+    for _ in range(2):  # Again before a commit: nothing piles up.
+        tree.settle()
+    text = tree.GUEST.read_text(encoding="utf-8")
+    now = re.search('(?m)^KIT_DIGEST = "([0-9a-f]{64})"', text)[1]
+    files = {name: hashlib.sha256((tree.KIT / name).read_bytes()).hexdigest() for name in compute_guest.FILES}
+    assert now == compute_guest.kit_digest(files) != before
+    assert (
+        text.split("PREVIOUS_KITS = (\n")[1].startswith(f'    "{before}",  # PinnedSha256, ')
+        and text.count(before) == 1
+    )
 
 
 def test_a_new_router_is_one_command_and_the_one_before_is_the_fallback(tree):
