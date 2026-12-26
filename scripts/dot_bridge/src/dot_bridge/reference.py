@@ -2510,7 +2510,7 @@ After a share has ended, a lease can join, but what the receiver left there can 
 controlled a lease, `--leave` is not enough, because the keys of the others were open to that person. End all leases of
 the group then.
 
-A lease takes 16 connections at a time this way. `ControlMaster` of OpenSSH puts several sessions into one connection.
+The group door accepts up to 64 connections per lease. `ControlMaster` of OpenSSH puts several sessions into one connection.
 If the relay does not answer, ssh says so after 12 to 20 seconds and names the slower way through this PC:
 `scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 

@@ -39,7 +39,7 @@ SYSTEMD = Path("/run/systemd/system")
 CONFIG_LINE = b"Include dot-bridge-group.conf\n"
 LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
-CONNECTIONS = 64  # The node of podnet takes 16, so that one counts.
+CONNECTIONS = 64  # Maximum number of simultaneous server processes at the group door.
 UNREACHED = 69  # EX_UNAVAILABLE, also of podnet: no session was opened, and nothing of ssh was read.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
 CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
@@ -392,7 +392,10 @@ def dial(name):
             file=sys.stderr,
         )
     elif now - began < 2:  # podnet says nothing about it.
-        print(f"{name} closed the connection. It takes 16 at a time. Try it again when one has ended.", file=sys.stderr)
+        print(
+            f"{name} closed the connection. Its group door accepts up to {CONNECTIONS} connections. If it is full, close one and retry.",
+            file=sys.stderr,
+        )
     return code
 
 

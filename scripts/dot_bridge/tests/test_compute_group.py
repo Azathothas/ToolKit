@@ -445,3 +445,19 @@ def test_a_guest_reads_the_list_from_a_private_file_of_its_container(monkeypatch
     program = calls[1][3]  # It opens the file, deletes it, and gives it to the ssh into the guest.
     compile(program, "direct", "exec")
     assert program.index("os.dup2(f,0)") < program.index("os.execv(") and "secret-of-it" not in str(calls)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="The group door runs on Linux")
+def test_group_close_reports_its_configured_capacity(monkeypatch, capsys):
+    from unittest.mock import Mock
+    from dot_bridge import group_door
+
+    monkeypatch.setattr(group_door, "stored", lambda _: {"peer": {"expires": time.time() + 10}})
+    monkeypatch.setattr(group_door, "way_in", lambda *args: [])
+    monkeypatch.setattr(group_door.signal, "signal", lambda *args: None)
+    child = Mock(returncode=0)
+    child.wait.return_value = 0
+    child.stderr.read.return_value = b""
+    monkeypatch.setattr(group_door.subprocess, "Popen", lambda *args, **kwargs: child)
+    group_door.dial("peer")
+    assert f"{group_door.CONNECTIONS} connections" in capsys.readouterr().err
