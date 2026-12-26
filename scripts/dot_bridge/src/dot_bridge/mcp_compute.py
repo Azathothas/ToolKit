@@ -64,7 +64,6 @@ ENV_PARITY = ("env_ls", "env_push", "env_pull", "env_info", "env_history")
 OPERATIONS = ("compute_up", "compute_extend", "compute_down", "compute_checkpoint", "compute_reap")
 ARGV_KEYS = ("ssh_argv", "attach_argv", "recovery_argv", "worker_action_argv", "next_argv")
 NEXT_TOOLS = {
-    "ls": "compute_list",
     "list": "compute_list",
     "status": "compute_status",
     "ssh": "compute_exec",
@@ -83,8 +82,7 @@ HTTP_FIELDS = (
     "reason",
     "handle",
     "name",
-    "class",
-    "backend",
+    "lease_class",
     "route_requested",
     "route_chosen",
     "route_reason",
@@ -147,7 +145,7 @@ HTTP_NESTED = {
     "restarted": ("at", "count", "detail"),
     "group": ("name", "state"),
 }
-HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
+HTTP_ROW_FIELDS = ("kind", "name", "state", "lease_class")
 HTTP_HISTORY_FIELDS = (
     "ts",
     "verb",
@@ -324,7 +322,7 @@ def next_call(argv):
         if verb == "up" and "--resume" in rest[:-1]:
             return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
         tool = NEXT_TOOLS.get(verb)
-        if tool and "--host" not in rest:
+        if tool and "--ssh-target" not in rest:
             args = {}
             words = iter(rest)
             for word in words:
@@ -603,7 +601,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             m,
             resume=resume,
             session_bound=True,
-            config_name=args.get("config"),
+            config_name=args.get("compute_configuration"),
             name=args.get("name"),
             net=args.get("net"),
             size=args.get("size"),
@@ -731,7 +729,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "Create a lease: a draft on a compute configuration with a guest, then verify SSH "
             "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
             {
-                "config": {"type": "string", "description": "Configuration name."},
+                "compute_configuration": {"type": "string", "description": "Name."},
                 "name": {"type": "string", "description": "dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},

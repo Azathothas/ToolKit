@@ -38,7 +38,8 @@ def cost_evidence(home, *, estimate=None, balance=None):
             min=15555,
             max=15556,
             samples=3,
-            scope="MEASURED 2026-12-17 with agent_spawn and agent_result. Three direct first turns including prompts.",
+            scope="MEASURED 2026-12-17 with worker_spawn and worker_result. Three direct first turns including "
+            "prompts.",
         ),
     }
 

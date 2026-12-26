@@ -92,7 +92,7 @@ def test_completed_member_has_own_advice(dispatcher, monkeypatch):
     call(d, "spawn", **unsubmitted(d, "left")["arguments"])
     finish_batch(d, "job", 3)
     own = call(d, "result", name="left", turn=3, ack=True)
-    assert not own.get("unsent_members") and (own.get("next_call") or {}).get("tool") != "agent_spawn"
+    assert not own.get("unsent_members") and (own.get("next_call") or {}).get("tool") != "worker_spawn"
     batch = call(d, "result", name="job")
     left = next(p for p in batch["assignments"] if p["name"] == "left")
     assert not left.get("unsent_members") and batch["unsent_members"][0]["name"] == "right"
@@ -163,8 +163,8 @@ def test_pinned_failure_separates_retry(dispatcher, monkeypatch, superseded):
         d.team._save(row)
     historical = call(d, "result", name="right", turn=1, ack=True)
     assert ("worker_unavailable" if superseded else "turn_timeout") in historical["suggested_action"]
-    assert historical["background_call"]["tool"] == "agent_spawn" and not historical.get("retry_safe")
-    assert (historical.get("next_call") or {}).get("tool") != "agent_spawn"
+    assert historical["background_call"]["tool"] == "worker_spawn" and not historical.get("retry_safe")
+    assert (historical.get("next_call") or {}).get("tool") != "worker_spawn"
 
 
 def test_active_summary_after_member_only_failure(dispatcher):

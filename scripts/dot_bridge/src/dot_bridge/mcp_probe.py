@@ -11,11 +11,12 @@ from pathlib import Path
 
 import httpx
 
+from .agent_spec import is_worker_tool
 from .errors import ValidationError, redact_text
 from .install_mcp import probe_spec
 
 _PROTOCOL = "2025-06-18"
-_AGENT_TOOLS = ("agent_spawn", "agent_wait", "agent_result", "agent_close")
+_AGENT_TOOLS = ("worker_spawn", "worker_wait", "worker_result", "worker_close")
 
 
 def _messages(response: httpx.Response) -> Iterator[dict]:
@@ -79,7 +80,7 @@ class Peer:
 
     def tool(self, name: str, /, **arguments) -> dict:
         params = {"name": name, "arguments": arguments}
-        if name == "agent_wait":
+        if name == "worker_wait":
             params["_meta"] = {"progressToken": self.counter + 1}
         reply = self.request("tools/call", params)
         content = reply.get("content", [])
@@ -113,7 +114,7 @@ def worker_evidence(
     name: str | None = None,
     turn: int | None = None,
 ) -> dict:
-    """Summarize one verbose agent_result. Missing proof is never a successful verification."""
+    """Summarize one verbose worker_result. Missing proof is never a successful verification."""
     from .worker_plane import BILLING_BASIS
 
     settings = result.get("settings") or {}
@@ -188,7 +189,7 @@ def _spawn(peer: Peer) -> dict:
         submission["force"] = True
 
     def submit():
-        data = peer.tool("agent_spawn", **submission)
+        data = peer.tool("worker_spawn", **submission)
         if data.get("name") != name or not data.get("status"):
             raise ValidationError("Invalid spawn receipt.")
         return data
@@ -208,7 +209,7 @@ def _spawn(peer: Peer) -> dict:
     failure = None
     try:
         for _ in range(20):
-            wait = peer.tool("agent_wait", names=[name], timeout=30)
+            wait = peer.tool("worker_wait", names=[name], timeout=30)
             ready = wait.get("ready") or []
             if isinstance(ready, dict):
                 ready = [ready]
@@ -219,11 +220,11 @@ def _spawn(peer: Peer) -> dict:
                     or matched.get("error_code")
                     or matched.get("turn", turn) != turn
                 ):
-                    raise ValidationError("agent_wait: failed or mismatched turn.")
+                    raise ValidationError("worker_wait: failed or mismatched turn.")
                 break
         else:
-            raise ValidationError("agent_wait: no result after 20 waits.")
-        result = peer.tool("agent_result", name=name, turn=turn or 1, verbose=True)
+            raise ValidationError("worker_wait: no result after 20 waits.")
+        result = peer.tool("worker_result", name=name, turn=turn or 1, verbose=True)
         evidence = worker_evidence(result, receipt.get("model"), receipt.get("effort"), name=name, turn=turn)
         if (
             matched.get("status") != "completed"
@@ -234,7 +235,7 @@ def _spawn(peer: Peer) -> dict:
             evidence["verified"] = False
         marker = str(result.get("text", "")).strip() == "REMOTE_OK"
         if result.get("status") != "completed" or (evidence["verified"] and not marker):
-            raise ValidationError("agent_result: worker failed or returned the wrong marker.")
+            raise ValidationError("worker_result: worker failed or returned the wrong marker.")
         summary = {
             **evidence,
             "status": "completed" if evidence["verified"] else "degraded",
@@ -251,7 +252,7 @@ def _spawn(peer: Peer) -> dict:
             if attempt:
                 time.sleep(1)
             try:
-                closed = peer.tool("agent_close", name=name)
+                closed = peer.tool("worker_close", name=name)
             except ValidationError:
                 continue
             if closed.get("status") == "closed" and closed.get("remote_archive") in ("confirmed", "not_needed"):
@@ -297,11 +298,11 @@ def _inspect(peer: Peer, spawn: bool) -> dict:
         and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}(?:\+[a-f0-9]{12})?", server_version)
         else None,
         "tool_count": len(tools),
-        "agent_tools": sorted(t for t in tools if t.startswith("agent_") and _field(t)),
+        "agent_tools": sorted(t for t in tools if is_worker_tool(t) and _field(t)),
         "capabilities": None,
     }
-    if "agent_capabilities" in tools:
-        caps = peer.tool("agent_capabilities")
+    if "bridge_capabilities" in tools:
+        caps = peer.tool("bridge_capabilities")
         defaults = caps.get("defaults") or {}
         selected = {k: _field(defaults.get(k)) for k in ("backend", "model", "effort")}
         effort = defaults.get("effort")

@@ -706,7 +706,8 @@ def handle_of(host):
     return name
 
 
-GUEST_NAME = re.compile(r"[1-9][0-9]*v[0-9]+g[1-9][0-9]*d-dots-draft-[0-9]{17}")
+# A guest that 0.1.x or an early 0.2.0 build named has a `dots` segment. It keeps that name while it runs.
+GUEST_NAME = re.compile(r"[1-9][0-9]*v[0-9]+g[1-9][0-9]*d-(?:dots-)?draft-[0-9]{17}")
 
 
 HUMAN_ALIAS = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -754,7 +755,7 @@ def resolve_handle(manager, host):
         worker = guest_aliases(manager.records()).get(value)
         if not worker:
             raise BridgeError(
-                f"No lease of this profile is named {value}. dot_bridge compute ls lists the names.",
+                f"No lease of this profile is named {value}. dot_bridge compute list lists the names.",
                 code=NO_ACTIVE_RECORD,
             )
         return worker
@@ -1320,7 +1321,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         proxy.extend(["--route", route])
     if host_plane:
         require(route == "portal", "Container sessions require the owner portal.")
-        proxy = [*base, "compute", "proxy", "--host"]
+        proxy = [*base, "compute", "proxy", "--ssh-target", "container"]
     path = (client.parent / "known_hosts").as_posix()
     require('"' not in path, "Cannot quote the local SSH pin file.")
     options = [

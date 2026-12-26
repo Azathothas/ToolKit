@@ -326,7 +326,7 @@ def retry_fields(row, turn, member):
         retry_target = target if turn.get("follow_up") == "dropped" else member
         args["request_key"] = stored_key or retry_key(row, retry_target, turn["turn"], "spawn" if spawn else "send")
     return dict(
-        tool="agent_spawn" if spawn else "agent_send",
+        tool="worker_spawn" if spawn else "worker_send",
         arguments=args,
         required=list(dict.fromkeys(required)),
         reusable=reusable,
@@ -396,7 +396,7 @@ def observations(row, store):
                     item["accepted_turn"] = _accepted_turn(row, number)
                     retry = item["unsent"] = retry_fields(row, t, h)
                     if (
-                        retry["tool"] == "agent_spawn"
+                        retry["tool"] == "worker_spawn"
                         and retry["repeated"]
                         and len(row["helpers"]) > 1
                         and rejected(t, h)
@@ -439,7 +439,7 @@ def observations(row, store):
                         )
                         retry.update(arguments=args, member=h, repeated=False, required=required)
                         item["rejection_proof"] = dict(turn=number, submission="rejected", remote_turn_created=False)
-                    elif retry["tool"] == "agent_spawn" and not retry["reusable"] and not row.get("held_workspace"):
+                    elif retry["tool"] == "worker_spawn" and not retry["reusable"] and not row.get("held_workspace"):
                         batch_key = batch_key or retry["arguments"]["request_key"]
                         retry["arguments"]["request_key"] = batch_key
                 yield item

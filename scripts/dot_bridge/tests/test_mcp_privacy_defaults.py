@@ -13,6 +13,7 @@ from test_mcp_concurrency import active
 from test_zero_setup import managed as managed
 
 from dot_bridge import cli, install_mcp
+from dot_bridge.agent_spec import is_worker_tool
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.backend import DotsBackendClient, RoomSendUncertainError
 from dot_bridge.errors import AsbRpcError, BackendError, BridgeError, UpstreamForbidden
@@ -25,19 +26,19 @@ from dot_bridge.worker_plane import StrategyFailed, WorkerPool
 def test_default_inventory_and_explicit_full(tmp_path):
     parser = cli._build_parser()
     ctx = resolve_profile(codex_home=tmp_path)
-    for command, default in (("mcp", "agents"), ("install-mcp", None), ("setup-profile", "agents")):
+    for command, default in (("mcp", "workers"), ("install-mcp", None), ("setup-profile", "workers")):
         assert parser.parse_args([command]).tool_set == default
         assert parser.parse_args([command, "--tool-set", "full"]).tool_set == "full"
     d = McpDispatcher(ctx)
     try:
         listing = d.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]
-        assert len(listing) == 8 and all(t["name"].startswith("agent_") for t in listing)
+        assert len(listing) == 8 and all(is_worker_tool(t["name"]) for t in listing)
         assert "error" in d.handle_message({"id": 2, "method": "tools/call", "params": {"name": "dot_quota"}})
     finally:
         d.close()
 
 
-@pytest.mark.parametrize("selection", ["agents", "full"])
+@pytest.mark.parametrize("selection", ["workers", "full"])
 def test_install_explicit_tool_set(tmp_path, capsys, selection):
     args = ["--codex-home", str(tmp_path), "install-mcp", "--json"]
     if selection == "full":
@@ -47,13 +48,13 @@ def test_install_explicit_tool_set(tmp_path, capsys, selection):
         result = json.loads(capsys.readouterr().out)["results"][0]
         assert result["changed"] is changed
         entry = result["entry"]
-        assert entry["args"][-3:] == ["mcp", "--tool-set", selection]
+        assert entry["args"][2:] == (["mcp", "--tool-set", "full"] if selection == "full" else ["mcp"])
         assert install_mcp.inspect_server(entry, tmp_path)["tool_set"] == selection
 
 
 @pytest.mark.parametrize(
     "previous, expected",
-    [([], "agents"), (["--tool-set=full"], "full"), (["--tool-set", "full", "--tool-set=agents"], "agents")],
+    [([], "workers"), (["--tool-set=full"], "full"), (["--tool-set", "full", "--tool-set=workers"], "workers")],
 )
 def test_migrate_once_without_losing_policy(tmp_path, monkeypatch, previous, expected):
     monkeypatch.setattr(install_mcp, "_account_setup", lambda *a, **kw: "")
@@ -69,8 +70,7 @@ def test_migrate_once_without_losing_policy(tmp_path, monkeypatch, previous, exp
         "--codex-home",
         str(tmp_path.resolve()),
         "mcp",
-        "--tool-set",
-        expected,
+        *([] if expected == "workers" else ["--tool-set", expected]),
         "--disable-file-tools",
         "--default-effort",
         "xhigh",
@@ -266,7 +266,7 @@ def test_stdio_wait_consumes_only_after_flush(tmp_path, monkeypatch, failure):
         row = d.team._load(d.team._path("task"))
         row.update(status="completed", inflight={}, turns=[dict(turn=1, status="completed", text="answer", error=None)])
         d.team._save(row)
-    request = {"id": 1, "method": "tools/call", "params": {"name": "agent_wait", "arguments": {"timeout": 0}}}
+    request = {"id": 1, "method": "tools/call", "params": {"name": "worker_wait", "arguments": {"timeout": 0}}}
     output = Mock()
     if failure == "encoding":
         output.write.side_effect = UnicodeEncodeError("ascii", "\u2603", 0, 1, "invalid")
@@ -282,9 +282,9 @@ def test_stdio_wait_consumes_only_after_flush(tmp_path, monkeypatch, failure):
             run_stdio_server(d, stdin=io.StringIO(json.dumps(request) + "\n"), stdout=output)
         first = json.loads(output.write.call_args.args[0])["result"]["structuredContent"]["ready"]
         assert first[0]["text"] == "answer"
-        retry = invoke(d, "agent_wait", timeout=0)["structuredContent"]["ready"]
+        retry = invoke(d, "worker_wait", timeout=0)["structuredContent"]["ready"]
         assert [r["completion_id"] for r in retry] == ([first[0]["completion_id"]] if failure else [])
-        assert not invoke(d, "agent_wait", timeout=0)["structuredContent"]["ready"]
+        assert not invoke(d, "worker_wait", timeout=0)["structuredContent"]["ready"]
     finally:
         d.close()
 
@@ -369,7 +369,7 @@ def test_resource_labels_and_paging_survive():
 def test_full_inventory_and_private_contact_records(full):
     d, _ = full
     specs = d.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]
-    assert {"dot_quota", "dot_usage", "dot_read", "env_status", "agent_wait"} <= {s["name"] for s in specs}
+    assert {"dot_quota", "dot_usage", "dot_read", "env_status", "worker_wait"} <= {s["name"] for s in specs}
     for spec in specs:
         prop = spec["inputSchema"]["properties"].get("include_personal")
         if spec["name"].startswith("dot_"):
@@ -405,7 +405,7 @@ def test_managed_missing_source_explains_acquisition(tmp_path, managed, monkeypa
         assert page["remote_turn_created"] is False
         # A released managed worker needs a fresh spawn (H8).
         assert page["next_call"] is None
-        assert page["next_call_template"]["tool"] == "agent_spawn"
+        assert page["next_call_template"]["tool"] == "worker_spawn"
         assert page["next_call_template"]["required"] == ["files"]
         assert not managed.asb.added
     finally:

@@ -28,7 +28,7 @@ NODE_WAIT_S, OBSERVE_S = 90, 300
 FAILURES = (Exception,)
 NO_INTERNET = (
     "The container has no internet, because its direct connection to the tailnet is lost. Save your work, then run "
-    "dot_bridge compute repair HANDLE --restart. It starts the container again without that connection, which ends "
+    "dot_bridge compute repair LEASE --restart. It starts the container again without that connection, which ends "
     "every program in it."
 )
 

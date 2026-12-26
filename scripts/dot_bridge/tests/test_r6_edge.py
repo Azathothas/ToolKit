@@ -454,15 +454,15 @@ def test_probe_proof(monkeypatch, case):
         action = params["name"]
         args = params["arguments"]
         calls.append((action, args))
-        if action == "agent_spawn":
+        if action == "worker_spawn":
             if case == "bad_reply" and len(calls) == 1:
                 return {"content": 42}
             data = dict(name=args["name"], turn=1, status="running", model="alpha", effort="high")
-        elif action == "agent_wait":
+        elif action == "worker_wait":
             data = dict(
                 ready=[dict(name=args["names"][0], turn=1, status="failed" if case == "failed" else "completed")]
             )
-        elif action == "agent_result":
+        elif action == "worker_result":
             assert args["turn"] == 1
             worker = dict(
                 route="dot_worker",
@@ -494,7 +494,7 @@ def test_probe_proof(monkeypatch, case):
 
     monkeypatch.setattr(peer, "request", request)
     if case == "failed":
-        with pytest.raises(ValidationError, match="agent_wait"):
+        with pytest.raises(ValidationError, match="worker_wait"):
             mcp_probe._spawn(peer)
     else:
         result = mcp_probe._spawn(peer)
@@ -503,7 +503,7 @@ def test_probe_proof(monkeypatch, case):
             assert result["billing_basis"] == "client_service_label"
         if case == "bad_reply":
             assert calls[0] == calls[1]
-    assert calls[-1][0] == "agent_close"
+    assert calls[-1][0] == "worker_close"
 
 
 @pytest.mark.parametrize(
@@ -578,9 +578,9 @@ def test_roster_and_usage_counts():
         assert "private" not in output
         return output
 
-    assert "workers=1 running=1" in render("agent_list", dict(agents=[dict(name="private", status="running")]))
-    assert "ready=0 pending=1" in render("agent_wait", dict(ready=[], pending=["private"]))
-    assert "worker_tokens=65" in render("agent_result", dict(text="private", usage=dict(total_tokens=65)))
+    assert "workers=1 running=1" in render("worker_list", dict(agents=[dict(name="private", status="running")]))
+    assert "ready=0 pending=1" in render("worker_wait", dict(ready=[], pending=["private"]))
+    assert "worker_tokens=65" in render("worker_result", dict(text="private", usage=dict(total_tokens=65)))
     usage = dict(input_tokens=100, cached_input_tokens=70, output_tokens=20)
     assert "excluding_cached_input=50" in watch_codex.render(dict(type="turn.completed", usage=usage))
 
@@ -637,15 +637,15 @@ def test_acceptance_fork(tmp_path, monkeypatch, strategy):
             return {"tools": [{"name": t} for t in mcp_probe._AGENT_TOOLS]}
         args = params["arguments"]
         tool = params["name"]
-        if tool == "agent_spawn":
+        if tool == "worker_spawn":
             return {
                 "structuredContent": dict(name=args["name"], turn=1, status="running", model="alpha", effort="high")
             }
-        if tool == "agent_wait":
+        if tool == "worker_wait":
             return {"structuredContent": {"ready": [dict(name=args["names"][0], turn=1, status="completed")]}}
-        if tool == "agent_close":
+        if tool == "worker_close":
             return {"structuredContent": {"status": "closed", "remote_archive": "confirmed"}}
-        assert args["turn"] == 1 and tool == "agent_result"
+        assert args["turn"] == 1 and tool == "worker_result"
         name = args["name"]
         marker = name.removeprefix("acceptance-")
         marker = f"=== FILE: probe.txt ===\n{marker}\n=== END FILE ==="
@@ -676,4 +676,4 @@ def test_acceptance_fork(tmp_path, monkeypatch, strategy):
     acceptance._mcp(report, tmp_path, live=True, model="alpha", effort="high", timeout=2)
     checks = {c.check: c for c in report.checks}
     assert checks["live_agent_cycle"].ok is (strategy == "fork")
-    assert checks["agent_close"].ok
+    assert checks["worker_close"].ok

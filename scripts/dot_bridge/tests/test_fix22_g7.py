@@ -414,7 +414,7 @@ def test_release_receipt_does_not_mean_closed(tmp_path):
     )
     dispatcher = Mock()
     dispatcher._agent_team.return_value = team
-    with pytest.raises(BridgeError, match="released.*agent_spawn"):
+    with pytest.raises(BridgeError, match="released.*worker_spawn"):
         mcp_stdio._env_access(dispatcher, {"worker": "review"}, Mock())
     dispatcher._get_clients.assert_not_called()
 
@@ -604,7 +604,7 @@ def test_pending_preflight_does_not_report_ready(tmp_path):
     marker.parent.mkdir(exist_ok=True)
     marker.touch()
     result = env.executor_preflight(tmp_path, FakeBackend(), FakeAsb([ready_config()]))
-    assert not result["ready"] and result["next_call"] == "dot_bridge cloudenv update"
+    assert not result["ready"] and result["next_call"] == "dot_bridge configuration update"
 
 
 def test_first_use_reports_cleanup(snapshot, monkeypatch):
@@ -751,7 +751,7 @@ def test_q7_default_client_reads_last_known_while_probe_pending(tmp_path, monkey
         assert "capability_cache" not in reply
         release.set()
         action = reply["next_call"]
-        assert action["tool"] == "agent_capabilities"
+        assert action["tool"] == "bridge_capabilities"
         result = tool(two, "capabilities", **action["arguments"])["structuredContent"]
         assert result["cloud_config_state"]["offline"] == "unavailable"
     finally:
@@ -844,9 +844,9 @@ def test_stale_create_recommends_verified_update(tmp_path):
     asb = FakeAsb([ready_config(install_script="stale")])
     out, code = cloud.cloudenv_command(asb, tmp_path, "create")
     assert code and out["status"] == "unverified"
-    assert out["next_call"] == "dot_bridge cloudenv verify"
+    assert out["next_call"] == "dot_bridge configuration verify"
     report, code = cloud.cloudenv_command(asb, tmp_path, "verify")
-    assert code and report["next_call"] == "dot_bridge cloudenv update"
+    assert code and report["next_call"] == "dot_bridge configuration update"
 
 
 @pytest.mark.parametrize("binding", ["exact", "different", "missing"])
@@ -932,7 +932,7 @@ def test_failed_operation_archives_thread_without_unsafe_retry(snapshot, monkeyp
             cloud.cloudenv_command(asb, snapshot.home, "update")
         assert len(asb.keys) == 1
     else:
-        assert report["next_call"] == "dot_bridge cloudenv update"
+        assert report["next_call"] == "dot_bridge configuration update"
         asb.phase = "running"
         assert cloud.cloudenv_command(asb, snapshot.home, "update")[0]["published"]
 
@@ -974,7 +974,7 @@ def test_saved_selection_recovery_does_not_repeat_verify(tmp_path):
 
 @pytest.mark.parametrize("verb", ["verify", "update", "build"])
 def test_missing_config_explains_creation(tmp_path, verb):
-    with pytest.raises(cloud.CloudEnvConfigError, match="cloudenv create"):
+    with pytest.raises(cloud.CloudEnvConfigError, match="configuration create"):
         cloud.cloudenv_command(FakeAsb(), tmp_path, verb)
 
 

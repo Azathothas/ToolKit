@@ -63,7 +63,7 @@ def test_probe_reflection_and_version():
         peer.request.side_effect = [
             {"protocolVersion": "2025-06-18", "serverInfo": {"name": name, "version": "0.1.0"}},
             {},
-            {"tools": [{"name": "agent_capabilities"}]},
+            {"tools": [{"name": "bridge_capabilities"}]},
         ]
         peer.tool.return_value = {"defaults": {"model": "ghp_" + "a" * 36}}
         return mcp_probe._inspect(peer, False)
@@ -79,11 +79,11 @@ def test_probe_route_before_marker(route):
     marker = "REMOTE_OK"
 
     def tool(action, **args):
-        if action == "agent_spawn":
+        if action == "worker_spawn":
             return dict(name=args["name"], turn=1, status="running", model="alpha", effort="high")
-        if action == "agent_wait":
+        if action == "worker_wait":
             return {"ready": [dict(name=args["names"][0], turn=1, status="completed")]}
-        if action == "agent_result":
+        if action == "worker_result":
             assert args["verbose"] and args["turn"] == 1
             if route == "unknown":
                 return dict(name=args["name"], turn=1, status="completed", text=marker)
@@ -115,15 +115,15 @@ def test_mcp_cycle_requires_proof(tmp_path, monkeypatch, case):
             return {"tools": [{"name": name} for name in mcp_probe._AGENT_TOOLS]}
         action = params["name"]
         args = params["arguments"]
-        if action == "agent_spawn":
+        if action == "worker_spawn":
             assert args["model"] == "alpha" and args["effort"] == "high"
             return {
                 "structuredContent": dict(name=args["name"], turn=1, status="running", model="alpha", effort="high")
             }
-        if action == "agent_wait":
+        if action == "worker_wait":
             status = "failed" if case == "failed" else "completed"
             return {"structuredContent": {"ready": [dict(name=args["names"][0], turn=1, status=status)]}}
-        if action == "agent_result":
+        if action == "worker_result":
             assert args["verbose"] and args["turn"] == 1
             name = args["name"]
             marker = name.removeprefix("acceptance-")
@@ -140,7 +140,7 @@ def test_mcp_cycle_requires_proof(tmp_path, monkeypatch, case):
             if case == "unverified":
                 worker["effort_evidence"] = "requested"
             return {"content": [{"text": marker}], "structuredContent": row}
-        assert action == "agent_close"
+        assert action == "worker_close"
         return {"structuredContent": {"status": "closed", "remote_archive": "confirmed"}}
 
     monkeypatch.setattr(acceptance, "StdioRpc", lambda *a, **kw: Mock(request=request))
@@ -149,7 +149,7 @@ def test_mcp_cycle_requires_proof(tmp_path, monkeypatch, case):
     acceptance._mcp(report, tmp_path, live=True, model="alpha", effort="high", timeout=2)
     checks = {c.check: c for c in report.checks}
     assert checks["live_agent_cycle"].ok is (case == "fork")
-    assert checks["agent_close"].ok
+    assert checks["worker_close"].ok
     if case == "fallback":
         assert "fallback=True" in checks["live_agent_cycle"].detail
 

@@ -264,7 +264,7 @@ def test_full_tool_set_reports_the_reporters_cases_as_typed_errors(full):
     for tool, extra in (("env_status", {}), ("env_read", {"path": "/etc/hostname"})):
         out = call(tool, target="dot-workspace", **extra)["structuredContent"]
         assert out["error_code"] == "workspace_offline", out
-        assert "dot_environment_action(action='wake')" in out["error"] and out["retryable"] is False
+        assert "dot_cloud_computer_action(action='wake')" in out["error"] and out["retryable"] is False
     upstream.status = "connecting"
     out = call("env_read", target="dot-workspace", path="/etc/hostname")["structuredContent"]
     assert out["error_code"] == "cloud_env_connecting" and out["retry_after_s"] == 5
@@ -403,4 +403,4 @@ def test_cloudenv_verify_lists_the_pending_publication_as_a_check_with_its_actio
     assert code == 1 and report["ok"] is False
     assert report["checks"]["snapshot_published"] is False
     assert [k for k, v in report["checks"].items() if not v] == ["snapshot_published"]
-    assert "cloudenv update" in report["action"]
+    assert "configuration update" in report["action"]

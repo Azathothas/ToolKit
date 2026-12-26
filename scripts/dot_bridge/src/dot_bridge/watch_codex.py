@@ -37,17 +37,17 @@ def _worker_counts(item: dict) -> str:
     if not isinstance(data, dict):
         return ""
     agents = data.get("agents")
-    if item.get("tool") == "agent_list" and isinstance(agents, list):
+    if item.get("tool") == "worker_list" and isinstance(agents, list):
         counts = []
         for state in ("queued", "running", "completed", "failed", "stopping"):
             n = sum(isinstance(row, dict) and row.get("status") == state for row in agents)
             if n:
                 counts.append(f"{state}={n}")
         return " ".join([f"workers={len(agents)}", *counts])
-    if item.get("tool") == "agent_wait":
+    if item.get("tool") == "worker_wait":
         return " ".join(f"{key}={len(data[key])}" for key in ("ready", "pending") if isinstance(data.get(key), list))
     usage = data.get("usage")
-    if item.get("tool") == "agent_result" and isinstance(usage, dict):
+    if item.get("tool") == "worker_result" and isinstance(usage, dict):
         return "worker_tokens=" + _number(usage.get("total_tokens"))
     return ""
 

@@ -404,7 +404,7 @@ def test_http_workspace_requires_separate_root_and_rechecks_adoption(tmp_path):
     (root / "nested" / "source").mkdir(parents=True)
     try:
         listing = d._handle_tools_list(profile)["tools"]
-        schema = next(t for t in listing if t["name"] == "agent_spawn")["inputSchema"]["properties"]
+        schema = next(t for t in listing if t["name"] == "worker_spawn")["inputSchema"]["properties"]
         assert schema["workspace"]["enum"] == ["off"] and "workspace_root" not in schema
         for scope in ("disabled", "outside"):
             if scope == "outside":
@@ -413,7 +413,7 @@ def test_http_workspace_requires_separate_root_and_rechecks_adoption(tmp_path):
                 d,
                 profile,
                 scope,
-                "agent_spawn",
+                "worker_spawn",
                 name="w",
                 backend="codex",
                 workspace="read",
@@ -433,8 +433,8 @@ def test_http_workspace_requires_separate_root_and_rechecks_adoption(tmp_path):
             row.update(workspace="read", workspace_root=str(tmp_path), owner="0" * 32)
             d.team._save(row)
         # Transport ownership must be checked before looking at private workspace settings.
-        assert rpc(d, profile, "outside", "agent_adopt", name="local")["code"] == "not_owner"
-        assert rpc(d, profile, "outside", "agent_send", name="local", message="more")["code"] == "not_owner"
+        assert rpc(d, profile, "outside", "worker_adopt", name="local")["code"] == "not_owner"
+        assert rpc(d, profile, "outside", "worker_send", name="local", message="more")["code"] == "not_owner"
     finally:
         d.close()
 
@@ -586,7 +586,7 @@ def test_unrelated_stdio_roster_while_env_command_blocks(dispatcher, monkeypatch
         command = executor.submit(call_tool, 1, "env_exec", worker="w", argv=["pwd"])
         try:
             assert entered.wait(1)
-            result = executor.submit(call_tool, 2, "agent_list").result(timeout=1)
+            result = executor.submit(call_tool, 2, "worker_list").result(timeout=1)
             assert result["structuredContent"]["agents"] == []
         finally:
             gate.set()

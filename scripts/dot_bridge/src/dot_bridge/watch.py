@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Local WebSocket watcher and relay (`dot_bridge watch`).
+"""Local WebSocket watcher and relay (`dot_bridge dot watch`).
 
 Zero open ports: subscribes to `calpico-chatgpt-messaging` (and optional room live
 topic), reconnects with backoff using `last_offset` on WebSocket drops, emits

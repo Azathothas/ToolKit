@@ -62,8 +62,8 @@ CLIENT_FILES = {
 
 def add_parser(parser, parent):
     sub = parser.add_subparsers(dest="machine_action", required=True)
-    add = sub.add_parser("add", parents=[parent], help="Register a Linux machine for agent_spawn environment=machine.")
-    add.add_argument("name", metavar="NAME", help="Name for agent_spawn. Also the SSH host unless --host names one.")
+    add = sub.add_parser("add", parents=[parent], help="Register a Linux machine for worker_spawn environment=machine.")
+    add.add_argument("name", metavar="NAME", help="Name for worker_spawn. Also the SSH host unless --host names one.")
     add.add_argument("--host", metavar="HOST", help="SSH host alias or [user@]hostname.")
     add.add_argument("--ssh-config", type=Path, metavar="FILE", help="OpenSSH config file that defines the host.")
     add.add_argument("--lease", metavar="LEASE", help="Use a compute lease of this profile, by handle or guest name.")
@@ -289,8 +289,8 @@ STEPS = {
     "machine_not_ready": "Run dot_bridge machine check {name} on the PC.",
     "machine_tunnel_down": "Run dot_bridge machine check {name} on the PC. The tunnel reconnects by itself.",
     "invalid_response": "Run dot_bridge machine check {name} on the PC.",
-    "worker_lost": "Call agent_close, then agent_spawn.",
-    "worker_closing": "Call agent_spawn with a new name.",
+    "worker_lost": "Call worker_close, then worker_spawn.",
+    "worker_closing": "Call worker_spawn with a new name.",
     "not_submitted": "Nothing ran. Call it again.",
 }
 
@@ -633,7 +633,7 @@ def remove(home, name, *, force=False):
     # A registration of another PC runs nothing for this one, whatever its copied records say.
     if name in ours(rows, home) and (busy := running_on(home, name)) and not force:
         raise BridgeError(
-            f"Workers run on {name}: {', '.join(busy)}. Close them with agent_close, or repeat with --force.",
+            f"Workers run on {name}: {', '.join(busy)}. Close them with worker_close, or repeat with --force.",
             code="machine_busy",
             details=dict(workers=busy, retryable=False),
         )

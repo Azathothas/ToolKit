@@ -124,7 +124,7 @@ def test_remote_inline_round_trip_and_verbose_extraction(remote, tmp_path):
     asb.script = emit_file
     listing = client.post("/mcp", json=rpc("tools/list")).json()["result"]["tools"]
     for spec in listing:
-        if spec["name"] in ("agent_spawn", "agent_send"):
+        if spec["name"] in ("worker_spawn", "worker_send"):
             assert spec["inputSchema"]["properties"]["files"]["items"]["type"] == "object"
     files = [{"path": "dir/in.txt", "content": "h\u00e9llo\r\n"}]
     for action, kwargs in [("spawn", dict(prompt="read")), ("send", dict(message="again"))]:
@@ -212,7 +212,7 @@ def test_simultaneous_send_identity_and_replay(dispatcher):
                 "id": name,
                 "method": "tools/call",
                 "params": {
-                    "name": "agent_send",
+                    "name": "worker_send",
                     "arguments": {"name": name, "message": "again", "request_key": "next-" + name},
                 },
             }
@@ -284,7 +284,7 @@ def test_timeout_alias_and_compact_help(dispatcher):
     d, _ = dispatcher
     tools = d.handle_message({"id": 5, "method": "tools/list"})["result"]["tools"]
     by_name = {t["name"]: t for t in tools}
-    props = by_name["agent_spawn"]["inputSchema"]["properties"]
+    props = by_name["worker_spawn"]["inputSchema"]["properties"]
     assert "timeout" not in props and "seconds" in props["timeout_s"]["description"]
     assert sum("Dot credits" in t["description"] for t in tools) == 1
     assert "=== FILE: hello.py ===\nprint(1)" in agent_spec.QUESTION_RULE
@@ -315,7 +315,7 @@ def test_root_before_and_after_write(dispatcher, tmp_path):
 
         msg = rpc(
             "tools/call",
-            name="agent_result",
+            name="worker_result",
             arguments=dict(name="w", root_index=1, verbose=True, **kwargs),
             _meta={"progressToken": "write"},
         )

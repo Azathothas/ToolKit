@@ -170,7 +170,8 @@ class Scanner:
         self.applied = {rn["id"] for rn in self.renames if rn.get("status") == "applied"}
         self.applied_from: dict = {}
         for rn in self.renames:
-            if rn.get("status") == "applied":
+            # The rows of tools/rename_020.py have a guard that knows the contexts: tests/test_names_020.py.
+            if rn.get("status") == "applied" and "rename_020" not in rn.get("applied_in", ""):
                 for old in rn.get("from", []):
                     self.applied_from.setdefault(rn["surface"], []).append((old, rn["id"]))
         self.pending_words: set = set()

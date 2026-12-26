@@ -219,14 +219,14 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
     a.close()
 
 
-# --- 3. agent_close of a name that never existed ---
+# --- 3. worker_close of a name that never existed ---
 
 
 def test_close_refuses_an_unknown_name_and_stays_idempotent_for_a_closed_one(tmp_path, bundle):
     a = client(tmp_path, "host", bundle)
     refused = call(a, "close", name="never-existed")
     assert refused["isError"] and refused["structuredContent"]["code"] == "unknown_id"
-    assert "Check agent_list" in json.dumps(refused["structuredContent"])
+    assert "Check worker_list" in json.dumps(refused["structuredContent"])
     assert not call(a, "spawn", name="solo", prompt="hi", backend="dots")["isError"]
     _wait(a, names=("solo",))
     first = call(a, "close", name="solo")["structuredContent"]
@@ -273,7 +273,7 @@ def test_legacy_records_do_not_flag_the_registry_and_unreadable_ones_say_why(tmp
 def test_a_batch_without_a_name_is_named_after_its_first_assignment(tmp_path, bundle):
     a = client(tmp_path, "host", bundle)
     schema = next(t for t in a.handle_message({"id": 9, "method": "tools/list"})["result"]["tools"])
-    assert schema["name"] == "agent_spawn" and "name" not in schema["inputSchema"].get("required", [])
+    assert schema["name"] == "worker_spawn" and "name" not in schema["inputSchema"].get("required", [])
     tasks = [{"name": "cli", "prompt": "one"}, {"name": "tests", "prompt": "two"}]
     out = call(a, "spawn", backend="dots", assignments=tasks, request_key="k1")
     assert not out["isError"], out
@@ -284,7 +284,7 @@ def test_a_batch_without_a_name_is_named_after_its_first_assignment(tmp_path, bu
     clash = call(a, "spawn", backend="dots", assignments=[{"name": "cli", "prompt": "x"}])
     assert clash["isError"] and clash["structuredContent"]["code"] == "name_in_use"
     missing = call(a, "spawn", backend="dots", prompt="no name")
-    assert missing["isError"] and 'agent_spawn(name="review"' in missing["structuredContent"]["error"]
+    assert missing["isError"] and 'worker_spawn(name="review"' in missing["structuredContent"]["error"]
     a.close()
 
 
@@ -292,7 +292,7 @@ def test_a_batch_without_a_name_is_named_after_its_first_assignment(tmp_path, bu
 
 
 def test_install_skill_refreshes_the_skill_despite_the_users_own_agents_md(tmp_path):
-    own = "# My rules\nUse agent_spawn from dot_bridge for big jobs.\n"
+    own = "# My rules\nUse worker_spawn from dot_bridge for big jobs.\n"
     (tmp_path / "AGENTS.md").write_text(own, encoding="utf-8")
     done_ = hosts.install_skill(tmp_path, "codex", None, False)
     assert done_["action"] == "install" and done_["skill_current"]

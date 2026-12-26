@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge threads --root-only --json"
+    "command": "dot_bridge dot threads --root-only --json"
   },
   "id": "thread-1",
   "room_id": "room-1"

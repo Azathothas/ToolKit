@@ -100,7 +100,7 @@ def test_early_loss_reuses_exact_key(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", verbose=True)
     assert page["retry_safe"] and page["request_key_reusable"]
-    assert page["next_call"]["tool"] == "agent_spawn"
+    assert page["next_call"]["tool"] == "worker_spawn"
     assert tool(d, "spawn", **dict(SPAWN, prompt="changed"))["isError"]
     count = len(b.asb.added)
     retry = call(d, "spawn", **SPAWN)
@@ -141,7 +141,7 @@ def test_lost_reply_rechecks_pinned_identity(dispatcher, monkeypatch):
     unknown = call(d, "result", name="team", turn=2, verbose=True)
     assert unknown["status"] == "interrupted" and not unknown["retry_safe"]
     assert "No further action" not in unknown["suggested_action"]
-    assert unknown["next_call"]["tool"] == "agent_result"
+    assert unknown["next_call"]["tool"] == "worker_result"
     b.asb.listed_turns[thread] *= 25
     b.asb.listed_turns[thread].append(terminal(turn, "LIME"))
     page = call(d, "result", **unknown["next_call"]["arguments"])
@@ -168,7 +168,7 @@ def check_recovered_pair(d, page):
     assert left["text"] == "FAST"
     step = call(d, "result", name="team", turn=1)["next_call"]
     assert step == dict(
-        tool="agent_result",
+        tool="worker_result",
         arguments=dict(name="right", turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]),
     )
     right = call(d, "result", **step["arguments"])
@@ -191,9 +191,9 @@ def test_orphan_advice(dispatcher, compact):
     wait_ready(d, ["team"])
     orphan(d, snapshot(d))
     row = call(d, "list", name="team", compact=compact)["agents"][0]
-    assert row["status"] == "orphaned" and "agent_close" not in row["recovery"]
+    assert row["status"] == "orphaned" and "worker_close" not in row["recovery"]
     assert row["next_call"] == dict(
-        tool="agent_adopt", arguments=dict(name="team", expected_generation_id=row["generation_id"])
+        tool="worker_adopt", arguments=dict(name="team", expected_generation_id=row["generation_id"])
     )
 
 
@@ -276,7 +276,7 @@ def test_early_followup_retries_once(dispatcher, monkeypatch):
     orphan(d, initial)
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=2)
-    assert page["retry_safe"] and page["next_call"]["tool"] == "agent_send"
+    assert page["retry_safe"] and page["next_call"]["tool"] == "worker_send"
     assert tool(d, "send", **dict(SEND, message="different"))["isError"]
     assert call(d, "send", **SEND)["turn"] == 3
     assert call(d, "send", **SEND)["replayed"]
@@ -293,7 +293,7 @@ def test_unkeyed_early_loss_has_working_retry(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1)
     step = page["next_call"]
-    assert step["tool"] == "agent_spawn" and step["arguments"]["prompt"] == "pear"
+    assert step["tool"] == "worker_spawn" and step["arguments"]["prompt"] == "pear"
     assert step["arguments"]["request_key"] and step["arguments"]["expected_generation_id"] == page["generation_id"]
     assert wait_ready(d, ["team"])[0]["status"] == "interrupted"
     assert call(d, "spawn", **step["arguments"])["turn"] == 2
@@ -318,7 +318,7 @@ def test_orphan_pending_result(dispatcher, monkeypatch):
     interrupted(dispatcher, monkeypatch)
     page = call(d, "result", name="team", turn=1)
     assert page["next_call"] == dict(
-        tool="agent_adopt", arguments=dict(name="team", expected_generation_id=page["generation_id"])
+        tool="worker_adopt", arguments=dict(name="team", expected_generation_id=page["generation_id"])
     )
 
 
@@ -386,7 +386,7 @@ def test_unverified_history_is_recheckable(dispatcher, monkeypatch):
     b.asb.list_items = lambda *args, **kwargs: {"nextCursor": "truncated"}
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", verbose=True)
-    assert not page["retry_safe"] and page["next_call"]["tool"] == "agent_result"
+    assert not page["retry_safe"] and page["next_call"]["tool"] == "worker_result"
     b.asb.listed_turns[req["thread"]] = [terminal(req["turn"])]
     assert call(d, "result", **page["next_call"]["arguments"])["text"] == "PEAR"
 
@@ -400,13 +400,13 @@ def test_only_unsubmitted_batch_member_can_retry(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1)
     assert not page["retry_safe"]
-    assert page["next_call"]["tool"] == "agent_result"
+    assert page["next_call"]["tool"] == "worker_result"
     left = call(d, "result", **page["next_call"]["arguments"])
     assert left["text"] == "FAST"
     own = call(d, "result", name="right", turn=1)
     retry = own["next_call"]
     assert retry == call(d, "result", name="team", turn=1)["next_call"]
-    assert retry["tool"] == "agent_spawn" and own["retry_safe"]
+    assert retry["tool"] == "worker_spawn" and own["retry_safe"]
     assert "assignments" in retry["arguments"] and retry["arguments"]["request_key"] != SPAWN["request_key"]
     assert wait_ready(d, ["right"])[0]["status"] == "interrupted"
     before = len(dispatcher[1].asb.added)
@@ -422,7 +422,7 @@ def test_close_recovering_never_claims_remote_cancel(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     closing = call(d, "close", name="team")
     assert closing["remote_cancel"] == "unavailable"
-    assert closing["next_call"]["tool"] == "agent_wait"
+    assert closing["next_call"]["tool"] == "worker_wait"
     assert call(d, "close", name="team", discard_unread=True)["status"] == "closed"
 
 
@@ -586,7 +586,7 @@ def test_split_during_independent_followup(dispatcher):
         assert current["turn"] == 2
         assert roster(current) == [("left", "completed"), ("right", "running")]
         assert current["pending_turns"] == [1]
-        assert current["next_call"]["tool"] == "agent_wait"
+        assert current["next_call"]["tool"] == "worker_wait"
         live = call(d, "list", compact=True)["agents"][0]["assignment_status"]
         assert live["left"]["turn"] == 2 and live["right"]["turn"] == 1
     finally:

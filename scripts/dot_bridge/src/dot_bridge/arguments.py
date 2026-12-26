@@ -118,7 +118,7 @@ def check_assignment_names(name, assignments):
         field = f"assignments[{index}].name"
         if member in seen:
             raise ValidationError(
-                f"{field} and {seen[member]} both specify {member!r}. Use distinct names when you call agent_spawn."
+                f"{field} and {seen[member]} both specify {member!r}. Use distinct names when you call worker_spawn."
             )
         seen[member] = field
 
@@ -130,7 +130,7 @@ def assignment_setting(index, item, setting, *defaults):
     except BridgeError as exc:
         if not isinstance(exc, ValidationError) and exc.code != "context_window_too_small":
             raise
-        message = f"assignments[{index}] ({item['name']!r}). {exc} Call agent_spawn with a valid setting."
+        message = f"assignments[{index}] ({item['name']!r}). {exc} Call worker_spawn with a valid setting."
         error = ValidationError if isinstance(exc, ValidationError) else BridgeError
         raise error(message, code=exc.code, details=exc.details) from exc
 

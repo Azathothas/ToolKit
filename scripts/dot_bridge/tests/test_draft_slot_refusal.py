@@ -13,7 +13,7 @@ from dot_bridge import env_access as env
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import CloudEnvBusyError, ValidationError
 
-POOL_ADD = "dot_bridge cloudenv pool add 1"
+POOL_ADD = "dot_bridge configuration pool add 1"
 NUMBERED = "dot-bridge vm-pool 2"
 
 
@@ -101,7 +101,7 @@ def test_the_advice_ends_after_it_was_followed(tmp_path):
     before = refused(manager)
     advice = before[before.index("Free, but") :]
     assert advice.index("'dot-bridge compute'") < advice.index(POOL_ADD)
-    assert before.endswith("That configuration stays until dot_bridge cloudenv delete.")
+    assert before.endswith("That configuration stays until dot_bridge configuration delete.")
     for _ in range(4):
         text = refused(manager)
         if POOL_ADD in text:
@@ -125,13 +125,13 @@ def test_the_setup_of_an_older_release_is_one_more_slot(tmp_path, monkeypatch):
     manager, first = busy(tmp_path, old)
     second = manager.start(draft=True)["worker"]
     text = refused(manager)
-    assert first in text and second in text and "not usable" not in text and "cloudenv update" not in text
+    assert first in text and second in text and "not usable" not in text and "configuration update" not in text
 
 
 def test_unknown_content_is_never_sent_to_an_update(tmp_path):
     manager, _ = busy(tmp_path, config(cloud.CONFIG_NAME, "main", start_skill="my own"))
     text = refused(manager)
-    assert "cloudenv update" not in text and f"'{cloud.CONFIG_NAME}' (setup of an unknown version)" in text
+    assert "configuration update" not in text and f"'{cloud.CONFIG_NAME}' (setup of an unknown version)" in text
 
 
 def test_unfinished_snapshot_names_its_command(tmp_path):
@@ -142,7 +142,7 @@ def test_unfinished_snapshot_names_its_command(tmp_path):
     marker.touch()
     manager.start(draft=True)
     text = refused(manager)
-    assert f"'{cloud.CONFIG_NAME}' (unfinished snapshot, run dot_bridge cloudenv update)" in text
+    assert f"'{cloud.CONFIG_NAME}' (unfinished snapshot, run dot_bridge configuration update)" in text
 
 
 @pytest.mark.parametrize(
@@ -159,7 +159,7 @@ def test_a_damaged_snapshot_journal_keeps_the_refusal(tmp_path, journal, command
     marker.parent.mkdir(parents=True)
     marker.write_text(journal)
     manager, _ = busy(tmp_path, config(cloud.CONFIG_NAME, "main"))
-    assert f"(unfinished snapshot, run dot_bridge cloudenv {command})" in refused(manager)
+    assert f"(unfinished snapshot, run dot_bridge configuration {command})" in refused(manager)
 
 
 def test_the_command_for_a_damaged_snapshot_journal_answers(tmp_path):
@@ -267,7 +267,7 @@ def test_compute_up_needs_no_listing_of_all_configurations(tmp_path, monkeypatch
 
 
 def test_a_numbered_configuration_of_any_profile_is_one_more_slot(tmp_path):
-    """`cloudenv pool add` of any profile made them for exactly this use. No record and no name is needed."""
+    """`configuration pool add` of any profile made them for exactly this use. No record and no name is needed."""
     asb = Listed(config(cloud.CONFIG_NAME, "main"), config(NUMBERED, "two"), config("vm-pool 3", "three"))
     manager = env.Environments(tmp_path, FakeBackend(), asb)
     workers = [manager.start(draft=True)["worker"] for _ in range(3)]

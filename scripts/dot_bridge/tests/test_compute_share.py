@@ -122,7 +122,7 @@ def test_no_key_of_the_owner_leaves_and_no_secret_is_told(owner, capsys):
     said.append(json.dumps(out))
     for argv in (
         ["compute", "share"],
-        ["compute", "ls", "--offline"],
+        ["compute", "list", "--offline"],
         ["compute", "top"],
         ["compute", "status", "dev"],
     ):
@@ -569,7 +569,7 @@ def test_the_listing_for_a_person(owner, monkeypatch, capsys):
     cli.main(["--codex-home", str(owner.m.home), "compute", "share"])
     said = capsys.readouterr().out
     assert re.fullmatch(r"dev: Shared with bob until 20\S+Z: 1 session now, last login 0m ago\.\n", said), said
-    cli.main(["--codex-home", str(owner.m.home), "compute", "ls", "--offline"])
+    cli.main(["--codex-home", str(owner.m.home), "compute", "list", "--offline"])
     assert "dev: Shared with bob until" in capsys.readouterr().out
 
 
@@ -653,7 +653,7 @@ def test_no_answer_of_a_machine_keeps_its_owner_from_ending_it(owner, monkeypatc
     owner.run("dev", "--to", "bob")
     answers(owner, monkeypatch, last_login=last)
     compute_share.sync(owner.m, HANDLE)
-    for argv in (["share"], ["ls", "--offline"], ["top"]):
+    for argv in (["share"], ["list", "--offline"], ["top"]):
         cli.main(["--codex-home", str(owner.m.home), "compute", *argv, "--json"])
         assert '"bob"' in capsys.readouterr().out, argv
     assert "bob" in json.dumps(lifecycle.projection(owner.m.home, HANDLE, owner.m.record(HANDLE)))

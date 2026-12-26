@@ -66,13 +66,13 @@ def room_lock(home: Path, timeout: float):
 
 DOTS_CODEX_ONLY = (
     "Dot workers cannot use active workspace access or workspace_root. "
-    "Call agent_spawn with workspace=off and omit workspace_root."
+    "Call worker_spawn with workspace=off and omit workspace_root."
 )
 DOTS_ONLY_FIELDS = ("environment", "allow_writes", "network", "tailnet")
 
 
 def refuse_backend_fields(args: dict, backend: str) -> None:
-    """agent_spawn's backend rules, checked before any generic field rule (workspace_root, environment,
+    """worker_spawn's backend rules, checked before any generic field rule (workspace_root, environment,
     outputs, files), so the first refusal names the real blocker."""
     if backend == "dots":
         if args.get("workspace", "off") != "off" or args.get("workspace_root") is not None:
@@ -84,7 +84,7 @@ def refuse_backend_fields(args: dict, backend: str) -> None:
         # Managed-only fields next, all named in one refusal, before files are read or inputs prepared.
         mode = validate_environment({**args, "backend": "dots"})["mode"]
         if mode != "managed" and args.get("tailnet") is True:
-            raise ValidationError("Set environment=managed to use tailnet in agent_spawn.")
+            raise ValidationError("Set environment=managed to use tailnet in worker_spawn.")
         return
     used = [
         key
@@ -94,11 +94,11 @@ def refuse_backend_fields(args: dict, backend: str) -> None:
         or (key in ("allow_writes", "tailnet") and args.get(key) is True)
     ]
     if used:
-        raise ValidationError(f"Set backend=dots to use {', '.join(used)} in agent_spawn.")
+        raise ValidationError(f"Set backend=dots to use {', '.join(used)} in worker_spawn.")
 
 
 def validate_environment(args: dict) -> dict:
-    """agent_spawn environment fields as a registry-safe dict (mode, allow_writes, network)."""
+    """worker_spawn environment fields as a registry-safe dict (mode, allow_writes, network)."""
     from .cloud_env import EnvironmentSpec, parse_environment
 
     env = args.get("environment", "none")
@@ -112,7 +112,7 @@ def validate_environment(args: dict) -> dict:
         raise ValidationError("allow_writes and network apply only to environment=managed.")
     if spec.mode == "pc_readonly":
         raise ValidationError(
-            "agent_spawn does not offer pc_readonly; use environment=managed, or the gateway "
+            "worker_spawn does not offer pc_readonly; use environment=managed, or the gateway "
             "(serve --worker-environment pc_readonly) for read-only PC inspection."
         )
     if spec.mode == "managed":
@@ -129,7 +129,7 @@ DEFAULT_MODEL = spec.DEFAULT_MODEL
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = spec.FALLBACK_EFFORT
 EPHEMERAL_REFUSAL = (
-    "ephemeral=false is not supported: Dot workers are ephemeral (its thread is archived by agent_close). "
+    "ephemeral=false is not supported: Dot workers are ephemeral (its thread is archived by worker_close). "
     "Omit ephemeral or pass true."
 )
 
@@ -212,7 +212,7 @@ def _one_setting(model, effort, window, home, catalog=None):
 
         raise ValidationError(
             f"Unknown model {model!r}. {choices((str(r['slug']) for r in rows), (), home)} "
-            "agent_capabilities lists them with their efforts."
+            "bridge_capabilities lists them with their efforts."
         )
     valid = [e.strip().lower() for e in supported_efforts(row)] if row else []
     if effort is None:
@@ -235,7 +235,7 @@ def _one_setting(model, effort, window, home, catalog=None):
     if maximum < minimum and window != "default":
         raise ValidationError(
             f"The {model} context_window limit is {maximum} tokens. Dot workers require at least {minimum} tokens. "
-            "Call agent_capabilities to select another model.",
+            "Call bridge_capabilities to select another model.",
             code="context_window_too_small",
             details={"minimum": minimum, "maximum": maximum},
         )
@@ -246,15 +246,15 @@ def _one_setting(model, effort, window, home, catalog=None):
     else:
         if row is None and home is None:
             # Only standalone callers can rely on process-wide limits. An empty
-            # profile catalog must use the same fallback as agent_capabilities.
+            # profile catalog must use the same fallback as bridge_capabilities.
             maximum = max_context_window()
         if type(window) is int and not minimum <= window <= maximum:
-            # Also name the limit agent_capabilities advertises (the bridge's Dot ceiling, when one applies).
+            # Also name the limit bridge_capabilities advertises (the bridge's Dot ceiling, when one applies).
             advertised = dot_window(model, row) if row is not None or home is not None else maximum
             capped = f" Requests above {advertised} run at {advertised}." if advertised < maximum else ""
             raise ValidationError(
                 f"Dot workers require a context window of {minimum} to {maximum} tokens for {model}.{capped} "
-                "Call agent_spawn with context_window in range.",
+                "Call worker_spawn with context_window in range.",
                 code="context_window_too_small" if window < minimum else "context_window_too_large",
                 details={"minimum": minimum, "maximum": maximum, "effective_maximum": advertised},
             )
@@ -450,7 +450,7 @@ def parse_report(text: str, run: str, names: list[str]) -> list[dict] | None:
         return None
     rows = data.get("workers")
     if not isinstance(rows, list) or not rows:
-        raise BridgeError("Dot could not launch the requested helpers. Call agent_list.", code="dots_declined")
+        raise BridgeError("Dot could not launch the requested helpers. Call worker_list.", code="dots_declined")
     found = {}
     seen = set()
     for row in rows:
@@ -512,7 +512,8 @@ def _check_submission(deadline, stop):
         raise CancelledError
     if time.monotonic() >= deadline:
         raise BridgeError(
-            "Startup reached its deadline before submission. Check agent_result with verbose=true.", code="turn_timeout"
+            "Startup reached its deadline before submission. Check worker_result with verbose=true.",
+            code="turn_timeout",
         )
 
 
@@ -743,7 +744,7 @@ def read_call(row, member, turn, **options):
     args = {"name": member, "turn": turn, **options}
     if row.get("id"):
         args["expected_generation_id"] = row["id"]
-    return {"tool": "agent_result", "arguments": args}
+    return {"tool": "worker_result", "arguments": args}
 
 
 def _fork_connection_error(exc):
@@ -801,7 +802,7 @@ def _receipt(row, name, startup, code=None, exc=None):
     if startup.turn_deadline:
         data["turn_deadline"] = startup.turn_deadline
     if getattr(startup, "uncertain_forks", None):
-        # Fork attempts whose reply was lost; agent_close (and the janitor) settle them by lookup.
+        # Fork attempts whose reply was lost; worker_close (and the janitor) settle them by lookup.
         data["uncertain_forks"] = list(startup.uncertain_forks)
     if code == "cancelled":
         return dict(
@@ -1447,7 +1448,7 @@ def run_dot_workers(
         stop = startup.stop
         # A late acquisition still publishes the binding above so cleanup can find it.
         if marks[name]["acquired"] >= renewed.get(name, acquire_deadline):
-            raise BridgeError("Acquisition timed out before admission. Check agent_result.", code="turn_timeout")
+            raise BridgeError("Acquisition timed out before admission. Check worker_result.", code="turn_timeout")
         startup.deadline = spawn_deadline
         startup.turn_timeout_s = _turn_seconds(row)
         # A second submission after a model refusal keeps the thread, its container and the upload of the first.
@@ -1878,7 +1879,7 @@ def run_dot_workers(
             # Progress and early publication are optional. Preserve the terminal answer and admission.
             if name in confirmations:
                 confirmations[name]["progress_warning"] = (
-                    "Live progress failed. Read the final result with agent_result."
+                    "Live progress failed. Read the final result with worker_result."
                 )
                 continue
             startup = startups[name]
@@ -1947,7 +1948,7 @@ def run_dot_workers(
         if first["error_code"] == "turn_timeout":
             if not startups[helpers[0]].turn_created:
                 failure = BridgeError(
-                    "Worker startup timed out before confirmed admission. Check agent_result with verbose=true.",
+                    "Worker startup timed out before confirmed admission. Check worker_result with verbose=true.",
                     code="turn_timeout",
                 )
                 failure.settings = settings
@@ -2045,7 +2046,7 @@ def _archive_history(row, name, outcome, settled=None):
 
 
 def open_worker_keys(directory) -> set[str] | None:
-    """Registry keys of the direct workers whose agent record is still open for agent_send. None when a
+    """Registry keys of the direct workers whose agent record is still open for worker_send. None when a
     record cannot be read, so that a caller keeps every worker."""
     from .fileio import read_shared
     from .worker_plane import key_hash
@@ -2071,7 +2072,7 @@ def open_worker_keys(directory) -> set[str] | None:
 
 
 def fork_doubts(root, row) -> dict:
-    """agent_list's view of a row's uncertain Forks that settled without an archive (ambiguous or unknown),
+    """worker_list's view of a row's uncertain Forks that settled without an archive (ambiguous or unknown),
     read from the profile's fork ledger in `root`. Empty for rows without uncertain Forks."""
     refs = {
         ref

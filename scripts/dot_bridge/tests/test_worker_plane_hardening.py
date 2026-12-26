@@ -521,10 +521,10 @@ def test_agent_tool_hints_match_what_each_action_does():
     from dot_bridge.agents import specs
 
     tools = {name: hints for name, _desc, _props, _req, hints, _fn in specs(lambda *a: a, lambda *a: None)}
-    assert tools["agent_list"]["readOnlyHint"] and not tools["agent_list"]["openWorldHint"]
-    for name in ("agent_spawn", "agent_send", "agent_close"):
+    assert tools["worker_list"]["readOnlyHint"] and not tools["worker_list"]["openWorldHint"]
+    for name in ("worker_spawn", "worker_send", "worker_close"):
         assert tools[name]["destructiveHint"] and not tools[name]["readOnlyHint"], name
-    assert tools["agent_adopt"]["idempotentHint"] and not tools["agent_send"]["idempotentHint"]
+    assert tools["worker_adopt"]["idempotentHint"] and not tools["worker_send"]["idempotentHint"]
 
 
 def test_listturns_sort_refusal_falls_back_to_unsorted_pages(fakes):

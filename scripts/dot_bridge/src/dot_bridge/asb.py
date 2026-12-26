@@ -182,7 +182,7 @@ class WorkerStartup:
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise BridgeError(
-                "Worker startup timed out before admission. Check agent_result with verbose=true.",
+                "Worker startup timed out before admission. Check worker_result with verbose=true.",
                 code="turn_timeout",
             )
         return min(cap, left)
@@ -1560,7 +1560,7 @@ class _StreamCloser:
                 while not stop.is_set():
                     left = end - time.monotonic()
                     if left <= 0:
-                        raise ReadTimeout("Attach read timed out. Retry agent_wait.")
+                        raise ReadTimeout("Attach read timed out. Retry worker_wait.")
                     try:
                         return read(max_bytes, timeout=min(0.2, left))
                     except ReadTimeout:
@@ -1650,7 +1650,7 @@ def archive_after_turn(client, thread_id):
     except ThreadNotFoundError:
         return True  # Nothing is left to archive, for example after a lost acknowledgement.
     except Exception as exc:
-        _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
+        _log.warning("Turn archive failed (%s). Check worker_list.", type(exc).__name__)
         return False
 
 
@@ -3878,7 +3878,7 @@ class AsbTurnDriver:
                 left = admission_end - time.monotonic()
                 if left <= 0:
                     raise BridgeError(
-                        "Resume exhausted the connection deadline. Retry agent_send.", code="turn_timeout"
+                        "Resume exhausted the connection deadline. Retry worker_send.", code="turn_timeout"
                     )
                 self._attach_observation = {"phase": "connect", "address_family": None, "connect_ms": None}
                 ready, connected, errors = self._spawn_reader(startup_timeout(left))

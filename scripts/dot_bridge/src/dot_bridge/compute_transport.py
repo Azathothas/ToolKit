@@ -1,6 +1,6 @@
 """SSH transports scoped to the authenticated environment and its lease daemon.
 
-For the default transport, OpenSSH starts `dot_bridge compute proxy HANDLE` as its
+For the default transport, OpenSSH starts `dot_bridge compute proxy LEASE` as its
 ProxyCommand; that process opens one portal WebSocket and copies bytes between it and its own stdio. The
 tailnet route connects directly to a certified enrolled guest. The exec-tunnel route remains reserved. The platform
 route (compute_platform) needs no certification in advance and comes after these.

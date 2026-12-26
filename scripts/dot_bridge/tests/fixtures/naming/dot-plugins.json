@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge plugins --json"
+    "command": "dot_bridge dot plugins --json"
   },
   "plugins": [
     {

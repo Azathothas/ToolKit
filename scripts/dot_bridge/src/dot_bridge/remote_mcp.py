@@ -616,7 +616,7 @@ def plan(
     )
     serve = (
         f"{bridge} serve --host 127.0.0.1 --port {port} --token-file {_quote(str(token))} "
-        f"--default-plane worker --fallback-plane none --mcp-tool-set agents --default-model {model} "
+        f"--default-plane worker --fallback-plane none --mcp-tool-set workers --default-model {model} "
         f"--default-effort xhigh --log-file {_quote(str(root / 'gateway-access.jsonl'))}"
     )
     options = "".join(

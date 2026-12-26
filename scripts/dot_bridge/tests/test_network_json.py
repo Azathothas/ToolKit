@@ -45,7 +45,7 @@ def test_network_failure_json(stage, monkeypatch, tmp_path, capsys):
     else:
         getattr(pool, stage).side_effect = fail
 
-    command = ["list"] if stage == "list" else ["workers", "probe", "--force"]
+    command = ["dot", "list"] if stage == "list" else ["dot-worker", "probe", "--force"]
     cli.main(["--codex-home", str(tmp_path), *command, "--json"])
     blocked.assert_called_once()
     result = json.loads(capsys.readouterr().out)
@@ -55,7 +55,7 @@ def test_network_failure_json(stage, monkeypatch, tmp_path, capsys):
     assert result["error"]
 
 
-@pytest.mark.parametrize("command", ["list", "usage"])
+@pytest.mark.parametrize("command", ["dot list", "usage"])
 def test_blocked_http_connector(command, monkeypatch, tmp_path, capsys):
     from dot_bridge import backend
 
@@ -63,7 +63,7 @@ def test_blocked_http_connector(command, monkeypatch, tmp_path, capsys):
     blocked = Mock(side_effect=OSError("unreachable"))
     monkeypatch.setattr(network, "connect", blocked)
     monkeypatch.setattr(backend.DotsBackendClient, "_backoff_delay", lambda *a, **kw: 0)
-    cli.main(["--codex-home", str(tmp_path), "--json", command])
+    cli.main(["--codex-home", str(tmp_path), "--json", *command.split()])
     result = json.loads(capsys.readouterr().out)
     assert blocked.called
     assert result["fault_code"] == "upstream_unreachable"
@@ -78,7 +78,7 @@ def test_probe_with_real_pool_and_blocked_connector(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(network, "connect", blocked)
     monkeypatch.setattr(asb, "backoff", lambda *a, **kw: 0)
     monkeypatch.setattr(backend.DotsBackendClient, "_backoff_delay", lambda *a, **kw: 0)
-    cli.main(["--codex-home", str(tmp_path), "workers", "probe", "--force", "--json"])
+    cli.main(["--codex-home", str(tmp_path), "dot-worker", "probe", "--force", "--json"])
     result = json.loads(capsys.readouterr().out)
     assert blocked.called
     assert result["ok"] is False

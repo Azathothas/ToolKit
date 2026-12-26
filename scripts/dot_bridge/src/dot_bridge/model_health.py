@@ -422,8 +422,8 @@ def notices(view):
         line = f"The service refuses {name} for Dot workers of this account since {row['refused_since'][:16]}Z."
         if at := row.get("next_check_at"):
             line += (
-                f" From {at[:16]}Z on, agent_capabilities(refresh=true) or doctor --live checks it once. "
-                f"To check now, run dot_bridge workers probe --model {name}."
+                f" From {at[:16]}Z on, bridge_capabilities(refresh=true) or doctor --live checks it once. "
+                f"To check now, run dot_bridge dot-worker probe --model {name}."
             )
         lines.append(line)
     return lines
@@ -459,7 +459,7 @@ def refusal(home, key, model, cause):
     elif alternatives:
         message += " Catalog alternatives (not yet observed): " + ", ".join(alternatives) + "."
     else:
-        message += " Refresh agent_capabilities to check the catalog."
+        message += " Refresh bridge_capabilities to check the catalog."
     return _refusal(cause, message)
 
 

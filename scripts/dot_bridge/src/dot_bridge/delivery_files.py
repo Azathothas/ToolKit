@@ -203,7 +203,7 @@ def evidence(store, row, t, member):
             available=False,
             error_code="outputs_incomplete",
             error=error,
-            repair_call=dict(tool="agent_send", arguments=repair),
+            repair_call=dict(tool="worker_send", arguments=repair),
         )
     if plan.get("paths"):
         # The workspace supplies the declared bytes. Markers in the answer are text.
@@ -317,7 +317,7 @@ def check_fresh(page, args, *, row, turn):
             continue
         if not part.get("manifest_checked"):
             raise ResultFileError(
-                "Declare outputs on agent_spawn or agent_send before requiring fresh files.", details=dict(written=[])
+                "Declare outputs on worker_spawn or worker_send before requiring fresh files.", details=dict(written=[])
             )
         reasons = {k: part[k] for k in ("unchanged_since_turn", "stale_outputs", "freshness_unknown") if part.get(k)}
         if reasons:

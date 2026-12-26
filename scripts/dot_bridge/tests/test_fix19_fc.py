@@ -107,7 +107,7 @@ def test_workspace_diagnosis(full, monkeypatch, name, args):
         offline = run()
         assert offline["code"] == "workspace_offline" and not offline["retryable"]
         assert registry.failure_for("workspace_offline").recovery in offline["error"]
-        assert "Wait until dot_environment_status reports connected. Retry the original call." in offline["error"]
+        assert "Wait until dot_cloud_computer_status reports connected. Retry the original call." in offline["error"]
     probe.return_value = {"status": "connecting"}
     access.side_effect = CloudEnvOfflineError("offline")
     assert run()["code"] == "cloud_env_connecting"
@@ -170,7 +170,7 @@ def test_account_route_and_help(capsys):
     route = wire.default_value("backend.paths")["installed_plugins"]
     assert [path for method, path, _ in reference.OUTBOUND if "plugins/installed" in path] == [route]
     with pytest.raises(SystemExit):
-        cli._build_parser().parse_args(["plugins", "--help"])
+        cli._build_parser().parse_args(["dot", "plugins", "--help"])
     help_text = capsys.readouterr().out.lower()
     assert "account" in help_text and "validate" in help_text
 
@@ -241,12 +241,12 @@ def test_mixed_answer_and_exports(dispatcher, tmp_path):
 
 def test_failure_rule():
     failure = {"status": "failed", "error_code": "worker_failed", "error": "failed", "text": "failed"}
-    assert not mcp_stdio._reports_failure("agent_send", dict(failure, replayed=True))
-    assert not mcp_stdio._reports_failure("agent_wait", {"ready": [failure], "pending": [{}]})
-    assert not mcp_stdio._reports_failure("agent_wait", {"ready": [failure, {"status": "completed"}]})
-    assert not mcp_stdio._reports_failure("agent_result", dict(failure, partial=True, text="draft"))
+    assert not mcp_stdio._reports_failure("worker_send", dict(failure, replayed=True))
+    assert not mcp_stdio._reports_failure("worker_wait", {"ready": [failure], "pending": [{}]})
+    assert not mcp_stdio._reports_failure("worker_wait", {"ready": [failure, {"status": "completed"}]})
+    assert not mcp_stdio._reports_failure("worker_result", dict(failure, partial=True, text="draft"))
     for field in ("saved_artifacts", "written"):
-        assert not mcp_stdio._reports_failure("agent_result", dict(failure, failed_members=[{}], **{field: [{}]}))
+        assert not mcp_stdio._reports_failure("worker_result", dict(failure, failed_members=[{}], **{field: [{}]}))
     assert mcp_stdio.delivers({"isError": True, "structuredContent": failure})
 
 
@@ -297,16 +297,16 @@ def test_workspace_probe_failure_preserves_offline_cause(full, monkeypatch):
     monkeypatch.setattr(mcp_stdio, "_env_access", Mock(side_effect=CloudEnvOfflineError("offline")))
     error = call("env_read", target="dot-workspace", path="x")["structuredContent"]
     assert error["code"] == "cloud_env_offline"
-    assert "dot_environment_status" in error["error"]
+    assert "dot_cloud_computer_status" in error["error"]
 
 
 def test_refusal_and_partial_content():
     refusal = {"error": "cannot save", "code": "partial_failure", "failed_members": [{}], "partial": True}
-    assert mcp_stdio._reports_failure("agent_result", refusal)
+    assert mcp_stdio._reports_failure("worker_result", refusal)
     assert not mcp_stdio._reports_failure(
-        "agent_result", {"status": "failed", "text": "draft", "error": "draft unavailable"}
+        "worker_result", {"status": "failed", "text": "draft", "error": "draft unavailable"}
     )
-    assert not mcp_stdio._reports_failure("agent_result", {"status": "failed", "text": "  "})
+    assert not mcp_stdio._reports_failure("worker_result", {"status": "failed", "text": "  "})
 
 
 def test_unknown_wait_refusal(dispatcher):
@@ -314,7 +314,7 @@ def test_unknown_wait_refusal(dispatcher):
     result = tool(d, "wait", names=["missing"], timeout=0)
     assert result["isError"] and not mcp_stdio.delivers(result)
     assert result["structuredContent"]["code"] == "unknown_id"
-    assert "Check agent_list" in result["structuredContent"]["error"]
+    assert "Check worker_list" in result["structuredContent"]["error"]
 
 
 def test_typed_rpc_refusal_keeps_gateway_status(tmp_path, monkeypatch):
@@ -370,7 +370,7 @@ def limit_clock(monkeypatch):
 def test_listturns_retry(limit_clock, fields, message, expected, delay, source):
     exc = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, {**fields, "message": message})
     assert exc.retry_after == delay
-    page = tool_error("agent_spawn", exc)
+    page = tool_error("worker_spawn", exc)
     assert page["retry_after"] == expected and page["retry_after_source"] == source
     assert page["observed_at"] == "2026-12-16T23:59:30+00:00" and page["age_s"] == 0
 
@@ -502,7 +502,7 @@ def test_daily_room_refusal(tmp_path):
     manager.ledger = AnalyticsLedger(tmp_path)
     reply = manager.delegate("ping", mode="room", dot="Intern", timeout=5)
     assert reply["status"] == "failed" and reply["error_code"] == dot_limits.DAILY
-    assert "agent_capabilities" in reply["error"] and "retry_after" not in reply
+    assert "bridge_capabilities" in reply["error"] and "retry_after" not in reply
     assert "Private" not in str(reply)
     assert dot_limits.quota(tmp_path)["limits"]["room"]["source"] == "server_notice"
 
@@ -526,7 +526,7 @@ def test_daily_coordinator(dispatcher, tmp_path, monkeypatch):
     wait = tool(d, "wait", names=["limited"], timeout=2)
     page = wait["structuredContent"]["ready"][0]
     assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
-    assert "agent_capabilities" in page["error"] and "retry_after" not in page
+    assert "bridge_capabilities" in page["error"] and "retry_after" not in page
     assert tool(d, "capabilities")["structuredContent"]["quota"]["limits"]["room"]["source"] == "server_notice"
 
 
@@ -549,7 +549,7 @@ def test_daily_worker_notice(dispatcher, tmp_path, recovered):
     wait = tool(d, "wait", names=["daily"], timeout=2)
     page = wait["structuredContent"]["ready"][0]
     assert not wait["isError"] and page["error_code"] == dot_limits.DAILY
-    assert "agent_capabilities" in page["error"] and "retry_after" not in page
+    assert "bridge_capabilities" in page["error"] and "retry_after" not in page
     assert dot_limits.quota(tmp_path / "home")["limits"]["room"]["limit_type"] == dot_limits.DAILY
 
 
@@ -603,7 +603,7 @@ def test_daily_offline_evidence(tmp_path, limit_clock):
     assert "retry_after" not in str(quota)
     assert tool_error("dot_delegate", BridgeError("Private", code=dot_limits.DAILY))["source"] == "server_notice"
     assert mcp_stdio._reports_failure("dot_delegate", {"error_code": dot_limits.DAILY, "status": "failed"})
-    assert not mcp_stdio._reports_failure("agent_result", {"error_code": dot_limits.DAILY, "artifacts": [{}]})
+    assert not mcp_stdio._reports_failure("worker_result", {"error_code": dot_limits.DAILY, "artifacts": [{}]})
     assert ERROR_CODES[dot_limits.DAILY] == dot_limits.DAILY_MESSAGE
 
 
@@ -613,7 +613,7 @@ def test_destination_help_and_budget():
     from dot_bridge import doc_spec
 
     for mode, tools in doc_spec.listings():
-        if "/agents" in mode:
-            result = next(t for t in tools if t["name"] == "agent_result")
+        if "/workers" in mode:
+            result = next(t for t in tools if t["name"] == "worker_result")
             assert "relative" in result["inputSchema"]["properties"]["dest"]["description"].lower()
             assert len(json.dumps({"tools": tools}).encode()) < 8192

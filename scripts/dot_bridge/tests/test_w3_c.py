@@ -295,7 +295,7 @@ def test_warning_and_released_send(tmp_path, managed, monkeypatch):
         def lifecycle(row):
             detail = row["detail_call"]
             assert detail == dict(
-                tool="agent_list", arguments=dict(name="one", expected_generation_id=row["generation_id"])
+                tool="worker_list", arguments=dict(name="one", expected_generation_id=row["generation_id"])
             )
             return tool(first, "list", **detail["arguments"])["structuredContent"]["agents"][0]["lifecycle"]
 

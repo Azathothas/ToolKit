@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "agent_wait"
+    "command": "worker_wait"
   },
   "success": {
     "content": [
@@ -10,7 +10,7 @@
       },
       {
         "type": "text",
-        "text": "[agent_wait] name=sample turn=1 status=completed fallback=False total_chars=5 total_bytes=5 eof=True completion_id=generation-1:1:sample delivery=first delivery_modes=[] first_delivered_at=2024-01-02T12:00:00Z first_delivered_by=39ea893c8ae4 next_offset=none suggested_action=Delivery complete. completed=1 failed=0 cancelled=0"
+        "text": "[worker_wait] name=sample turn=1 status=completed fallback=False total_chars=5 total_bytes=5 eof=True completion_id=generation-1:1:sample delivery=first delivery_modes=[] first_delivered_at=2024-01-02T12:00:00Z first_delivered_by=39ea893c8ae4 next_offset=none suggested_action=Delivery complete. completed=1 failed=0 cancelled=0"
       }
     ],
     "structuredContent": {
@@ -90,7 +90,7 @@
       "content": [
         {
           "type": "text",
-          "text": "{\"pending\":[],\"next_wait_hint_seconds\":0,\"agents\":[{\"name\":\"sample\",\"turn\":1,\"unread\":false,\"status\":\"completed\",\"detail_call\":{\"tool\":\"agent_list\",\"arguments\":{\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"}}}],\"next_call\":null,\"suggested_action\":\"Delivery complete.\",\"fork_capacity\":{\"limit\":2,\"running_now\":0,\"queued\":0},\"ready\":[],\"unknown\":[],\"closed\":[]}"
+          "text": "{\"pending\":[],\"next_wait_hint_seconds\":0,\"agents\":[{\"name\":\"sample\",\"turn\":1,\"unread\":false,\"status\":\"completed\",\"detail_call\":{\"tool\":\"worker_list\",\"arguments\":{\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"}}}],\"next_call\":null,\"suggested_action\":\"Delivery complete.\",\"fork_capacity\":{\"limit\":2,\"running_now\":0,\"queued\":0},\"ready\":[],\"unknown\":[],\"closed\":[]}"
         }
       ],
       "structuredContent": {

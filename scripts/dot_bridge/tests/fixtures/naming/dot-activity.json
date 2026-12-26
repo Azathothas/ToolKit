@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge activity --json"
+    "command": "dot_bridge dot activity --json"
   },
   "topics": [
     {

@@ -400,7 +400,7 @@ def test_guidance():
 
     for code in ("dots_incomplete", "dots_room_changed", "dots_unconfirmed", "other"):
         msg = agent_spec.error_text(code)
-        assert "agent_list" in msg and "retry once" not in msg.lower()
+        assert "worker_list" in msg and "retry once" not in msg.lower()
     assert "Live MCP acceptance runs independently" in reference.CLAUDE_GUIDE
     assert "spend a Dot turn" in reference.CLAUDE_GUIDE
 
@@ -449,7 +449,7 @@ def test_partial_room(dispatcher, monkeypatch):
     assert not missing["retry_safe"] and not missing["retryable"]
     step = missing["next_call"]
     assert step == dict(
-        tool="agent_result",
+        tool="worker_result",
         arguments=dict(name="bravo", turn=1, verbose=True, ack=True, expected_generation_id=missing["generation_id"]),
     )
     batch = tool(d, "result", name="team")["structuredContent"]

@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge read --json"
+    "command": "dot_bridge dot read --json"
   },
   "messages": [
     {

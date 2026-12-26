@@ -17,6 +17,7 @@ from test_worker_plane import FakeAsb, FakeBackend, make_pool
 
 from dot_bridge import agent_spec, mcp_stdio
 from dot_bridge import cloud_worker_env as cloud
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.asb import environment_activity
 from dot_bridge.cli import _build_parser
 from dot_bridge.errors import AuthError, BridgeError
@@ -50,20 +51,20 @@ def test_pinned_teams_and_scoped_control(tmp_path):
         bundles[ctx.codex_home] = codex_bundle()
         return bundles[ctx.codex_home]
 
-    d = McpDispatcher(base, tool_set="agents", client_factory=clients, allow_codex_credits=True)
+    d = McpDispatcher(base, tool_set="workers", client_factory=clients, allow_codex_credits=True)
     try:
-        rpc(d, pinned, "alpha", "agent_spawn", name="job", prompt="hi", backend="codex")
+        rpc(d, pinned, "alpha", "worker_spawn", name="job", prompt="hi", backend="codex")
         assert set(bundles) == {pinned.codex_home}
-        assert rpc(d, base, "alpha", "agent_list")["agents"] == []
+        assert rpc(d, base, "alpha", "worker_list")["agents"] == []
         for scope in ("beta", "other-principal"):
-            assert not rpc(d, pinned, scope, "agent_wait", timeout=0)["ready"]
-            assert rpc(d, pinned, scope, "agent_send", name="job", message="stop")["code"] == "not_owner"
-            assert rpc(d, pinned, scope, "agent_close", name="job")["code"] == "not_owner"
-        assert rpc(d, pinned, "alpha", "agent_wait", timeout=2)["ready"][0]["name"] == "job"
-        hidden = rpc(d, pinned, "beta", "agent_wait", names=["job"], timeout=0)
+            assert not rpc(d, pinned, scope, "worker_wait", timeout=0)["ready"]
+            assert rpc(d, pinned, scope, "worker_send", name="job", message="stop")["code"] == "not_owner"
+            assert rpc(d, pinned, scope, "worker_close", name="job")["code"] == "not_owner"
+        assert rpc(d, pinned, "alpha", "worker_wait", timeout=2)["ready"][0]["name"] == "job"
+        hidden = rpc(d, pinned, "beta", "worker_wait", names=["job"], timeout=0)
         assert hidden["code"] == "unknown_id" and "ready" not in hidden
-        assert rpc(d, pinned, "beta", "agent_result", name="job")["code"] == "not_owner"
-        assert rpc(d, pinned, "alpha", "agent_close", name="job")["status"] == "closed"
+        assert rpc(d, pinned, "beta", "worker_result", name="job")["code"] == "not_owner"
+        assert rpc(d, pinned, "alpha", "worker_close", name="job")["status"] == "closed"
     finally:
         d.close()
     assert not list(pinned.codex_home.rglob("*.owner"))
@@ -113,14 +114,14 @@ def test_file_hints_and_anchored_roots(tmp_path, monkeypatch, transport):
     bundle = codex_bundle()
     d = McpDispatcher(
         ctx,
-        tool_set="agents",
+        tool_set="workers",
         result_root=Path(configured) if configured else None,
         client_factory=lambda _: bundle,
         allow_codex_credits=True,
     )
     override = None if transport == "stdio" else ctx
     listing = d.handle_message({"id": 1, "method": "tools/list"}, profile_override=override)["result"]["tools"]
-    result = next(t for t in listing if t["name"] == "agent_result")
+    result = next(t for t in listing if t["name"] == "worker_result")
     hints = result["annotations"]
     assert hints["readOnlyHint"] is False and hints["destructiveHint"] is True
     # The list has no room for a hint. The refusal of an absolute path says what is allowed.
@@ -133,10 +134,10 @@ def test_file_hints_and_anchored_roots(tmp_path, monkeypatch, transport):
         run = Mock(wraps=bundle.asb.run_turn)
         bundle.asb.run_turn = run
         scope = "" if override is None else "session"
-        rpc(d, override, scope, "agent_spawn", backend="codex", name="work", prompt="read", files=["in"])
-        assert rpc(d, override, scope, "agent_wait", timeout=2)["ready"]
+        rpc(d, override, scope, "worker_spawn", backend="codex", name="work", prompt="read", files=["in"])
+        assert rpc(d, override, scope, "worker_wait", timeout=2)["ready"]
         assert "data" in run.call_args.args[0]
-        rpc(d, override, scope, "agent_result", name="work", save_to="out")
+        rpc(d, override, scope, "worker_result", name="work", save_to="out")
         assert (root / "out").is_file()
     d.close()
 
@@ -154,7 +155,9 @@ def test_credit_instructions_and_skill():
     ):
         assert "--allow-codex-credits" not in description
     skill = agent_spec.SKILL_PATH.read_text(encoding="utf-8")
-    assert "agent_result" not in next(s for s in skill.splitlines() if s.startswith("Allow ")).split("as read tools")[0]
+    assert (
+        "worker_result" not in next(s for s in skill.splitlines() if s.startswith("Allow ")).split("as read tools")[0]
+    )
 
 
 @pytest.mark.parametrize("backend", ["codex", "dots"])
@@ -162,7 +165,7 @@ def test_credit_instructions_and_skill():
 def test_name_collisions_before_clients(tmp_path, backend, names):
     factory = Mock(return_value=codex_bundle())
     d = McpDispatcher(
-        resolve_profile(codex_home=tmp_path), tool_set="agents", allow_codex_credits=True, client_factory=factory
+        resolve_profile(codex_home=tmp_path), tool_set="workers", allow_codex_credits=True, client_factory=factory
     )
     try:
         result = tool(d, "spawn", name="batch", backend=backend, assignments=[dict(name=n, prompt="go") for n in names])
@@ -510,7 +513,7 @@ def test_batch_file_boundaries(tmp_path, remote, kind):
     d = server(tmp_path, bundle, result_root=None if remote else tmp_path)
 
     def call(action, **kwargs):
-        return rpc(d, d.profile_ctx, "client", "agent_" + action, **kwargs)
+        return rpc(d, d.profile_ctx, "client", worker_tool(action), **kwargs)
 
     try:
         call("spawn", name="batch", backend="codex", assignments=PAIR)
@@ -661,7 +664,7 @@ def test_documented_capacity_and_destructive_tools():
 
     readme = (Path(agents.__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
     # Generated from tools/list (docs.facts); the install-mcp table no longer repeats the number.
-    assert f"defaults to `agents` and serves {len(agents.specs(lambda *args: args, None))} tools" in readme
+    assert f"defaults to `workers` and serves {len(agents.specs(lambda *args: args, None))} tools" in readme
     assert "Four agents may be active" not in readme
     gated = readme.split("require `--enable-destructive-tools`:", 1)[1].split("<!--", 1)[0]
     assert all(name in gated for name in mcp_stdio.DESTRUCTIVE_GATED_TOOLS)

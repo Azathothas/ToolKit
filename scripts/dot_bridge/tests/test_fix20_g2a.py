@@ -48,7 +48,7 @@ def _failure(dispatcher, code, submission, text=""):
             retryable=submission == "rejected",
             retry_safe=submission == "rejected",
             error_stage="start",
-            next_call=dict(tool="agent_result", arguments=dict(name="team", turn=1, verbose=True)),
+            next_call=dict(tool="worker_result", arguments=dict(name="team", turn=1, verbose=True)),
         )
         turn.update(status="failed", error_code=code, text=text, diagnostics=diag, error="Retry once; run doctor.")
         turn["settings"]["confirmed"]["team"].update(status="failed", error_code=code, diagnostics=diag)
@@ -67,12 +67,12 @@ def _failure(dispatcher, code, submission, text=""):
 )
 def test_guidance_terminates(dispatcher, code, submission):
     d = _failure(dispatcher, code, submission)
-    call = dict(tool="agent_result", arguments=dict(name="team", turn=1))
+    call = dict(tool="worker_result", arguments=dict(name="team", turn=1))
     seen = []
     for _ in range(5):
         assert call not in seen
         seen.append(call)
-        page = tool(d, call["tool"].removeprefix("agent_"), **call["arguments"])["structuredContent"]
+        page = tool(d, call["tool"].partition("_")[2], **call["arguments"])["structuredContent"]
         if len(seen) == 1:
             assert "Retry once" not in page["error"]
             if submission != "rejected":
@@ -160,7 +160,7 @@ def test_bad_assignment(tmp_path):
             tmp_path,
             lambda: [dict(slug=dots_workers.DEFAULT_MODEL)],
         )
-    assert all(x in str(caught.value) for x in ("assignments[1]", "right", "model", "agent_spawn"))
+    assert all(x in str(caught.value) for x in ("assignments[1]", "right", "model", "worker_spawn"))
 
 
 def test_member_close_and_retired_key(dispatcher):
@@ -206,7 +206,7 @@ def test_wait_does_not_repeat_itself(dispatcher):
     wait = tool(d, "wait", names=["slow"], timeout=2, include_text=False)
     page = wait["structuredContent"]["ready"][0]
     assert page["outcome"] == wait["structuredContent"]["outcome"] == "usable_draft"
-    assert (page.get("next_call") or {}).get("tool") != "agent_wait"
+    assert (page.get("next_call") or {}).get("tool") != "worker_wait"
 
 
 def test_partial_flag_blocks_completed_draft(dispatcher, tmp_path):
@@ -223,7 +223,7 @@ def test_partial_flag_blocks_completed_draft(dispatcher, tmp_path):
 def test_duplicate_assignment(dispatcher):
     d, _ = dispatcher
     error = tool(d, "spawn", name="team", assignments=[PAIR[0], PAIR[0]])["structuredContent"]["error"]
-    assert all(x in error for x in ("assignments[0].name", "assignments[1].name", "left", "agent_spawn"))
+    assert all(x in error for x in ("assignments[0].name", "assignments[1].name", "left", "worker_spawn"))
 
 
 def test_stale_retry_flags_do_not_override_unknown(dispatcher):
@@ -321,13 +321,13 @@ def test_codex_bad_assignment(tmp_path):
     )
     with pytest.raises(BridgeError) as caught:
         codex_settings(resolver, dict(assignments=[PAIR[0], dict(PAIR[1], model="typo")]), tmp_path)
-    assert all(x in str(caught.value) for x in ("assignments[1]", "right", "model", "agent_spawn"))
+    assert all(x in str(caught.value) for x in ("assignments[1]", "right", "model", "worker_spawn"))
 
 
 def test_direct_validator_duplicate(tmp_path):
     with pytest.raises(BridgeError) as caught:
         dots_workers.validate_dots(dict(assignments=[PAIR[0], PAIR[0]]), tmp_path, lambda: [])
-    assert all(x in str(caught.value) for x in ("assignments[0].name", "assignments[1].name", "left", "agent_spawn"))
+    assert all(x in str(caught.value) for x in ("assignments[0].name", "assignments[1].name", "left", "worker_spawn"))
 
 
 def test_incomplete_stream_outcome(dispatcher, tmp_path):

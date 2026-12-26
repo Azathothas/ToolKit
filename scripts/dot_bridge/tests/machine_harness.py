@@ -27,6 +27,8 @@ import tomli_w
 from conftest import write_auth_json
 from provider_harness import WORKER_CATALOG as CATALOG
 
+from dot_bridge.agent_spec import worker_tool
+
 TESTS = Path(__file__).resolve().parent
 
 SSH = """
@@ -294,7 +296,7 @@ class Farm:
         return self.folder / "hosts" / names[0]
 
     def tool(self, _tool, **args):
-        msg = {"id": 7, "method": "tools/call", "params": {"name": "agent_" + _tool, "arguments": args}}
+        msg = {"id": 7, "method": "tools/call", "params": {"name": worker_tool(_tool), "arguments": args}}
         return self.session.handle_message(msg)["result"]["structuredContent"]
 
     def good(self, _tool, **args):

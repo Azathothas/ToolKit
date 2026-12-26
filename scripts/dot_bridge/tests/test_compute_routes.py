@@ -59,7 +59,9 @@ def args_for(action="ssh", command=("true",), route="auto", as_json=False):
 
 def test_parser():
     parser = cli._build_parser()
-    args = parser.parse_args(["--config", "profiles.toml", "compute", "up", "--config", "dot-bridge compute"])
+    args = parser.parse_args(
+        ["--config", "profiles.toml", "compute", "up", "--compute-configuration", "dot-bridge compute"]
+    )
     assert args.cg_config == "profiles.toml" and args.config_name == "dot-bridge compute"
     args = parser.parse_args(["compute", "ssh", HANDLE, "--route", "portal", "--", "echo", "", "--json", "a '$b'"])
     assert args.remote_command == ["echo", "", "--json", "a '$b'"]
@@ -176,7 +178,7 @@ def test_timer_wait_is_fenced_when_the_lease_disappears(lease):  # noqa: F811
     assert admission.wait_for_timer(lease.m, HANDLE, None) is None
     out = admission.fenced(lease.m, HANDLE)
     assert out["state"] == "refused" and out["reason"] == "lease_fenced" and out["ssh_argv"] is None
-    assert out["next_argv"][-1] == "ls"
+    assert out["next_argv"][-1] == "list"
 
 
 # --- Blocker 2: the cached proof only stands in for an unavailable authority -------------------------------
@@ -558,7 +560,7 @@ def test_connect_refusal_clears_session_argv_and_offers_resume(lease, monkeypatc
     assert parsed.compute_action == "up" and parsed.resume == HANDLE
     lease.m._store(HANDLE, None)
     out, _ = admission.connect(lease.m, args_for())
-    assert parse(out["next_argv"]).compute_action == "ls"
+    assert parse(out["next_argv"]).compute_action == "list"
 
 
 def test_refused_allocation_offers_the_exact_configuration_action(tmp_path, monkeypatch):
@@ -568,15 +570,20 @@ def test_refused_allocation_offers_the_exact_configuration_action(tmp_path, monk
     monkeypatch.setattr(cwe, "cloudenv_command", Mock(side_effect=cwe.CloudEnvConfigError("not found")))
     args = SimpleNamespace(resume=None, ttl="2h", route="auto", output=None, config_name=None)
     out, code = admission.launch(manager, args)
-    assert code == 1 and out["next_argv"][-4:] == ["create", "--config-name", cwe.COMPUTE_CONFIG_NAME, "--json"]
+    assert code == 1 and out["next_argv"][-4:] == [
+        "create",
+        "--compute-configuration",
+        cwe.COMPUTE_CONFIG_NAME,
+        "--json",
+    ]
     parse(out["next_argv"])
     offered = [
         launcher_command(),
         "--codex-home",
         str(tmp_path),
-        "cloudenv",
+        "configuration",
         "update",
-        "--config-name",
+        "--compute-configuration",
         "dot-bridge compute",
         "--if-release",
         "a" * 64,
@@ -590,13 +597,13 @@ def test_refused_allocation_offers_the_exact_configuration_action(tmp_path, monk
 def test_ready_line_names_handle_route_command_and_expiry():
     out = {
         "handle": HANDLE,
-        "class": "dot_draft",
+        "lease_class": "draft",
         "route_chosen": "portal",
         "expires_at": "2026-12-18T10:00:00Z",
         "ssh_argv": [launcher_command(), "--codex-home", "C:/p", "compute", "ssh", HANDLE, "--route", "portal"],
     }
     line = admission.ready_line(out)
-    assert line.startswith(f"READY {HANDLE} dot_draft portal | ")
+    assert line.startswith(f"READY {HANDLE} draft portal | ")
     assert "compute ssh " + HANDLE in line and line.endswith("| expires 2026-12-18T10:00:00Z")
 
 

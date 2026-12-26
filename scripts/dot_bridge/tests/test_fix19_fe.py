@@ -42,22 +42,22 @@ def test_transport_permissions(known):
         option = "--" + attr.replace("_", "-")
         assert not getattr(parser.parse_args([command]), attr)
         assert getattr(parser.parse_args([command, option]), attr)
-        for text in (docs.toolgroups_text(known), docs.GUIDES["dot-bridge-cloud"], docs.COMPUTE):
+        for text in (docs.toolgroups_text(known), docs.GUIDES["dot-bridge-compute"], docs.COMPUTE):
             assert option in text and "stdio" in text and "HTTP" in text
 
 
 @pytest.mark.parametrize("args", [{}, {"prompt": "x"}, {"name": "x"}])
 def test_solo_spawn_requires_both(catalog, args):
     with pytest.raises(ValidationError, match="name.*prompt"):
-        doc_examples.validate_call(f"agent_spawn({json.dumps(args)})", catalog)
+        doc_examples.validate_call(f"worker_spawn({json.dumps(args)})", catalog)
 
 
 def test_batch_name_and_forms(catalog, guide):
     args = {"assignments": [{"name": "a" * 64, "prompt": "go"}]}
-    doc_examples.validate_call(f"agent_spawn({json.dumps(args)})", catalog)
-    doc_examples.validate_call('agent_spawn(name="abc",prompt="go")', catalog)
+    doc_examples.validate_call(f"worker_spawn({json.dumps(args)})", catalog)
+    doc_examples.validate_call('worker_spawn(name="abc",prompt="go")', catalog)
     assert agents.batch_name(args) == "a" * 58 + "-batch"
-    for text in (docs.mcp_text(catalog).split("### agent_spawn\n")[1].split("### ")[0], guide):
+    for text in (docs.mcp_text(catalog).split("### worker_spawn\n")[1].split("### ")[0], guide):
         assert "58 characters" in text and "-batch" in text
         assert "Required inputs are `none`" not in text
 
@@ -65,7 +65,7 @@ def test_batch_name_and_forms(catalog, guide):
 def test_timeout_distinguishes_polling(guide):
     row = next(x for x in guide.splitlines() if x.startswith("| Host timeout"))
     assert str(DEFAULT_TOOL_TIMEOUT_SEC) in row
-    assert "agent_wait" in row and "env_exec" in row and "raise" in row
+    assert "worker_wait" in row and "env_exec" in row and "raise" in row
     assert "Every tool returns" not in row
 
 
@@ -145,9 +145,9 @@ def test_field_bound_is_local(known, number):
         }
     }
     ad = json.dumps({"description": "Wait.", "inputSchema": schema})
-    tool = doc_spec.Tool("agent_list", "dot-bridge", {ad: set()}, {})
+    tool = doc_spec.Tool("worker_list", "dot-bridge", {ad: set()}, {})
     with pytest.raises(ValueError, match=f"description number {number}"):
-        docs.check_facts(SimpleNamespace(tools={"agent_list": tool}), known, manuals(""))
+        docs.check_facts(SimpleNamespace(tools={"worker_list": tool}), known, manuals(""))
 
 
 @pytest.mark.parametrize(
@@ -202,11 +202,11 @@ def test_guidance(guide):
 
 
 def test_wait_description_and_limits():
-    wait = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_wait")
+    wait = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "worker_wait")
     assert all(word in wait["include_text"]["description"] for word in ("total_bytes", "UTF-8"))
     assert (
         "capped_at_s"
-        not in docs.manual_prose((docs.BRIDGE / "README.md").read_text("utf8")).split("### `agent_spawn`")[0]
+        not in docs.manual_prose((docs.BRIDGE / "README.md").read_text("utf8")).split("### `worker_spawn`")[0]
     )
 
 
@@ -215,12 +215,12 @@ def test_listings_and_units(guide):
     assert "file size" in guide and "total_bytes" in guide
     assert "turn 2" in guide and "turn 3" in guide
     for mode, listing in doc_spec.listings():
-        if "/agents" not in mode:
+        if "/workers" not in mode:
             continue
         assert len(json.dumps({"tools": listing}).encode()) < 8192
         descriptions = {ad["name"]: ad["description"] for ad in listing}
-        assert "session ended" in descriptions["agent_adopt"]
-        for name in ("agent_send", "agent_result"):
+        assert "session ended" in descriptions["worker_adopt"]
+        for name in ("worker_send", "worker_result"):
             assert "batch" in descriptions[name] and "turn" in descriptions[name].lower()
 
 

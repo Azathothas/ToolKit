@@ -164,7 +164,7 @@ def test_public_cli_returns_one_json(tmp_path, monkeypatch, capsys):
         code = cli.main(["--codex-home", str(tmp_path), "compute", verb, HANDLE, "--json"])
         report = json.loads(capsys.readouterr().out)
         assert code == int(verb == "checkpoint")
-        assert report["schema"] == "compute/1" and report["next_argv"][-1] == "ls"
+        assert report["schema"] == "compute/1" and report["next_argv"][-1] == "list"
 
 
 def test_maintenance_after_sleep_uses_same_lease(lease, monkeypatch):  # noqa: F811
@@ -198,7 +198,7 @@ def test_parser_failure_carries_recovery_argv(tmp_path, capsys):
     code = cli.main(["--codex-home", str(tmp_path), "compute", "status", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert code == 2 and report["handle"] is None and report["schema"] == "compute/1"
-    assert report["next_argv"] == [launcher_command(), "--codex-home", str(tmp_path.resolve()), "compute", "ls"]
+    assert report["next_argv"] == [launcher_command(), "--codex-home", str(tmp_path.resolve()), "compute", "list"]
 
 
 def test_lost_final_copy_blocks_retry_before_discard(lease, monkeypatch):  # noqa: F811

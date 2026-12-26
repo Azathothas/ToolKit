@@ -21,7 +21,7 @@ def test_stale_config_never_enters_queue(tmp_path, managed, monkeypatch):
     try:
         result = tool(d, "spawn", name="ci", environment="managed", prompt="test")
         assert result["structuredContent"]["error_code"] == "cloud_env_config_error"
-        assert "dot_bridge cloudenv update" in result["content"][0]["text"]
+        assert "dot_bridge configuration update" in result["content"][0]["text"]
         assert not d.team._path("ci").exists() and not managed.asb.forks
     finally:
         d.close()

@@ -600,7 +600,7 @@ def test_the_container_of_a_guest_has_a_new_platform_key_too(machine):
     member.update(guest_options={"net": "podnet"}, uml_identity={"name": "g"}, host_ssh=dict(member["ssh"]))
     m._store(HANDLE, row)
     machine.restart("boot-2")
-    with pytest.raises(session.Restarted):  # `compute ssh --host` and `compute guest-up`, until the timer was there.
+    with pytest.raises(session.Restarted):  # `compute ssh --host` and `compute guest`, until the timer was there.
         draft.access(m, HANDLE, m.record(HANDLE))
     assert draft.access(m, HANDLE, m.record(HANDLE), admitting=True) == "platform-key-of-boot-2"
     machine.seen["workspace"] = "cd" * 16
@@ -1625,7 +1625,7 @@ def test_up_keep_is_stored_with_the_allocation(tmp_path, monkeypatch):
     out, code = admission.launch(manager, args)
     keep = manager.start.call_args.kwargs["compute_request"]["keep"]
     assert keep["until"] == pytest.approx(time.time() + 48 * 3600, abs=60)
-    assert code == 1 and out["retry_after_s"] == 7 and parse(out["next_argv"]).compute_action == "ls"
+    assert code == 1 and out["retry_after_s"] == 7 and parse(out["next_argv"]).compute_action == "list"
 
 
 # --- what went wrong ------------------------------------------------------------------------------------------

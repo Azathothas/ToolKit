@@ -431,9 +431,9 @@ def test_cli_parses_the_cloudenv_verbs():
     from dot_bridge.cli import _build_parser
 
     parser = _build_parser()
-    args = parser.parse_args(["cloudenv", "select", "base"])
-    assert args.command == "cloudenv" and args.cloudenv_verb == "select" and args.selection == "base"
-    args = parser.parse_args(["cloudenv", "create", "--no-wait", "--timeout", "60"])
+    args = parser.parse_args(["configuration", "select", "base"])
+    assert args.command == "configuration" and args.configuration_action == "select" and args.selection == "base"
+    args = parser.parse_args(["configuration", "create", "--no-wait", "--timeout", "60"])
     assert args.no_wait is True and args.timeout == 60.0
 
 

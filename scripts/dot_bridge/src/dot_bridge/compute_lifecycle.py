@@ -63,8 +63,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "handle": worker,
         "name": None,
         "condition": None,
-        "class": None,
-        "backend": None,
+        "lease_class": None,
         "route_requested": None,
         "route_chosen": None,
         "route_reason": None,
@@ -95,7 +94,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "attach_argv": None,
         "recovery_argv": None,
         "worker_action_argv": None,
-        "next_argv": prefix + ["ls"],
+        "next_argv": prefix + ["list"],
     }
 
 
@@ -933,11 +932,11 @@ def projection(home, worker, row):
     out.update(name=alias_of(row["compute"]), condition=compute_machine.condition(row))
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft")
-    out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
+    out.update(lease_class="draft", observed_at=utc(time.time()))
     prefix = out["next_argv"][:-1]
     member = row["compute"]
     if "guest_options" in member:
-        out["execution_target"] = "uml"
+        out["ssh_target"] = "guest"
         out["guest_name"] = (member.get("uml_identity") or {}).get("name")
         out["guest_network"] = member.get("guest_net")
         out["guest_engine"] = member.get("guest_engine")

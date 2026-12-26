@@ -12,6 +12,8 @@ help, MCP text, error codes, docs and skills on it.
 | `baseline-rel020.json` | Naming debt of the 0.2.0 tree (`release/0.2.0`, tree `rel020`): the compute line with main merged, where the G02-G19 renames are applied. |
 | `inventory-released.json`, `inventory-dogfood.json`, `inventory-c10a.json`, `inventory-rel020.json` | Every command, alias, option, choice value, MCP tool, property and enum value, error code, environment variable and state path of each line. A name may be renamed; it may never just disappear. |
 
+| `renames-020.json` | Each command, option, tool, field and recorded answer that has a new name in 0.2.0. The checker reads records with older names through it. Written by `scripts/dot_bridge/tools/rename_020.py`. |
+
 The checker is `scripts/dot_bridge/tools/naming_check.py`. It uses only the Python standard library (3.11 or later).
 `naming_registry.py`, `naming_extract.py`, `naming_scan.py` and `naming_dump.py` beside it are its parts.
 

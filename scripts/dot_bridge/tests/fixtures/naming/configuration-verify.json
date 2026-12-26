@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge cloudenv verify --json"
+    "command": "dot_bridge configuration verify --json"
   },
   "ok": true,
   "checks": {

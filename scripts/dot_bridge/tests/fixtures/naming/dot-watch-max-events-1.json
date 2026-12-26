@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge watch --max-events 1 --json"
+    "command": "dot_bridge dot watch --max-events 1 --json"
   },
   "records": [
     {

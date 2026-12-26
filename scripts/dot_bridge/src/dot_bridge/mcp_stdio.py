@@ -28,6 +28,7 @@ from typing import Any
 
 from . import __version__, agent_spec, machine_workers
 from . import env_access as _env_limits
+from .agent_spec import is_worker_tool
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
 from .agents import specs as agent_specs
 from .analytics import (
@@ -87,7 +88,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
     {
         "dot_elicitation_respond",
         "dot_computer_action",
-        "dot_environment_action",
+        "dot_cloud_computer_action",
         "dot_automation_action",
         "dot_project_reset",
         "dot_project_archive",
@@ -110,10 +111,10 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "env_pull",
     }
 )
-# agent_close and agent_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
+# worker_close and worker_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
 # remote client can always clean up after itself; they are not gated.
 
-# dot_environment_status values that mean the Dot's own workspace must be woken before env_* can use it.
+# dot_cloud_computer_status values that mean the Dot's own workspace must be woken before env_* can use it.
 DOT_WORKSPACE_OFFLINE = frozenset({"offline", "asleep", "sleeping", "stopped", "paused", "disconnected"})
 
 SERVER_INSTRUCTIONS = (
@@ -160,7 +161,7 @@ def _check_agent_fields(tool, args):
         raise ValidationError(f"Got {len(files)} files. Send at most {agent_spec.MAX_INPUT_FILES} files per call.")
     items = [("arguments", args)]
     assignments = args.get("assignments")
-    if tool in ("agent_send", "agent_spawn"):
+    if tool in ("worker_send", "worker_spawn"):
         for option in ("timeout_s", "queue_timeout_s"):
             value = args.get(option, 1)
             if type(value) not in (int, float) or not 1 <= value <= agent_spec.SPAWN_TIMEOUT_MAX_S:
@@ -185,13 +186,13 @@ def _check_agent_fields(tool, args):
         for key in ("prompt", "message"):
             if key in item and isinstance(item[key], str) and not item[key].strip():
                 raise ValidationError(f"{location}.{key} must contain non-blank text. Describe the task.")
-        if tool == "agent_spawn" and args.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
+        if tool == "worker_spawn" and args.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
             window = item.get("context_window", "default")
             minimum = agent_spec.DOTS_CONTEXT_WINDOW_MIN
             if window != "default" and type(window) is not int:
                 raise ValidationError(
                     f"{location}.context_window requires an integer of at least {minimum} tokens or 'default'. "
-                    "Call agent_spawn with a valid window."
+                    "Call worker_spawn with a valid window."
                 )
 
 
@@ -386,7 +387,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             continue
         description = spec.description
         properties = spec.properties
-        if http and spec.name in ("agent_spawn", "dot_project_run", "dot_project_fanout"):
+        if http and spec.name in ("worker_spawn", "dot_project_run", "dot_project_fanout"):
             properties = dict(properties)
             if not workspace:
                 properties.pop("workspace_root", None)
@@ -394,7 +395,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     "type": "string",
                     "enum": ["off"],
                     "description": "Workspace off. Inline files OK."
-                    if spec.name == "agent_spawn"
+                    if spec.name == "worker_spawn"
                     else "Workspace off.",
                 }
             else:
@@ -403,14 +404,14 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     "enum": ["off", "read"],
                     "description": (
                         "--allowed-file-root"
-                        if spec.name == "agent_spawn"
+                        if spec.name == "worker_spawn"
                         else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
                         "no fallback or cross-profile access."
                     ),
                 }
-        if remote_files and spec.name == "agent_result":
+        if remote_files and spec.name == "worker_result":
             description = agent_spec.REMOTE_RESULT_DESCRIPTION
-        if remote_files and spec.name in ("agent_spawn", "agent_send"):
+        if remote_files and spec.name in ("worker_spawn", "worker_send"):
             properties = {
                 **properties,
                 "files": {
@@ -419,7 +420,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     "description": "Inline only.",
                 },
             }
-        if spec.name == "agent_spawn":
+        if spec.name == "worker_spawn":
             if http and workspace:
                 properties["workspace"].pop("default", None)
             # Use the same transport-specific schema without advertising it twice.
@@ -434,10 +435,10 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 # The mixed-backend listing also explains the conditional thread default.
                 fields["context_window"] = {"$ref": "#/properties/context_window"}
             properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
-        if spec.name.startswith("agent_"):
+        if is_worker_tool(spec.name):
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
-            def compact(field, new=spec.name == "agent_spawn"):
+            def compact(field, new=spec.name == "worker_spawn"):
                 # A bound of 0 or 1 says nothing about a count or an index, and 32 files are rarely reached.
                 bound = {
                     "minimum": (0, 1),
@@ -531,7 +532,7 @@ class McpDispatcher:
         stdio_supervise: bool = False,
         enable_destructive_tools: bool = True,
         allow_danger_sandbox: bool = False,
-        tool_set: str = "agents",
+        tool_set: str = "workers",
         max_wait_seconds: int = agent_spec.DEFAULT_WAIT_S,
         max_result_chars: int = 6000,
         allow_workspace_write: bool = False,
@@ -552,10 +553,10 @@ class McpDispatcher:
         self._http_diagnostics: dict[tuple[Path, bool], AgentTeam] = {}
         self._closed = False
         self.tool_set = tool_set
-        # Server-level opt-in for Codex credits (credits.py): agent_spawn backend=codex, dot_delegate
+        # Server-level opt-in for Codex credits (credits.py): worker_spawn backend=codex, dot_delegate
         # mode=subagent and project plane=subagent. Never a per-call argument.
         self.allow_codex_credits = bool(allow_codex_credits)
-        if tool_set in ("agents", "full"):
+        if tool_set in ("workers", "full"):
             self._team_options = dict(
                 max_wait=max_wait_seconds,
                 tool_set=tool_set,
@@ -773,16 +774,16 @@ class McpDispatcher:
         primary = None
         args = params.get("arguments")
         if isinstance(args, dict) and params.get("name") in (
-            "agent_spawn",
-            "agent_send",
-            "agent_adopt",
-            "agent_close",
-            "agent_result",
+            "worker_spawn",
+            "worker_send",
+            "worker_adopt",
+            "worker_close",
+            "worker_result",
         ):
             if isinstance(args.get("name"), str):
                 primary = (scope, args["name"])
                 workers.add(primary)
-            if params["name"] == "agent_spawn" and isinstance(args.get("assignments"), list):
+            if params["name"] == "worker_spawn" and isinstance(args.get("assignments"), list):
                 if "name" not in args and args["assignments"] and isinstance(args["assignments"][0], dict):
                     try:
                         primary = (scope, batch_name(args))
@@ -798,7 +799,7 @@ class McpDispatcher:
             if key in self._inflight:
                 raise ValidationError("Duplicate active request ID.")
             if primary:
-                if params["name"] == "agent_spawn" and len(workers) > 1:
+                if params["name"] == "worker_spawn" and len(workers) > 1:
                     self._batch_spawns[key] = (primary, workers.copy())
                 # A pipelined spawn may not have published the batch yet. Expand
                 # parent operations only, so sibling sends can still overlap.
@@ -997,7 +998,9 @@ class McpDispatcher:
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
             raise ValidationError("Unknown tool: 'dot_supervise'")
         if not isinstance(name, str) or name not in self._tools:
-            raise ValidationError(f"Unknown tool: {name!r}")
+            from .new_names import tool_hint
+
+            raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
         arguments = params.get("arguments")
         if arguments is None:
             arguments = {}
@@ -1067,38 +1070,38 @@ class McpDispatcher:
         )
 
         try:
-            if name == "agent_wait" and "timeout_s" in arguments:
+            if name == "worker_wait" and "timeout_s" in arguments:
                 arguments = dict(arguments)
                 seconds = arguments.pop("timeout_s")
                 if "timeout" in arguments and arguments["timeout"] != seconds:
                     raise ValidationError("Conflicting wait timeouts.")
                 arguments["timeout"] = seconds
-            if name == "agent_wait":
+            if name == "worker_wait":
                 maximum = spec.properties["timeout"]["maximum"]
                 value = arguments.get("timeout", 0)
                 if type(value) not in (int, float) or not 0 <= value <= maximum:
                     raise ValidationError(
-                        f"Wait timeout must be between 0 and {maximum} seconds. Call agent_wait with a valid timeout."
+                        f"Wait timeout must be between 0 and {maximum} seconds. Call worker_wait with a valid timeout."
                     )
                 if self.team:
                     self.team.check_wait_timeout(value)
-            if name == "agent_spawn" and "timeout" in arguments:
+            if name == "worker_spawn" and "timeout" in arguments:
                 arguments = dict(arguments)
                 legacy = arguments.pop("timeout")
                 if "timeout_s" in arguments and arguments["timeout_s"] != legacy:
                     raise ValidationError("Conflicting timeouts. Use timeout_s in seconds.")
                 arguments["timeout_s"] = legacy
-            if name.startswith("agent_"):
+            if is_worker_tool(name):
                 _check_agent_fields(name, arguments)
             properties = spec.properties
-            if name == "agent_spawn" and arguments.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
+            if name == "worker_spawn" and arguments.get("backend", agent_spec.DEFAULT_BACKEND) == "dots":
                 # Resolve both bounds against the selected model, including assignment overrides.
                 window = {"oneOf": [{"type": "integer"}, {"const": "default"}]}
                 batch = properties["assignments"]
                 item = batch["items"]
                 item = {**item, "properties": {**item["properties"], "context_window": window}}
                 properties = {**properties, "context_window": window, "assignments": {**batch, "items": item}}
-            if name == "agent_result":
+            if name == "worker_result":
                 # The result reader checks bounds against the selected turn and reports its length.
                 properties = {**properties, "offset": {"type": "integer"}, "limit": {"type": "integer"}}
             check(arguments, {"type": "object", "properties": properties, "additionalProperties": False})
@@ -1112,7 +1115,7 @@ class McpDispatcher:
             data = spec.handler(arguments, ctx)
             structured = data if isinstance(data, dict) else {"items": data}
             if (
-                name == "agent_wait"
+                name == "worker_wait"
                 and emit_notification is not None
                 and (
                     http_client is not None
@@ -1125,7 +1128,7 @@ class McpDispatcher:
                 for row in structured["ready"]:
                     for part in row.get("assignments") or [row]:
                         ctx.emit_progress(1, None, f"{part['name']} {part.get('status', row['status'])}")
-            if name == "agent_wait" and not progress_counter and structured.get("activity"):
+            if name == "worker_wait" and not progress_counter and structured.get("activity"):
                 latest = structured["activity"][-1]
                 detail = latest.get("message") or latest.get("operation") or f"{latest['elapsed_s']}s elapsed"
                 ctx.emit_progress(1, None, f"{latest['name']} {latest['kind']} {detail}")
@@ -1136,7 +1139,11 @@ class McpDispatcher:
                     if worker["id"] == structured["ready"]["id"]:
                         worker.pop("text_preview", None)
             pages = (
-                structured.get("ready", []) if name == "agent_wait" else [structured] if name == "agent_result" else []
+                structured.get("ready", [])
+                if name == "worker_wait"
+                else [structured]
+                if name == "worker_result"
+                else []
             )
             # Normalize legacy rows before constructing the final block list.
             # The CLI compatibility layer would otherwise rebuild a text-only answer.
@@ -1145,7 +1152,7 @@ class McpDispatcher:
                 if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
                     setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
             failed = _reports_failure(name, structured)
-            if name == "agent_wait" and arguments.get("include_text") is False and not arguments.get("verbose"):
+            if name == "worker_wait" and arguments.get("include_text") is False and not arguments.get("verbose"):
                 # Classify full pages first so hidden artifacts and drafts still count.
                 structured["ready"] = [agent_spec.wait_receipt(page) for page in pages]
             inline = []
@@ -1155,18 +1162,18 @@ class McpDispatcher:
             ):
                 inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
             seen_retries = {}
-            if name.startswith("agent_"):
+            if is_worker_tool(name):
                 structured = _project_retries(structured, self._tools, seen_retries)
             text_view = (
                 _project_retries(structured, self._tools, seen_retries, text_only=True) if seen_retries else structured
             )
-            if (name == "agent_wait" and arguments.get("include_text") is False and not arguments.get("verbose")) or (
-                name == "agent_list" and arguments.get("compact") and not arguments.get("name")
+            if (name == "worker_wait" and arguments.get("include_text") is False and not arguments.get("verbose")) or (
+                name == "worker_list" and arguments.get("compact") and not arguments.get("name")
             ):
                 # Text-only consumers need the next action and its pin. Detailed
                 # measurements and member confirmations are available on targeted reads.
                 text_view = dict(text_view)
-                if name == "agent_wait" and text_view.get("ready"):
+                if name == "worker_wait" and text_view.get("ready"):
                     for group in ("unknown", "closed", "agents"):
                         if text_view.get(group) == []:
                             del text_view[group]
@@ -1190,7 +1197,7 @@ class McpDispatcher:
                 exc = classify_upstream(exc, arguments)
             err_payload = tool_error(name, exc, http=http_client is not None)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
-            if name.startswith("agent_"):
+            if is_worker_tool(name):
                 guidance = (
                     "key_expires_at",
                     "question",
@@ -1207,7 +1214,7 @@ class McpDispatcher:
                 err_payload.update({k: exc.details[k] for k in guidance if k in exc.details})
                 if exc.code == "recovering":
                     err_payload["status"] = "recovering"
-                if name == "agent_result" and "written" in exc.details:
+                if name == "worker_result" and "written" in exc.details:
                     for key in ("written", "result_root", "status", "turn", "generation_id", "member_turns"):
                         if key in exc.details:
                             err_payload[key] = exc.details[key]
@@ -1266,18 +1273,18 @@ class McpDispatcher:
                     err_payload["setup_error"] = exc.details["setup_error"]
             if exc.code == "worker_lost":
                 err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
-            if name == "agent_spawn" and self.team is not None:
+            if name == "worker_spawn" and self.team is not None:
                 self._agent_team(ctx).advise_spawn(err_payload)
             if exc.code == "out_of_credits":
                 err_payload.update(reset_at=exc.details.get("reset_at"))
             if exc.code == "cloud_env_busy" and (
-                name == "agent_spawn"
+                name == "worker_spawn"
                 or (name == "env_start" and not arguments.get("draft") and not arguments.get("adopt_worker"))
             ):
                 err_payload["error"] += " " + agent_spec.ENV_DRAFT_HINT
             if exc.code == "cloud_env_busy" and exc.details.get("holder"):
                 err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
-            if name.startswith("agent_"):
+            if is_worker_tool(name):
                 err_payload = _project_retries(err_payload, self._tools, {})
             text = _refusal_text(err_payload)
             return {
@@ -1318,7 +1325,7 @@ class McpDispatcher:
             if self.team
             else []
         )
-        if self.tool_set == "agents":
+        if self.tool_set == "workers":
             return {spec.name: spec for spec in named}
         ro = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
         write_safe = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
@@ -1560,7 +1567,7 @@ class McpDispatcher:
             if isinstance(out, dict):
                 from .agent_spec import WORKER_UNSUPPORTED_EFFORTS
 
-                # The catalog's efforts; a Dot worker (agent_spawn) cannot run these.
+                # The catalog's efforts; a Dot worker (worker_spawn) cannot run these.
                 out["worker_unsupported_efforts"] = dict(WORKER_UNSUPPORTED_EFFORTS)
             return out
 
@@ -2042,7 +2049,7 @@ class McpDispatcher:
                 h_dot_computer_action,
             ),
             ToolSpec(
-                "dot_environment_status",
+                "dot_cloud_computer_status",
                 "Read the cloud/local runtime environment status for a Dot.",
                 {"dot": DOT_PROP, "profile": PROFILE_PROP},
                 (),
@@ -2050,7 +2057,7 @@ class McpDispatcher:
                 h_dot_environment_status,
             ),
             ToolSpec(
-                "dot_environment_action",
+                "dot_cloud_computer_action",
                 "Wake or recreate a Dot environment.",
                 {
                     "action": {"type": "string", "enum": ["wake", "recreate"]},
@@ -2419,7 +2426,7 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
         return open_target(manager.home, manager.backend, manager.asb, worker=worker, owner=lease.owner)
     elif worker and not args.get("target"):
         if dispatcher.team is None:
-            # R2: tool set compute has no agent_* workers; only env_start handles and targets resolve.
+            # R2: tool set compute has no worker_* workers; only env_start handles and targets resolve.
             raise ValidationError("In tool set compute, worker takes an env_start handle (env-...) or use target.")
         from .dots_workers import worker_key
         from .worker_plane import key_hash
@@ -2445,7 +2452,7 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
                 row, worker = matches[0]
         if (row.get("released") or {}).get("slot") == "released" and row.get("status") in ("completed", "needs_input"):
             raise BridgeError(
-                "The worker released its container. Start a new managed worker with agent_spawn.",
+                "The worker released its container. Start a new managed worker with worker_spawn.",
                 code="cloud_env_expired",
             )
         if (
@@ -2463,7 +2470,7 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
                     else "connecting"
                 )
                 raise BridgeError(
-                    f"The managed worker is {status}. Check agent_list and retry.",
+                    f"The managed worker is {status}. Check worker_list and retry.",
                     code="environment_not_ready",
                     details={
                         "status": status,
@@ -2743,8 +2750,8 @@ def _compute_instructions() -> str:
 # Tools whose result carries worker text: (field holder kind). Some MCP clients (Claude Code) show
 # structuredContent instead of content, so the answer stays in BOTH: `text` in structuredContent (each
 # ready row keeps its own), and content leads with the answer, then one metadata line.
-_ANSWER_ONE = ("agent_result", "dot_delegate_status", "dot_delegate")
-_ANSWER_ROWS = ("agent_wait", "dot_delegate_wait_any")
+_ANSWER_ONE = ("worker_result", "dot_delegate_status", "dot_delegate")
+_ANSWER_ROWS = ("worker_wait", "dot_delegate_wait_any")
 _META_KEYS = (
     "name",
     "id",
@@ -2923,12 +2930,12 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
     if (
         structured.get("code")
         and structured.get("error")
-        and (name == "agent_result" or not (structured.get("written") or structured.get("saved_artifacts")))
+        and (name == "worker_result" or not (structured.get("written") or structured.get("saved_artifacts")))
     ):
-        if name.startswith("agent_"):
+        if is_worker_tool(name):
             structured["outcome"] = "rpc_failure"
         return True
-    pages = structured.get("ready", []) if name == "agent_wait" else [structured]
+    pages = structured.get("ready", []) if name == "worker_wait" else [structured]
     outcomes = set()
     for page in pages:
         if not page.get("partial") and page.get("status") not in (
@@ -2950,7 +2957,7 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
         if not (page.get("outputs_incomplete") or page.get("status") == "outputs_incomplete"):
             fallback = not page.get("failed_members") and text.strip() and not echoed
             usable = usable or page.get("has_answer_text", fallback)
-        if not name.startswith("agent_"):
+        if not is_worker_tool(name):
             return page.get("error_code") == "orbit_daily_limit" and not usable
         # Owner loss can drop a follow-up. Remote recovery alone cannot identify who cancelled a turn.
         if page.get("outcome") == agent_spec.CANCELLED_BY_REQUEST or (
@@ -2959,9 +2966,9 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
             page["outcome"] = agent_spec.CANCELLED_BY_REQUEST
         else:
             page["outcome"] = "usable_draft" if usable else "worker_failure"
-        if name != "agent_wait" or not page.get("historical"):
+        if name != "worker_wait" or not page.get("historical"):
             outcomes.add(page["outcome"])
-    if name == "agent_wait" and pages:
+    if name == "worker_wait" and pages:
         counts = dict(completed=0, failed=0, cancelled=0)
         for page in pages:
             if page.get("historical") and not structured.get("batch_counts"):
@@ -3012,7 +3019,7 @@ def _project_retries(page, tools, seen, path="#", *, text_only=False):
     field = "next_call" if page.get("next_call") else "next_call_template"
     call = page.get(field) or {}
     tool = call.get("tool") if isinstance(call, dict) else None
-    if tool in ("agent_spawn", "agent_send") and isinstance(call.get("arguments"), dict):
+    if tool in ("worker_spawn", "worker_send") and isinstance(call.get("arguments"), dict):
         args = call["arguments"].copy()
         missing = list(call.get("required", ()))
         unsupported = []
@@ -3091,9 +3098,9 @@ def _compact_text_entry(entry, group):
     if "detail_call" not in short and (pin := entry.get("generation_id")) and entry.keys() - short.keys():
         args = dict(name=entry["name"], expected_generation_id=pin)
         if group == "ready" and entry.get("turn"):
-            short["detail_call"] = dict(tool="agent_result", arguments=dict(args, turn=entry["turn"], verbose=True))
+            short["detail_call"] = dict(tool="worker_result", arguments=dict(args, turn=entry["turn"], verbose=True))
         else:
-            short["detail_call"] = dict(tool="agent_list", arguments=args)
+            short["detail_call"] = dict(tool="worker_list", arguments=args)
     if (short.get("detail_call") or {}).get("arguments", {}).get("expected_generation_id") == entry.get(
         "generation_id"
     ):
@@ -3111,11 +3118,11 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
         rows = [r for r in (ready if isinstance(ready, list) else [ready]) if isinstance(r, dict)]
     answered = [r for r in rows if isinstance(r.get("text"), str) and r["text"]]
     if not answered:
-        if name in ("agent_result", "agent_wait") and structured.get("error_code") == "model_unavailable":
+        if name in ("worker_result", "worker_wait") and structured.get("error_code") == "model_unavailable":
             return [
                 {"type": "text", "text": "model_unavailable: " + structured["error"] + "\n" + _wire_json(structured)}
             ]
-        if name == "agent_result" and structured.get("owner_lost") and structured.get("never_captured"):
+        if name == "worker_result" and structured.get("owner_lost") and structured.get("never_captured"):
             return [
                 {
                     "type": "text",
@@ -3125,7 +3132,7 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
                     + _wire_json(structured),
                 }
             ]
-        if name == "agent_result" and structured.get("outputs_incomplete"):
+        if name == "worker_result" and structured.get("outputs_incomplete"):
             first = "outputs_incomplete: " + ", ".join(structured.get("missing_outputs") or ["manifest unavailable"])
             return [{"type": "text", "text": first + "\n" + _wire_json(structured)}]
         if name in _ANSWER_ONE and structured.get("written"):
@@ -3137,14 +3144,14 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
                     f"{structured['result_root']}: {files}\n{_meta_line(structured)}",
                 }
             ]
-        text = _wire_json(structured) if name == "agent_wait" else json.dumps(structured, ensure_ascii=False)
+        text = _wire_json(structured) if name == "worker_wait" else json.dumps(structured, ensure_ascii=False)
         settings = structured.get("settings") or {}
-        if name == "agent_spawn" and settings.get("default_substituted_from"):
+        if name == "worker_spawn" and settings.get("default_substituted_from"):
             text = (
                 f"Using {settings['default_substituted_to']} for omitted models. "
                 f"The default {settings['default_substituted_from']} was refused at {settings['refused_at']}.\n" + text
             )
-        if name == "agent_spawn" and structured.get("model_refusals"):
+        if name == "worker_spawn" and structured.get("model_refusals"):
             warnings = []
             for obs in structured["model_refusals"]:
                 alt = obs.get("accepted_alternative")
@@ -3157,7 +3164,7 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
     if len(answered) == 1:
         first = answered[0]
         text = first["text"]
-        if name == "agent_result" and "acknowledged" in first:
+        if name == "worker_result" and "acknowledged" in first:
             keys = ("acknowledged", "claimed", "blocking_member", "claimed_by", "generation_id", "status", "turn")
             text = " ".join(f"{k}={first[k]}" for k in keys if k in first) + "\n" + text
     else:
@@ -3180,10 +3187,10 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
     if warnings:
         text = "\n".join([*warnings, text])
     meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
-    if name == "agent_wait" and (counts := structured.get("counts")):
+    if name == "worker_wait" and (counts := structured.get("counts")):
         meta += " outcome=mixed" if structured.get("outcome") == "mixed" else ""
         meta += " " + " ".join(f"{key}={value}" for key, value in counts.items())
-    if name in ("agent_result", "agent_wait"):
+    if name in ("worker_result", "worker_wait"):
         questions = [
             f"{part['name']}: {part['question']}"
             for row in rows
@@ -3192,7 +3199,7 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
         ]
         if questions:
             meta = "needs_input " + " | ".join(questions) + "\n" + meta
-    if name == "agent_wait" and structured.get("pending"):
+    if name == "worker_wait" and structured.get("pending"):
         meta += " pending=" + ", ".join(f"{p['name']} turn {p['turn']}" for p in structured["pending"])
     return [{"type": "text", "text": text}, {"type": "text", "text": meta}]
 
@@ -3348,7 +3355,7 @@ def run_stdio_server(
                 and isinstance(parsed.get("params", {}), dict)
             ):
                 params = parsed.get("params", {})
-                pool = waiters if params.get("name") == "agent_wait" else workers
+                pool = waiters if params.get("name") == "worker_wait" else workers
                 # Only this reader mutates pending. Never block it behind a full executor queue:
                 # notifications, root replies and cancellations must still get through.
                 limit = STDIO_WAIT_WORKERS if pool is waiters else 2 * STDIO_WORKERS

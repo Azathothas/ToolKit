@@ -25,7 +25,7 @@ from dot_bridge.errors import BridgeError
 
 def follow(d, result, **kwargs):
     step = result["next_call"]
-    return call(d, step["tool"].removeprefix("agent_"), **(step["arguments"] | kwargs))
+    return call(d, step["tool"].partition("_")[2], **(step["arguments"] | kwargs))
 
 
 def test_refusal_text(dispatcher):
@@ -133,7 +133,7 @@ def test_recovery_measurements_and_drop(dispatcher, monkeypatch):
     assert dropped["request_key_reusable"]
     changed = tool(d, "send", **dict(SEND, message="changed"))
     assert changed["structuredContent"]["code"] == "request_key_conflict"
-    assert changed["structuredContent"]["suggested_action"].startswith("Call agent_send ")
+    assert changed["structuredContent"]["suggested_action"].startswith("Call worker_send ")
     follow(d, dropped, message=SEND["message"], request_key=SEND["request_key"])
     assert wait_ready(d, ["team"])[0]["status"] == "completed"
     next_turn = call(d, "result", name="team", turn=3, verbose=True)
@@ -143,7 +143,7 @@ def test_recovery_measurements_and_drop(dispatcher, monkeypatch):
     old = call(d, "result", name="team", turn=2)
     assert old["superseded_by"] == 3 and not old["retry_safe"]
     assert old["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="team", turn=3, expected_generation_id=row["id"])
+        tool="worker_result", arguments=dict(name="team", turn=3, expected_generation_id=row["id"])
     )
     assert call(d, "result", name="team", turn=old["superseded_by"])["status"] == "completed"
     orphan(d, snapshot(d))
@@ -205,7 +205,7 @@ def test_terminal_timeout(dispatcher, tmp_path, draft):
         assert read["text"] == draft and read["next_call"] is None
     else:
         assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
-        assert "agent_wait" not in page["error"]
+        assert "worker_wait" not in page["error"]
         with d.team.lock:
             row = snapshot(d)
             row.pop("deliveries", None)
@@ -272,7 +272,7 @@ def test_queue_retry_member(dispatcher, monkeypatch):
     assert replay["error"] == "Some assignments failed."
     assert replay["suggested_action"] == page["suggested_action"]
     assert replay["next_call"] == page["next_call"] and page["next_call"]["arguments"]["name"] == "team"
-    assert page["next_call"]["tool"] == "agent_spawn" and "assignments" in page["next_call"]["arguments"]
+    assert page["next_call"]["tool"] == "worker_spawn" and "assignments" in page["next_call"]["arguments"]
     monkeypatch.setattr(pool, "acquire", acquire)
     follow(d, page, assignments=args["assignments"])
     assert wait_ready(d, ["right"])[0]["status"] == "completed"
@@ -345,10 +345,11 @@ def test_ack_resolves_wait(dispatcher):
         d.team._save(row)
     page = call(d, "result", name="team")
     assert page["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="team", turn=1, ack=True, expected_generation_id=page["generation_id"])
+        tool="worker_result",
+        arguments=dict(name="team", turn=1, ack=True, expected_generation_id=page["generation_id"]),
     )
     ack = follow(d, page)
-    assert ack["acknowledged"] and ack["next_call"] is None and "agent_wait" not in ack["error"]
+    assert ack["acknowledged"] and ack["next_call"] is None and "worker_wait" not in ack["error"]
     assert not call(d, "wait", names=["team"], timeout=0)["ready"]
 
 
@@ -362,7 +363,7 @@ def test_queue_expiry_identical_retry(dispatcher):
     with d.team.lock:
         d.team._timeout_pending(snapshot(d), None)
     pending = call(d, "result", name="team", turn=2, verbose=True)
-    assert pending["next_call"]["tool"] == "agent_wait"
+    assert pending["next_call"]["tool"] == "worker_wait"
     b.asb.script = respond("ok")
     req = b.asb.added[0]
     b.asb.feed(req["thread"]).put(done(req["thread"], req["turn"]))
@@ -403,7 +404,7 @@ def test_scoped_roster(dispatcher):
     current = call(d, "list", current=True, generation_id=pin)["agents"]
     assert len(current) == 1 and current[0]["status"] == "orphaned" and "task_preview" not in current[0]
     for mode, listing in doc_spec.listings():
-        if "/agents" in mode:
+        if "/workers" in mode:
             assert len(json.dumps({"tools": listing}).encode()) < 8192
 
 
@@ -454,7 +455,7 @@ def test_retired_and_ranges(dispatcher):
         result = tool(d, action, **args, **{option: -1})["structuredContent"]
         assert option in result["error"] and f"at least {minimum}" in result["error"]
     wait = tool(d, "wait", timeout=-1)["structuredContent"]
-    assert "timeout" in wait["error"] and "seconds" in wait["error"] and "agent_wait" in wait["error"]
+    assert "timeout" in wait["error"] and "seconds" in wait["error"] and "worker_wait" in wait["error"]
     for field in ("queue_timeout_s", "timeout_s"):
         for value in (0, 1801):
             result = tool(d, "spawn", **SPAWN, **{field: value})["structuredContent"]
@@ -470,7 +471,7 @@ def test_retired_and_ranges(dispatcher):
     call(d, "close", name="team")
     retired = tool(d, "spawn", **SPAWN)["structuredContent"]
     assert retired["code"] == "request_key_retired" and retired["key_expires_at"]
-    assert retired["suggested_action"].startswith("Call agent_spawn ")
+    assert retired["suggested_action"].startswith("Call worker_spawn ")
 
 
 def test_member_interrupt_before_admission(dispatcher, monkeypatch):
@@ -506,7 +507,7 @@ def test_member_interrupt_before_admission(dispatcher, monkeypatch):
         if result["next_call"] is not None:
             assert result["later_turns"] == [3]
             assert result["next_call"] == dict(
-                tool="agent_wait", arguments=dict(names=["right"], expected_generation_id=result["generation_id"])
+                tool="worker_wait", arguments=dict(names=["right"], expected_generation_id=result["generation_id"])
             )
         assert result["error_code"] == "cancelled" and result["outcome"] == "cancelled_by_request"
         assert result["terminal_state"] == "cancelled_by_request"

@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge cloudenv list --json"
+    "command": "dot_bridge configuration list --json"
   },
   "status": "complete",
   "summary": "2 linked, 0 more owned at the service.",
@@ -9,12 +9,12 @@
       "kind": "configuration",
       "name": "dot-bridge cloud worker",
       "state": "ready",
-      "action": "tool/dot_bridge.cmd --codex-home profile cloudenv select default",
+      "action": "tool/dot_bridge.cmd --codex-home profile configuration select default",
       "action_argv": [
         "tool/dot_bridge.cmd",
         "--codex-home",
         "profile",
-        "cloudenv",
+        "configuration",
         "select",
         "default"
       ],
@@ -23,7 +23,7 @@
       "action_effect": "Clear selection",
       "reason": "Default for managed workers and drafts.",
       "action_shell": "powershell",
-      "action_cmd": "tool/dot_bridge.cmd --codex-home profile cloudenv select default"
+      "action_cmd": "tool/dot_bridge.cmd --codex-home profile configuration select default"
     },
     {
       "kind": "configuration",

@@ -77,7 +77,7 @@ def host(tmp_path, monkeypatch, capsys):
         return httpx.Response(204)
 
     def invoke(*args, ok=True):
-        rc = cli.main(["--codex-home", str(home), "computer", *args, "--json"])
+        rc = cli.main(["--codex-home", str(home), "local-work", *args, "--json"])
         out, err = capsys.readouterr()
         assert "private-" not in out + err
         assert all(reg["installation_id"] not in out + err for reg in registrations)
@@ -289,7 +289,7 @@ def test_flags_require_explicit_spelling():
     parser = cli._build_parser()
     for args in (["serve", "--allow-unsand"], ["attach", "--rep"], ["register", "--replace"]):
         with pytest.raises(SystemExit):
-            parser.parse_args(["computer", *args])
+            parser.parse_args(["local-work", *args])
 
 
 def test_service_lock_and_failed_exit_detach(host, monkeypatch):
@@ -305,7 +305,7 @@ def test_service_lock_and_failed_exit_detach(host, monkeypatch):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(headless, "sleep", active)
-    assert "dot_bridge computer detach" in host.invoke("serve", ok=False)["error"]
+    assert "dot_bridge local-work detach" in host.invoke("serve", ok=False)["error"]
     assert all(child.stopped for child in children)
     assert host.invoke("status")["sandbox"] == "ready"
     host.registry.detach_error = False
@@ -324,7 +324,7 @@ def test_login_change_during_service_stops_without_wrong_user_post(host, monkeyp
 
     monkeypatch.setattr(headless, "sleep", change)
     error = host.invoke("serve", ok=False)["error"]
-    assert "sign" in error and "dot_bridge computer detach" in error
+    assert "sign" in error and "dot_bridge local-work detach" in error
     assert all(child.stopped for child in children)
     assert not any(path.endswith("/disconnect") for _, path, *_ in host.calls)
 
@@ -359,12 +359,12 @@ def test_legacy_replace_uses_inventory_thread(host):
 
 def test_action_errors_give_next_call(host):
     host.registry.reply = {}
-    assert "computer register" in host.invoke("register", ok=False)["error"]
+    assert "local-work register" in host.invoke("register", ok=False)["error"]
 
 
 def test_opt_in_help_and_no_default_execution(capsys):
     with pytest.raises(SystemExit):
-        cli._build_parser().parse_args(["computer", "--help"])
+        cli._build_parser().parse_args(["local-work", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
     for fact in ("opt-in", "codex login", "Bubblewrap", "ChatGPT UI", "computer.json", "network"):
         assert fact in help_text

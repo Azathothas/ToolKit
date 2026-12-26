@@ -131,7 +131,7 @@ def _instructions(errors: list) -> dict:
     from dot_bridge import agent_spec
 
     out: dict = {}
-    for tool_set, credits, remote in itertools.product(("agents", "full"), (False, True), (False, True)):
+    for tool_set, credits, remote in itertools.product(("workers", "full"), (False, True), (False, True)):
         key = f"{tool_set}{' +credits' if credits else ''}{' +remote_files' if remote else ''}"
         try:
             out[key] = agent_spec.server_instructions(

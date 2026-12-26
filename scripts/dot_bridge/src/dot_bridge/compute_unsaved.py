@@ -183,7 +183,7 @@ class Undecided(Exception):
 def look(manager, row, outputs):
     """What would be lost, from a machine that answers. Undecided if it does not, or if its answer says nothing."""
     if row["compute"].get("guest_stopped"):
-        raise Undecided("guest_stopped", "its guest is stopped (compute guest-up NAME up starts it)")
+        raise Undecided("guest_stopped", "its guest is stopped (compute guest up NAME starts it)")
     try:
         reply = ask_machine(manager, row, outputs)
     except NoAnswer as silence:
@@ -325,7 +325,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         if exc.code != "invalid_registry":
             return None  # There is no such lease. The stop itself says so.
         detail = "Nothing was stopped, because the leases of this profile could not be read. Try again."
-        return refusal(manager, None, worker, UNKNOWN, detail, "ls", cause=exc.code)
+        return refusal(manager, None, worker, UNKNOWN, detail, "list", cause=exc.code)
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
         return None  # No compute lease, refused by the stop itself, or its end was decided before.

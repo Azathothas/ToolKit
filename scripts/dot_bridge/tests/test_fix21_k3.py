@@ -90,7 +90,7 @@ def test_managed_deadlines(tmp_path, managed, monkeypatch):
         until(lambda: view(d)["status"] == "failed")
         for name in ("one", "two"):
             assert view(d, name)["error_code"] == "queue_timeout"
-            assert "agent_" in view(d, name)["error"]
+            assert "worker_" in view(d, name)["error"]
             page = tool(d, "result", name=name)["structuredContent"]
             assert page["queued_s"] >= page["queue_timeout_s"]
             assert page["queue_position"] >= 1 and page["queue_reason"]

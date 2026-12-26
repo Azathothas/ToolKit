@@ -28,8 +28,8 @@ def test_rendered_skill_contract(guides):
 
 def test_spawn_limits():
     for mode, listing in doc_spec.listings():
-        if "/agents" in mode:
-            ad = next(t for t in listing if t["name"] == "agent_spawn")
+        if "/workers" in mode:
+            ad = next(t for t in listing if t["name"] == "worker_spawn")
             assert "4 per spawn, 8 running per session, 2 starting per profile" in ad["description"]
             assert len(json.dumps({"tools": listing}).encode()) < 8192, mode
     guide = spec.server_instructions(allow_codex_credits=False, max_wait=30, page_chars=6000)
@@ -39,8 +39,8 @@ def test_spawn_limits():
 def test_computer_recipes(guides):
     manual = guides[1]
     for cmd in ("register", "serve", "attach", "detach", "status"):
-        assert f"### computer {cmd}\n" in manual
-        assert f"dot_bridge computer {cmd}" in manual
+        assert f"### local-work {cmd}\n" in manual
+        assert f"dot_bridge local-work {cmd}" in manual
 
 
 def test_receipt_fields(dispatcher, guides):
@@ -69,10 +69,10 @@ def test_receipt_fields(dispatcher, guides):
 
 def test_two_helper_example(guides):
     for text in guides:
-        section = text.split("### agent_send\n")[1].split("### ")[0]
+        section = text.split("### worker_send\n")[1].split("### ")[0]
         for helper, turn in (("edge", 2), ("copy", 3)):
-            assert f'agent_send(name="{helper}"' in section
-            assert f'agent_result(name="{helper}", turn={turn})' in section
+            assert f'worker_send(name="{helper}"' in section
+            assert f'worker_result(name="{helper}", turn={turn})' in section
         assert "turn_scope=batch" in section
 
 
@@ -111,7 +111,7 @@ def test_all_members_cancelled():
     parts = {"edge": "", "copy": ""}
     settings = {"confirmed": {name: dict(status="cancelled", error_code="cancelled") for name in parts}}
     page = agents._batch_failure({"id": "pair"}, 1, parts, settings)
-    assert not mcp_stdio._reports_failure("agent_result", page)
+    assert not mcp_stdio._reports_failure("worker_result", page)
     assert page["outcome"] == "cancelled_by_request"
     assert "failed" not in page["error"]
 
@@ -122,7 +122,7 @@ def test_mixed_wait_outcomes():
     dropped = dict(status="cancelled", follow_up="dropped")
     recovered = dict(status="cancelled", recovered=True)
     wait = dict(ready=[cancelled, failed, dropped, recovered])
-    assert not mcp_stdio._reports_failure("agent_wait", wait)
+    assert not mcp_stdio._reports_failure("worker_wait", wait)
     assert cancelled["outcome"] == "cancelled_by_request"
     assert dropped["outcome"] != "cancelled_by_request"
     assert recovered["outcome"] != "cancelled_by_request"
@@ -174,7 +174,7 @@ def test_setup_gateway_and_quota_help(capsys):
 
 def test_purposes():
     for mode, listing in doc_spec.listings():
-        if "/agents" in mode:
+        if "/workers" in mode:
             for ad in listing:
                 purpose = ad["description"].splitlines()[0].split(".")[0]
                 assert purpose.startswith(
@@ -183,7 +183,7 @@ def test_purposes():
 
 
 def test_timeout_wording(guides):
-    assert "agent_list" in spec.ERROR_CODES["queue_timeout"]
+    assert "worker_list" in spec.ERROR_CODES["queue_timeout"]
     for text in (*guides, spec.error_text("turn_timeout"), spec.turn_timeout_text(2)):
         assert "approximate" in text and "model time" in text and "starts at admission" in text
     for text in guides:
@@ -209,6 +209,6 @@ def test_run_and_file_success(dispatcher, guides):
     for text in (*guides, cap["result_options"]["last_successful"]):
         assert "last_successful" in text and "does not validate" in text
     for text in guides:
-        section = text.split("### agent_result\n")[1].split("### ")[0]
+        section = text.split("### worker_result\n")[1].split("### ")[0]
         assert "last extractable" in section and "artifact_validation" in section
         assert "`last_successful=true` with `extract_files=true`" in section

@@ -120,13 +120,13 @@ def test_every_command_says_it_at_once_and_with_the_command(run, home, service, 
     for argv in (
         ("quota",),
         ("quota", "--json"),
-        ("computers",),
+        ("dot", "computers"),
         ("models",),
         ("contract",),
         ("doctor", "--live"),
-        ("compute", "ls"),
+        ("compute", "list"),
         ("compute", "up", "dev", "--plain", "--no-autostart"),
-        ("cloudenv", "list"),
+        ("configuration", "list"),
     ):
         said = run(*argv)
         assert SENTENCE in said and COMMAND in said, (argv, said[-600:])
@@ -178,7 +178,7 @@ def test_offline_commands_know_it_afterwards(run, home, service, renewals):
 
 
 def test_a_new_sign_in_works_at_once(run, home, service, renewals):
-    run("computers")
+    run("dot", "computers")
     write_auth_json(home, access_token=make_test_jwt(exp=int(time.time()) + 7200), refresh_token="rt_test_new_sign_in")
     service.answer = TAKEN
     assert SENTENCE not in run("models", code=0) + run("status", code=0)
@@ -186,11 +186,11 @@ def test_a_new_sign_in_works_at_once(run, home, service, renewals):
 
 
 def test_the_refusal_is_asked_again_after_a_while_and_keeps_its_start(run, home, service, renewals, monkeypatch):
-    run("computers")
+    run("dot", "computers")
     first = revoked_sign_in(home)
     monkeypatch.setattr(auth, "REVOKED_RECHECK_SECONDS", 0.0)
     monkeypatch.setattr(auth.time, "strftime", lambda *a: "2099-01-01T00:00:00Z")
-    run("computers")
+    run("dot", "computers")
     assert len(service.seen) == 2 and renewals == ["one"] * 2
     assert revoked_sign_in(home) == {**first, "checked_at": "2099-01-01T00:00:00Z"}
     service.answer = TAKEN  # The service takes the same key again.
@@ -202,7 +202,7 @@ def test_the_refusal_is_asked_again_after_a_while_and_keeps_its_start(run, home,
 @pytest.mark.parametrize("field", ["error", "detail"])
 def test_the_typed_code_decides(code, field, run, home, service, renewals):
     service.answer = (401, {field: {"message": "Any words.", "code": code}}, {})
-    assert SENTENCE in run("computers") and revoked_sign_in(home)["code"] == code
+    assert SENTENCE in run("dot", "computers") and revoked_sign_in(home)["code"] == code
 
 
 def test_a_revoked_key_that_can_be_renewed_is_renewed(run, home, service, monkeypatch):
@@ -223,7 +223,7 @@ def test_a_renewed_key_that_is_refused_too_is_on_record(run, home, service, monk
 
     monkeypatch.setattr(auth, "codex_candidates", lambda *a: [CodexCandidate("one", "path")])
     monkeypatch.setattr(auth, "run_app_server_rpc", renew)
-    assert SENTENCE in run("computers") and SENTENCE in run("computers")
+    assert SENTENCE in run("dot", "computers") and SENTENCE in run("dot", "computers")
     assert len(service.seen) == 2 and revoked_sign_in(home)["code"] == "token_revoked"
 
 
@@ -260,7 +260,7 @@ def test_an_expired_key_is_renewed_and_never_called_revoked(clock, run, home, se
 )
 def test_a_proxy_and_a_workspace_are_not_a_revoked_key(answer, words, run, home, service, renewals):
     service.answer = answer
-    said = run("computers")
+    said = run("dot", "computers")
     assert words in said and SENTENCE not in said and revoked_sign_in(home) is None
     assert SENTENCE not in run("status", code=0) + run("doctor", code=0)
 
@@ -268,7 +268,7 @@ def test_a_proxy_and_a_workspace_are_not_a_revoked_key(answer, words, run, home,
 def test_no_network_is_not_a_revoked_key(run, home, service, renewals):
     service.shutdown()
     service.server_close()
-    said = run("computers")
+    said = run("dot", "computers")
     assert "Could not reach" in said and SENTENCE not in said
     assert revoked_sign_in(home) is None and not renewals
 
@@ -395,7 +395,7 @@ def test_the_timer_waits_for_the_sign_in_says_since_when_and_goes_on(lease, monk
 def test_an_expired_key_that_nobody_can_renew_costs_one_wait_and_is_not_called_revoked(run, home, service, renewals):
     """Nobody knows why the renewal failed, so the message names both next steps. A report asks once, not five times."""
     write_auth_json(home, exp=int(time.time()) - 10)
-    said = run("quota", code=0) + run("computers")
+    said = run("quota", code=0) + run("dot", "computers")
     assert renewals == ["one", "wait", "two"] and not service.seen
     assert "did not rotate" in said and "If the network works, sign in again: " in said and SENTENCE not in said
     write_auth_json(home, exp=int(time.time()) + 7200)
@@ -452,7 +452,7 @@ def second_program_renews(home, service, calls):
 
 def test_a_refusal_that_the_service_did_not_repeat_is_over(run, home, service, renewals, monkeypatch):
     """Days later the same key expires in the normal way. It gets the whole renewal and is not called revoked."""
-    run("computers")
+    run("dot", "computers")
     monkeypatch.setattr(auth, "REVOKED_RECHECK_SECONDS", 0.0)
     service.answer = TAKEN
     run("models", code=0)  # The service takes the key again.

@@ -248,7 +248,7 @@ Files covered by this group:
 - `scripts/dot_bridge/tests/test_worker_plane_hardening.py`
 - `scripts/dot_bridge/tests/test_worker_review.py`
 - `scripts/dot_bridge/tests/test_zero_setup.py`
-- `skills/dot-bridge-cloud/SKILL.md`
+- `skills/dot-bridge-compute/SKILL.md`
 - `skills/dot-bridge-operator/SKILL.md`
 - `skills/dot-bridge/SKILL.md`
 

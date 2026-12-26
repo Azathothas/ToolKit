@@ -27,18 +27,18 @@ def test_batch_default():
 
 def test_discovery_once():
     for mode, listing in doc_spec.listings():
-        if "/agents" not in mode:
+        if "/workers" not in mode:
             continue
         assert len(json.dumps({"tools": listing}).encode()) < 8192, mode
         guide = spec.server_instructions(
             allow_codex_credits="+credits" in mode, max_wait=30, page_chars=6000, remote_files=mode.startswith("http")
         )
         assert guide.count("Dot credits are the default") == 1
-        assert guide.count("Check agent_capabilities") == 1
+        assert guide.count("Check bridge_capabilities") == 1
         assert len(guide) < 540  # Some clients prepend this to every description.
         for ad in listing:
             assert "Dot credits are the default" not in ad["description"]
-            assert "agent_capabilities for" not in ad["description"]
+            assert "bridge_capabilities for" not in ad["description"]
 
 
 def test_worker_options(rendered):
@@ -65,12 +65,12 @@ def test_advertised_base64_labels(dispatcher):
         header = f"```base64 {label}="
         example = next(block for block in examples if block.startswith(header))
         assert isinstance(extract_files(example)[0][1], bytes)
-        assert f"`{label}=`" in docs.worker_help("agent_result")
+        assert f"`{label}=`" in docs.worker_help("worker_result")
 
 
 def test_rendered_file_examples(rendered):
     for text in rendered:
-        section = text.split("### agent_result\n")[1].split("### ")[0]
+        section = text.split("### worker_result\n")[1].split("### ")[0]
         assert "=== FILE: hello.py ===" in section and "=== FILE: b.bin (base64) ===" in section
         assert "literal FILE" in text and "base64" in text
 
@@ -94,7 +94,7 @@ def test_one_line_examples(rendered):
 
 def test_turn_clock(rendered):
     for name, _, fields, *_ in agents.specs(lambda *args: args, None):
-        if name in ("agent_spawn", "agent_send"):
+        if name in ("worker_spawn", "worker_send"):
             assert "admission" in fields["timeout_s"]["description"]
     for text in (*rendered, spec.error_text("turn_timeout")):
         assert "starts at admission" in text
@@ -108,7 +108,7 @@ def test_timeout_receipt(dispatcher):
     tool(server, "spawn", name="slow", prompt="hello", timeout_s=1)
     page = wait_ready(server, ["slow"])[0]
     assert page["error_code"] == "turn_timeout"
-    assert "starts at admission" in page["error"] and "agent_result" not in page["error"]
+    assert "starts at admission" in page["error"] and "worker_result" not in page["error"]
 
 
 def test_draft_recovery(rendered):
@@ -118,7 +118,7 @@ def test_draft_recovery(rendered):
 
 def test_admission_guidance(rendered):
     for text in (*rendered, spec.error_text("backend_error"), spec.error_text("timeout_error")):
-        assert "submission=unknown" in text and "agent_wait" in text
+        assert "submission=unknown" in text and "worker_wait" in text
     for code in ("backend_error", "timeout_error", "asb_rpc_error"):
         assert "Retry once" not in spec.error_text(code)
 
@@ -130,14 +130,14 @@ def test_result_guidance(rendered):
 
 
 def test_new_errors():
-    for code, action in (("closed_generation", "agent_spawn"), ("file_type_mismatch", "agent_send")):
+    for code, action in (("closed_generation", "worker_spawn"), ("file_type_mismatch", "worker_send")):
         assert action in spec.error_text(code)
     assert "seven days" in spec.error_text("closed_generation")
 
 
 def test_recovery_and_file_guidance(rendered):
     for text in rendered:
-        section = text.split("### agent_result\n")[1].split("### ")[0]
+        section = text.split("### worker_result\n")[1].split("### ")[0]
         for phrase in ("later_turns", "next_call", "total_chars", "filter", "filename=", "base64", "source_span"):
             assert phrase in section
         assert "UTF-16" in text and "UTF-32" in text and "UTF-8" in text

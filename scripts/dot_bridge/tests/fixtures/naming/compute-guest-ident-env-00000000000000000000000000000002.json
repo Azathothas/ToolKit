@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge compute guest-up env-00000000000000000000000000000002 ident --json",
+    "command": "dot_bridge compute guest ident env-00000000000000000000000000000002 --json",
     "exit_code": 1
   },
   "error": "Compute lease is unavailable.",

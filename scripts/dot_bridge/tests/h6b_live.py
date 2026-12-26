@@ -52,7 +52,7 @@ def run_live():
 
     def listing():
         msg = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list", params={})) + "\n"
-        p = run([exe, "mcp", "--tool-set", "agents"], input=msg)
+        p = run([exe, "mcp", "--tool-set", "workers"], input=msg)
         rows = json.loads(p.stdout)["result"]["tools"]
         return len(rows), hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
@@ -71,7 +71,7 @@ def run_live():
 
     def mcp_reader(name):
         return subprocess.Popen(
-            [bins / name, "mcp", "--tool-set", "agents"],
+            [bins / name, "mcp", "--tool-set", "workers"],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -182,7 +182,7 @@ def run_live():
                 time.sleep(0.01)
             # A late public opener reads through staging. A package handle outlives publication.
             reader = subprocess.Popen(
-                [exe, "mcp", "--tool-set", "agents"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+                [exe, "mcp", "--tool-set", "workers"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
 
             try:
@@ -281,7 +281,7 @@ print(json.dumps(spec))
             while not (versions / TAG).exists() and not pin.done():
                 time.sleep(0.01)
             overlapping = subprocess.Popen(
-                [exe, "mcp", "--tool-set", "agents"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+                [exe, "mcp", "--tool-set", "workers"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
             try:
                 pin.result()
@@ -307,7 +307,7 @@ print(json.dumps(spec))
     config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
     assert Path(config["mcp_servers"]["dot_bridge"]["command"]) == exe
     reader = subprocess.Popen(
-        [exe, "mcp", "--tool-set", "agents"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        [exe, "mcp", "--tool-set", "workers"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     )
     try:
         assert tool_count(reader) == before[0]

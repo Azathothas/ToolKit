@@ -28,7 +28,7 @@ class ResourceHook(BuildHookInterface):
             "cloud_worker": root / "cloud_worker",
             "guest_kit/checkpoint.py": root / "src/dot_bridge/compute_checkpoint_guest.py",
         }
-        for name in ("dot-bridge-operator", "dot-bridge-cloud", "dot-bridge-remote", "cg-profile"):
+        for name in ("dot-bridge-operator", "dot-bridge-compute", "dot-bridge-remote", "cg-profile"):
             key = f"skills/{name}/SKILL.md"
             sources[key] = root.parent.parent / key
         for name in ("AGENTS.md", "CAPABILITIES.md"):

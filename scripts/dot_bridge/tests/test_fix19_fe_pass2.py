@@ -36,7 +36,7 @@ def spawn(server, **args):
         {
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "agent_spawn", "arguments": {"name": "example", "prompt": "go", **args}},
+            "params": {"name": "worker_spawn", "arguments": {"name": "example", "prompt": "go", **args}},
         }
     )["result"]
     assert result["isError"]
@@ -44,7 +44,7 @@ def spawn(server, **args):
     return result["structuredContent"]
 
 
-@pytest.mark.parametrize("mode", ["agents", "full", "legacy"])
+@pytest.mark.parametrize("mode", ["workers", "full", "legacy"])
 @pytest.mark.parametrize("remote", [False, True])
 def test_instructions_match_connection(tmp_path, mode, remote):
     d = McpDispatcher(
@@ -59,10 +59,10 @@ def test_instructions_match_connection(tmp_path, mode, remote):
         text = d.handle_message({"id": 1, "method": "initialize"}, scope=scope)["result"]["instructions"]
         listing = d.handle_message({"id": 2, "method": "tools/list"}, scope=scope)["result"]["tools"]
         tools = {entry["name"] for entry in listing}
-        mentioned = set(re.findall(r"\b(?:agent|dot|env)_\w+", text))
+        mentioned = set(re.findall(r"\b(?:worker|bridge|dot|env)_\w+", text))
         if remote and mode != "legacy":
             assert "write locally" in text
-        if mode == "agents":
+        if mode == "workers":
             assert spec.INDEX not in text and "Read this index" not in text
             assert mentioned == tools
             assert "7" in text and "4321" in text and len(text) < 950
@@ -99,7 +99,7 @@ def test_capabilities_describe_resolution(dispatcher):
 
 def test_effort_refusals(rendered):
     for value in spec.WORKER_UNSUPPORTED_EFFORTS.values():
-        assert "refuse" in value and "agent_capabilities" in value
+        assert "refuse" in value and "bridge_capabilities" in value
         assert "xhigh" not in value and "disabled" not in value
     assert "Dot workers do not support `ultra` or `persistent`" in rendered[docs.SKILLS / "dot-bridge/SKILL.md"]
 

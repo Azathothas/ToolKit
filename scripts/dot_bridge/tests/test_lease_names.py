@@ -134,7 +134,7 @@ def test_every_command_takes_the_name(live, monkeypatch):  # noqa: F811
 
 def test_an_unknown_name_says_where_the_names_are(live):  # noqa: F811
     out, code = lifecycle.command(live.m, "status", "nobody")
-    assert code == 1 and "named nobody" in out["detail"] and "compute ls" in out["detail"]
+    assert code == 1 and "named nobody" in out["detail"] and "compute list" in out["detail"]
 
 
 def test_the_ssh_config_reaches_a_lease_that_was_named_later(live, tmp_path, capsys):  # noqa: F811
@@ -171,4 +171,4 @@ def test_a_session_does_not_learn_whose_lease_holds_the_name(live):  # noqa: F81
     ctx = SimpleNamespace(http_client=("client", "1"), profile_ctx=SimpleNamespace(codex_home=live.m.home))
     dispatcher._env_owner = lambda ctx: json.dumps(["first", "session"])
     mcp_compute.scope_slot_refusal(dispatcher, ctx, live.m, out)
-    assert HANDLE not in json.dumps(out) and "does not manage" in out["detail"] and out["next_argv"][-1] == "ls"
+    assert HANDLE not in json.dumps(out) and "does not manage" in out["detail"] and out["next_argv"][-1] == "list"

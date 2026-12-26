@@ -160,7 +160,7 @@ class LiveActivity:
                         cursor=history[-1],
                         dropped=count,
                         from_cursor=start,
-                        message="Activity buffer filled. Call agent_result for the final answer.",
+                        message="Activity buffer filled. Call worker_result for the final answer.",
                         elapsed_s=0,
                     )
                     if 0 < start < history[0] and self.evicted_count[name] > len(history):

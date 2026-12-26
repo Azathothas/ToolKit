@@ -74,7 +74,7 @@ def test_conditional_cleanup_revalidates_inside_lifecycle_lock(tmp_path, change,
 
 
 @pytest.mark.parametrize("custom", [True, False])
-@pytest.mark.parametrize("args", [[], ["mcp", "--tool-set", "agents"]])
+@pytest.mark.parametrize("args", [[], ["mcp", "--tool-set", "workers"]])
 def test_checkout_move_migrates_only_launcher_cwd(tmp_path, monkeypatch, custom, args):
     old = tmp_path / "gone checkout"
     cwd = tmp_path / "workspace" if custom else old

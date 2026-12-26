@@ -24,6 +24,7 @@ from test_round12_integrity import respond
 from test_w3_c import managed as managed
 
 from dot_bridge import dot_limits, model_health
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.agents import _compact_one
 from dot_bridge.mcp_stdio import _reports_failure
 
@@ -79,7 +80,7 @@ def test_replay_spawn_then_queued_send(tmp_path, monkeypatch):
     d = McpDispatcher(
         resolve_profile(codex_home=tmp_path / "home"),
         client_factory=lambda ctx: b,
-        tool_set="agents",
+        tool_set="workers",
         result_root=tmp_path,
     )
     d.handle_message({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "t", "version": "1"}}})
@@ -89,14 +90,14 @@ def test_replay_spawn_then_queued_send(tmp_path, monkeypatch):
         page = call(d, "wait", names=["p13c-early"], timeout=10, verbose=True)
         for op, original, turn in [("spawn", EARLY_SPAWN, 3), ("send", EARLY_SEND, 4)]:
             step = page["next_call"]
-            assert step == dict(tool="agent_" + op, arguments=dict(original, expected_generation_id=pin)), page
+            assert step == dict(tool=worker_tool(op), arguments=dict(original, expected_generation_id=pin)), page
             assert call(d, op, **step["arguments"])["turn"] == turn
             assert call(d, op, **step["arguments"])["replayed"]
             finish_batch(d, "p13c-early", turn)
             page = call(d, "wait", names=["p13c-early"], timeout=10, verbose=True)
             assert page["ready"][-1]["text"] == ("FIRST" if op == "spawn" else "SECOND")
         assert len(b.asb.added) == 2
-        assert not page["next_call"] or page["next_call"]["tool"] == "agent_close"
+        assert not page["next_call"] or page["next_call"]["tool"] == "worker_close"
     finally:
         d.close()
 
@@ -145,7 +146,7 @@ def test_effective_wait_outcome():
             dict(status="completed"),
         ],
     )
-    _reports_failure("agent_wait", page)
+    _reports_failure("worker_wait", page)
     assert page["counts"] == page["batch_counts"]
     assert page["outcome"] == page["status"] == "completed"
     assert page["ready"][0]["outcome"] == "worker_failure"
@@ -198,7 +199,7 @@ def test_ack_after_artifact_export(clients, managed):
     assert receipt["written"]
     assert "Acknowledge" in receipt["suggested_action"]
     ack = receipt["next_call"]
-    assert ack == dict(tool="agent_result", arguments=dict(name="job", turn=1, expected_generation_id=pin, ack=True))
+    assert ack == dict(tool="worker_result", arguments=dict(name="job", turn=1, expected_generation_id=pin, ack=True))
     assert call(d, "result", **ack["arguments"])["acknowledged"]
 
 
@@ -276,7 +277,7 @@ def test_recover_multiple_queued_member_sends(dispatcher, monkeypatch):
     page = call(d, "wait", names=["team"], timeout=1, verbose=True)
     for n, (op, original) in enumerate([("spawn", spawn), *(("send", args) for args in sends)], start=4):
         step = page["next_call"]
-        assert step == dict(tool="agent_" + op, arguments=dict(original, expected_generation_id=pin))
+        assert step == dict(tool=worker_tool(op), arguments=dict(original, expected_generation_id=pin))
         if op == "send":
             other = next(h for h in members if h != original["name"])
             assert call(d, "result", name=other, turn=4)["next_call"] == step

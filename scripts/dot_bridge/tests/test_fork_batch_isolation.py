@@ -538,16 +538,16 @@ def test_mixed_batch_stays_partial_failure_and_advises_each_member(tmp_path, bun
     for member in page["member_actions"]:
         if member["name"] != "asker":
             step = member["next_call"]
-            assert step["tool"] == "agent_result" and step["arguments"]["name"] == member["name"]
+            assert step["tool"] == "worker_result" and step["arguments"]["name"] == member["name"]
             assert step["arguments"]["ack"] and step["arguments"]["turn"] == 1 and not member["retry_safe"]
     # A question is live: never close the batch, answer it first.
     assert page["next_call_template"] == {
-        "tool": "agent_send",
+        "tool": "worker_send",
         "arguments": {"name": "asker", "expected_generation_id": page["generation_id"]},
         "template": True,
         "required": ["message"],
     }
-    assert "agent_close" not in page["suggested_action"]
+    assert "worker_close" not in page["suggested_action"]
     assert page["retry_safe"] is False
     assert result["isError"] is False
     listed = call(a, "list")["structuredContent"]["agents"][0]
@@ -578,7 +578,7 @@ def test_failed_start_member_is_retried_alone(tmp_path, bundle, monkeypatch):
     # Nothing ran for it: retry that member alone, never close the batch.
     assert action["action"] == "retry"
     step = resolve_next_call(envelope, page)
-    assert step == resolve_next_call(envelope, action) and step["tool"] == "agent_spawn"
+    assert step == resolve_next_call(envelope, action) and step["tool"] == "worker_spawn"
     assert {"assignments", "backend", "name", "prompt"} <= step["arguments"].keys()
     assert step["arguments"]["expected_generation_id"] == page["generation_id"] and step["arguments"]["request_key"]
     tasks = [dict(name=n, prompt=p, ephemeral=True) for n, p in {"m1": "task one", "m2": "task two"}.items()]

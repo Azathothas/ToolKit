@@ -14,7 +14,7 @@ from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit import endpoint, release_cache
 
 HANDLE = "env-" + "a" * 32
-NAME = "4v25g54d-dots-draft-20261219000000000"
+NAME = "4v25g54d-draft-20261219000000000"
 
 
 def test_guest_alias_keeps_private_identity_in_lease_directory(tmp_path):
@@ -30,7 +30,7 @@ def test_guest_alias_keeps_private_identity_in_lease_directory(tmp_path):
 
 def test_publish_never_stages_private_inputs_on_shared_configuration(tmp_path):
     args = SimpleNamespace(
-        guest_inbox=tmp_path, cloudenv_verb="update", config_name="dot-bridge cloud worker", no_wait=False
+        guest_inbox=tmp_path, configuration_action="update", config_name="dot-bridge cloud worker", no_wait=False
     )
     with pytest.raises(BridgeError), bake.requested(args):
         pytest.fail("entered a shared configuration bake")
@@ -39,11 +39,11 @@ def test_publish_never_stages_private_inputs_on_shared_configuration(tmp_path):
 def test_numbered_compute_configuration_takes_the_guest_bake(tmp_path, monkeypatch):
     monkeypatch.setattr(bake, "inputs", lambda _: {"proxy-ca.pem": b"fixture"})
     for name in ("dot-bridge compute", "dot-bridge compute 2", "dot-bridge compute 9999"):
-        args = SimpleNamespace(guest_inbox=tmp_path, cloudenv_verb="update", config_name=name, no_wait=False)
+        args = SimpleNamespace(guest_inbox=tmp_path, configuration_action="update", config_name=name, no_wait=False)
         with bake.requested(args):
             assert bake.desired_digest()
     for name in ("dot-bridge compute 0", "dot-bridge compute x", "dot-bridge cloud worker"):
-        args = SimpleNamespace(guest_inbox=tmp_path, cloudenv_verb="update", config_name=name, no_wait=False)
+        args = SimpleNamespace(guest_inbox=tmp_path, configuration_action="update", config_name=name, no_wait=False)
         with pytest.raises(BridgeError), bake.requested(args):
             pytest.fail("entered a bake for " + name)
 

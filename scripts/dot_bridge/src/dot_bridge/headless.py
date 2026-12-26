@@ -28,10 +28,10 @@ from .fileio import atomic_write_text
 from .runtime_env import codex_child_env, find_codex_binary, terminate_process_tree
 
 _REMOTE = "https://codex-cloud-environments.chatgpt.com/api"
-_REGISTER = "This profile has no matching registration. Run dot_bridge computer register."
+_REGISTER = "This profile has no matching registration. Run dot_bridge local-work register."
 _LOGIN = "Codex cannot confirm your sign-in on this host. Run codex login."
 _MISMATCH = "The signed-in user or workspace differs from the registration. Run codex login with the original account."
-_BUSY = "This profile already serves Local Work. Run dot_bridge computer status."
+_BUSY = "This profile already serves Local Work. Run dot_bridge local-work status."
 
 
 class ComputerError(ValidationError):
@@ -79,13 +79,13 @@ class Registration:
             return None
         except (TypeError, ValueError, AttributeError):
             raise ComputerError(
-                "The computer record is invalid. Restore computer.json from backup. Run dot_bridge computer status."
+                "The computer record is invalid. Restore computer.json from backup. Run dot_bridge local-work status."
             ) from None
 
     def save(self, path):
         if not atomic_write_text(path, json.dumps(asdict(self)) + "\n", private=True):
             raise ComputerError(
-                "The profile cannot protect computer.json. Use a private profile with dot_bridge computer register."
+                "The profile cannot protect computer.json. Use a private profile with dot_bridge local-work register."
             )
 
 
@@ -109,16 +109,16 @@ def _probe(command, env=None):
 def _sandbox():
     if platform == "win32":
         raise ComputerError(
-            "Headless mode cannot verify the Windows desktop sandbox. Run dot_bridge computer status on Linux."
+            "Headless mode cannot verify the Windows desktop sandbox. Run dot_bridge local-work status on Linux."
         )
     if platform != "linux":
-        raise ComputerError("This host lacks a supported sandbox. Run dot_bridge computer status on Linux.")
+        raise ComputerError("This host lacks a supported sandbox. Run dot_bridge local-work status on Linux.")
     bwrap = which("bwrap")
     if bwrap and _probe([*_isolation(bwrap), "--", "/bin/true"]):
         return bwrap
     raise ComputerError(
         "The Linux sandbox needs working Bubblewrap (bwrap) and user namespaces. "
-        "Check both before running dot_bridge computer status."
+        "Check both before running dot_bridge local-work status."
     )
 
 
@@ -196,7 +196,7 @@ def _commands(home, state, binary, bwrap):
         if not _probe([*listener, *flags, "--help"], listener_env):
             raise ComputerError(
                 "The sandbox could not start Codex. Set DOT_BRIDGE_CODEX_BIN to a native Linux Codex binary. "
-                "Retry dot_bridge computer serve."
+                "Retry dot_bridge local-work serve."
             )
     return [*listener, *flags], listener_env, [binary, *flags], env
 
@@ -243,7 +243,7 @@ def _stop_signals():
 
 def _backoff(stop, delay):
     print(
-        f"Executor stopped. Retrying in {delay}s. Run dot_bridge computer attach after it reconnects.",
+        f"Executor stopped. Retrying in {delay}s. Run dot_bridge local-work attach after it reconnects.",
         file=sys.stderr,
     )
     stop.wait(delay)
@@ -252,10 +252,10 @@ def _backoff(stop, delay):
 def _supervise(home, state, backend, lock, path, bwrap):
     binary = find_codex_binary(reject_batch_shims=True)
     if not binary:
-        raise ComputerError("Codex CLI is missing. Install Codex before running dot_bridge computer serve.")
+        raise ComputerError("Codex CLI is missing. Install Codex before running dot_bridge local-work serve.")
     if not state.unsandboxed and (home.is_relative_to(Path.cwd()) or Path.cwd().is_relative_to(home)):
         raise ComputerError(
-            "The work directory overlaps your profile. Run dot_bridge computer serve from a separate directory."
+            "The work directory overlaps your profile. Run dot_bridge local-work serve from a separate directory."
         )
     delay = 1
     with _stop_signals() as stop:
@@ -298,10 +298,10 @@ def _detach(backend, state, dot):
     except (AuthError, ComputerError):
         raise ComputerError(
             "The sign-in no longer matches this computer. Run codex login with the original account. "
-            "Retry dot_bridge computer detach."
+            "Retry dot_bridge local-work detach."
         ) from None
     except BridgeError:
-        raise ComputerError("ChatGPT did not confirm disconnection. Retry dot_bridge computer detach.") from None
+        raise ComputerError("ChatGPT did not confirm disconnection. Retry dot_bridge local-work detach.") from None
 
 
 def _inventory(backend, state, dot):
@@ -310,12 +310,12 @@ def _inventory(backend, state, dot):
         if row.get("environment_id") == state.executor:
             if row.get("installation_id") != state.installation or row.get("kind") != "user":
                 raise ComputerError(
-                    "The listed computer belongs to another installation. Run dot_bridge computer register."
+                    "The listed computer belongs to another installation. Run dot_bridge local-work register."
                 )
             return inventory, row
     if inventory.get("next_cursor"):
         raise ComputerError(
-            "The computer list is incomplete. Check the ChatGPT UI before running dot_bridge computer status."
+            "The computer list is incomplete. Check the ChatGPT UI before running dot_bridge local-work status."
         )
     return inventory, {}
 
@@ -357,7 +357,7 @@ def _command(args, home, backend):
             if op == "register":
                 name = socket.gethostname() if args.display_name is None else args.display_name.strip()
                 if not name:
-                    raise ComputerError("The name is empty. Run dot_bridge computer register --display-name NAME.")
+                    raise ComputerError("The name is empty. Run dot_bridge local-work register --display-name NAME.")
                 if not state:
                     # Persist before the first POST, even if its reply never arrives.
                     state = Registration(str(uuid4()), backend.auth.owner)
@@ -384,18 +384,18 @@ def _command(args, home, backend):
                 raise ComputerError(_REGISTER)
             dot = inventory.get("dot_id")
             if not isinstance(dot, str) or not dot.strip():
-                raise ComputerError("The computer list names no Dot. Run dot_bridge computer status.")
+                raise ComputerError("The computer list names no Dot. Run dot_bridge local-work status.")
             if op == "detach":
                 _detach(backend, state, dot)
                 return {"attached": False}
             if op == "attach":
                 if not _active(service) or state.serving_dot != dot or row.get("status") != "connected":
                     raise ComputerError(
-                        "This host has no connected executor for this Dot. Run dot_bridge computer serve."
+                        "This host has no connected executor for this Dot. Run dot_bridge local-work serve."
                     )
                 thread = inventory.get("thread_id")
                 if not isinstance(thread, str) or not thread.strip():
-                    raise ComputerError("The Dot has no current thread. Run dot_bridge computer status.")
+                    raise ComputerError("The Dot has no current thread. Run dot_bridge local-work status.")
                 action = "connect-and-replace" if args.replace else "connect"
                 backend.computer_action(state.executor, action, dot_name=dot, expected_thread_id=thread)
                 return {"attached": True}
@@ -417,13 +417,13 @@ def computer_command(args, home):
         raise ComputerError(_LOGIN) from None
     except (BridgeError, KeyError, TypeError, ValueError, AttributeError):
         if args.computer_command == "register":
-            raise ComputerError("ChatGPT did not confirm registration. Retry dot_bridge computer register.") from None
-        raise ComputerError("ChatGPT did not confirm the computer request. Run dot_bridge computer status.") from None
+            raise ComputerError("ChatGPT did not confirm registration. Retry dot_bridge local-work register.") from None
+        raise ComputerError("ChatGPT did not confirm the computer request. Run dot_bridge local-work status.") from None
     except Timeout:
         raise ComputerError(
-            "Another command still holds the computer record. Retry dot_bridge computer status."
+            "Another command still holds the computer record. Retry dot_bridge local-work status."
         ) from None
     except OSError:
         raise ComputerError(
-            "The profile cannot access computer state. Check permissions before running dot_bridge computer status."
+            "The profile cannot access computer state. Check permissions before running dot_bridge local-work status."
         ) from None

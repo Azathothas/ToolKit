@@ -87,7 +87,7 @@ def test_mismatch_atomic(dispatcher, tmp_path, tail):
     out = result(dispatcher, GOOD + tail, save_to="answer", overwrite=True, allow_partial=True)
     assert out.get("code") == "file_type_mismatch"
     assert out["error_code"] in agent_spec.ERROR_CODES
-    assert all(s in out["error"] for s in ("writer", "probe.png", "PNG", "(base64)", "agent_send"))
+    assert all(s in out["error"] for s in ("writer", "probe.png", "PNG", "(base64)", "worker_send"))
     assert target.read_bytes() == b"old"
     assert not (tmp_path / "first.txt").exists() and not (tmp_path / "answer").exists()
 
@@ -158,7 +158,9 @@ def test_bom_refusal_before_upload(tmp_path, encoding, source):
     files = read_inputs(tmp_path, [item])
     with pytest.raises(InputFileError) as error:
         prepare_inputs(files, False)
-    assert all(s in str(error.value) for s in ("files[0]", encoding[:6].upper(), "UTF-8", "agent_spawn", "agent_send"))
+    assert all(
+        s in str(error.value) for s in ("files[0]", encoding[:6].upper(), "UTF-8", "worker_spawn", "worker_send")
+    )
     if source in ("data_base64", "local"):
         assert prepare_inputs(files, True)[0].data == data
     else:
@@ -183,7 +185,7 @@ def test_binary_input_alternatives(mime):
     with pytest.raises(BridgeError) as error:
         prepare_inputs(files, False)
     assert error.value.code == ("unsupported_media" if mime else "input_file_refused")
-    assert all(s in str(error.value) for s in ("base64", "content", "environment=managed", "agent_spawn", "files[0]"))
+    assert all(s in str(error.value) for s in ("base64", "content", "environment=managed", "worker_spawn", "files[0]"))
     assert prepare_inputs(files, True)[0].data == b"\0\xff"
 
 
@@ -204,18 +206,18 @@ def test_incomplete_manifest(dispatcher, tmp_path, partial, tail):
         assert (tmp_path / "first.txt").read_bytes() == b"safe\n"
     else:
         assert out["written"] == [] and not (tmp_path / "first.txt").exists()
-        assert out["repair_call"]["tool"] == "agent_send"
+        assert out["repair_call"]["tool"] == "worker_send"
 
 
 @pytest.mark.parametrize("marker", ["=== END FILE ===", "=== END FILE: sample.txt ===", "=== FILE typo ==="])
 def test_ambiguous_marker_help(marker):
-    with pytest.raises(ResultFileError, match=r"agent_send.*\(base64\)"):
+    with pytest.raises(ResultFileError, match=r"worker_send.*\(base64\)"):
         extract_files(f"=== FILE: docs.md ===\nExample\n{marker}\n=== END FILE ===")
 
 
 def test_literal_file_examples():
     doc = "Usage example\n```text\n=== FILE: sample.txt ===\nhello\n=== END FILE ===\n```\n"
-    with pytest.raises(ResultFileError, match=r"Missing END FILE.*agent_send.*docs.md \(base64\)"):
+    with pytest.raises(ResultFileError, match=r"Missing END FILE.*worker_send.*docs.md \(base64\)"):
         extract_files(f"=== FILE: docs.md ===\n{doc}=== END FILE ===")
     assert extract_files(f"````markdown path=docs.md\n{doc}````") == [("docs.md", doc)]
     encoded = base64.b64encode(doc.encode()).decode()
@@ -226,19 +228,19 @@ def test_literal_file_examples():
 def test_save_collision(dispatcher, tmp_path, save):
     body = "=== FILE: bytes.bin (base64) ===\nDQoA/w0K\n=== END FILE ==="
     out = result(dispatcher, body, dest="work/odd", save_to=save, expected_files=["bytes.bin"], limit=1)
-    assert all(s in out["error"] for s in ("save_to", "extract_files", "bytes.bin", "writer", "agent_result"))
+    assert all(s in out["error"] for s in ("save_to", "extract_files", "bytes.bin", "writer", "worker_result"))
     assert not (tmp_path / "work").exists()
 
 
 def test_duplicate_expected(dispatcher, tmp_path):
     out = result(dispatcher, GOOD, expected_files=["first.txt", "FIRST.txt"])
-    assert all(s in out["error"] for s in ("expected_files[0]", "expected_files[1]", "agent_result"))
+    assert all(s in out["error"] for s in ("expected_files[0]", "expected_files[1]", "worker_result"))
     assert not (tmp_path / "first.txt").exists()
 
 
 def test_duplicate_source(dispatcher, tmp_path):
     out = result(dispatcher, GOOD + GOOD.replace("first", "FIRST"))
-    assert all(s in out["error"] for s in ("extract_files", "writer", "first.txt", "FIRST.txt", "agent_send"))
+    assert all(s in out["error"] for s in ("extract_files", "writer", "first.txt", "FIRST.txt", "worker_send"))
     assert "expected_files" not in out["error"]
     assert not (tmp_path / "first.txt").exists()
 
@@ -249,7 +251,7 @@ def test_duplicate_assignments(dispatcher, tmp_path):
     tool(d, "spawn", name="pair", assignments=[dict(name=n, prompt="go") for n in ("left", "right")])
     wait_ready(d, ["pair"], all=True)
     out = tool(d, "result", name="pair", extract_files=True)["structuredContent"]
-    assert all(s in out["error"] for s in ("extract_files", "left", "right", "agent_result"))
+    assert all(s in out["error"] for s in ("extract_files", "left", "right", "worker_result"))
     assert not (tmp_path / "first.txt").exists()
 
 
@@ -257,7 +259,7 @@ def test_duplicate_assignments(dispatcher, tmp_path):
 def test_input_folder_conflict(field):
     with pytest.raises(InputFileError) as error:
         read_inputs(None, [dict(path=p, content="") for p in ["pkg", "Pkg/note"]], field=field)
-    assert all(s in str(error.value) for s in (f"{field}[0]", f"{field}[1]", "Pkg/note", "pkg", "agent_spawn"))
+    assert all(s in str(error.value) for s in (f"{field}[0]", f"{field}[1]", "Pkg/note", "pkg", "worker_spawn"))
 
 
 @pytest.mark.parametrize("duplicate", ["expected_files", "export_artifacts"])
@@ -272,5 +274,5 @@ def test_artifact_conflict_source(duplicate):
         TurnArtifacts.export(
             store, {"artifacts": items}, writer, None, False, strip_prefix="out", expected_files=expected
         )
-    assert all(s in str(error.value) for s in (duplicate, "note", "NOTE", "agent_result"))
+    assert all(s in str(error.value) for s in (duplicate, "note", "NOTE", "worker_result"))
     writer.write_many.assert_not_called()

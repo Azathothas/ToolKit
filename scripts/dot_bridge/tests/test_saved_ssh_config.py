@@ -196,8 +196,8 @@ def test_a_login_goes_straight_to_the_selected_release(switched, verb):
 
 
 def test_a_home_with_the_name_of_a_verb_is_no_login(switched):
-    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "ls"]) is None
-    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "ls", "known-host"]) is None
+    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "list"]) is None
+    assert login_entry.hand_over(["--codex-home", "proxy", "compute", "list", "known-host"]) is None
     assert not switched.started
 
 
@@ -235,7 +235,7 @@ def test_no_pointer_leads_out_of_the_folder_of_the_releases(switched):
 @pytest.mark.parametrize("case", ["another command", "not selected", "no such release", "no lease"])
 def test_everything_else_goes_the_ordinary_way(switched, case):
     pointer = switched.root / VERSIONS / "current"
-    argv = ["--codex-home", "HOME", "compute", "ls", "--json"] if case == "another command" else LOGIN
+    argv = ["--codex-home", "HOME", "compute", "list", "--json"] if case == "another command" else LOGIN
     if case == "not selected":
         pointer.unlink()
     elif case == "no such release":

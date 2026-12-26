@@ -186,7 +186,7 @@ FORK_SETTLE_S = 15.0
 # Give in-flight replies time to appear in peer journals. Age never proves ownership.
 FORK_PEER_GRACE_S = 90.0
 FORK_AMBIGUOUS_ADVICE = "The bridge could not identify this fork safely. It left the candidates untouched."
-FORK_UNKNOWN_ADVICE = "The bridge lacks a complete fork record. Check agent_list before starting another worker."
+FORK_UNKNOWN_ADVICE = "The bridge lacks a complete fork record. Check worker_list before starting another worker."
 # The wait after a seed that may still act (a room message, or a seeder that never reported back).
 SEED_RETRY_S = 300.0
 # The waits after consecutive failures of a seed that acts on nothing but its own thread.
@@ -208,7 +208,7 @@ HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
 # account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
 JANITOR_IDLE_S = 3600.0
-# agent_send must still find its worker. While the agent record is open, a direct fork is kept this long.
+# worker_send must still find its worker. While the agent record is open, a direct fork is kept this long.
 OPEN_WORKER_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
@@ -230,7 +230,7 @@ MAX_CUSTOM_FORMAT_CHARS = 4000
 ACTIVE_STATES = ("active", "idle")
 # Rows that may still hold the account's managed fork slot.
 CONTAINER_HOLDING_STATES = ("active", "idle", "archive_failed", "archiving")
-# Seconds `workers close` and agent_close wait for ReadEnvironmentStatuses to report the container stopped
+# Seconds `dot-worker close` and worker_close wait for ReadEnvironmentStatuses to report the container stopped
 # (measured: about 30 s after archiving).
 CONTAINER_STOP_WAIT_S = 90.0
 
@@ -2524,7 +2524,7 @@ class WorkerPool:
         """Archive every spare and release every session.
 
         Default: every session is archived. `keep_adoptable=True` (the gateway, whose restart must
-        resume a conversation mid tool call, and agent_adopt) detaches environment-free sessions so the
+        resume a conversation mid tool call, and worker_adopt) detaches environment-free sessions so the
         next process adopts them with their history; the janitor archives any nobody adopts within
         JANITOR_IDLE_S. Keep a managed session only while required outputs await collection."""
         self._janitor_stop.set()
@@ -3366,7 +3366,7 @@ class WorkerPool:
             spent += time.monotonic() - startup.queued_at
         left = startup.queue_timeout_s - spent
         if left <= 0:
-            raise BridgeError("The fork queue wait expired. Check agent_list before retrying.", code="queue_timeout")
+            raise BridgeError("The fork queue wait expired. Check worker_list before retrying.", code="queue_timeout")
         return left
 
     @contextmanager
@@ -3524,7 +3524,7 @@ class WorkerPool:
                             made = _fork_identity(res, source.thread_id)
                             if not made:
                                 raise _unknown_creation(
-                                    "Fork returned no verified thread. Call agent_close to check cleanup."
+                                    "Fork returned no verified thread. Call worker_close to check cleanup."
                                 )
                         except BaseException as exc:
                             rejected = rejected_before_commit(exc)
@@ -3545,7 +3545,7 @@ class WorkerPool:
                                     )
                                 if isinstance(exc, BridgeError) and not isinstance(exc, AsbRpcError):
                                     raise _unknown_creation(
-                                        "Fork outcome unknown. Call agent_close to check cleanup."
+                                        "Fork outcome unknown. Call worker_close to check cleanup."
                                     ) from exc
                             raise
                         else:
@@ -3749,7 +3749,7 @@ class WorkerPool:
             self.forks.finish_dispatch(ref, **outcome)
         except (Timeout, OSError) as exc:
             # The intent remains durable. A missing receipt never authorizes an archive.
-            _log.warning("Could not update the fork journal. Check agent_list (%s).", type(exc).__name__)
+            _log.warning("Could not update the fork journal. Check worker_list (%s).", type(exc).__name__)
 
     def _retry_lost_fork(self, startup: WorkerStartup | None, retries: int, exc: BaseException) -> bool:
         """Wait out one bounded backoff before repeating a cleared Fork; False past the budget."""
@@ -4184,9 +4184,9 @@ class WorkerPool:
         if request.environment.mode == "managed" and worker_startup.get() is not None:
             # WorkerUnavailable invites coordinator fallback. A room cannot supply a managed container.
             reason = (
-                FIRST_SOURCE + " Check agent_capabilities(refresh=true) for fork_seed."
+                FIRST_SOURCE + " Check bridge_capabilities(refresh=true) for fork_seed."
                 if missing
-                else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
+                else "Managed worker creation failed. Check worker_result for acquisition and cleanup details."
             )
             failure = BridgeError(reason, code="worker_unavailable")
             failure.retry_after = retry_after
@@ -4262,7 +4262,7 @@ class WorkerPool:
                 action = (exc.details.get("cleanup") or {}).get("recovery")
                 raise cloud.CloudEnvConfigError(
                     f"First-use cloud setup failed ({cloud.setup_cause(exc)}). The task was not sent. "
-                    + (action or ("Run dot_bridge env gc." if left else "Run dot_bridge cloudenv verify.")),
+                    + (action or ("Run dot_bridge env gc." if left else "Run dot_bridge configuration verify.")),
                     details={
                         "cause": cloud.setup_cause(exc),
                         **({"cleanup": exc.details["cleanup"]} if left else {}),
@@ -4493,7 +4493,7 @@ class WorkerPool:
         }
         _archive_retry(row, "archive_failed", self.clock())
         try:
-            # Keep a failed, unregistered MCP fork reachable by agent_close.
+            # Keep a failed, unregistered MCP fork reachable by worker_close.
             if startup and startup.registry_key:
 
                 def save_failed(old):
@@ -4988,7 +4988,7 @@ class WorkerPool:
         row = self._row(khash)
         self._check_managed_binding(khash, row, binding)
         if row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
-            raise BridgeError("Another session owns this worker. Call agent_list.", code="worker_lost")
+            raise BridgeError("Another session owns this worker. Call worker_list.", code="worker_lost")
         return khash
 
     def _check_managed_binding(self, khash, row, binding):
@@ -5121,7 +5121,7 @@ class WorkerPool:
             raise CloudEnvBusyError(
                 f"Container Dot worker {holder[:12]} holds the container fork slot for this workspace "
                 "for the bridge host's OS user. Close it "
-                f"(`dot_bridge workers close {holder[:12]}` or agent_close) and retry in a few minutes: an "
+                f"(`dot_bridge dot-worker close {holder[:12]}` or worker_close) and retry in a few minutes: an "
                 "archived worker's container frees its slot only after it stops.",
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,
             )
@@ -5138,7 +5138,7 @@ class WorkerPool:
             self._check_compute_owner(session.key_hash, row)
             if not target or row.get("stop_environment_id", target) != target:
                 raise BridgeError(
-                    "The original workspace cannot be verified. Call agent_list.", code="environment_unverified"
+                    "The original workspace cannot be verified. Call worker_list.", code="environment_unverified"
                 )
             return target
         if target:
@@ -5489,11 +5489,11 @@ class WorkerPool:
                     or worker.get("thread_id") != session.thread_id
                     or worker.get("generation", 1) != session.generation
                 ):
-                    raise BridgeError("Managed generation changed. Call agent_list.", code="not_owner")
+                    raise BridgeError("Managed generation changed. Call worker_list.", code="not_owner")
                 claim = self._claim_archive(session.key_hash, worker, owned=True)
                 if not claim:
                     raise BridgeError(
-                        "Managed retirement lacks proof of delivery. Call agent_adopt.", code="cleanup_pending"
+                        "Managed retirement lacks proof of delivery. Call worker_adopt.", code="cleanup_pending"
                     )
         if detached is not None:
             claim = self._claim_archive(session.key_hash, detached)
@@ -6127,7 +6127,7 @@ class WorkerPool:
         raise BridgeError("Unknown worker key.", code="unknown_id")
 
     def release_hash(self, khash: str, *, verify_container_s: float = CONTAINER_STOP_WAIT_S) -> dict[str, Any]:
-        """Archive a registry row by key hash (CLI `workers close`); refuses rows of a live owner."""
+        """Archive a registry row by key hash (CLI `dot-worker close`); refuses rows of a live owner."""
         with self._lock:
             local = next((s for s in self._sessions.values() if s.key_hash == khash), None)
         if local is not None:
@@ -6304,7 +6304,7 @@ def _recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
     return result
 
 
-# --- operator surfaces (CLI `workers`, doctor) ---
+# --- operator surfaces (CLI `dot-worker`, doctor) ---
 
 
 def _tailnet_view(record: Any) -> dict[str, Any] | None:

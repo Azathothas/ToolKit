@@ -365,7 +365,7 @@ def test_release_rejected(dispatcher, monkeypatch):
         d.team._save(row)
     assert call(d, "close", name="right", release_rejected=True)["status"] == "released"
     replay = call(d, "spawn", **args)
-    assert replay["replayed"] and (replay.get("next_call") or {}).get("tool") != "agent_send"
+    assert replay["replayed"] and (replay.get("next_call") or {}).get("tool") != "worker_send"
     monkeypatch.setattr(pool, "acquire", acquire)
     call(d, "spawn", name="right", prompt="retry", request_key="fresh")
     assert wait_ready(d, ["right"])[0]["status"] == "completed"

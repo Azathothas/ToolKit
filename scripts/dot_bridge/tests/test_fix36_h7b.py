@@ -20,6 +20,8 @@ from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_worker_plane import FakeAsb
 
+from dot_bridge.agent_spec import worker_tool
+
 
 def crash(root, replay):
     bundle = make_bundle(FakeAsb())
@@ -54,7 +56,7 @@ def test_keyless_send_after_owner_exit(tmp_path, monkeypatch, crashes):
         for number, op, text in [(2 + crashes, "spawn", "FIRST"), (3 + crashes, "send", "SECOND")]:
             inbox = call(d, "wait", names=["team"], timeout=2, verbose=True)
             step = inbox["next_call"]
-            assert step and step["tool"] == "agent_" + op, inbox
+            assert step and step["tool"] == worker_tool(op), inbox
             args = step["arguments"]
             assert args["expected_generation_id"] == pin and args["request_key"]
             if op == "send":
@@ -130,10 +132,10 @@ def test_uncertain_text(dispatcher, monkeypatch, op):
     assert "Do not resend" in entry["suggested_action"]
     assert entry["retry_safe"] is False and entry["terminal_state"] == "unresolved"
     detail = entry["detail_call"]
-    assert detail["tool"] in ("agent_result", "agent_list")
+    assert detail["tool"] in ("worker_result", "worker_list")
     assert detail["arguments"]["expected_generation_id"] == pin
     assert not detail["arguments"].get("ack")
-    detail_page = call(d, detail["tool"].removeprefix("agent_"), **detail["arguments"])
+    detail_page = call(d, detail["tool"].partition("_")[2], **detail["arguments"])
     assert "Do not resend" in (detail_page.get("agents") or [detail_page])[0]["suggested_action"]
 
 

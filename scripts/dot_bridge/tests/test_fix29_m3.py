@@ -62,7 +62,7 @@ def test_lost_start(dispatcher, history):
                 break
             time.sleep(0.01)
         assert reads
-        assert call(d, "list", compact=True)["agents"][0]["next_call"]["tool"] == "agent_wait"
+        assert call(d, "list", compact=True)["agents"][0]["next_call"]["tool"] == "worker_wait"
         rpc.feed(sent[0][0]).put(done(sent[0][0], "actual"))
     page = wait_ready(d, ["job"], include_text=False)[0]
     assert len(sent) == 1 and reads == [sent[0][0]]
@@ -76,7 +76,7 @@ def test_lost_start(dispatcher, history):
         assert call(d, "result", name="job")["terminal_state"] == "not_submitted"
         assert page["retry_safe"] and page["retryable"]
         step = page["next_call_template"]
-        assert step["tool"] == "agent_spawn" and step["required"] == ["files"]
+        assert step["tool"] == "worker_spawn" and step["required"] == ["files"]
         assert set(args) <= step["arguments"].keys() | set(step["required"])
         rpc.add_user_message = add
         call(d, "spawn", **(args | step["arguments"]))
@@ -84,12 +84,12 @@ def test_lost_start(dispatcher, history):
         assert len(rpc.added) == 1
     else:
         step = page["next_call"]
-        assert step["tool"] == "agent_result" and step["arguments"]["verbose"]
+        assert step["tool"] == "worker_result" and step["arguments"]["verbose"]
         assert step["arguments"]["expected_generation_id"] == page["generation_id"]
         assert "may or may not have started" in page["suggested_action"]
         final = call(d, "result", **step["arguments"])
         assert final["next_call"] is None and not final["retry_safe"]
-        assert "Inspect this turn" not in final["error"] and "agent_list" not in final["error"]
+        assert "Inspect this turn" not in final["error"] and "worker_list" not in final["error"]
         assert "may or may not have started" in final["suggested_action"]
         assert not call(d, "list", compact=True)["agents"][0].get("next_call")
         assert reads == [sent[0][0]]
@@ -149,7 +149,7 @@ def test_refused_send(dispatcher):
     call(d, "send", **args)
     page = wait_ready(d, ["team"])[0]
     assert page["retry_safe"] and page["request_key_reusable"]
-    assert page["next_call"]["tool"] == "agent_send"
+    assert page["next_call"]["tool"] == "worker_send"
     rpc.add_error = None
     call(d, "send", **(args | page["next_call"]["arguments"]))
     assert wait_ready(d, ["team"])[0]["status"] == "completed"
@@ -181,7 +181,7 @@ def test_queue_refusal_retries_only_unsent_member(dispatcher, monkeypatch):
     assert all(page[k] == diag[k] for k in ("retry_safe", "retryable", "request_key_reusable"))
     step = page["next_call"]
     assert call(d, "spawn", **args)["next_call"] == step
-    assert step["tool"] == "agent_spawn" and step["arguments"]["request_key"] != args["request_key"]
+    assert step["tool"] == "worker_spawn" and step["arguments"]["request_key"] != args["request_key"]
     call(d, "spawn", **(args | step["arguments"]))
     assert wait_ready(d, ["right"])[0]["status"] == "completed"
     assert len(bundle.asb.added) == 2

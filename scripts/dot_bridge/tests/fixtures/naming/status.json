@@ -58,7 +58,7 @@
     "cleanup_pending": 0,
     "active_forks": 0,
     "account_slot": "unverified",
-    "account_slot_reason": "Run dot_bridge compute ls to check the account reservation."
+    "account_slot_reason": "Run dot_bridge compute list to check the account reservation."
   },
   "worker_models": {
     "default": "gpt-6.2-astra",

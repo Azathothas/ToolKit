@@ -15,6 +15,7 @@ from test_worker_plane import notif
 from test_zero_setup import managed as managed
 
 from dot_bridge import agents
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.errors import BridgeError
 
 GOOD = "=== FILE: ok.txt ===\nfirst\n=== END FILE ===\n"
@@ -115,7 +116,7 @@ def test_pending_pins(dispatcher, tmp_path):
         for options in ({"save_to": "stale"}, {"extract_files": True}):
             pending = call(d, "result", **options)
             assert pending["pending_turns"] == [2, 3] and not pending["written"]
-            assert pending["next_call"]["tool"] == "agent_wait"
+            assert pending["next_call"]["tool"] == "worker_wait"
         assert not (tmp_path / "stale").exists() and not (tmp_path / "ok.txt").exists()
         for i, pin in enumerate(
             [dict(turn=1), dict(last_completed=True), dict(expected_completion_id=first["completion_id"])]
@@ -166,7 +167,7 @@ def test_close_race(dispatcher, monkeypatch, close_first):
                 arguments = {"name": "pair"}
                 if action == "send":
                     arguments["message"] = "next"
-                params = {"name": "agent_" + action, "arguments": arguments}
+                params = {"name": worker_tool(action), "arguments": arguments}
                 message = {"id": request_id, "method": "tools/call", "params": params}
                 admission = d.admit_tool(request_id, params, "")
 
@@ -209,10 +210,10 @@ def test_unread_and_receipts(client, managed):
 
 
 def test_unknown_close(dispatcher):
-    # A name that never existed is refused like agent_send's unknown name, never success-shaped.
+    # A name that never existed is refused like worker_send's unknown name, never success-shaped.
     refused = tool(dispatcher[0], "close", name="never-existed")
     assert refused["isError"] and refused["structuredContent"]["code"] == "unknown_id"
-    assert "Check agent_list" in refused["structuredContent"]["error"]
+    assert "Check worker_list" in refused["structuredContent"]["error"]
 
 
 def test_interrupt_guidance(dispatcher, monkeypatch):
@@ -223,7 +224,7 @@ def test_interrupt_guidance(dispatcher, monkeypatch):
         if prompt == "first":
             entered.set()
             stop.wait(4)
-            row["_diagnostics"] = {"pair": dict(next_call=dict(tool="agent_close"), retry_safe=True)}
+            row["_diagnostics"] = {"pair": dict(next_call=dict(tool="worker_close"), retry_safe=True)}
             raise CancelledError
         release.wait(5)
         return "done", None, {}, None, None
@@ -237,7 +238,7 @@ def test_interrupt_guidance(dispatcher, monkeypatch):
         call(d, "send", message="replace", interrupt=True)
         page = wait_ready(d, ["pair"])[0]
         assert page["next_call"] == dict(
-            tool="agent_wait", arguments=dict(names=["pair"], expected_generation_id=page["generation_id"])
+            tool="worker_wait", arguments=dict(names=["pair"], expected_generation_id=page["generation_id"])
         )
         assert not page["retry_safe"] and page["later_turns"] == [3]
     finally:
@@ -288,7 +289,9 @@ def test_refusal_log(dispatcher, caplog):
 
 def test_retry_hint():
     fields = {name: fields for name, _, fields, *_ in agents.specs(lambda *args: args, None)}
-    assert "request_key" in fields["agent_send"] and "lost reply" in fields["agent_spawn"]["request_key"]["description"]
+    assert (
+        "request_key" in fields["worker_send"] and "lost reply" in fields["worker_spawn"]["request_key"]["description"]
+    )
 
 
 def test_close_during_send_admission(dispatcher, monkeypatch):

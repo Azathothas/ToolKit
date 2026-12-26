@@ -36,7 +36,7 @@ def test_no_gateway_keeps_implicit_openai_during_setup(tmp_path, monkeypatch, ca
     assert mcp["args"][-2:] == ["--default-effort", "xhigh"]
     assert mcp["required"]
     assert (home / "skills/dot-bridge/SKILL.md").is_file()
-    assert (home / "AGENTS.md").read_text().count("agent_spawn") == 1
+    assert (home / "AGENTS.md").read_text().count("worker_spawn") == 1
 
 
 def test_codex_required_policy_survives_setup_and_reinstall(tmp_path, capsys, monkeypatch):

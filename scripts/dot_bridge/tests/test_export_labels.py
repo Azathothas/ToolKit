@@ -109,7 +109,7 @@ def test_a_first_pending_turn_recommends_agent_wait(dispatcher):
         call(d, "spawn", prompt="go")
         pending = call(d, "result", save_to="early")
         assert pending["status"] == "running" and pending["written"] == []
-        assert pending["next_call"]["tool"] == "agent_wait"
+        assert pending["next_call"]["tool"] == "worker_wait"
     finally:
         release.set()
     wait_ready(d, ["pair"])

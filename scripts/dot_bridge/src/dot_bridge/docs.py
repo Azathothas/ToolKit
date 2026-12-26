@@ -8,6 +8,7 @@ import re
 from itertools import groupby
 
 from . import agent_spec, gateway, http_server, registry
+from .agent_spec import is_worker_tool
 from .capabilities import INDEX
 from .doc_audit import audit
 from .doc_examples import bind_profiles, citations, examples
@@ -71,7 +72,7 @@ def facts(spec):
     full = mode_tools(spec, "stdio/full")
     rooted = mode_tools(spec, "stdio/full +root")
     grouped = [n for _, names in TOOL_GROUPS for n in names]
-    expected = sorted(n for n in rooted if not n.startswith("agent_"))
+    expected = sorted(n for n in rooted if not is_worker_tool(n))
     if sorted(grouped) != expected:
         raise ValueError(
             f"reference.TOOL_GROUPS differs from the full set: missing {sorted(set(expected) - set(grouped))}, "
@@ -79,14 +80,14 @@ def facts(spec):
         )
     if missing := set(DESTRUCTIVE_GATED_TOOLS) - set(grouped):
         raise ValueError(f"Destructive tools outside the full set groups: {sorted(missing)}")
-    order = [n for n in OWNERS["dot-bridge"]["tools"] if n.startswith("agent_")]
+    order = [n for n in OWNERS["dot-bridge"]["tools"] if is_worker_tool(n)]
     read = [n for n in order if all(json.loads(ad)["annotations"].get("readOnlyHint") for ad in spec.tools[n].variants)]
     return {
-        "tools.agents": len(mode_tools(spec, "stdio/agents")),
+        "tools.agents": len(mode_tools(spec, "stdio/workers")),
         "tools.full": len(full),
         "tools.full_rooted": len(rooted),
         "tools.legacy": len(mode_tools(spec, "http/legacy")),
-        "tools.full_agent": sum(n.startswith("agent_") for n in full),
+        "tools.full_agent": sum(is_worker_tool(n) for n in full),
         "tools.full_env": sum(n.startswith("env_") for n in full),
         "tools.full_dot": sum(n.startswith("dot_") for n in full),
         "tools.full_compute": sum(n.startswith("compute_") for n in full),
@@ -227,10 +228,10 @@ def _fork_concurrency():
 def description_numbers(tool, ad, known):
     """Match numbers against the described field, including defaults absent from JSON Schema."""
     special = {
-        ("agent_spawn", ""): {known["agents.running_workers"], known["agents.fork_concurrency"]},
-        ("agent_wait", "include_text"): {known["agents.wait_preview_chars"]},
-        ("agent_spawn", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
-        ("agent_send", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
+        ("worker_spawn", ""): {known["agents.running_workers"], known["agents.fork_concurrency"]},
+        ("worker_wait", "include_text"): {known["agents.wait_preview_chars"]},
+        ("worker_spawn", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
+        ("worker_send", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
         ("env_exec", "output_bytes_cap"): {known["env.output_cap_bytes"]},
         ("env_read", "output_bytes_cap"): {known["env.output_cap_bytes"]},
     }
@@ -337,7 +338,7 @@ def cli_text(spec, owner=None):
     ]
     shared = spec.cli[""].options
     for key, cmd in spec.cli.items():
-        share = owner == "dot-bridge-cloud" and key.split(" ", 1)[0] in {"computer", "replay"}
+        share = owner == "dot-bridge-compute" and key.split(" ", 1)[0] in {"local-work", "replay"}
         if key and owner and cmd.owner != owner and not share:
             continue
         out.append("### " + (key or "Shared controls"))
@@ -360,10 +361,10 @@ def cli_text(spec, owner=None):
                 "Use `--reset model`, `--reset effort`, or `--reset` for both. Preview changes with `--dry-run`.\n\n"
                 "Fleet sets its own model and effort at spawn. Sends inherit that selection. "
                 "MCP uses the worker default and server effort override. "
-                "Check `agent_capabilities` for the current selection. "
+                "Check `bridge_capabilities` for the current selection. "
                 "The gateway uses request settings and its configured defaults."
             )
-        if key == "compute ls":
+        if key == "compute list":
             out.append(
                 "This profile inventory reads local journals and checks live bindings. "
                 "Offline coverage skips configurations and live checks. "
@@ -390,22 +391,22 @@ def cli_text(spec, owner=None):
                 "Status reads local records. It labels stale quota and incomplete results. "
                 "Use --live to check the local listener. Run dot_bridge gateway status to verify gateway health."
             )
-        if key == "computer":
+        if key == "local-work":
             out.append(
                 "Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same "
                 "ChatGPT user and workspace. Keep the same profile and Dot throughout. "
-                "Run `dot_bridge computer status` before registration. Check for `sandbox=ready`.\n\n"
+                "Run `dot_bridge local-work status` before registration. Check for `sandbox=ready`.\n\n"
                 "Registration, serving and attachment require a working Linux sandbox. "
                 "Install Bubblewrap (`bwrap`) and enable user namespaces. "
                 "The bridge refuses to register, serve or attach on Windows.\n\n"
-                "Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder "
+                "Run `dot_bridge local-work register` once. Run `dot_bridge local-work serve` from a dedicated folder "
                 "without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. "
                 "With `--allow-unsandboxed`, commands run with your full host permissions for this session. "
                 "The sandbox check still applies.\n\n"
-                "In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. "
-                "The desktop stays attached unless you pass `--replace`. Run `dot_bridge computer status` again. "
+                "In another terminal, run `dot_bridge local-work attach` when status shows `connected=true`. "
+                "The desktop stays attached unless you pass `--replace`. Run `dot_bridge local-work status` again. "
                 "Check `registered`, `connected` and `attached`. Wait for `usable=true` before sending work.\n\n"
-                "Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries "
+                "Run `dot_bridge local-work detach` to disconnect this computer. Stopping the service also tries "
                 "to detach it. Only the ChatGPT UI can delete a registration."
             )
         if key == "replay":
@@ -435,7 +436,7 @@ def cli_text(spec, owner=None):
                 "`delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. "
                 "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
-                f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
+                f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `worker_spawn`.\n\n"
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
                 "status JOB_ID`, `dot_bridge delegate wait JOB_ID` or `dot_bridge delegate cancel JOB_ID`."
             )
@@ -463,17 +464,17 @@ def cli_text(spec, owner=None):
                     "A normal completion or an explicit stop ends supervision.",
                 ]
             )
-        if key == "workers":
+        if key == "dot-worker":
             out.append(
-                "Use `dot_bridge workers probe` to test a fork. Review "
-                "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
+                "Use `dot_bridge dot-worker probe` to test a fork. Review "
+                "idle entries with `dot_bridge dot-worker gc --dry-run`. Apply with `dot_bridge dot-worker gc`.\n\n"
                 "These times count after the owner process ended. A later bridge process does the work.\n\n"
                 "Direct forks expire after an idle hour. "
                 "Direct forks of unclosed agent workers expire after 24 idle hours. "
                 "Managed forks expire after 30 minutes. "
                 "Live owners clear their own idle forks and retain configured spares. "
                 "Failed archives retry with backoff. "
-                "Use `dot_bridge workers close KEY` for one worker."
+                "Use `dot_bridge dot-worker close KEY` for one worker."
             )
     return "\n\n".join(out)
 
@@ -486,7 +487,7 @@ def worker_help(name):
             "It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. "
             "If the list lacks `thread_id`, check the Dot thread."
         )
-    if name == "agent_capabilities":
+    if name == "bridge_capabilities":
         return (
             "The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.\n\n"
             "Check `defaults.model_status` and `defaults.model_observed_at`. "
@@ -501,25 +502,25 @@ def worker_help(name):
             "With `refresh=true`, check `models_source` and `models_age_s` for cached catalog results. "
             "Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.\n\n"
             "Cached and refreshed replies list every catalog entry in `models`. "
-            "Call `agent_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. "
+            "Call `bridge_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. "
             "This waits for quota, fork and cloud probes. The model catalog can refresh in the background.\n\n"
             "If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. "
             "Partial lists preserve prior checks. The detailed reply puts history at the top level. "
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
-            "Use `agent_capabilities(slot_only=true)` for the workspace member's fork slot alone. "
+            "Use `bridge_capabilities(slot_only=true)` for the workspace member's fork slot alone. "
             "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
             "Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. "
             "A retry decision includes `retry_after_s`.\n\n"
             "Check `settings_paths` for requested and confirmed fields per operation. "
             "Spawn reports selected settings in `helper_settings` for a batch. "
             "Check `confirmation_fields` for results. Use verbose waits and results for `settings.requested`.\n\n"
-            "Use a relative directory for `agent_result.dest`. "
+            "Use a relative directory for `worker_result.dest`. "
             "Read `confirmed` on compact results and `assignments[].confirmed` on batch results. "
             "Roster rows give each member's line at `assignment_status.<name>.confirmed`. "
-            "For details, call `agent_result` with `verbose=true`. "
+            "For details, call `worker_result` with `verbose=true`. "
             "Look up each worker by name in `settings.confirmed`."
         )
-    if name == "agent_spawn":
+    if name == "worker_spawn":
         return (
             "Use paths or inline objects for `files`. Worker network access is proxied unless disabled.\n\n"
             f"Dot workers accept `context_window` from {agent_spec.DOTS_CONTEXT_WINDOW_MIN} to the model maximum. "
@@ -530,7 +531,7 @@ def worker_help(name):
             "Check `model_refusals` for account evidence on explicit models. "
             "For `context_window_too_small` or `context_window_too_large`, use the reported bounds. "
             f"{agent_spec.TURN_CLOCK}\n\n{agent_spec.STARTUP_RULE}\n\n"
-            "Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. "
+            "Set `queue_timeout_s` on `worker_spawn` or `worker_send` to bound queue time separately. "
             f"Choose 1 to {agent_spec.SPAWN_TIMEOUT_MAX_S} seconds for `timeout_s` and `queue_timeout_s`. "
             f"The default queue limit is {agent_spec.QUEUE_TIMEOUT_DEFAULT_S} seconds. "
             "Follow-ups inherit the spawn limit unless you override it. "
@@ -561,17 +562,17 @@ def worker_help(name):
             "Direct workers can read small binary files as base64 text in `content`. "
             "Use managed storage for raw bytes."
         )
-    if name == "agent_send":
+    if name == "worker_send":
         return (
             "Suppose helpers `edge` and `copy` finished their first turn together. "
             "Each send returns a batch turn number (`turn_scope=batch`). "
             "Keep each helper name with the returned `turn`.\n\n"
-            '- Send `agent_send(name="edge", message="Check the boundary")`. '
-            'If it returns turn 2, read `agent_result(name="edge", turn=2)` after completion.\n'
-            '- Send `agent_send(name="copy", message="Check the wording")`. '
-            'If it returns turn 3, read `agent_result(name="copy", turn=3)` after completion.\n\n'
-            "For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. "
-            "For a started turn, call `agent_wait`. After rejection, wait for the retry delay. "
+            '- Send `worker_send(name="edge", message="Check the boundary")`. '
+            'If it returns turn 2, read `worker_result(name="edge", turn=2)` after completion.\n'
+            '- Send `worker_send(name="copy", message="Check the wording")`. '
+            'If it returns turn 3, read `worker_result(name="copy", turn=3)` after completion.\n\n'
+            "For `submission=unknown`, check `worker_list`. Never resend unconfirmed work. "
+            "For a started turn, call `worker_wait`. After rejection, wait for the retry delay. "
             "Repeat the same send with the same key only when `request_key_reusable=true`.\n\n"
             "An unkeyed accepted spawn or send gets its own recovery key. "
             "A fresh unkeyed call starts an independent operation.\n\n"
@@ -587,18 +588,18 @@ def worker_help(name):
             "Check `partial` for a draft. "
             "If the backend shares cancellation, queue the message with `interrupt=false`."
         )
-    if name == "agent_adopt":
+    if name == "worker_adopt":
         return (
-            "While the owner lock remains held, recheck `agent_list` after one second. "
-            "Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted "
-            "turn and assignment. Use `agent_wait` while recovery follows active work.\n\n"
+            "While the owner lock remains held, recheck `worker_list` after one second. "
+            "Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted "
+            "turn and assignment. Use `worker_wait` while recovery follows active work.\n\n"
             "Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and "
             "`files_to_rescue`. Adoption verifies stored files against their hashes. "
             "It retrieves missing workspace files "
             "without a model turn. If the original bytes are missing from the workspace, check `missing_outputs`.\n\n"
             "Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. "
             "`usage_partial` flags gaps in recovered usage. Check the original ledger entry.\n\n"
-            "For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. "
+            "For `interrupted`, read the original turn with `worker_result`. Do not resend uncertain work. "
             "For `not_submitted`, fill any `next_call_template.required` fields from the original request. "
             "Keep the member selection. Reuse the key only with `request_key_reusable=true`.\n\n"
             "**Unattended decisions**\n\n"
@@ -609,7 +610,7 @@ def worker_help(name):
             "A claim alone cannot prove file delivery.\n\n"
             "| Decision | Evidence | Action |\n"
             "| --- | --- | --- |\n"
-            "| Wait | Running or recovering | Call `agent_wait`. Stop at a terminal result with null `next_call`. |\n"
+            "| Wait | Running or recovering | Call `worker_wait`. Stop at a terminal result with null `next_call`. |\n"
             "| Recover | Owner lost or `outputs_incomplete` | Adopt orphaned work. "
             "Follow `next_call` to recover files before delivery. |\n"
             "| Retry | `retry_safe=true` and `retryable=true` | Follow the targeted call. "
@@ -620,9 +621,9 @@ def worker_help(name):
             "Act only on `claimed=true`. Even `acknowledged=true` can accompany `claimed=false`. "
             "Deduplicate by `completion_id`. |\n"
             "| Close | All work settled and results collected | Verify exported bytes and hashes. "
-            "Call `agent_close` on the parent. |"
+            "Call `worker_close` on the parent. |"
         )
-    if name == "agent_close":
+    if name == "worker_close":
         return (
             "Adopt by batch name. Close a direct member by name. Its peers keep running. "
             "Wait for a queued broadcast first. Close managed or shared room work by batch name. "
@@ -632,29 +633,29 @@ def worker_help(name):
             "Resolve questions and read each answer. Follow the proposed partial export without `ack`. "
             "To give up missing files, copy the proposed close call. "
             "Keep the exact `abandon` list and generation. The bridge rechecks the workspace for late files.\n\n"
-            "Collect outstanding results with `agent_wait` before closing the batch. "
+            "Collect outstanding results with `worker_wait` before closing the batch. "
             "For `unread_results`, read all pages with `ack=true` and export outstanding files. "
             "For `outputs_incomplete`, follow `next_call` before closing. "
             "The last copy may still live in the workspace. "
             "Only use `discard_unread=true` if you accept losing those files.\n\n"
             "During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. "
             "With `discard_unread=true` it stops local observation.\n\n"
-            "A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. "
+            "A close that stays `cleanup_pending` is retried in the background. `worker_list` shows `cleanup_age_s`. "
             "After one day without proof the bridge ends the record. "
             "It frees the name and reports the last known state. "
             "It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.\n\n"
-            "After close, `agent_list.fork_cleanup` shows direct fork checks. "
+            "After close, `worker_list.fork_cleanup` shows direct fork checks. "
             "They stop after one hour or four attempts. "
             "The bridge archives only with a creation receipt. A source and timestamp alone leave "
             "candidates untouched. "
-            "To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and "
+            "To stop checking a closed generation, use `worker_close` with its name, `expected_generation_id` and "
             "`clear_fork_cleanup=true`.\n\n"
             "Use a new generation for new work. "
             f"{agent_spec.KEY_RULE} Check `key_expires_at` after `request_key_retired`. "
             "A new send to a closed worker returns `closed_generation`. "
-            "Use a fresh key with `agent_spawn` for new work."
+            "Use a fresh key with `worker_spawn` for new work."
         )
-    if name == "agent_wait":
+    if name == "worker_wait":
         return (
             "After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. "
             "The turn can still finish. Its execution deadline stays in force. "
@@ -698,11 +699,11 @@ def worker_help(name):
             "For overruns, compare `requested_timeout_ms` with `run_ms`. "
             "`timeout_overrun_ms` measures extra time beyond the requested limit."
         )
-    if name == "agent_list":
+    if name == "worker_list":
         return (
             f"{agent_spec.READINESS_RULE}\n\nFor managed work, `exec_ready` marks the run phase. "
             "Release clears readiness. Check `env_status` for a connection before `env_exec`.\n\n"
-            "Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. "
+            "Filter `worker_list` by `name` and `generation_id`. A mismatched generation returns no rows. "
             "Use `current=true` for compact rows from this session and orphans outside cleanup. "
             "Set `mine=true` to restrict results to this session.\n\n"
             "Managed rows give a pinned list call for age and activity. "
@@ -715,7 +716,7 @@ def worker_help(name):
             "An unread answer does not hold the slot. "
             "Uncaptured files hold it for ten minutes. A turn with an unknown end does too.\n\n"
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
-            "Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. "
+            "Check `limits.fork_concurrency` and `limits.fork_scope` in `bridge_capabilities`. "
             "Processes share two fork slots per profile by default. "
             "Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.\n\n"
             "The estimate stays null until this queue has timing samples. "
@@ -730,10 +731,10 @@ def worker_help(name):
             "Check `missing_evidence` in each recovered member's verbose confirmation. "
             "Checkpoint events can show counts and a 64-digit hexadecimal hash. "
             "The bridge redacts generic text previews.\n\n"
-            "Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. "
+            "Check `bridge_capabilities.limits` for `running_now`, `acquiring_now` and `queued_now`. "
             "With `refresh=true`, `cloud_config_last_known` and `age_s` show history only. Recheck before forking."
         )
-    if name == "agent_result":
+    if name == "worker_result":
         return (
             "Settle pending work and dropped submissions. Alternatively, pin a finished turn before export. "
             "Neither `allow_partial` nor `overwrite` bypasses this check.\n\n"
@@ -771,7 +772,7 @@ def worker_help(name):
             "A batch checks the complete manifest across the selected turns. "
             "`signatures_only` checks file headers without decoding pixels or verifying archives.\n\n"
             "Owners can preview declared outputs during managed work. This snapshot permits reads only. "
-            'Call `agent_result(name="build", turn=1, snapshot=true)` with the actual assignment and turn.\n\n'
+            'Call `worker_result(name="build", turn=1, snapshot=true)` with the actual assignment and turn.\n\n'
             "Check `observed_at`, `files` and `missing_outputs`. Files can change during the read. "
             f"Each file has its own observation. The inline limit is {agent_spec.MAX_RESULT_FILE_BYTES // MIB} MiB. "
             "Snapshots never claim, write or complete results. Wait for final capture before delivery.\n\n"
@@ -860,7 +861,9 @@ def mcp_text(spec, owner=None):
     every = {mode for tool in spec.tools.values() for modes in tool.variants.values() for mode in modes}
     out = [
         "## Negotiated MCP tools",
-        "Replace HANDLE with the worker value from env_start." if not owner or owner == "dot-bridge-cloud" else "",
+        "Replace HANDLE with the worker value from env_start and LEASE with a lease from compute_list."
+        if not owner or owner == "dot-bridge-compute"
+        else "",
         "On the client, call only tools that tools/list advertises. The gateway operator sets server flags. "
         "Each example shows a tool and its JSON arguments. Check the result for errors before using its data.",
         "HTTP legacy omits named workers. Full stdio adds supervision "
@@ -884,7 +887,7 @@ def mcp_text(spec, owner=None):
         out.append("### " + name)
         first = json.loads(next(iter(t.variants)))
         description = first["description"]
-        if name == "agent_result":
+        if name == "worker_result":
             # literal() strips backticks and line breaks, both significant in file examples.
             out.append(description)
             out.append("\n".join("    " + line for line in agent_spec.FILE_EXAMPLE.strip().splitlines()))
@@ -894,7 +897,7 @@ def mcp_text(spec, owner=None):
             out.append(help_text)
         out.append("`" + name + "(" + json.dumps(t.example, sort_keys=True) + ")`")
         fields = first["inputSchema"]
-        if name == "agent_spawn":
+        if name == "worker_spawn":
             out.append(agent_spec.SPAWN_RULE)
             if not owner:
                 out.append(agent_spec.WINDOW_POLICY)
@@ -1124,7 +1127,7 @@ def skills(spec):
                 parts.append(mcp_text(spec, name))
         if name == "dot-bridge-operator":
             parts.extend([network_text(spec), state_text(spec)])
-        if name == "dot-bridge-cloud":
+        if name == "dot-bridge-compute":
             pins = [
                 line.split("\t")[:2]
                 for line in (BRIDGE / "cloud_worker/pins.tsv").read_text().splitlines()
@@ -1301,12 +1304,13 @@ def requirements_text(known):
 def toolsets_text(known):
     parts = ("tools.full_agent", "tools.full_env", "tools.full_dot", "tools.full_compute")
     if sum(known[part] for part in parts) != known["tools.full"]:
-        raise ValueError("The full set has tools outside agent_*, env_*, dot_* and compute_*")
+        raise ValueError("The full set has tools outside worker_*, env_*, dot_* and compute_*")
     if known["tools.compute"] != known["tools.full_env"] + known["tools.full_compute"]:
         raise ValueError("The compute set differs from the full set's env_* and compute_* tools")
     return (
-        f"`dot_bridge mcp` defaults to `agents` and serves {known['tools.agents']} tools. The `full` set serves "
-        f"{known['tools.full']}: the {known['tools.full_agent']} `agent_*` tools, {known['tools.full_env']} "
+        f"`dot_bridge mcp` defaults to `workers` and serves {known['tools.agents']} tools. The `full` set serves "
+        f"{known['tools.full']}: the {known['tools.full_agent']} worker tools (`worker_*` and `bridge_capabilities`), "
+        f"{known['tools.full_env']} "
         f"`env_*` tools, {known['tools.full_dot']} `dot_*` tools and {known['tools.full_compute']} `compute_*` tools. "
         f"Rooted stdio adds `dot_supervise` ({known['tools.full_rooted']} in all). The HTTP `legacy` set serves "
         f"{known['tools.legacy']}. The `compute` set serves only the {known['tools.compute']} `env_*` and `compute_*` "

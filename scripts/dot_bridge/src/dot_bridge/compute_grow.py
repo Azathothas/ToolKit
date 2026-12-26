@@ -194,9 +194,9 @@ def grow(manager, lease, size, *, at_restart=False, say=lambda text: None):
                 state="pending",
                 reason="lease_disk_at_restart",
                 detail=f"The disk is {amount(disk['bytes'])} long now. The guest takes it at its next start, which "
-                f"ends its programs and keeps its files: compute guest-up {name} restart, then compute up "
+                f"ends its programs and keeps its files: compute guest restart {name}, then compute up "
                 f"--resume {name}.",
-                next_argv=[*pre, "guest-up", worker, "restart"],
+                next_argv=[*pre, "guest", "restart", worker],
             )
             return out, 0
         say("waiting until the guest has the room")

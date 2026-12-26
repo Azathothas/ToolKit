@@ -180,7 +180,7 @@ def reconcile(
                 else:
                     left, current, right = text[: match.start()], match[0], text[match.end() :]
             else:
-                if "agent_spawn" in text and re.search("dot[-_]bridge", text, re.I):
+                if any(n in text for n in ("worker_spawn", "agent_spawn")) and re.search("dot[-_]bridge", text, re.I):
                     conflict = "unmanaged guidance"
                 left, current = text, ""
                 if key == "CLAUDE.md" and (source := imported_block(path, text, pattern)):
@@ -320,6 +320,16 @@ def reconcile(
         next_manifest = {k: v for k, v in receipts[0].items() if k not in documents} if preserve_other_receipts else {}
         omit = no_agents_md or any(r.get("AGENTS.md", {}).get("disabled") for r in receipts)
         plans = {key: plan(key, value, remove or (omit and key == "AGENTS.md")) for key, value in documents.items()}
+        # This skill has a new name since 0.2.0. Remove the installed copy with its receipt; keep one that was edited.
+        # An edited block keeps its text, so it can still name the old skill. Then both stay until the block is
+        # resolved.
+        retired = "skills/dot-bridge-cloud/SKILL.md"
+        if retired in receipts[0] and any(key.startswith("skills/") for key in documents):
+            problems = [plans[key][0]["problem"] for key in documents if "/" not in key]
+            if any(p and p != "unmanaged guidance" for p in problems):
+                next_manifest[retired] = receipts[0][retired]
+            else:
+                plans[retired] = plan(retired, next(v for k, v in documents.items() if k.startswith("skills/")), True)
         if omit and not remove:
             next_manifest.setdefault("AGENTS.md", {})["disabled"] = True
             if inspect_only and "AGENTS.md" in plans and plans["AGENTS.md"][0]["status"] == "missing":

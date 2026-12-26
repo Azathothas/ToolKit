@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge computer status --json"
+    "command": "dot_bridge local-work status --json"
   },
   "registered": false,
   "connected": false,

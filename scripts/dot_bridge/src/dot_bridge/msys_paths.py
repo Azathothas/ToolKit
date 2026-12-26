@@ -68,7 +68,7 @@ LOCAL_PATH_DESTS = frozenset(
 # Options that name a path on a registered Linux machine.
 REMOTE_PATH_DESTS = ("machine_folder", "machine_client")
 # Positional local paths, by command.
-LOCAL_PATH_POSITIONALS = {"upload": ("path",), "download": ("dest",)}
+LOCAL_PATH_POSITIONALS = {"dot upload": ("path",), "dot download": ("dest",)}
 
 _DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/(.*))?$")
 
@@ -104,7 +104,8 @@ def run_cygpath(executable: str) -> Callable[[str], str | None]:
 
 def _path_values(ns: argparse.Namespace) -> list[str]:
     values: list[str] = []
-    wanted = set(LOCAL_PATH_DESTS) | set(LOCAL_PATH_POSITIONALS.get(getattr(ns, "command", None) or "", ()))
+    command = " ".join(filter(None, (getattr(ns, "command", None), getattr(ns, "dot_action", None))))
+    wanted = set(LOCAL_PATH_DESTS) | set(LOCAL_PATH_POSITIONALS.get(command, ()))
     for dest in wanted:
         raw = getattr(ns, dest, None)
         for item in raw if isinstance(raw, list) else [raw]:

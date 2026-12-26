@@ -1202,6 +1202,40 @@ def committed_fixture_changes(root, folder, reg, tree="released"):
             yield path.stem, json.loads(saved.stdout)
 
 
+def renamed_fixture(name, document):
+    """A fixture captured with the names of 0.1.x, in the names of 0.2.0. tools/rename_020.py writes the table."""
+    path = NAMING / "renames-020.json"
+    table = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    names, commands = table.get("names", {}), table.get("commands", {})
+    fields, arguments = table.get("lease_fields", {}), table.get("arguments", {})
+
+    def walk(value):
+        if isinstance(value, dict):
+            keys = fields if value.get("schema") == "compute/1" or value.get("kind") == "lease" else {}
+            out = {keys.get(k, names.get(k, k)): walk(v) for k, v in value.items()}
+            out.pop("", None)
+            properties = (
+                (value.get("inputSchema") or {}).get("properties") if str(value.get("name")) in arguments else None
+            )
+            if properties:
+                moved = arguments[value["name"]]
+                out["inputSchema"]["properties"] = {moved.get(k, k): walk(v) for k, v in properties.items()}
+            return out
+        if isinstance(value, list):
+            words = [walk(v) for v in value]
+            for old, new in ((k.split(), v.split()) for k, v in commands.items()):
+                for i in range(len(words) - len(old), -1, -1):
+                    if words[i : i + len(old)] == old:
+                        words[i : i + len(old)] = new
+            return words
+        return names.get(value, value) if isinstance(value, str) else value
+
+    # The table writes the long number of a lease handle as a star.
+    handle = re.search(r"env-\d{32}", name)
+    stem = name.replace(handle[0], "*") if handle else name
+    return table.get("fixtures", {}).get(stem, stem).replace("*", handle[0] if handle else "*"), walk(document)
+
+
 def compare_fixtures(folder, outputs, reg, write=False, committed=()):
     expected = {}
     problems = []
@@ -1210,7 +1244,7 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
         payload = value if isinstance(value, dict) else {"records": value}
         meta = {"command": rec["command"]} | ({"exit_code": rec["exit_code"]} if rec.get("exit_code") else {})
         expected[name] = {"_fixture": meta, **payload}
-    for name, prior in committed:
+    for name, prior in (renamed_fixture(*row) for row in committed):
         if name not in expected:
             problems.append(f"{name}: committed fixture lost its producer")
             continue
@@ -1224,7 +1258,9 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
         path = folder / f"{name}.json"
         if path.exists():
             old = json.loads(path.read_text(encoding="utf-8"))
-            for field in missing_fixture_fields({k: v for k, v in old.items() if k != "_fixture"}, document, reg):
+            for field in missing_fixture_fields(
+                {k: v for k, v in renamed_fixture(name, old)[1].items() if k != "_fixture"}, document, reg
+            ):
                 problems.append(f"{name}: {field} missing or incompatible without an applied field rename")
             if json.dumps(old, sort_keys=True) == json.dumps(document, sort_keys=True):
                 continue

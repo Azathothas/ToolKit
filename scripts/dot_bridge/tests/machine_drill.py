@@ -22,6 +22,7 @@ import psutil  # noqa: E402
 from machine_harness import Gateway, make_home, until  # noqa: E402
 
 from dot_bridge import machines  # noqa: E402
+from dot_bridge.agent_spec import worker_tool  # noqa: E402
 from dot_bridge.errors import BridgeError  # noqa: E402
 from dot_bridge.mcp_stdio import McpDispatcher  # noqa: E402
 from dot_bridge.profiles import resolve_profile  # noqa: E402
@@ -45,7 +46,7 @@ class Drill:
     def connect(self):
         """A new MCP session, as after a restart of the host application."""
         server = McpDispatcher(
-            resolve_profile(codex_home=self.home), client_factory=lambda _: MagicMock(), tool_set="agents"
+            resolve_profile(codex_home=self.home), client_factory=lambda _: MagicMock(), tool_set="workers"
         )
         server.handle_message({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "drill"}}})
         return server
@@ -55,7 +56,11 @@ class Drill:
         return subprocess.run(argv, capture_output=True, timeout=120, check=True, **kwargs).stdout.decode()
 
     def tool(self, tool, **args):
-        call = {"id": uuid.uuid4().hex, "method": "tools/call", "params": {"name": "agent_" + tool, "arguments": args}}
+        call = {
+            "id": uuid.uuid4().hex,
+            "method": "tools/call",
+            "params": {"name": worker_tool(tool), "arguments": args},
+        }
         reply = self.server.handle_message(call)["result"]
         return reply["structuredContent"]
 

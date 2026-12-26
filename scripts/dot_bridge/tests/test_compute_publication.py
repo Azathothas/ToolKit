@@ -15,7 +15,7 @@ from dot_bridge.errors import BridgeError
 from dot_bridge.install_mcp import launcher_command
 
 NAME = cwe.COMPUTE_CONFIG_NAME
-NAMED = f'--config-name "{NAME}"'
+NAMED = f'--compute-configuration "{NAME}"'
 
 
 @pytest.fixture(autouse=True)
@@ -38,15 +38,15 @@ def approval_row(name):
 
 def test_interrupted_compute_approval_advice_names_compute():
     report = env.cleanup_report(approval_row(NAME), "env-" + "a" * 32)
-    assert NAMED in report["recovery"] and report["next_call"] == f"dot_bridge cloudenv update {NAMED}"
+    assert NAMED in report["recovery"] and report["next_call"] == f"dot_bridge configuration update {NAMED}"
     shared = env.cleanup_report(approval_row(cwe.CONFIG_NAME), "env-" + "a" * 32)
-    assert shared["next_call"] == "dot_bridge cloudenv update"  # the released shared path is unchanged
+    assert shared["next_call"] == "dot_bridge configuration update"  # the released shared path is unchanged
 
 
 def update_suggestions():
     """Every literal update suggestion the publication code can emit."""
     text = (Path(cwe.__file__)).read_text(encoding="utf-8") + Path(env.__file__).read_text(encoding="utf-8")
-    found = set(re.findall(r'"([^"\n]*cloudenv update[^"\n]*)"', text))
+    found = set(re.findall(r'"([^"\n]*configuration update[^"\n]*)"', text))
     assert len(found) >= 10
     return sorted(found)
 
@@ -54,15 +54,17 @@ def update_suggestions():
 @pytest.mark.parametrize("message", update_suggestions())
 def test_every_update_suggestion_is_named_for_a_compute_publication(message):
     named = cwe.name_update_calls(message, NAME)
-    for call in re.findall(r"cloudenv update[^.`]*", named):
-        assert call.startswith(f"cloudenv update {NAMED}"), named
+    for call in re.findall(r"configuration update[^.`]*", named):
+        assert call.startswith(f"configuration update {NAMED}"), named
     assert cwe.name_update_calls(message, cwe.CONFIG_NAME) == message
 
 
 def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypatch):
     failure = cwe.CloudEnvConfigError(
-        "Snapshot bookkeeping is incomplete. Run dot_bridge cloudenv update.",
-        details={"cleanup": {"next_call": "dot_bridge cloudenv update", "recovery": "Retry cloudenv update."}},
+        "Snapshot bookkeeping is incomplete. Run dot_bridge configuration update.",
+        details={
+            "cleanup": {"next_call": "dot_bridge configuration update", "recovery": "Retry configuration update."}
+        },
     )
     monkeypatch.setattr(cwe, "_create_compute", Mock(side_effect=failure))
     with pytest.raises(BridgeError) as caught:
@@ -71,7 +73,7 @@ def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypat
 
     def command(verb):
         return _display_command(
-            [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", verb, "--config-name", NAME]
+            [launcher_command(), "--codex-home", str(tmp_path), "configuration", verb, "--compute-configuration", NAME]
         )["action"]
 
     assert command("update") in str(caught.value)
@@ -80,13 +82,13 @@ def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypat
     # The message names the update command, and the general advice points there.
     assert caught.value.recovery.startswith("Run the command in the message")
     assert command("verify") in caught.value.recovery
-    argv = [launcher_command(), "--codex-home", "x", "cloudenv", "update", "--if-release", "d"]
+    argv = [launcher_command(), "--codex-home", "x", "configuration", "update", "--if-release", "d"]
     monkeypatch.setattr(
-        cwe, "_create_compute", Mock(return_value={"next_call": "dot_bridge cloudenv update", "next_argv": argv})
+        cwe, "_create_compute", Mock(return_value={"next_call": "dot_bridge configuration update", "next_argv": argv})
     )
     out, _ = cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=NAME)
     assert out["next_call"] == command("update")
-    assert out["next_argv"][3:7] == ["cloudenv", "update", "--config-name", NAME]
+    assert out["next_argv"][3:7] == ["configuration", "update", "--compute-configuration", NAME]
 
 
 def test_stopping_an_unreconciled_compute_snapshot_names_compute():
@@ -236,12 +238,12 @@ def test_numbered_compute_conflict_scopes_verify_advice(tmp_path, monkeypatch):
     from dot_bridge.owned_compute import _display_command
 
     name = NAME + " 2"
-    exc = cwe.CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+    exc = cwe.CloudEnvConfigError("Pending snapshot changed. Check dot_bridge configuration verify.")
     monkeypatch.setattr(cwe, "_create_compute", Mock(side_effect=exc))
     with pytest.raises(cwe.CloudEnvConfigError) as caught:
         cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=name)
     command = _display_command(
-        [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", "verify", "--config-name", name]
+        [launcher_command(), "--codex-home", str(tmp_path), "configuration", "verify", "--compute-configuration", name]
     )
     assert command["action"] in str(caught.value) and command["action"] in caught.value.recovery
 
@@ -285,7 +287,15 @@ def test_already_named_cleanup_includes_profile(tmp_path):
     name = NAME + " 2"
     report = env.cleanup_report(approval_row(name))
     formatted = cwe.name_update_calls(report, name, tmp_path)
-    argv = [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", "update", "--config-name", name]
+    argv = [
+        launcher_command(),
+        "--codex-home",
+        str(tmp_path),
+        "configuration",
+        "update",
+        "--compute-configuration",
+        name,
+    ]
     assert formatted["next_call"] == _display_command(argv)["action"]
     assert formatted["next_call"] in formatted["recovery"]
     assert env.cleanup_report(approval_row(name), home=tmp_path) == formatted

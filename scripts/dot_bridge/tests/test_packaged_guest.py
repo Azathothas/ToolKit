@@ -24,7 +24,7 @@ def digest(data):
 @pytest.mark.parametrize("verb", ["update", "verify"])
 @pytest.mark.parametrize("name", ["dot-bridge compute", "dot-bridge compute 2"])
 def test_current_packaged_inputs(verb, name):
-    args = SimpleNamespace(cloudenv_verb=verb, config_name=name)
+    args = SimpleNamespace(configuration_action=verb, config_name=name)
     with bake.requested(args):
         assert bake.desired_digest()
         assert bake.inbox_args() == []

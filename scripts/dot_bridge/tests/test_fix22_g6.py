@@ -96,7 +96,7 @@ def test_worker_diagnostics(dispatcher, spawn):
     tool(d, "spawn", name="check", prompt="work", **spawn)
     wait_ready(d, ["check"])
     error = tool(d, "result", name="check", expected_generation_id="wrong")["structuredContent"]["error"]
-    assert "expected_generation_id" in error and "agent_list" in error and "changed" not in error
+    assert "expected_generation_id" in error and "worker_list" in error and "changed" not in error
     tool(d, "close", name="check")
     for verb, kwargs in (("send", {"message": "again"}), ("result", {}), ("adopt", {})):
         row = tool(d, verb, name="check", **kwargs)["structuredContent"]

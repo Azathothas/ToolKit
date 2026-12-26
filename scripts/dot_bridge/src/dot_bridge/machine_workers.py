@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""agent_* for workers that live on a registered Linux machine (environment=machine).
+"""worker_* for workers that live on a registered Linux machine (environment=machine).
 
 The machine holds the truth: the files of a worker say what ran and how it ended. This module keeps one small record
 for each worker on the PC, with the random id of every turn. The id is saved before anything is sent, so a lost reply
@@ -192,7 +192,7 @@ class MachineWorkers:
     def _current(self, args):
         row = self.find(args["name"])
         if row is None:
-            raise BridgeError(f"Unknown worker {args['name']!r}. Check agent_list.", code="unknown_id")
+            raise BridgeError(f"Unknown worker {args['name']!r}. Check worker_list.", code="unknown_id")
         if args.get("expected_generation_id", row["id"]) != row["id"]:
             raise BridgeError(agent_spec.error_text("generation_mismatch"), code="generation_mismatch")
         return row
@@ -213,14 +213,14 @@ class MachineWorkers:
         return dict(model=model, effort=effort, preferred="model" not in args)
 
     def _check_spawn(self, args):
-        _refuse(args, SPAWN_FIELDS, "agent_spawn")
+        _refuse(args, SPAWN_FIELDS, "worker_spawn")
         if not args.get("machine"):
             known = ", ".join(sorted(machines.load(self.home))) or "none yet"
             raise ValidationError(
                 f"environment=machine needs machine. Registered: {known}. Use dot_bridge machine add."
             )
         if not args.get("name") or not args.get("prompt"):
-            raise ValidationError("A machine worker needs its own name and prompt. Call agent_spawn once for each.")
+            raise ValidationError("A machine worker needs its own name and prompt. Call worker_spawn once for each.")
         if args.get("backend", "dots") != "dots":
             raise ValidationError("Machine workers use Dot credits. Omit backend.")
         if args.get("workspace", "off") != "off" or args.get("service_tier", "default") not in ("default", "auto"):
@@ -410,13 +410,13 @@ class MachineWorkers:
             raise BridgeError(now["error"], code=now["error_code"], details=details)
         view = self.view(row)
         view["submission"] = "confirmed" if now.get("confirmed") else "pending"
-        view["next_call"] = dict(tool="agent_wait", arguments=dict(names=[row["name"]]))
+        view["next_call"] = dict(tool="worker_wait", arguments=dict(names=[row["name"]]))
         return view
 
     def send(self, args, ctx):
         if args.get("steer"):
             raise ValidationError("A machine worker cannot be steered. Send a follow-up, or set interrupt=true.")
-        _refuse(args, SEND_FIELDS, "agent_send")
+        _refuse(args, SEND_FIELDS, "worker_send")
         row = self._current(args)
         key = _digest(args["request_key"]) if args.get("request_key") else None
         print_ = _digest([args["message"], bool(args.get("interrupt")), args.get("timeout_s")])
@@ -432,11 +432,11 @@ class MachineWorkers:
             pending = [turn for turn in _active(row) if turn["state"] in ("preparing", "sending")]
             if pending or len(_active(row)) >= MAX_OPEN_TURNS:
                 exc = BridgeError(
-                    "The previous message is not confirmed by the machine yet. Call agent_wait first."
+                    "The previous message is not confirmed by the machine yet. Call worker_wait first."
                     if pending
-                    else f"{MAX_OPEN_TURNS} messages wait already. Call agent_wait first.",
+                    else f"{MAX_OPEN_TURNS} messages wait already. Call worker_wait first.",
                     code="busy",
-                    details=dict(next_call=dict(tool="agent_wait", arguments=dict(names=[row["name"]]))),
+                    details=dict(next_call=dict(tool="worker_wait", arguments=dict(names=[row["name"]]))),
                 )
                 exc.retry_after = 5
                 raise exc
@@ -497,14 +497,14 @@ class MachineWorkers:
 
     @staticmethod
     def _text(kind, row):
-        go_on = f"Its files are in {row['workdir']} on {row['machine']}. Continue with agent_send."
+        go_on = f"Its files are in {row['workdir']} on {row['machine']}. Continue with worker_send."
         return {
             "lost": f"The files of this worker are gone from {row['machine']}. The machine was probably replaced "
-            "or registered anew. Call agent_close, then agent_spawn.",
+            "or registered anew. Call worker_close, then worker_spawn.",
             "interrupted": "The machine restarted or something killed the job before it finished. " + go_on,
             "cancelled": "The turn was stopped on request. " + go_on,
             "dropped": "The machine restarted or the worker was stopped before this message started. Nothing ran for "
-            "it. Send it again with agent_send.",
+            "it. Send it again with worker_send.",
             "turn_timeout": "The turn reached its timeout_s and was stopped. " + go_on,
         }[kind]
 
@@ -545,13 +545,13 @@ class MachineWorkers:
             retry = health.get("retry_after") or seen.get("retry_after")
             turn["retry_at"] = retry
             when = f"after {retry}" if retry else "later"
-            return code, f"The Dot limit of this account ended the turn. Continue {when} with agent_send."
+            return code, f"The Dot limit of this account ended the turn. Continue {when} with worker_send."
         said = now.get("error") or (now.get("log_tail") or "").strip().rsplit("\n", 1)[-1]
         detail = f" The client said: {redact_text(said)[:500]}" if said else ""
         if code in agent_spec.ERROR_CODES:
             return code, f"The gateway refused a request of this turn ({code})." + detail
         text = f"The client on {row['machine']} ended with exit code {now.get('exit_code')}."
-        return "worker_failed", f"{text}{detail} Its files are in {row['workdir']}. Continue with agent_send."
+        return "worker_failed", f"{text}{detail} Its files are in {row['workdir']}. Continue with worker_send."
 
     def _resolve(self, rows):
         """Settle submissions whose sender is gone. The machine answers by the id of the turn."""
@@ -724,7 +724,7 @@ class MachineWorkers:
         elif now.get("error_code"):
             out.update(error_code=now["error_code"], error=now["error"])
         if unread:
-            out["next_call"] = dict(tool="agent_result", arguments=dict(name=row["name"], turn=unread[0]))
+            out["next_call"] = dict(tool="worker_result", arguments=dict(name=row["name"], turn=unread[0]))
         return out
 
     def page(self, row, turn, offset=0, limit=None, include=True):
@@ -771,7 +771,7 @@ class MachineWorkers:
         if turn.get("error"):
             lost = turn["error_code"] == "worker_lost"
             page["suggested_action"] = (
-                "Call agent_close, then agent_spawn." if lost else "Continue the same conversation with agent_send."
+                "Call worker_close, then worker_spawn." if lost else "Continue the same conversation with worker_send."
             )
         if not include:
             page.pop("next_offset")
@@ -912,7 +912,7 @@ class MachineWorkers:
         return [now for row in rows if (now := self.find(row["name"]))]
 
     def result(self, args, ctx):
-        _refuse(args, RESULT_FIELDS, "agent_result")
+        _refuse(args, RESULT_FIELDS, "worker_result")
         row = self._current(args)
         numbers = [args[key] for key in ("turn", "member_turn") if key in args]
         if len(set(numbers)) > 1:
@@ -937,7 +937,7 @@ class MachineWorkers:
                 f"No such turn. Available: {sorted(turns)}.", details=dict(available_turns=sorted(turns))
             )
         if turn["state"] != "done":
-            call = dict(tool="agent_wait", arguments=dict(names=[row["name"]]))
+            call = dict(tool="worker_wait", arguments=dict(names=[row["name"]]))
             return dict(self.view(row), turn=turn["turn"], status=turn["status"], text="", next_call=call)
         if args.get("save_to"):
             return self._save(row, turn, args, ctx)
@@ -992,7 +992,7 @@ class MachineWorkers:
         return self.view(row)
 
     def close(self, args, ctx):
-        _refuse(args, {"name", "expected_generation_id", "discard_unread"}, "agent_close")
+        _refuse(args, {"name", "expected_generation_id", "discard_unread"}, "worker_close")
         row = _read(self._path(args["name"]))
         if row and row.get("closed_at") and row["custody"] == self._custody():
             return dict(row["receipt"], already_closed=True)
@@ -1003,8 +1003,8 @@ class MachineWorkers:
                 self.view(row),
                 status="unread_results",
                 name_free=False,
-                retry_advice="Read these turns with agent_wait or agent_result, or set discard_unread=true. "
-                "Then repeat agent_close.",
+                retry_advice="Read these turns with worker_wait or worker_result, or set discard_unread=true. "
+                "Then repeat worker_close.",
             )
         receipt = dict(stopped=False)
         try:
@@ -1055,7 +1055,7 @@ class MachineWorkers:
 
 
 def call(team, action, args, ctx, *, commands=True):
-    """The one entrance for agent_* calls. Unknown workers go to AgentTeam exactly as they came.
+    """The one entrance for worker_* calls. Unknown workers go to AgentTeam exactly as they came.
 
     `commands` says whether this server lets the caller run commands on machines, like compute_exec.
     """

@@ -103,7 +103,7 @@ def test_retry_before_admission(client, managed):
     page = wait(client)
     assert page["error_code"] == "input_upload_failed"
     assert "file 1/1" in page["error"] and "one" in page["error"] and "ms" in page["error"]
-    assert page["thread_reused"] and page["next_call_template"]["tool"] == "agent_send"
+    assert page["thread_reused"] and page["next_call_template"]["tool"] == "worker_send"
     assert "files" in page["next_call_template"]["required"]
     assert len(managed.asb.added) == 1
     managed.asb.corrupt_read = False

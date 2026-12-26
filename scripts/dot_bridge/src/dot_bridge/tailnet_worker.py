@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Opt-in tailnet nodes for managed-container Dot workers (`agent_spawn ... environment=managed tailnet=true`,
+"""Opt-in tailnet nodes for managed-container Dot workers (`worker_spawn ... environment=managed tailnet=true`,
 `dot_bridge tailnet join --worker KEY`).
 
 Lifecycle, all driven from this PC through agent-free EnvironmentService calls (no model turn sees a key):
@@ -1765,7 +1765,7 @@ class TailnetWorkers:
 
 
 def join_agent_worker(pool: Any, key: str, config: TailnetConfig | None = None) -> dict[str, Any]:
-    """agent_spawn hook: join the worker bound to `key` after its first turn provisioned the container."""
+    """worker_spawn hook: join the worker bound to `key` after its first turn provisioned the container."""
     from .worker_plane import key_hash
 
     session = pool.get(key)
@@ -1813,7 +1813,7 @@ def leave_before_archive(pool: Any, khash: str, env_id: str | None) -> dict[str,
 
 
 def registry_view(pool: Any, key: str) -> dict[str, Any] | None:
-    """The safe tailnet view of a worker key's registry row (agent_close and agent views)."""
+    """The safe tailnet view of a worker key's registry row (worker_close and agent views)."""
     from .worker_plane import key_hash
 
     try:

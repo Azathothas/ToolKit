@@ -172,8 +172,6 @@ def test_a_crlf_config_keeps_crlf_and_its_bom(tmp_path):
         "--codex-home",
         str(home.resolve()),
         "mcp",
-        "--tool-set",
-        "agents",
     ]
     assert parsed["model_provider"] == "dot_bridge"
     assert parsed["skills"] == [{"name": "a"}] and parsed["features"] == {"x": True}
@@ -277,7 +275,7 @@ def test_only_local_path_options_are_converted():
     assert out[2:] == argv[2:], "a remote cwd and the command's own words are not ours to convert"
     out = msys_paths.convert_argv(["--codex-home=/c/h", "install", "--dest", "/c/bin", "--dry-run"], parser)
     assert out == ["--codex-home=C:\\h", "install", "--dest", "C:\\bin", "--dry-run"]
-    assert msys_paths.convert_argv(["upload", "/c/f.txt"], parser) == ["upload", "C:\\f.txt"]
+    assert msys_paths.convert_argv(["dot", "upload", "/c/f.txt"], parser) == ["dot", "upload", "C:\\f.txt"]
     assert msys_paths.convert_argv(["--no-such-flag", "/c/x"], parser) == ["--no-such-flag", "/c/x"]
     with pytest.raises(ValidationError):
         msys_paths.convert_argv(["--codex-home", "/home/user/.codex", "profiles"], parser)

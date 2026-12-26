@@ -14,17 +14,17 @@ HANDLE = "env-" + "c" * 32
 MACHINE = "0f" * 16  # a guest machine id
 
 
-# CMP-38: a new compute configuration is published by `cloudenv create`; it must carry the guest bake.
+# CMP-38: a new compute configuration is published by `configuration create`; it must carry the guest bake.
 
 
 def test_cmp38_create_of_a_compute_configuration_takes_the_guest_bake(tmp_path, monkeypatch):
     monkeypatch.setattr(bake, "inputs", lambda _: {"proxy-ca.pem": b"fixture"})
     for name in ("dot-bridge compute", "dot-bridge compute 3"):
-        args = SimpleNamespace(guest_inbox=None, cloudenv_verb="create", config_name=name, no_wait=False)
+        args = SimpleNamespace(guest_inbox=None, configuration_action="create", config_name=name, no_wait=False)
         with bake.requested(args):
             assert bake.desired_digest(), name
     # An operator inbox is accepted on create, as on update.
-    args = SimpleNamespace(guest_inbox=tmp_path, cloudenv_verb="create", config_name="dot-bridge compute 3")
+    args = SimpleNamespace(guest_inbox=tmp_path, configuration_action="create", config_name="dot-bridge compute 3")
     with bake.requested(args):
         assert bake.desired_digest()
 
@@ -32,7 +32,7 @@ def test_cmp38_create_of_a_compute_configuration_takes_the_guest_bake(tmp_path, 
 def test_cmp38_create_of_a_shared_configuration_never_takes_the_guest_bake(tmp_path, monkeypatch):
     monkeypatch.setattr(bake, "inputs", lambda _: {"proxy-ca.pem": b"fixture"})
     for name in ("dot-bridge cloud worker", None):
-        args = SimpleNamespace(guest_inbox=None, cloudenv_verb="create", config_name=name, no_wait=False)
+        args = SimpleNamespace(guest_inbox=None, configuration_action="create", config_name=name, no_wait=False)
         with bake.requested(args):
             assert bake.desired_digest() is None
         args.guest_inbox = tmp_path

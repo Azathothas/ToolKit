@@ -227,7 +227,7 @@ def test_what_the_user_knows_updates_a_configuration_without_a_record(left_by_0_
     name = f"{POOL} 2"
     refused, code = slots.update(asb, home, [name])
     assert code == 1 and not builds(asb) and refused["configurations"][0]["reason"] == slots.NO_RECORD
-    assert f'cloudenv pool update "{name}" --not-in-use' in refused["suggested_action"]
+    assert f'configuration pool update "{name}" --not-in-use' in refused["suggested_action"]
     asked = []
     report, code = slots.update(asb, home, [name], not_in_use=True, ask=lambda text: asked.append(text) or True)
     assert code == 0 and actions(report) == {name: "updated"} and setups(asb)[name], report
@@ -244,7 +244,7 @@ def test_what_the_user_knows_deletes_a_configuration_without_a_record(left_by_0_
     name = "dot-bridge compute 2"
     refused, code = slots.delete(asb, home, [name], yes=True)
     assert code == 1 and not asb.deleted and refused["configurations"][0]["reason"] == slots.NO_RECORD
-    assert f'cloudenv delete "{name}" --not-in-use' in refused["suggested_action"]
+    assert f'configuration delete "{name}" --not-in-use' in refused["suggested_action"]
     asked = []
     report, code = slots.delete(asb, home, [name], not_in_use=True, ask=lambda text: asked.append(text) or True)
     assert code == 0 and report["deleted"] == 1 and len(asb.deleted) == 1
@@ -444,7 +444,7 @@ def test_one_that_fails_each_time_keeps_no_other_from_its_update(pool, fault):
     asb.fail["UpdateConfigDraft", "asenvcfg_two"] = fault
     report, code = slots.update(asb, home, yes=True)
     assert code == 1 and actions(report)[f"{POOL} 2"] == "failed" and actions(report)[f"{POOL} 6"] == "updated"
-    assert report["status"] == "failed" and "cloudenv update" not in json.dumps(report)
+    assert report["status"] == "failed" and "configuration update" not in json.dumps(report)
 
 
 def test_two_faults_in_a_row_end_the_run(make, releases):
@@ -487,7 +487,7 @@ def test_nothing_is_deleted_without_a_yes(pool, options):
     report, code = slots.delete(asb, home, [f"{POOL} 2"], **options)
     assert not asb.deleted and actions(report) == {f"{POOL} 2": "delete"}
     assert code == (0 if options else 11)
-    assert options or report["next_call"] == f'dot_bridge cloudenv delete "{POOL} 2" --yes'
+    assert options or report["next_call"] == f'dot_bridge configuration delete "{POOL} 2" --yes'
 
 
 @pytest.mark.parametrize(
@@ -594,14 +594,16 @@ def test_the_command_line_reaches_both(tmp_path, capsys, monkeypatch, services):
     seen = {}
     monkeypatch.setattr(slots, "update", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
     monkeypatch.setattr(slots, "delete", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
-    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", "--yes", "--dry-run")[0] == 0
+    assert invoke(tmp_path, capsys, "configuration", "pool", "update", "--yes", "--dry-run")[0] == 0
     assert seen["yes"] and seen["dry_run"] and seen["names"] == [] and seen["timeout_s"] == 1800
     assert not seen["not_in_use"]
-    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", f"{POOL} 2", "--not-in-use")[0] == 0
+    assert invoke(tmp_path, capsys, "configuration", "pool", "update", f"{POOL} 2", "--not-in-use")[0] == 0
     assert seen["not_in_use"] and seen["names"] == [f"{POOL} 2"]
-    assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--yes")[0] == 0
+    assert invoke(tmp_path, capsys, "configuration", "delete", f"{POOL} 2", "--yes")[0] == 0
     assert seen["names"] == [f"{POOL} 2"] and seen["yes"] and not seen["default"] and not seen["not_in_use"]
-    assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--not-in-use")[0] == 0 and seen["not_in_use"]
+    assert (
+        invoke(tmp_path, capsys, "configuration", "delete", f"{POOL} 2", "--not-in-use")[0] == 0 and seen["not_in_use"]
+    )
 
 
 # --- a draft on a named configuration, and the end of a lease ---

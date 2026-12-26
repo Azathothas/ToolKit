@@ -19,14 +19,14 @@ OWNERS = {
             "stdio or HTTP. Check credits, assignments, file results and route evidence."
         ),
         "tools": [
-            "agent_spawn",
-            "agent_send",
-            "agent_list",
-            "agent_wait",
-            "agent_result",
-            "agent_adopt",
-            "agent_close",
-            "agent_capabilities",
+            "worker_spawn",
+            "worker_send",
+            "worker_list",
+            "worker_wait",
+            "worker_result",
+            "worker_adopt",
+            "worker_close",
+            "bridge_capabilities",
             "dot_delegate",
             "dot_delegate_status",
             "dot_delegate_wait_any",
@@ -54,8 +54,8 @@ OWNERS = {
             "dot_start_thread",
             "dot_computers",
             "dot_computer_action",
-            "dot_environment_status",
-            "dot_environment_action",
+            "dot_cloud_computer_status",
+            "dot_cloud_computer_action",
             "dot_runtime_action",
             "dot_automations",
             "dot_automation_action",
@@ -88,27 +88,28 @@ OWNERS = {
             "profiles": "profiles",
             "watch-codex": "watch-codex events.jsonl --once",
             "logs": "logs review",
-            "list": "list",
-            "send": "send hello",
-            "read": "read",
-            "react": "react MSG_ID thumbs_up",
-            "mark-read": "mark-read",
-            "upload": "upload input.txt",
-            "download": "download FILE_ID report.txt",
-            "elicitation": "elicitation MSG_ID",
-            "threads": "threads",
-            "computers": "computers",
-            "computer": "computer --help",
-            "computer register": "computer register --display-name build-host",
-            "computer serve": "computer serve",
-            "computer attach": "computer attach",
-            "computer detach": "computer detach",
-            "computer status": "computer status",
-            "environment": "environment",
-            "runtime": "runtime pause",
-            "automations": "automations",
-            "activity": "activity",
-            "plugins": "plugins",
+            "dot": "dot --help",
+            "dot list": "dot list",
+            "dot send": "dot send hello",
+            "dot read": "dot read",
+            "dot react": "dot react MSG_ID thumbs_up",
+            "dot mark-read": "dot mark-read",
+            "dot upload": "dot upload input.txt",
+            "dot download": "dot download FILE_ID report.txt",
+            "dot elicitation": "dot elicitation MSG_ID",
+            "dot threads": "dot threads",
+            "dot computers": "dot computers",
+            "local-work": "local-work --help",
+            "local-work register": "local-work register --display-name build-host",
+            "local-work serve": "local-work serve",
+            "local-work attach": "local-work attach",
+            "local-work detach": "local-work detach",
+            "local-work status": "local-work status",
+            "dot cloud-computer": "dot cloud-computer",
+            "dot runtime": "dot runtime pause",
+            "dot automations": "dot automations",
+            "dot activity": "dot activity",
+            "dot plugins": "dot plugins",
             "usage": "usage",
             "models": "models --workers",
             "models defaults": "models defaults --model gpt-6.2-sol --effort low --dry-run",
@@ -123,7 +124,7 @@ OWNERS = {
             "project reset": "project reset alpha",
             "project archive": "project archive alpha",
             "project gc": "project gc",
-            "watch": "watch",
+            "dot watch": "dot watch",
             "fleet": "fleet list",
             "fleet run": "fleet run docs --brief brief.md",
             "fleet send": "fleet send docs --message next.md",
@@ -161,7 +162,7 @@ OWNERS = {
             "exec-recorder": "exec-recorder",
         },
     },
-    "dot-bridge-cloud": {
+    "dot-bridge-compute": {
         "description": (
             "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. "
             "Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
@@ -205,30 +206,29 @@ OWNERS = {
             "env push": "env push --worker NAME input.txt /workspace/in",
             "env pull": "env pull --worker NAME /workspace/in output.txt",
             "env history": "env history",
-            "compute": "compute ls --offline",
+            "compute": "compute list --offline",
             "compute up": "compute up dev --ttl 2h --json",
             "compute autostart": "compute autostart status --json",
             "compute connections": "compute connections status --json",
-            "compute guest-up": "compute guest-up HANDLE ident",
-            "compute ssh": "compute ssh HANDLE -- id -un",
-            "compute attach": "compute attach HANDLE",
-            "compute proxy": "compute proxy HANDLE.dbr",
-            "compute known-host": "compute known-host HANDLE.dbr",
+            "compute guest": "compute guest ident LEASE",
+            "compute ssh": "compute ssh LEASE -- id -un",
+            "compute attach": "compute attach LEASE",
+            "compute proxy": "compute proxy LEASE.dbr",
+            "compute known-host": "compute known-host LEASE.dbr",
             "compute ssh-config": "compute ssh-config",
-            "compute checkpoint": "compute checkpoint HANDLE --json",
-            "compute status": "compute status HANDLE --json",
-            "compute reap": "compute reap HANDLE --json",
-            "compute repair": "compute repair HANDLE --json",
-            "compute down": "compute down HANDLE --json",
-            "compute extend": "compute extend HANDLE --ttl 90m --json",
-            "compute keep": "compute keep HANDLE --for 48h --json",
-            "compute list": "compute list --offline",
-            "compute ls": "compute ls --json",
+            "compute checkpoint": "compute checkpoint LEASE --json",
+            "compute status": "compute status LEASE --json",
+            "compute reap": "compute reap LEASE --json",
+            "compute repair": "compute repair LEASE --json",
+            "compute down": "compute down LEASE --json",
+            "compute extend": "compute extend LEASE --ttl 90m --json",
+            "compute keep": "compute keep LEASE --for 48h --json",
+            "compute list": "compute list --json",
             "compute top": "compute top --json",
             "compute grow": "compute grow HANDLE 80 --json",
             "compute share": "compute share HANDLE --to bob --for 8h --json",
             "compute group": "compute group HANDLE --join team --json",
-            "workers": "workers list",
+            "dot-worker": "dot-worker list",
             "tailnet": "tailnet --help",
             "tailnet setup": "tailnet setup --tailscale-credential-file FILE --dry-run --json",
             "tailnet status": "tailnet status --worker NAME --live",
@@ -237,19 +237,19 @@ OWNERS = {
             "tailnet reap": "tailnet reap --tailscale-credential-file FILE --dry-run",
             "tailnet ssh": "tailnet ssh --worker NAME -- hostname",
             "tailnet scp": "tailnet scp --worker NAME -- input.txt :/workspace/input.txt",
-            "cloudenv": "cloudenv --help",
-            "cloudenv list": "cloudenv list --json",
-            "cloudenv show": "cloudenv show",
-            "cloudenv pool": "cloudenv pool --help",
-            "cloudenv pool add": "cloudenv pool add 1",
-            "cloudenv pool update": "cloudenv pool update --dry-run",
-            "cloudenv delete": "cloudenv delete 'dot-bridge vm-pool 2' --dry-run",
-            "cloudenv create": "cloudenv create",
-            "cloudenv update": "cloudenv update",
-            "cloudenv build": "cloudenv build",
-            "cloudenv verify": "cloudenv verify",
-            "cloudenv offline": "cloudenv offline",
-            "cloudenv select": "cloudenv select base",
+            "configuration": "configuration --help",
+            "configuration list": "configuration list --json",
+            "configuration show": "configuration show",
+            "configuration pool": "configuration pool --help",
+            "configuration pool add": "configuration pool add 1",
+            "configuration pool update": "configuration pool update --dry-run",
+            "configuration delete": "configuration delete 'dot-bridge vm-pool 2' --dry-run",
+            "configuration create": "configuration create",
+            "configuration update": "configuration update",
+            "configuration build": "configuration build",
+            "configuration verify": "configuration verify",
+            "configuration offline": "configuration offline",
+            "configuration select": "configuration select base",
         },
     },
     "dot-bridge-remote": {
@@ -285,12 +285,12 @@ OWNERS = {
 
 # These calls are parsed, never dispatched. Supply real IDs only at the client.
 ARGUMENTS = {
-    "agent_spawn": dict(name="review", prompt="Review the parser", context_window=DOTS_CONTEXT_WINDOW_MIN),
-    "agent_send": dict(name="review", message="Check the empty case"),
-    "agent_wait": dict(names=["review"], timeout=25),
-    "agent_result": dict(name="review", offset=0),
-    "agent_close": dict(name="review"),
-    "agent_adopt": dict(name="review"),
+    "worker_spawn": dict(name="review", prompt="Review the parser", context_window=DOTS_CONTEXT_WINDOW_MIN),
+    "worker_send": dict(name="review", message="Check the empty case"),
+    "worker_wait": dict(names=["review"], timeout=25),
+    "worker_result": dict(name="review", offset=0),
+    "worker_close": dict(name="review"),
+    "worker_adopt": dict(name="review"),
     "dot_send": dict(text="Review the parser"),
     "dot_react": dict(message_id="MSG_ID", reaction="thumbs_up"),
     "dot_upload_file": dict(path="input.txt"),
@@ -298,7 +298,7 @@ ARGUMENTS = {
     "dot_elicitation_get": dict(message_id="MSG_ID"),
     "dot_elicitation_respond": dict(message_id="MSG_ID", response={"action": "decline"}),
     "dot_computer_action": dict(action="connect", environment_id="ENV_ID"),
-    "dot_environment_action": dict(action="wake"),
+    "dot_cloud_computer_action": dict(action="wake"),
     "dot_runtime_action": dict(action="resume"),
     "dot_automation_action": dict(action="set_status", payload={"id": "JOB_ID", "status": "paused"}),
     "dot_delegate": dict(task="Review the parser", wait=False),
@@ -327,14 +327,14 @@ ARGUMENTS = {
     "env_history": dict(limit=20),
     "compute_up": dict(ttl="2h"),
     "compute_list": dict(offline=True),
-    "compute_status": dict(lease="HANDLE"),
-    "compute_exec": dict(lease="HANDLE", argv=["uname", "-a"]),
-    "compute_push": dict(lease="HANDLE", local="input.txt", remote="work/in.txt"),
-    "compute_pull": dict(lease="HANDLE", remote="work/out.txt", local="output.txt"),
-    "compute_extend": dict(lease="HANDLE", ttl="90m"),
-    "compute_down": dict(lease="HANDLE"),
-    "compute_checkpoint": dict(lease="HANDLE"),
-    "compute_reap": dict(lease="HANDLE", dry_run=True),
+    "compute_status": dict(lease="LEASE"),
+    "compute_exec": dict(lease="LEASE", argv=["uname", "-a"]),
+    "compute_push": dict(lease="LEASE", local="input.txt", remote="work/in.txt"),
+    "compute_pull": dict(lease="LEASE", remote="work/out.txt", local="output.txt"),
+    "compute_extend": dict(lease="LEASE", ttl="90m"),
+    "compute_down": dict(lease="LEASE"),
+    "compute_checkpoint": dict(lease="LEASE"),
+    "compute_reap": dict(lease="LEASE", dry_run=True),
 }
 
 GUIDES = {
@@ -367,13 +367,13 @@ Start with offline usage and logs. The recorder uses an explicit log directory b
 Check recording permissions and inspect activity before any kill. Preview with `--dry-run`.
 Use live acceptance only with permission to spend credits. Compare route, fallback and confirmed settings.
 """,
-    "dot-bridge-cloud": """## Managed worker on the gateway host
+    "dot-bridge-compute": """## Managed worker on the gateway host
 
-Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
+Ask for `worker_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
 
 The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
-It stays there until you delete it with `dot_bridge cloudenv delete NAME`.
+It stays there until you delete it with `dot_bridge configuration delete NAME`.
 The receipt says so in `creates_configuration`.
 
 {fact:agents.readiness_rule}
@@ -387,7 +387,7 @@ The gateway request body limit defaults to 64 MiB (--max-body-mib).
 The profile queue separately allows {fact:agents.managed_jobs} managed jobs and {fact:agents.managed_queue_mib} MiB,
 including queued follow-ups.
 
-Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
+Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `worker_list`.
 Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s} seconds.
 
 {fact:agents.turn_clock} {fact:agents.startup_rule}
@@ -399,8 +399,8 @@ Check `input_route` for the transfer and `route` for the worker. The bridge can 
 Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
 Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
 
-Check `managed_slot` for forks in `agent_capabilities(refresh=true)`.
-Poll `agent_capabilities(slot_only=true)` for the fork alone.
+Check `managed_slot` for forks in `bridge_capabilities(refresh=true)`.
+Poll `bridge_capabilities(slot_only=true)` for the fork alone.
 Run `dot_bridge doctor` for a held reservation.
 Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
 
@@ -408,9 +408,9 @@ For `cleanup_pending`, follow `next_call`. Use `dot_bridge env gc --recheck HAND
 Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
-Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
+Use `dot_bridge configuration pool add 1` only if you want another configuration. It stays until you delete it.
 
-`dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
+`dot_bridge configuration pool update --dry-run` shows which numbered configurations have an older setup.
 Without `--dry-run` it names them, asks and updates one after the other. Each one usually takes 2 to 4 minutes.
 Press Ctrl+C to stop. Run it again to go on.
 Releases before this one cannot use an updated configuration.
@@ -418,9 +418,9 @@ Releases before this one cannot use an updated configuration.
 The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
 Update and delete therefore change only configurations that this computer made, and the question names the risk.
 All others stay as they are and usable. You may know that no other computer runs a machine on one of them.
-Then name it with `--not-in-use` for `cloudenv pool update` or `cloudenv delete`.
+Then name it with `--not-in-use` for `configuration pool update` or `configuration delete`.
 
-`dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
+`dot_bridge configuration delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
 
 Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
@@ -570,14 +570,14 @@ Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
 
 Then ask for
-`agent_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
+`worker_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
 Such a worker spends Dot credits and does not use the managed slot.
 It has all rights of the machine's user. Say in the prompt what it must not touch, and give each worker its own folder.
 
 The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
 A turn has no time limit unless you set `timeout_s`.
-After a restart of the machine it reports `interrupted`. Its files stay and `agent_send` continues it.
-`agent_close` stops a running job and keeps its files.
+After a restart of the machine it reports `interrupted`. Its files stay and `worker_send` continues it.
+`worker_close` stops a running job and keeps its files.
 
 One supervisor process keeps the tunnels of all machines. Run `dot_bridge gateway autostart enable` once,
 so that the tunnels come back after sign-in. The gateway runs 16 model turns at once unless you raise `--worker-max`.
@@ -652,9 +652,9 @@ Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedica
 Expect route echo and billing none. Never register an executable fixture action.
 """
 
-GUIDES["dot-bridge-cloud"] += "\n\n" + COMPUTE_ONLY
+GUIDES["dot-bridge-compute"] += "\n\n" + COMPUTE_ONLY
 
-GUIDES["dot-bridge-cloud"] += (
+GUIDES["dot-bridge-compute"] += (
     """
 ## Compute without model calls
 
@@ -686,7 +686,7 @@ Export named outputs before release. Check the SHA-256 digest. Restore via files
 )
 
 # R2: the MCP compute tools, for agents without a shell.
-GUIDES["dot-bridge-cloud"] += """
+GUIDES["dot-bridge-compute"] += """
 ## MCP compute tools
 
 An agent without a shell starts `dot_bridge mcp --tool-set compute`. It serves only the `env_*` and `compute_*`
@@ -725,7 +725,7 @@ HTTP needs `--enable-destructive-tools` for the set's mutating tools: {fact:tool
 The other tools of the set only read.
 """
 
-GUIDES["dot-bridge-cloud"] += "\n\n" + CLOUD_CLEANUP + "\n\n" + MANAGED_PACKAGES + "\n"
+GUIDES["dot-bridge-compute"] += "\n\n" + CLOUD_CLEANUP + "\n\n" + MANAGED_PACKAGES + "\n"
 
 GUIDES["dot-bridge-operator"] += "\n\n" + GATEWAY_GUIDE + "\n\n" + USAGE_GUIDE + "\n"
 GUIDES["dot-bridge-remote"] += "\n\n" + CLAUDE_GUIDE + "\n"

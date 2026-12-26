@@ -840,7 +840,7 @@ def _plane(home, rows, plane, code, now):
     if result.get("probe_owner") and result["state"] == "unknown":
         result["state"] = "probing"
     if result.get("probe_due"):
-        result["probe_command"] = "dot_bridge workers probe"
+        result["probe_command"] = "dot_bridge dot-worker probe"
         if result["state"] == "unknown":
             result["state"] = "probe_due"
     return result

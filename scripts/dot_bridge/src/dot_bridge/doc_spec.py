@@ -171,8 +171,8 @@ def parse(parser, argv):
             raise ValueError("gateway pool settings require configure")
         if ns.action == "configure" and ns.port is None and not (ns.dot_pool or ns.no_dot_pool):
             raise ValueError("gateway configure requires port")
-    if ns.command == "workers" and ns.workers_action == "close" and not ns.key:
-        raise ValueError("workers close requires key")
+    if ns.command == "dot-worker" and ns.dot_worker_action == "close" and not ns.key:
+        raise ValueError("dot-worker close requires key")
     if ns.command == "project" and ns.project_command in ("run", "fanout"):
         if ns.plane == "subagent" and not ns.allow_codex_credits:
             raise ValueError("Subagent projects require explicit Codex credits")
@@ -289,9 +289,9 @@ def listings():
     # Use an existing, bounded directory solely for root validation. No skill or account lookup.
     ctx = ProfileContext("docs", HERE, "docs")
     for transport, tool_set in (
-        ("stdio", "agents"),
+        ("stdio", "workers"),
         ("stdio", "full"),
-        ("http", "agents"),
+        ("http", "workers"),
         ("http", "full"),
         ("http", "legacy"),
         ("stdio", "compute"),

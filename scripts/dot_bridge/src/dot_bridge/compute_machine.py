@@ -403,7 +403,7 @@ def condition(row):
     return "running" if member.get("admission", "admitted") == "admitted" else member["admission"]
 
 
-# --- compute ls in a terminal -------------------------------------------------------------------------------
+# --- compute list in a terminal -------------------------------------------------------------------------------
 
 COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
 
@@ -496,7 +496,7 @@ def table(report):
     lines += [f"Could not read {source}: {code}" for source, code in codes.items()]
     others = len(report["resources"]) - len(leases)
     if others:
-        lines.append(f"{others} other entries (environments, slots, configurations, workers): compute ls --json")
+        lines.append(f"{others} other entries (environments, slots, configurations, workers): compute list --json")
     return "\n".join(lines)
 
 

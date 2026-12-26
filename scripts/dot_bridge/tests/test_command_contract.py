@@ -59,7 +59,7 @@ MACHINE = {
     "observed_at": TEXT,
     "observed_seconds_ago": int,
 }
-LS_ROW = {"kind": TEXT, "name": TEXT, "state": TEXT, "mode": TEXT, "profile": TEXT, "compute": dict}
+LS_ROW = {"kind": TEXT, "name": TEXT, "state": TEXT, "lease_class": TEXT, "profile": TEXT, "compute": dict}
 FACTS = dict(
     cpus=4,
     memory_bytes=2**34,
@@ -111,16 +111,16 @@ def test_the_seconds_that_are_left_do_not_depend_on_the_clock_of_the_pc(run):
 
 def test_ls_lists_every_lease_without_a_connection(run, monkeypatch):
     # This profile is not signed in. That is the only thing that ls has to complain about here.
-    out, code = run("compute", "ls", "--offline")
+    out, code = run("compute", "list", "--offline")
     assert code == 1 and out["errors"] == {"account_slot": "auth_error"}, out["errors"]
     monkeypatch.setattr(owned_compute, "compute_root", lambda home, asb: run.lease.m.home / "slots")
-    out, code = run("compute", "ls", "--offline")
+    out, code = run("compute", "list", "--offline")
     row = next(r for r in out["resources"] if r["kind"] == "lease")
     holds(out, {"status": TEXT, "resources": list, "errors": dict, "error_classes": dict})
     holds(row, LS_ROW)
     holds(row["compute"], LEASE)
     assert code == 0, out["errors"]
-    assert (row["name"], row["mode"], row["state"]) == (HANDLE, "draft", "running")
+    assert (row["name"], row["lease_class"], row["state"]) == (HANDLE, "draft", "running")
 
 
 def test_extend_tells_the_old_and_the_new_end_and_asks_once(run):
@@ -183,7 +183,7 @@ def test_a_partial_list_of_computers_has_a_code_of_its_own(run, monkeypatch):
 
     monkeypatch.setattr(run.lease.m, "start", start)
     monkeypatch.setattr(admission, "allocation_recovery", lambda *a: ["x"])
-    out, code = run("compute", "up", "test", "--plain", "--config", "dot-bridge compute")
+    out, code = run("compute", "up", "test", "--plain", "--compute-configuration", "dot-bridge compute")
     holds(out, {**REPORT, "detail": TEXT, "error_class": TEXT})
     assert code == 1 and out["cause"] == "computer_inventory_incomplete"
 
@@ -268,7 +268,7 @@ def test_version(run):
 def test_the_report_keeps_its_keys(tmp_path):
     """Everything in `result` is part of the interface, also where it has no value yet."""
     keys = (
-        "schema state reason profile handle name condition class backend route_requested route_chosen route_reason "
+        "schema state reason profile handle name condition lease_class route_requested route_chosen route_reason "
         "routes checks core_checks tool_checks allocated_at requested_expires_at service_expires_at expires_at "
         "remaining_seconds short_grant lifetime kept_until age_seconds machine shares restarted timer autostart checkpoint "
         "worker retry_after_s ssh_argv attach_argv recovery_argv worker_action_argv next_argv"

@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge computers --json"
+    "command": "dot_bridge dot computers --json"
   },
   "computers": [
     {

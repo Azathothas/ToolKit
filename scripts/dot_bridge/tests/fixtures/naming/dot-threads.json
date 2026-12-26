@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge threads --json"
+    "command": "dot_bridge dot threads --json"
   },
   "threads": [
     {

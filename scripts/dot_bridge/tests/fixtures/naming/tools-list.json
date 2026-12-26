@@ -509,7 +509,7 @@
       }
     },
     {
-      "name": "dot_environment_status",
+      "name": "dot_cloud_computer_status",
       "description": "Read the cloud/local runtime environment status for a Dot.",
       "inputSchema": {
         "type": "object",
@@ -538,7 +538,7 @@
       }
     },
     {
-      "name": "dot_environment_action",
+      "name": "dot_cloud_computer_action",
       "description": "Wake or recreate a Dot environment.",
       "inputSchema": {
         "type": "object",
@@ -2010,9 +2010,9 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "config": {
+          "compute_configuration": {
             "type": "string",
-            "description": "Configuration name."
+            "description": "Name."
           },
           "name": {
             "type": "string",
@@ -2442,7 +2442,7 @@
       }
     },
     {
-      "name": "agent_spawn",
+      "name": "worker_spawn",
       "description": "Start a worker (name+prompt) or a batch (assignments, named <first assignment>-batch). Spends Dot credits. Limits: 4 per spawn, 8 running per session, 2 starting per profile",
       "inputSchema": {
         "type": "object",
@@ -2559,7 +2559,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Files the worker must return."
+            "description": "Files it must return."
           },
           "require_fresh": {
             "type": "boolean",
@@ -2640,7 +2640,7 @@
       }
     },
     {
-      "name": "agent_send",
+      "name": "worker_send",
       "description": "Send a worker or batch its next turn",
       "inputSchema": {
         "type": "object",
@@ -2729,7 +2729,7 @@
       }
     },
     {
-      "name": "agent_list",
+      "name": "worker_list",
       "description": "List your workers and unread answers",
       "inputSchema": {
         "type": "object",
@@ -2763,7 +2763,7 @@
       }
     },
     {
-      "name": "agent_wait",
+      "name": "worker_wait",
       "description": "Wait for answers and read them",
       "inputSchema": {
         "type": "object",
@@ -2813,7 +2813,7 @@
       }
     },
     {
-      "name": "agent_result",
+      "name": "worker_result",
       "description": "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof",
       "inputSchema": {
         "type": "object",
@@ -2925,7 +2925,7 @@
       }
     },
     {
-      "name": "agent_adopt",
+      "name": "worker_adopt",
       "description": "Take over a worker whose session ended",
       "inputSchema": {
         "type": "object",
@@ -2950,7 +2950,7 @@
       }
     },
     {
-      "name": "agent_close",
+      "name": "worker_close",
       "description": "Archive a worker and free its name",
       "inputSchema": {
         "type": "object",
@@ -2991,7 +2991,7 @@
       }
     },
     {
-      "name": "agent_capabilities",
+      "name": "bridge_capabilities",
       "description": "List models, limits and file roots. refresh=true asks the service",
       "inputSchema": {
         "type": "object",

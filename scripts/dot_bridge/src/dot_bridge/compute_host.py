@@ -162,7 +162,7 @@ def restore(manager, row, writes, files):
 
 
 def repair(manager, handle, *, apply=False, restart=False):
-    """`compute repair HANDLE [--apply]`: compare the bridge's own programs with the bake and put them back. A machine
+    """`compute repair LEASE [--apply]`: compare the bridge's own programs with the bake and put them back. A machine
     that lost its internet with its direct tailnet road gets it back only with `restart`, which ends its programs."""
     from .compute_admission import prefix
     from .compute_lifecycle import LEASE_BUSY_RETRY_S, result

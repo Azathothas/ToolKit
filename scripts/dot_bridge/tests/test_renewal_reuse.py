@@ -93,7 +93,7 @@ if cfg.get("gateway"):
     from dot_bridge.mcp_stdio import McpDispatcher
     from dot_bridge.profiles import resolve_profile
     url = cfg["gateway"]
-    tools = McpDispatcher(resolve_profile(codex_home=home), base_url=url, asb_url=url + "/asb", tool_set="agents")
+    tools = McpDispatcher(resolve_profile(codex_home=home), base_url=url, asb_url=url + "/asb", tool_set="workers")
     people = parse_token_specs([cfg["client"]])
     server = create_http_server(tools, HttpGatewayConfig(port=0, principals=people))
     print(server.server_address[1], flush=True)

@@ -159,7 +159,7 @@ def _digest(exclude=()):
 
 
 # A new compute configuration is published by `create`, so it gets the same guest bake and manifest as a guarded
-# update; without it the first lease is refused until `cloudenv update` (CMP-38).
+# update; without it the first lease is refused until `configuration update` (CMP-38).
 GUEST_BAKE_VERBS = frozenset({"create", "update", "verify"})
 
 
@@ -167,7 +167,7 @@ GUEST_BAKE_VERBS = frozenset({"create", "update", "verify"})
 def requested(args):
     folder = getattr(args, "guest_inbox", None)
     dedicated = (
-        getattr(args, "cloudenv_verb", None) in GUEST_BAKE_VERBS
+        getattr(args, "configuration_action", None) in GUEST_BAKE_VERBS
         and compute_config_name(getattr(args, "config_name", None))
         and not getattr(args, "no_wait", False)
     )
@@ -175,7 +175,7 @@ def requested(args):
         yield
         return
     require(
-        args.cloudenv_verb in GUEST_BAKE_VERBS
+        args.configuration_action in GUEST_BAKE_VERBS
         and compute_config_name(args.config_name)
         and not getattr(args, "no_wait", False),
         "A guest inbox requires a waited create or update of a dedicated dot-bridge compute configuration.",

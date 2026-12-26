@@ -70,7 +70,7 @@ def test_a_near_reset_still_uses_the_service_clock(tmp_path, monkeypatch):
 
 
 def test_window_error_names_the_effective_cap(tmp_path):
-    """qa26: the refusal for gpt-6.2-sol must agree with agent_capabilities (effective maximum 272000)."""
+    """qa26: the refusal for gpt-6.2-sol must agree with bridge_capabilities (effective maximum 272000)."""
     from dot_bridge.dots_workers import validate_dots
     from dot_bridge.errors import ValidationError
 

@@ -672,7 +672,7 @@ def test_catalog_cloud_aliases_keep_model_efforts():
     assert next(r for r in rows if r["slug"] == "gpt-6.2-sol")["context_window"] == 872000
 
 
-# --- agent_spawn backend=dots environment=managed ---
+# --- worker_spawn backend=dots environment=managed ---
 
 
 def test_agent_spawn_validates_environment_fields():
@@ -909,7 +909,7 @@ def test_env_tools_are_in_the_full_set_only(tmp_path):
     assert {"env_exec", "env_read", "env_write", "env_status"} <= names
     (tmp_path / "a").mkdir()
     agents = McpDispatcher(
-        resolve_profile(codex_home=tmp_path / "a"), client_factory=lambda ctx: bundle, tool_set="agents"
+        resolve_profile(codex_home=tmp_path / "a"), client_factory=lambda ctx: bundle, tool_set="workers"
     )
     names = {t["name"] for t in agents.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]}
     assert not names & {"env_exec", "env_read", "env_write", "env_status"}

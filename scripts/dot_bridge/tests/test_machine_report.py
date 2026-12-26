@@ -1,4 +1,4 @@
-"""`compute ls` and status tell the size, disk, processes, kernel and restarts of a machine without a login."""
+"""`compute list` and status tell the size, disk, processes, kernel and restarts of a machine without a login."""
 
 import contextlib
 import json
@@ -231,7 +231,7 @@ def test_ls_tells_an_ended_grant_and_the_age_of_the_look(machine, monkeypatch, c
     row["compute"]["timer"] = {**(row["compute"].get("timer") or {}), "last_tick": time.time() - 7200}
     machine.m._store(HANDLE, row)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
-    cli.main(["--codex-home", str(machine.m.home), "compute", "ls", "--offline"])
+    cli.main(["--codex-home", str(machine.m.home), "compute", "list", "--offline"])
     out = capsys.readouterr().out
     line = out.splitlines()[1]
     assert line.split()[:2] == ["dev", "expired"] and "2h00m ago" in line and "ended 20" in line, out
@@ -264,7 +264,7 @@ def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch,
     row["compute"].update(alias="dev", keep={"until": None, "set_at": time.time()})
     machine.m._store(HANDLE, row)
     machine.visit()
-    argv = ["--codex-home", str(machine.m.home), "compute", "ls", "--offline"]
+    argv = ["--codex-home", str(machine.m.home), "compute", "list", "--offline"]
     cli.main(argv)
     assert json.loads(capsys.readouterr().out)["resources"]
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)

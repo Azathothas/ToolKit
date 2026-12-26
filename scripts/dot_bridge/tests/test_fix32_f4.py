@@ -42,11 +42,11 @@ def test_rejected_start(clients, managed, monkeypatch, cloud):
         refused = tool(d, "result", **pin, export_artifacts=True, inline_artifacts=False)["structuredContent"]
         assert refused["error_code"] == "worker_unavailable" and not refused.get("written")
     step = first.get("next_call") or first["next_call_template"]
-    if step["tool"] == "agent_spawn":
+    if step["tool"] == "worker_spawn":
         call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"
     else:
-        assert step["tool"] == "agent_close" and "history" in first["suggested_action"]
+        assert step["tool"] == "worker_close" and "history" in first["suggested_action"]
     assert call(d, "result", **pin)["error"] == page["error"]
 
 
@@ -68,7 +68,7 @@ def test_rejected_close(clients, monkeypatch, adopted):
     call(d, "spawn", **(args | (first.get("next_call") or first["next_call_template"])["arguments"]))
     second = wait_ready(d, ["job"])[0]
     assert second["error"] == first["error"] and second["error_code"] == "worker_unavailable"
-    assert second["next_call"]["tool"] == "agent_close"
+    assert second["next_call"]["tool"] == "worker_close"
     if adopted:
         # QA9 close archived the fork and lost its local slot-release receipt.
         stale = snapshot(d)
@@ -142,10 +142,10 @@ def test_batch_retry(dispatcher, monkeypatch):
         started = call(d, "spawn", **retry)
         assert entered.wait(5)
         progress = call(d, "wait", names=["job"], timeout=0, expected_generation_id=started["generation_id"])
-        assert progress["next_call"]["tool"] == "agent_wait"
+        assert progress["next_call"]["tool"] == "worker_wait"
         for receipt in progress["ready"]:
             assert all(
-                (item.get("next_call") or {}).get("tool") != "agent_spawn" for item in receipt.get("assignments", [])
+                (item.get("next_call") or {}).get("tool") != "worker_spawn" for item in receipt.get("assignments", [])
             )
         assert call(d, "spawn", **retry)["turn"] == started["turn"]
     finally:

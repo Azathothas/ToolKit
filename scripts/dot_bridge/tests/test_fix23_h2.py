@@ -151,7 +151,7 @@ def test_crash_table(team, point, expected):
     if point == "before dispatch":
         assert page["next_call"] is None
         step = page["next_call_template"]
-        assert step["tool"] == "agent_spawn" and page["retry_safe"] and step["template"]
+        assert step["tool"] == "worker_spawn" and page["retry_safe"] and step["template"]
         assert step["required"] == ["assignments"] and step["arguments"]["request_key"]
         assert step["arguments"]["expected_generation_id"] == r["id"]
     elif expected == "interrupted":
@@ -258,7 +258,7 @@ def test_cancel_intent(team):
     r["turn"] = 2
     a._store_recovery(r, recovered[1])
     page = read(a, r)
-    mcp_stdio._reports_failure("agent_result", page)
+    mcp_stdio._reports_failure("worker_result", page)
     assert page["outcome"] == "cancelled_by_request"
 
 

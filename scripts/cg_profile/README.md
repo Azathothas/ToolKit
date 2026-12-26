@@ -2,9 +2,9 @@
 
 <!-- bridge-docs:begin index -->
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-compute for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
+Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 <!-- bridge-docs:end index -->
 
 One PowerShell script manages isolated Windows ChatGPT Desktop profiles (`OpenAI.Codex`). Each profile has one sign-in. Members of one workspace can use separate profiles.
@@ -335,7 +335,7 @@ Run `cg_profile setup NAME -DryRun` to preview local changes. Use `cg_profile se
 Setup pins the Codex MCP entry to the profile home. It refreshes owned client skills and the managed `AGENTS.md` hint. Review warnings for changed guidance or shared folders.
 Run `cg_profile doctor` to compare installed content. Reconnect after repairs.
 
-Entries without a tool selection get `--tool-set agents`. Setup keeps an explicit selection.
+Entries without a tool selection use the default tool set, `workers`. Setup keeps an explicit selection.
 Use `dot_bridge --profile NAME install-mcp --tool-set full` to enable the room, project, quota and environment tools.
 The full set hides personal account and contact fields by default. For a single call, set `include_personal` to `true` on a tool that offers it.
 
@@ -352,7 +352,7 @@ The gateway key `defaultEffort` applies to provider requests that omit an effort
 | Existing bridge provider with a gateway | Keeps its authentication mode and any user catalog. Custom credentials can block automatic setup. |
 
 `launch` runs the local checks before it starts the app. After sign-in, setup can fetch missing catalog rows and prepare online and offline configurations in the background.
-Workers can retry missing prerequisites and seed a fork source on first use. Check `agent_capabilities` for readiness.
+Workers can retry missing prerequisites and seed a fork source on first use. Check `bridge_capabilities` for readiness.
 See the [bridge guide](../dot_bridge/README.md#operator-diagnostics) for `watch-codex`, `logs review`, `mcp-probe` and `remote-mcp`.
 
 ### Provider names in another home
@@ -857,5 +857,5 @@ Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -Info
 | `workerSpares` | `--worker-spares` |
 | `workerSubagents` | `--worker-subagents` |
 
-All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --network, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
+All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --network, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
 <!-- bridge-docs:end profile -->

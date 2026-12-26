@@ -41,7 +41,7 @@ def test_compressed_inline_input_stays_out_of_access_log_and_off_disk(remote, tm
     client.headers["Mcp-Session-Id"] = initialize(client, "editor")
     content = "client-only text\r\nh\u00e9llo\n"
     files = [{"path": "pkg/note.txt", "content": content}]
-    body = rpc("tools/call", name="agent_spawn", arguments={"name": "editor", "prompt": "read", "files": files})
+    body = rpc("tools/call", name="worker_spawn", arguments={"name": "editor", "prompt": "read", "files": files})
     payload = gzip.compress(json.dumps(body, ensure_ascii=False).encode())
     reply = client.post("/mcp", content=payload, headers={"Content-Encoding": "gzip"})
     assert not reply.json()["result"]["isError"]
@@ -75,7 +75,7 @@ def test_http_capabilities_predict_both_result_destinations(remote, tmp_path):
         ({"save_to": "answer.txt"}, "answer.txt", answer),
     ):
         request = rpc(
-            "tools/call", name="agent_result", arguments={"name": "build", **options}, _meta={"progressToken": "write"}
+            "tools/call", name="worker_result", arguments={"name": "build", **options}, _meta={"progressToken": "write"}
         )
         frames = sse_events(client.post("/mcp", json=request, headers={"Accept": "text/event-stream"}).text)
         assert frames[0]["method"] == "notifications/progress"
@@ -89,7 +89,7 @@ def test_http_capabilities_predict_both_result_destinations(remote, tmp_path):
 def test_compressed_inline_files_still_obey_http_body_limit(remote):
     client, _, asb = remote
     files = [{"path": "a.txt", "content": "x" * 4096}]
-    body = rpc("tools/call", name="agent_spawn", arguments={"name": "a", "prompt": "read", "files": files})
+    body = rpc("tools/call", name="worker_spawn", arguments={"name": "a", "prompt": "read", "files": files})
     compressed = gzip.compress(json.dumps(body).encode())
     assert len(compressed) < 1024
     reply = client.post("/mcp", content=compressed, headers={"Content-Encoding": "gzip"})

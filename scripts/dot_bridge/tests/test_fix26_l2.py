@@ -23,7 +23,7 @@ def roster(client):
 
 def follow(client, reply):
     step = reply["next_call"]
-    return tool(client, step["tool"].removeprefix("agent_"), **step["arguments"])["structuredContent"]
+    return tool(client, step["tool"].partition("_")[2], **step["arguments"])["structuredContent"]
 
 
 def test_two_losses_and_partial_rescue(clients, managed, monkeypatch, tmp_path):
@@ -100,10 +100,10 @@ def test_two_losses_and_partial_rescue(clients, managed, monkeypatch, tmp_path):
         assert started.wait(2)
         assert adopting["phase"] == "capture"
         assert adopting["recovery_summary"]["pending"] == [4]
-        assert adopting["next_call"]["tool"] == "agent_wait"
+        assert adopting["next_call"]["tool"] == "worker_wait"
         poll = tool(peer, "wait", names=["job"], timeout=0)["structuredContent"]
         assert poll["pending"] and all(p["turn"] < 4 for p in poll["ready"])
-        assert poll["next_call"]["tool"] == "agent_result" and poll["next_call"]["arguments"]["turn"] == 4
+        assert poll["next_call"]["tool"] == "worker_result" and poll["next_call"]["arguments"]["turn"] == 4
         assert poll["files_to_rescue"][0]["files_done"] == 2
         assert poll["agents"][0]["capture"]["files_done"] == 2
         checkpoint = snapshot(second)
@@ -146,7 +146,7 @@ def test_two_losses_and_partial_rescue(clients, managed, monkeypatch, tmp_path):
     assert (dest / paths[1]).read_bytes() == real[paths[1]]
     assert not (dest / paths[0]).exists() and not (dest / paths[-1]).exists()
     close = partial["next_call"]
-    assert close["tool"] == "agent_close" and close["arguments"]["abandon"] == paths[-1:]
+    assert close["tool"] == "worker_close" and close["arguments"]["abandon"] == paths[-1:]
     assert tool(last, "close", **dict(close["arguments"], abandon=paths))["isError"]
     assert tool(last, "close", **dict(close["arguments"], discard_unread=True))["isError"]
     for page in (roster(last), call(last, "result", turn=4), call(last, "close")):
@@ -169,7 +169,7 @@ def test_question_after_delivery(clients, managed):
     for page in (call(other, "adopt"), roster(other)):
         assert page["question"] == "Which fruit?"
         step = page["next_call_template"]
-        assert step["tool"] == "agent_send" and step["required"] == ["message"]
+        assert step["tool"] == "worker_send" and step["required"] == ["message"]
         assert step["arguments"] == dict(name="job", expected_generation_id=row["id"])
 
 
@@ -189,7 +189,7 @@ def test_dropped_followup_while_running(team):
     a._save(row)
     view = a._view(row)
     assert view["turn"] == view["active_turn"] == 2 and view["latest_submission"] == 3
-    assert view["next_call"]["tool"] == "agent_wait"
+    assert view["next_call"]["tool"] == "worker_wait"
     assert "retry_call" not in view
 
 
@@ -288,7 +288,7 @@ def test_slow_history_returns_pollable_reservation(clients, managed, monkeypatch
         page = call(other, "adopt")
         assert time.monotonic() - before < 5
         assert page["phase"] == "recovering"
-        assert page["next_call"]["tool"] == "agent_wait"
+        assert page["next_call"]["tool"] == "worker_wait"
         digest = worker_plane.key_hash(agents.worker_key(snapshot(owner), "job"))
         cli = worker_plane.workers_command(owner.team._pool, "close", key=digest)
         assert not cli.get("next_call")
@@ -491,7 +491,7 @@ def test_discard_drains_before_reuse(partial_job, clients, monkeypatch):
         thread = next(iter(other.team._rescues.values()))
         args = dict(discard_unread=True, expected_generation_id=adopted["generation_id"])
         draining = call(other, "close", **args)
-        assert draining["status"] == "running" and draining["next_call"]["tool"] == "agent_close"
+        assert draining["status"] == "running" and draining["next_call"]["tool"] == "worker_close"
         assert snapshot(other)["id"] == adopted["generation_id"]
     finally:
         release.set()
@@ -590,7 +590,7 @@ def test_stopping_slot_offers_mcp_poll(team, monkeypatch):
     monkeypatch.setattr(a, "_container_lock", lambda: gate)
     view = a._managed_slot(None)
     assert view["retry_after_s"] == 7
-    assert view["next_call"] == dict(tool="agent_capabilities", arguments=dict(slot_only=True))
+    assert view["next_call"] == dict(tool="bridge_capabilities", arguments=dict(slot_only=True))
     assert "dot_bridge" not in view["recovery"] and "env gc" in view["operator_only"]
 
 
@@ -663,7 +663,7 @@ def test_remaining_batch_question_after_adopt(clients, managed):
     for view in (adopted, roster(other)):
         assert "right?" in view["question"]
         assert (
-            view["next_call_template"]["tool"] == "agent_send"
+            view["next_call_template"]["tool"] == "worker_send"
             and view["next_call_template"]["arguments"]["name"] == "right"
         )
 
@@ -692,7 +692,7 @@ def test_live_kill_pending_until_last_file(clients, managed, tmp_path, monkeypat
         view = call(adopter, "adopt")
         assert view["phase"] == "capture" and view["capture"]["files_done"] == 1
         poll = view["next_call"]
-        assert poll == dict(tool="agent_wait", arguments=dict(names=["job"], expected_generation_id=row["id"]))
+        assert poll == dict(tool="worker_wait", arguments=dict(names=["job"], expected_generation_id=row["id"]))
         before = time.monotonic()
         wait = tool(adopter, "wait", timeout=1, **poll["arguments"])["structuredContent"]
         assert time.monotonic() - before >= 0.9
@@ -778,7 +778,7 @@ def test_managed_question_continues_missing_outputs(partial_job):
     for _ in range(7):
         if not view.get("next_call"):
             break
-        assert view["next_call"]["tool"] != "agent_send"
+        assert view["next_call"]["tool"] != "worker_send"
         view = follow(owner, view)
         published.extend(item["path"].split("/")[-1] for item in view.get("written", ()))
     assert sorted(published) == ["first", "second"]
@@ -872,7 +872,7 @@ def test_managed_batch_replays_only_unsent_members(clients, managed, monkeypatch
             break
         assert step["arguments"]["expected_generation_id"] == first["generation_id"]
         if step.get("template"):
-            assert step["tool"] == "agent_spawn" and set(args) <= set(step["required"]) | step["arguments"].keys()
+            assert step["tool"] == "worker_spawn" and set(args) <= set(step["required"]) | step["arguments"].keys()
             filled = {**args, **step["arguments"]}
             page = tool(owner, "spawn", **filled)["structuredContent"]
             finish(owner)

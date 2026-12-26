@@ -1,8 +1,8 @@
 # cloud_worker: the "dot-bridge cloud worker" environment
 
 Managed workers can use this private cloud configuration. The base image has no bridge setup.
-`src/dot_bridge/cloud_worker_env.py` renders the sources. Run `dot_bridge cloudenv show` to inspect the selection.
-Check the published snapshot with `dot_bridge cloudenv verify`.
+`src/dot_bridge/cloud_worker_env.py` renders the sources. Run `dot_bridge configuration show` to inspect the selection.
+Check the published snapshot with `dot_bridge configuration verify`.
 
 ⛔ Do not correct a word in `install.sh`, `start-skill.md` or an embedded file for its own sake.
 These files are the setup. A changed word makes a new setup that no earlier release can use.
@@ -144,15 +144,15 @@ The ToolKit `dot-bridge` skill is not installed: it is for the client side.
 The platform supplies `installScript` and `startSkill` to a fork. The bridge must run the installer.
 See `TOOL-57` for the onboarding tests and build times.
 
-1. `cloudenv build` starts an onboarding environment without a thread via `CreateOnboardingDraft`.
+1. `configuration build` starts an onboarding environment without a thread via `CreateOnboardingDraft`.
    The build shares the configuration's draft slot with standalone drafts.
    See the [worker instructions](AGENTS.md#the-machine) for the fork limit.
 2. `bootstrap` writes the installer with `WriteFile`, starts it under `setsid` and polls for completion.
    The container runs it as `agent` (uid 1000). Use `rootbox` for packages that need root.
 3. The bridge checks the setup report even if the installer exits successfully.
    A failed step, including Go or skills, blocks publication.
-   Correct the failure and repeat the original `cloudenv create` or `cloudenv update` command.
-   Run `cloudenv verify` and check that `publication_pending` is false.
+   Correct the failure and repeat the original `configuration create` or `configuration update` command.
+   Run `configuration verify` and check that `publication_pending` is false.
 4. `BeginOnboardingDraftApproval` saves a snapshot as the current version.
    The snapshot includes tools, skills, `/workspace/AGENTS.md` and the setup report.
    Use `cw-session-start` or the bridge's join to start the daemon.
@@ -169,7 +169,7 @@ Never discard an approved draft or remove reservation files by hand.
 Check `dot_bridge doctor` for blocked profile and account reservations. Age alone cannot release them.
 
 Select by full name or complete scoped ID. Output uses hashes unless you request IDs.
-Run `dot_bridge cloudenv update` to resume interrupted approval with its original request key and operation.
+Run `dot_bridge configuration update` to resume interrupted approval with its original request key and operation.
 Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
 
 Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
@@ -186,22 +186,22 @@ Run `dot_bridge env gc` to reconcile a stopping profile reservation. Local inspe
 
 ```sh
 
-dot_bridge cloudenv show                              # local spec, live configuration and selection
-dot_bridge cloudenv show --script                     # render locally
-dot_bridge cloudenv show --start-skill                # print the start skill locally
+dot_bridge configuration show                              # local spec, live configuration and selection
+dot_bridge configuration show --script                     # render locally
+dot_bridge configuration show --start-skill                # print the start skill locally
 
-dot_bridge cloudenv create                            # once; waits for a ready version, then builds
-dot_bridge cloudenv update                            # draft the sources, approve, build the snapshot
-dot_bridge cloudenv build                             # rebuild the snapshot of the current version
-dot_bridge cloudenv verify                            # exit 1 if the live configuration is not usable
-dot_bridge cloudenv pool update --dry-run             # the numbered configurations with an older setup
-dot_bridge cloudenv delete NAME                       # for good; asks first
-dot_bridge cloudenv select NAME                       # also accepts an ID, base or default
-dot_bridge cloudenv offline show                      # use create to prepare it for network=false
+dot_bridge configuration create                            # once; waits for a ready version, then builds
+dot_bridge configuration update                            # draft the sources, approve, build the snapshot
+dot_bridge configuration build                             # rebuild the snapshot of the current version
+dot_bridge configuration verify                            # exit 1 if the live configuration is not usable
+dot_bridge configuration pool update --dry-run             # the numbered configurations with an older setup
+dot_bridge configuration delete NAME                       # for good; asks first
+dot_bridge configuration select NAME                       # also accepts an ID, base or default
+dot_bridge configuration offline show                      # use create to prepare it for network=false
 ```
 
 `resolve_worker_env_config(asb, home)` returns `(config_id, cwd, source)`. The order is
-`DOT_BRIDGE_CLOUD_ENV_CONFIG`, then `cloudenv select`, then an overridden wire.json
+`DOT_BRIDGE_CLOUD_ENV_CONFIG`, then `configuration select`, then an overridden wire.json
 `cloud.managed_environment_config_id`, then the configuration named `dot-bridge cloud worker`.
 Only the implicit default can fall back to `asenvcfg_base`.
 An unavailable explicit selection blocks admission. Stale setup or a failed lookup can also block admission.
@@ -209,8 +209,8 @@ Check `Resolution.detail` and verify the selected snapshot before launch.
 
 ## The offline configuration (network=false)
 
-`agent_spawn environment=managed network=false` uses a separate, private configuration with `network_policy: disabled`.
-The bridge creates the default offline configuration on first use. Run `dot_bridge cloudenv offline create` to prepare it in advance.
+`worker_spawn environment=managed network=false` uses a separate, private configuration with `network_policy: disabled`.
+The bridge creates the default offline configuration on first use. Run `dot_bridge configuration offline create` to prepare it in advance.
 The default needs no snapshot build. It has no installer or start skill. Verify available tools on the worker.
 
 `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` can select another configuration with its own installer and skills.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 """GitHub issues 53 and 58 (dot_bridge 0.1.1): requested versus confirmed settings are compared by one function
-and reported machine-readably; Dot workers refuse the efforts they cannot run; agent_spawn checks backend rules
+and reported machine-readably; Dot workers refuse the efforts they cannot run; worker_spawn checks backend rules
 before generic field rules."""
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def test_a_batch_reports_each_assignment_mismatch(tmp_path, dots):
     ("model", "effort"), [(None, "ultra"), ("gpt-6.2-sol", "ultra"), (None, "persistent"), (None, "Persistent")]
 )
 def test_efforts_a_dot_worker_cannot_run_are_refused_at_spawn(tmp_path, dots, model, effort):
-    # The reporter's steps: agent_spawn(name="a", prompt="Reply with exactly: PONG", effort="ultra"), and
+    # The reporter's steps: worker_spawn(name="a", prompt="Reply with exactly: PONG", effort="ultra"), and
     # model="gpt-6.2-sol" with ultra, and effort="persistent". Live: ultra ran as xhigh, persistent as disabled.
     write_catalog(tmp_path, CATALOG)
     a = client(tmp_path, "host", dots)
@@ -195,7 +195,7 @@ def test_managed_only_and_dots_only_fields_name_the_real_blocker(tmp_path, dots,
     out = call(
         a, "spawn", name="o", prompt="p", backend="dots", outputs=["x.txt"], tailnet=True, files=["missing.txt"]
     )["structuredContent"]
-    assert out["error"] == "Set environment=managed to use tailnet in agent_spawn."
+    assert out["error"] == "Set environment=managed to use tailnet in worker_spawn."
     # Codex worker: the environment fields need backend=dots, before the workspace_root rule.
     out = call(a, "spawn", name="c", prompt="p", backend="codex", workspace="read", environment="managed")[
         "structuredContent"

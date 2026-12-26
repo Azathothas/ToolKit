@@ -121,7 +121,7 @@ def test_warning_and_renewal_before_failed_copy(lease, monkeypatch, remaining):
 def test_alias_and_host_plane_entry_points(tmp_path):
     parser = _build_parser()
     assert parser.parse_args(["compute", "up", "--name", "dev"]).name == "dev"
-    assert parser.parse_args(["compute", "ssh", "dev.dbr", "--host"]).host
+    assert parser.parse_args(["compute", "ssh", "dev.dbr", "--ssh-target", "container"]).ssh_target == "container"
     member = {"guest_options": {"alias": "dev"}, "uml_identity": {"name": NAME}}
     records = json.loads(json.dumps({HANDLE: {"compute": member}}))
     manager = Mock()
@@ -159,7 +159,7 @@ def test_inbox_rotation_changes_publication_decision(lease, monkeypatch):
     spec = cloud.build_spec()
     assert cloud.published_manifest(f.m.asb, f.m.home, f.cfg, spec)
     args = SimpleNamespace(
-        guest_inbox=f.m.home, cloudenv_verb="update", config_name="dot-bridge compute", no_wait=False
+        guest_inbox=f.m.home, configuration_action="update", config_name="dot-bridge compute", no_wait=False
     )
     data = {"proxy-ca.pem": b"fixture-one"}
     monkeypatch.setattr(bake, "inputs", lambda _: data)
@@ -342,7 +342,7 @@ def test_host_session_uses_only_verified_container_pin(lease, monkeypatch):
     monkeypatch.setattr(session.compute_keys, "read_pins", lambda *_: dict(pins))
     argv, _ = session.ssh_invocation(manager, HANDLE, row, "portal", [], tty=True, host_plane=True)
     assert "-tt" in argv and "HostKeyAlias=" + HANDLE + "-host" in argv
-    assert any(s.startswith("ProxyCommand=") and "--host" in s for s in argv)
+    assert any(s.startswith("ProxyCommand=") and "--ssh-target container" in s for s in argv)
     pins[HANDLE + "-host"] = "guest"
     with pytest.raises(BridgeError, match="pin differs"):
         session.ssh_invocation(manager, HANDLE, row, "portal", [], host_plane=True)
@@ -391,7 +391,7 @@ def test_update_rebakes_only_changed_guest_inbox(lease, monkeypatch):
     monkeypatch.setattr(cloud, "_slot_busy", lambda *a: False)
     source = {"proxy-ca.pem": b"first"}
     monkeypatch.setattr(bake, "inputs", lambda _: source)
-    args = SimpleNamespace(guest_inbox=f.m.home, cloudenv_verb="update", config_name=spec.name, no_wait=False)
+    args = SimpleNamespace(guest_inbox=f.m.home, configuration_action="update", config_name=spec.name, no_wait=False)
     for contents in (b"first", b"first", b"rotated"):
         source["proxy-ca.pem"] = contents
         with bake.requested(args):

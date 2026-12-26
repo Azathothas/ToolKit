@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge cloudenv offline show --json"
+    "command": "dot_bridge configuration offline show --json"
   },
   "live": [
     {

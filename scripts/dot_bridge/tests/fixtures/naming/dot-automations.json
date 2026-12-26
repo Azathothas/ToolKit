@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge automations --json"
+    "command": "dot_bridge dot automations --json"
   },
   "automations": [
     {

@@ -418,17 +418,17 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     """Offer an update of a working configuration with the setup of an older release. Name other changes."""
     from .cloud_worker_env import OTHERS_RUN, SETUP_CHANGE
 
-    command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "cloudenv"]
+    command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "configuration"]
     try:
         check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90)
         if check.returncode not in (0, 1):
             return 0
         report = json.loads(check.stdout)
-        if report.get("upgrade_available") is not True and report.get("next_call") != "dot_bridge cloudenv update":
+        if report.get("upgrade_available") is not True and report.get("next_call") != "dot_bridge configuration update":
             return 0
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError):
         return 0  # Optional remote check. Keep the local installation usable.
-    hint = f"dot_bridge --codex-home {_shell_path(home)} cloudenv update"
+    hint = f"dot_bridge --codex-home {_shell_path(home)} configuration update"
     revision = report.get("upgrade_revision")
     if (
         report.get("upgrade_available") is not True
@@ -468,9 +468,10 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     if status in ("published_cleanup_pending", "cleanup_pending"):
         action = data.get("next_call")
         if not isinstance(action, str) or not re.fullmatch(
-            r"dot_bridge (?:env gc(?: --recheck [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?|cloudenv (?:update|verify))", action
+            r"dot_bridge (?:env gc(?: --recheck [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?|configuration (?:update|verify))",
+            action,
         ):
-            action = "dot_bridge cloudenv verify"
+            action = "dot_bridge configuration verify"
         detail = (
             "Cloud configuration published. " if status == "published_cleanup_pending" else ""
         ) + f"Cleanup pending. Run `{action}`."
@@ -478,7 +479,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
     elif status == "published":
         offer.update(status="published", detail="Cloud configuration published.")
     else:
-        offer.update(status="failed", detail="Cloud update unconfirmed. Run `dot_bridge cloudenv verify`.")
+        offer.update(status="failed", detail="Cloud update unconfirmed. Run `dot_bridge configuration verify`.")
     if not as_json:
         print(offer["detail"])
     return 5 if offer["status"] == "failed" else 0

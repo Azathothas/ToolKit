@@ -269,7 +269,7 @@ def test_peer_progress_distinguishes_never_captured(team, monkeypatch, tmp_path)
         (progress,) = seen
         assert progress["files_status"] == "collecting"
         assert progress["capture"]["workspace_reachable"] and progress["never_captured"] == PATHS
-        assert progress["next_call"]["tool"] == "agent_wait"
+        assert progress["next_call"]["tool"] == "worker_wait"
         assert progress["next_call"]["arguments"]["expected_generation_id"] == row["id"]
         assert len(reads) == 3
     finally:

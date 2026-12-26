@@ -2,14 +2,14 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=dd5569e9ac05cf55c260492b88f089ac0c62b71c8b021b6fe15654f8272d5765 -->
+<!-- bridge-sha256: PinnedSha256=c0bd71ba86e750196f8a9b6b4877f920e65e583e2907c2e35db0a62cc4686b06 -->
 
 # dot-bridge-remote
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-compute for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
+Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -262,9 +262,9 @@ dot_bridge install-mcp --dry-run
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop (claude-desktop).` |
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
-| `--tool-set {agents,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
-| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
-| `--default-model DEFAULT_MODEL` | `optional` | `Default Dot worker model for agent_spawn.` |
+| `--tool-set {workers,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use workers. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with worker_spawn.` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Default Dot worker model for worker_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
@@ -283,7 +283,7 @@ dot_bridge --codex-home HOME setup-profile --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--tool-set {agents,full}` | `optional, default agents` | `Default for profiles without a tool-set pin.` |
+| `--tool-set {workers,full}` | `optional, default workers` | `Default for profiles without a tool-set pin.` |
 | `--port N` | `optional` | `Managed gateway port for a dots profile.` |
 | `--default-effort DEFAULT_EFFORT` | `optional, default xhigh` | `default effort` |
 | `--no-max-models` | `optional` | `no max models` |
@@ -429,7 +429,7 @@ dot_bridge serve --token-file FILE
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set {agents,full,legacy,compute}` | `optional, default agents` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
+| `--mcp-tool-set {workers,full,legacy,compute}` | `optional, default workers` | `Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full (workers plus dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
 | `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
@@ -442,7 +442,7 @@ dot_bridge serve --token-file FILE
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment: managed per request. The value none needs no permission.` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
-| `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
+| `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP worker_spawn with environment=managed and network=false.` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
 | `--usage-passthrough` | `optional` | `Relay signed-in /backend-api/* requests and patch the usage response.` |
 | `--desktop-upstream DESKTOP_UPSTREAM` | `optional, default https://chatgpt.com/backend-api` | `Base URL for signed-in requests to backend-api.` |

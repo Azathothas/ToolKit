@@ -13,7 +13,7 @@ through its real entry point against a profile's home and its gateway:
 - codex-cli: `codex exec` with an explicit model and effort in a disposable folder (`--ephemeral`,
   `-s danger-full-access`: the Windows package sandbox fails outside the app identity). Live only.
 - mcp: a generic stdio MCP client on `dot_bridge mcp`: initialize, tools/list, and live
-  agent_spawn -> agent_wait -> agent_result -> agent_close (the answer must be in `content[0].text` and
+  worker_spawn -> worker_wait -> worker_result -> worker_close (the answer must be in `content[0].text` and
   `structuredContent.text`).
 - openai: plain OpenAI-compatible requests to the gateway (`/v1/responses`, `/v1/chat/completions`).
 
@@ -53,7 +53,7 @@ CLIENTS = ("desktop", "codex-cli", "mcp", "openai")
 DESKTOP_CLIENT_INFO = {"name": "codex_desktop", "title": "dot_bridge acceptance", "version": "0.0.0"}
 RPC_TIMEOUT_S = 60.0
 # The tools a live `mcp` acceptance check runs, in order (the README table is generated from this).
-MCP_LIVE_TOOLS = ("agent_spawn", "agent_wait", "agent_result", "agent_close")
+MCP_LIVE_TOOLS = ("worker_spawn", "worker_wait", "worker_result", "worker_close")
 
 
 @dataclass
@@ -905,7 +905,7 @@ def _mcp(
 ) -> None:
     client = "mcp"
     work = disposable_dir(home)
-    argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "mcp", "--tool-set", "agents"]
+    argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(home), "mcp", "--tool-set", "workers"]
     if default_effort:
         argv.extend(["--default-effort", default_effort])
     env = {k: v for k, v in bridge_env.items() if not k.upper().startswith("DOT_BRIDGE_")}
@@ -959,26 +959,26 @@ def _mcp(
             }
             if effort:
                 spawn_args["effort"] = effort
-            spawned = call("agent_spawn", spawn_args)
+            spawned = call("worker_spawn", spawn_args)
             if isinstance(spawned, dict) and spawned.get("isError"):
-                return False, f"agent_spawn refused: {_safe(_tool_text(spawned)[0])}"
+                return False, f"worker_spawn refused: {_safe(_tool_text(spawned)[0])}"
             receipt = spawned.get("structuredContent") or {}
             turn = receipt.get("turn")
             deadline = time.monotonic() + timeout
             status = None
             ready = {}
             while time.monotonic() < deadline:
-                waited = call("agent_wait", {"names": [name], "timeout": 30})
+                waited = call("worker_wait", {"names": [name], "timeout": 30})
                 payload = (waited or {}).get("structuredContent") or {}
                 if waited.get("isError"):
-                    return False, "agent_wait refused"
+                    return False, "worker_wait refused"
                 ready = next((row for row in payload.get("ready", []) if row.get("name") == name), {})
                 status = ready.get("status")
                 if status not in (None, "queued", "running", "stopping"):
                     break
             from .mcp_probe import worker_evidence
 
-            result = call("agent_result", {"name": name, "turn": turn or 1, "verbose": True})
+            result = call("worker_result", {"name": name, "turn": turn or 1, "verbose": True})
             first, structured = _tool_text(result)
             payload = result.get("structuredContent") or {}
             expected = effort or default_effort or receipt.get("effort")
@@ -1021,10 +1021,10 @@ def _mcp(
         report.instruction_canaries["mcp"] = "pass" if passed else "fail"
 
         def close() -> tuple[bool, str]:
-            res = call("agent_close", {"name": name})
+            res = call("worker_close", {"name": name})
             return not (res or {}).get("isError"), "closed"
 
-        report.run(client, "agent_close", close)
+        report.run(client, "worker_close", close)
     finally:
         rpc.close()
         remove_dir(work)

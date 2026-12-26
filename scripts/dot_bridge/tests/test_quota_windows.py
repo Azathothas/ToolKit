@@ -125,7 +125,7 @@ def test_retry_evidence_survives_expiry(tmp_path, capsys, services, monkeypatch)
             assert row["retry_after"] == dot_limits._stamp(1800000600)
             assert row["retry_after_source"] == "bridge backoff"
             if elapsed == 3600:
-                assert row["probe_due"] and row["probe_command"] == "dot_bridge workers probe"
+                assert row["probe_due"] and row["probe_command"] == "dot_bridge dot-worker probe"
 
 
 @pytest.mark.parametrize("header_age", [0, 3600])

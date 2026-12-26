@@ -32,8 +32,8 @@ def _served(tool_set):
 
 
 def test_57_readme_counts_match_tools_list(spec):
-    """Reporter's check: len(tools/list) for --tool-set full and agents against the README numbers."""
-    full, agents = _served("full"), _served("agents")
+    """Reporter's check: len(tools/list) for --tool-set full and workers against the README numbers."""
+    full, agents = _served("full"), _served("workers")
     readme = README.read_text(encoding="utf-8")
     known = docs.facts(spec)
     assert known["tools.full"] == len(full) and known["tools.agents"] == len(agents)
@@ -63,7 +63,7 @@ def _files(readme_lines):
 @pytest.mark.parametrize(
     ("line", "problem"),
     [
-        ("The `full` set serves 51: the 8 `agent_*` tools.", "hand-written tool count"),
+        ("The `full` set serves 51: the 8 `worker_*` tools.", "hand-written tool count"),
         ("The MCP `full` set adds `env_exec`, `env_read`, `env_write` and `env_status`.", "hand-written tool list"),
         ("Install Codex CLI 0.177.4 or newer.", "hand-written value of codex.minimum"),
         ("The first line is capped at 160 characters.", "hand-written value of agents.wait_preview_chars"),
@@ -88,17 +88,17 @@ def test_57_unknown_fact_and_description_drift(spec):
     with pytest.raises(ValueError, match="Unknown fact"):
         docs.fill_facts("{fact:no.such}", known)
     listing = {
-        "name": "agent_list",
+        "name": "worker_list",
         "description": "Wait up to 77 seconds.",
         "inputSchema": {"type": "object", "properties": {"timeout": {"type": "number", "maximum": 120}}},
         "annotations": {},
     }
-    fake = SimpleNamespace(tools={"agent_list": Tool("agent_list", "dot-bridge", {json.dumps(listing): set()}, {})})
+    fake = SimpleNamespace(tools={"worker_list": Tool("worker_list", "dot-bridge", {json.dumps(listing): set()}, {})})
     with pytest.raises(ValueError, match="description number 77"):
         docs.check_facts(fake, known, _files(["# x"]))
     listing["description"] = "Wait up to 120 seconds."
-    fake.tools["agent_list"].variants.clear()
-    fake.tools["agent_list"].variants[json.dumps(listing)] = set()
+    fake.tools["worker_list"].variants.clear()
+    fake.tools["worker_list"].variants[json.dumps(listing)] = set()
     docs.check_facts(fake, known, _files(["# x"]))
 
 

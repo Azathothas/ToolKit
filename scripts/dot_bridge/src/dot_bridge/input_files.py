@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Input files for agent_spawn / agent_send (paths or inline UTF-8 objects).
+"""Input files for worker_spawn / worker_send (paths or inline UTF-8 objects).
 
 Path inputs are read locally. Inline objects carry their own content and never access the host.
 
@@ -179,7 +179,7 @@ def read_inputs(
                 conflict = "duplicate destination" if key == other else "file and folder conflict"
                 raise InputFileError(
                     f"{location} {name[:80]!r} and {origin} {path[:80]!r} "
-                    f"have a {conflict}. Retry agent_spawn or agent_send with distinct paths."
+                    f"have a {conflict}. Retry worker_spawn or worker_send with distinct paths."
                 )
         seen[key] = (location, name)
         if len(data) > spec.MAX_INPUT_FILE_BYTES:
@@ -330,8 +330,8 @@ _TEXT_BOMS = (
     ("UTF-16", (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)),
 )
 _BINARY_OPTIONS = (
-    "Retry agent_spawn or agent_send with base64 text in {path, content}. "
-    "For raw bytes, call agent_spawn with environment=managed."
+    "Retry worker_spawn or worker_send with base64 text in {path, content}. "
+    "For raw bytes, call worker_spawn with environment=managed."
 )
 
 
@@ -372,7 +372,7 @@ def _prepare_parts(files, managed, shared=None, *, offset=0):
                 if item.data.startswith(markers):
                     raise InputFileError(
                         f"files[{index}] {item.path!r} starts with a {encoding} byte order mark. "
-                        "Retry agent_spawn or agent_send with UTF-8 text."
+                        "Retry worker_spawn or worker_send with UTF-8 text."
                     )
         if (
             (mime == "application/octet-stream" or (not item.data and mime.startswith("text/")))

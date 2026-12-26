@@ -441,7 +441,7 @@ def test_a_record_that_cannot_be_read_stops_the_way_back(update, monkeypatch, br
     report = updater.update_release(args, ask=lambda text: True)
     assert "cannot be read" in report["error"] and "Nothing was changed" in report["error"]
     assert (HANDLE if broken == "one record" else "the list of all leases") in report["error"]
-    assert re.search(r"compute\W+ls", report["error"]) and str(launcher) in report["error"]
+    assert re.search(r"compute\W+list", report["error"]) and str(launcher) in report["error"]
     assert not (root / VERSIONS).exists()
 
 

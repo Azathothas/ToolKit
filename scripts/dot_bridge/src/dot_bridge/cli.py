@@ -140,6 +140,8 @@ RENEW_SIGN_IN_TEXT = (
 
 
 def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
+    from .new_names import command_hint
+
     class ArgumentParser(argparse.ArgumentParser):
         issue = None
 
@@ -188,7 +190,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 expected = {"type": getattr(action.type, "__name__", "value")}
                 if action.type is cli_window:
                     expected["type"] = "integer or default"
-                if self.prog == "dot_bridge workers" and action.dest == "context_window":
+                if self.prog == "dot_bridge dot-worker" and action.dest == "context_window":
                     expected.update(minimum=DOTS_CONTEXT_WINDOW_MIN, maximum="model-specific")
                 self._input_error(action, arg_string, expected)
                 raise
@@ -230,6 +232,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                     parsed.command = "version"
                 elif parsed.command is None:
                     self.error("the following arguments are required: command")
+                if getattr(parsed, "compute_action", None) == "up" and str(parsed.cg_config).startswith("dot-bridge "):
+                    self.error("--config names the profiles file. Name the configuration with --compute-configuration")
             return parsed, extra
 
         def error(self, message):
@@ -261,10 +265,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 if issue["argument"] == "arguments" and expected == message
                 else f"{issue['argument']} {help_text}"
             )
-            if issue["argument"] in ("pool_action", "cloudenv_verb", "compute_action"):
-                listing = "ls" if issue["argument"] == "compute_action" else "list"
-                text += f". Run {self.prog} {listing} to inspect saved entries"
-            if issue["rejected_value"] is not None:
+            if issue["argument"] in ("pool_action", "configuration_action", "compute_action"):
+                text += f". Run {self.prog} list to inspect saved entries"
+            if hint := command_hint(self.prog, self._tokens, issue):
+                text = hint
+            elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
             text = text.rstrip(".") + ". No work was admitted."
             if json_errors:
@@ -420,16 +425,22 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     logs.add_argument("action", choices=["review"])
     logs.add_argument("--since", help="Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.")
 
-    p_list = _add("list", "List the Dots of the member this profile is signed in as.")
+    dot = _add("dot", "Read and act on this profile's Dots: messages, threads, computers, automations and runtime.")
+    dot_actions = dot.add_subparsers(dest="dot_action", required=True)
+
+    def _dot(name: str, help_text: str) -> argparse.ArgumentParser:
+        return dot_actions.add_parser(name, help=help_text, parents=[sub_globals])
+
+    p_list = _dot("list", "List the Dots of the member this profile is signed in as.")
     p_list.add_argument("--refresh", action="store_true", help="Bypass TTL cache.")
 
-    p_send = _add("send", "Send a message to a Dot room.")
+    p_send = _dot("send", "Send a message to a Dot room.")
     p_send.add_argument("text", help="Message text to send.")
     p_send.add_argument("--dot", help="Dot display name or id.")
     p_send.add_argument("--reply-to", help="Message id to reply to.")
     p_send.add_argument("--idempotency-token", help="Caller-supplied idempotency token.")
 
-    p_read = _add("read", "Read messages from a Dot room.")
+    p_read = _dot("read", "Read messages from a Dot room.")
     p_read.add_argument("--dot", help="Dot display name or id.")
     p_read.add_argument("--limit", type=int, default=20)
     p_read.add_argument("--after", help="Return messages newer than this message id.")
@@ -438,38 +449,38 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_read.add_argument("--reply-root", help="Filter by reply_root_message_id.")
     p_read.add_argument("--wait", type=float, default=0.0, help="Wait up to N seconds for a Dot reply.")
 
-    p_react = _add("react", "Add or remove a reaction on a message.")
+    p_react = _dot("react", "Add or remove a reaction on a message.")
     p_react.add_argument("message_id")
     p_react.add_argument("reaction")
     p_react.add_argument("--dot")
     p_react.add_argument("--remove", action="store_true")
 
-    p_mark = _add("mark-read", "Mark a Dot room read.")
+    p_mark = _dot("mark-read", "Mark a Dot room read.")
     p_mark.add_argument("--dot")
     p_mark.add_argument("--last-read-at")
 
-    p_up = _add("upload", "Upload a file to a Dot room.")
+    p_up = _dot("upload", "Upload a file to a Dot room.")
     p_up.add_argument("path")
     p_up.add_argument("--dot")
 
-    p_down = _add("download", "Download a file from a Dot room.")
+    p_down = _dot("download", "Download a file from a Dot room.")
     p_down.add_argument("file_id")
     p_down.add_argument("dest")
     p_down.add_argument("--dot")
 
-    p_elic = _add("elicitation", "Inspect or respond to a message elicitation.")
+    p_elic = _dot("elicitation", "Inspect or respond to a message elicitation.")
     p_elic.add_argument("message_id")
     p_elic.add_argument("--dot")
     p_elic.add_argument("--respond-json", help="JSON object payload to submit as elicitation response.")
 
-    p_threads = _add("threads", "List a Dot's threads, or start a new thread owned by the Dot.")
+    p_threads = _dot("threads", "List a Dot's threads, or start a new thread owned by the Dot.")
     p_threads.add_argument("--dot")
     p_threads.add_argument("--thread-id", help="Reverse-lookup Dot by thread id.")
     p_threads.add_argument("--root-only", action="store_true")
     p_threads.add_argument("--start", action="store_true")
     p_threads.add_argument("--limit", type=int, default=100)
 
-    p_comp = _add(
+    p_comp = _dot(
         "computers", "List or act on a Dot's computers: linked PCs, the Dot cloud computer and Local Work hosts."
     )
     p_comp.add_argument("--dot")
@@ -477,7 +488,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_comp.add_argument("--action", choices=["connect", "connect-and-replace", "disconnect"])
     p_comp.add_argument("--environment-id")
 
-    computer = _add("computer", "Serve Local Work from this Linux computer for a Dot, without a desktop app.")
+    computer = _add("local-work", "Serve Local Work from this Linux computer for a Dot, without a desktop app.")
     computer.description = (
         "Headless Local Work is opt-in. Sign in on this host with codex login as the same ChatGPT user. "
         "Linux needs working Bubblewrap and user namespaces. The bridge refuses registration, "
@@ -512,24 +523,24 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         if name == "attach":
             command.add_argument("--replace", action="store_true", help="Replace existing attachments on this Dot.")
 
-    p_env = _add("environment", "Show, wake or recreate the Dot cloud computer.")
+    p_env = _dot("cloud-computer", "Show, wake or recreate the Dot cloud computer.")
     p_env.add_argument("--dot")
-    p_env.add_argument("--action", choices=["status", "wake", "recreate"], default="status")
+    p_env.add_argument("action", nargs="?", choices=["status", "wake", "recreate"], default="status")
 
-    p_rt = _add("runtime", "Pause or resume a Dot runtime.")
+    p_rt = _dot("runtime", "Pause or resume a Dot runtime.")
     p_rt.add_argument("action", choices=["pause", "resume"])
     p_rt.add_argument("--dot")
 
-    p_auto = _add("automations", "List or act on Dot automations.")
+    p_auto = _dot("automations", "List or act on Dot automations.")
     p_auto.add_argument("--dot")
     p_auto.add_argument("--action", choices=["set_status", "remove"])
     p_auto.add_argument("--payload-json")
 
-    p_act = _add("activity", "List Dot activity topics or items.")
+    p_act = _dot("activity", "List Dot activity topics or items.")
     p_act.add_argument("--dot")
     p_act.add_argument("--topic-id")
 
-    p_plug = _add("plugins", "List installed plugins visible to this profile's sign-in.")
+    p_plug = _dot("plugins", "List installed plugins visible to this profile's sign-in.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
     p_usage = _add("usage", "Review token usage, API costs, activity and failures.")
@@ -595,6 +606,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     # Tailnet requires a certified guest enrollment. Exec-tunnel remains reserved.
     routes = ("auto", "portal", "tailnet")
     lease_help = "The name or the handle of a compute lease."
+    target_help = "The SSH server to reach: the guest (default), or the container that runs it."
     raw_id_help = "Add the raw id of the container, for tools that open their own connection to it."
     up = compute_actions.add_parser(
         "up",
@@ -609,9 +621,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.",
     )
     up.add_argument(
-        "--config",
-        "--config-name",
+        "--compute-configuration",
         dest="config_name",
+        metavar="NAME",
         help="Exact owned configuration name. Default: the first one of this profile without a lease.",
     )
     up.add_argument("--name", help="The same as NAME.")
@@ -619,7 +631,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--add-configuration",
         action="store_true",
         help="If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. "
-        "A configuration stays until you delete it with dot_bridge cloudenv delete.",
+        "A configuration stays until you delete it with dot_bridge configuration delete.",
     )
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
@@ -669,7 +681,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is "
         "off. Default: dot_bridge.compute.group of the profile. none: no group.",
     )
-    up.add_argument("--resume", metavar="HANDLE", help="Verify an existing compute allocation again.")
+    up.add_argument("--resume", metavar="LEASE", help="Verify an existing compute allocation again.")
     up.add_argument(
         "--no-autostart",
         action="store_true",
@@ -677,19 +689,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "profile until compute autostart enable.",
     )
     guest = compute_actions.add_parser(
-        "guest-up", parents=[sub_globals], help="Manage the UML guest of an owned draft."
+        "guest", parents=[sub_globals], help="Start, stop or inspect the guest of a lease."
     )
-    guest.add_argument("handle", help=lease_help)
     guest.add_argument("guest_action", choices=("up", "stop", "restart", "kill", "status", "ident"))
+    guest.add_argument("handle", metavar="LEASE", help=lease_help)
     guest.add_argument("--net", choices=("passt", "podnet"), help="Guest network selected on first boot.")
     guest.add_argument("--ram-percent", type=int, choices=(80, 90), help="Guest share of the container memory limit.")
     guest.add_argument("--size", help="Explicit allocation such as 4v24g53d.")
     for verb, description in (("ssh", "Open SSH or run the command after --."), ("attach", "Attach to tmux main.")):
         session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
         if verb == "ssh":
-            session.add_argument(
-                "--host", action="store_true", help="Connect to the certified container control plane."
-            )
+            session.add_argument("--ssh-target", choices=("guest", "container"), default="guest", help=target_help)
         session.add_argument("handle", help=lease_help)
         if verb == "ssh":
             for flag, name, text in (
@@ -713,7 +723,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals],
         help="OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.",
     )
-    proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
+    proxy.add_argument("--ssh-target", choices=("guest", "container"), default="guest", help=target_help)
     proxy.add_argument(
         "--route",
         choices=("auto", "portal", "platform", "rendezvous"),
@@ -721,24 +731,23 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="auto takes the portal, and the platform's own tunnel if the portal is slow or fails.",
     )
     proxy.add_argument("--share", metavar="WHO", help="Carry the login of a receiver of compute share.")
-    proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
+    proxy.add_argument("handle", help=f"{lease_help} LEASE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
         "known-host",
         parents=[sub_globals],
         help="OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.",
     )
-    known.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
+    known.add_argument("handle", help=f"{lease_help} LEASE.dbr and NAME.dbr work too.")
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],
-        help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is "
+        help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is "
         "enough: later leases need no new stanza.",
     )
     ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
-        "ls",
-        aliases=["list"],
+        "list",
         parents=[sub_globals],
         help="List this profile's leases, Dot workers, held slots, configurations and gateway pools with their "
         "management commands. Inspect the gateway with gateway status.",
@@ -1049,7 +1058,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--no-wait",
         action="store_true",
         help="Return at once. Requires --mode subagent --allow-codex-credits. For a Dot worker use "
-        "agent_spawn over MCP.",
+        "worker_spawn over MCP.",
     )
     p_del.add_argument("--name", help="Optional delegation label.")
     p_del.add_argument(
@@ -1078,7 +1087,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_del.add_argument("--approval-policy", default=DEFAULT_APPROVAL_POLICY)
     p_del.add_argument("--allow-danger-sandbox", action="store_true")
 
-    p_watch = _add("watch", "Watch real-time Dot WebSocket events.")
+    p_watch = _dot("watch", "Watch real-time Dot WebSocket events.")
     p_watch.add_argument("--dot")
     p_watch.add_argument("--route-to-thread", help="Deliver Dot replies into a local Codex thread id.")
     p_watch.add_argument("--timeout", type=float, help="Stop watching after N seconds.")
@@ -1158,8 +1167,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     env_target = argparse.ArgumentParser(add_help=False)
     env_target.add_argument(
         "--worker",
-        help="Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or "
-        "key-hash prefix from workers list.",
+        help="Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or "
+        "key-hash prefix from dot-worker list.",
     )
     env_target.add_argument(
         "--target",
@@ -1218,14 +1227,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ehist.add_argument("--limit", type=int, default=50)
 
     p_work = _add(
-        "workers",
+        "dot-worker",
         "List, probe, clean up or close Dot workers tracked across processes for this profile. Use "
-        "agent_list for the named workers in one MCP session.",
+        "worker_list for the named workers in one MCP session.",
     )
     for command in (p_work, p_doc, probe):
         command.add_argument("--force", action="store_true", help="Try one worker probe despite a recorded Dot limit.")
-    p_work.add_argument("workers_action", choices=("list", "probe", "gc", "close"))
-    p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `workers list`.")
+    p_work.add_argument("dot_worker_action", choices=("list", "probe", "gc", "close"))
+    p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `dot-worker list`.")
     p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
     p_work.add_argument("--effort", default="low", help="probe: requested reasoning effort.")
     p_work.add_argument("--context-window", type=cli_window, help=window_help + " Use default for the standard window.")
@@ -1272,7 +1281,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     mode.add_argument("--dry-run", action="store_true", help="Validate without saving changes (default).")
     mode.add_argument("--yes", action="store_true", help="Apply the validated change if the policy still matches.")
     tn_worker = argparse.ArgumentParser(add_help=False)
-    tn_worker.add_argument("--worker", required=True, help="An agent_spawn name, a worker key, or a key-hash prefix.")
+    tn_worker.add_argument("--worker", required=True, help="A worker_spawn name, a worker key, or a key-hash prefix.")
     p_tnst = tnsub.add_parser("status", help="Safe tailnet fields per worker.", parents=[sub_globals, tn_cfg])
     p_tnst.add_argument("--worker", help="Only this worker.")
     p_tnst.add_argument("--live", action="store_true", help="Also check the node, this PC's view and a ping.")
@@ -1294,13 +1303,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_tnscp.add_argument("argv", nargs=argparse.REMAINDER, help="-- SRC DST (remote side as :/path)")
 
-    # --- cloudenv (the "dot-bridge cloud worker" environment config; cloud_worker_env.py) ---
+    # --- configuration (the "dot-bridge cloud worker" environment config; cloud_worker_env.py) ---
     p_ce = _add(
-        "cloudenv",
+        "configuration",
         "Manage worker configurations, including offline and numbered configurations. Inspect local "
         "sources in scripts/dot_bridge/cloud_worker/.",
     )
-    cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
+    cesub = p_ce.add_subparsers(dest="configuration_action", required=True)
     cesub.add_parser(
         "list",
         parents=[sub_globals],
@@ -1308,11 +1317,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     pool_warning = (
         "Create N numbered worker configurations, each with its own draft slot. They stay until you "
-        "delete them with cloudenv delete. Use env stop to release a lease."
+        "delete them with configuration delete. Use env stop to release a lease."
     )
     pool_text = (
-        "Add numbered worker configurations or update their setup. Use cloudenv select default to clear a "
-        "selection and cloudenv delete to remove a configuration."
+        "Add numbered worker configurations or update their setup. Use configuration select default to clear a "
+        "selection and configuration delete to remove a configuration."
     )
     ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_text, description=pool_text).add_subparsers(
         dest="slots_action", required=True
@@ -1388,7 +1397,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     cesub.add_parser(
         "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
     ).add_argument(
-        "--config-name",
+        "--compute-configuration",
+        dest="config_name",
+        metavar="NAME",
         help="Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.",
     )
     ce_update = cesub.add_parser(
@@ -1398,12 +1409,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals, ce_wait, ce_ids],
     )
     ce_update.add_argument(
-        "--config-name", help="Update compute's own configuration ('dot-bridge compute'); never the shared one."
+        "--compute-configuration",
+        dest="config_name",
+        metavar="NAME",
+        help="Update compute's own configuration ('dot-bridge compute'); never the shared one.",
     )
     ce_update.add_argument(
         "--guest-inbox", help="Override the packaged guest bake inputs for the dedicated compute configuration."
     )
-    ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
+    ce_update.add_argument("--if-release", help="Require the published revision offered by configuration verify.")
     cesub.add_parser(
         "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_timeout]
     )
@@ -1411,10 +1425,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "verify", help="Check the live config against the sources (exit 1 when not).", parents=[sub_globals]
     )
     ce_verify.add_argument("--guest-inbox", help="Compare this inbox to the dedicated compute publication.")
-    ce_verify.add_argument("--config-name", help="Verify compute's own configuration ('dot-bridge compute').")
+    ce_verify.add_argument(
+        "--compute-configuration",
+        dest="config_name",
+        metavar="NAME",
+        help="Verify compute's own configuration ('dot-bridge compute').",
+    )
     p_ceoff = cesub.add_parser(
         "offline",
-        help="The network-disabled config agent_spawn network=false forks onto: show it, or create it once.",
+        help="The network-disabled config worker_spawn network=false forks onto: show it, or create it once.",
         parents=[sub_globals, ce_ids],
     )
     p_ceoff.add_argument("selection", nargs="?", choices=["show", "create"], default="show")
@@ -1449,12 +1468,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_imcp.add_argument(
         "--tool-set",
-        choices=("agents", "full", "compute"),
-        help="Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and "
+        choices=("workers", "full", "compute"),
+        help="Keep an existing Claude tool set by default. New entries use workers. compute pins the env_* and "
         "compute_* tools only, for compute without a Dot worker.",
     )
-    p_imcp.add_argument("--default-effort", help="Default reasoning effort for workers started with agent_spawn.")
-    p_imcp.add_argument("--default-model", help="Default Dot worker model for agent_spawn.")
+    p_imcp.add_argument("--default-effort", help="Default reasoning effort for workers started with worker_spawn.")
+    p_imcp.add_argument("--default-model", help="Default Dot worker model for worker_spawn.")
     p_imcp.add_argument(
         "--required",
         action=argparse.BooleanOptionalAction,
@@ -1472,7 +1491,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "If a fork has no source thread, use env start --draft.",
     )
     setup.add_argument(
-        "--tool-set", choices=("agents", "full"), default="agents", help="Default for profiles without a tool-set pin."
+        "--tool-set",
+        choices=("workers", "full"),
+        default="workers",
+        help="Default for profiles without a tool-set pin.",
     )
     setup.add_argument("--port", type=int, help="Managed gateway port for a dots profile.")
     setup.add_argument("--default-effort", default="xhigh")
@@ -1644,9 +1666,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_mcp = _add("mcp", "Run the stdio MCP server.")
     p_mcp.add_argument(
         "--tool-set",
-        choices=("agents", "full", "compute"),
-        default="agents",
-        help="agents (agent_* only, default), full (agent_*, dot_*, env_* and compute_*) or compute (env_* and "
+        choices=("workers", "full", "compute"),
+        default="workers",
+        help="workers (worker_* and bridge_capabilities, default), full (workers plus dot_*, env_* and compute_*) or "
+        "compute (env_* and "
         "compute_* only, for compute without a Dot worker).",
     )
     p_mcp.add_argument("--default-effort", help="Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).")
@@ -1664,7 +1687,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--max-wait-seconds",
         type=int,
         default=DEFAULT_WAIT_S,
-        help=f"Bridge limit for agent_wait: accept 1 to {WAIT_CAP_LIMIT_S} seconds, cap each wait at {DEFAULT_WAIT_S}.",
+        help=f"Bridge limit for worker_wait: accept 1 to {WAIT_CAP_LIMIT_S} seconds, cap each wait at "
+        f"{DEFAULT_WAIT_S}.",
     )
     p_mcp.add_argument("--max-result-chars", type=int, default=6000)
     p_mcp.add_argument(
@@ -1676,7 +1700,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_mcp.add_argument(
         "--allow-codex-credits",
         action="store_true",
-        help="Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project "
+        help="Allow tools to spend Codex credits (worker_spawn backend=codex, dot_delegate mode=subagent, project "
         "plane=subagent). Without it every tool uses Dot credits only.",
     )
     p_mcp.add_argument(
@@ -1821,9 +1845,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_serve.add_argument("--default-effort", help="Reasoning effort for requests that name none.")
     p_serve.add_argument(
         "--mcp-tool-set",
-        choices=("agents", "full", "legacy", "compute"),
-        default="agents",
-        help="Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* "
+        choices=("workers", "full", "legacy", "compute"),
+        default="workers",
+        help="Tools on /mcp: workers (worker_* and bridge_capabilities, default: safe for remote clients), full "
+        "(workers plus dot_* "
         "tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).",
     )
     p_serve.add_argument(
@@ -1905,7 +1930,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--environment-network",
         action="store_true",
         help="Set network access for the turn sandbox. The proxy can work with this flag off. "
-        "For isolation use MCP agent_spawn with environment=managed and network=false.",
+        "For isolation use MCP worker_spawn with environment=managed and network=false.",
     )
     p_serve.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
     p_serve.add_argument(
@@ -2765,6 +2790,9 @@ def main(argv: list[str] | None = None) -> int:
         _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
         return 2
 
+    if args.command == "dot":
+        args.command = f"dot {args.dot_action}"
+
     from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
 
     resources = vars(args)
@@ -3017,7 +3045,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValidationError("Select a Claude target for Claude settings.")
             results = install_mcp_for_targets(
                 required=args.required,
-                tool_set=args.tool_set or "agents",
+                tool_set=args.tool_set or "workers",
                 default_effort=args.default_effort,
                 default_model=args.default_model,
                 codex_home=explicit_home,
@@ -3233,7 +3261,7 @@ def main(argv: list[str] | None = None) -> int:
         # Backend wire overrides (wire.json) are read from the resolved profile's home.
         wire.bind_home(pctx.codex_home)
 
-        if args.command == "computer":
+        if args.command == "local-work":
             from .headless import computer_command
 
             _emit(computer_command(args, pctx.codex_home), as_json=args.as_json)
@@ -3566,7 +3594,11 @@ def main(argv: list[str] | None = None) -> int:
                     pass
             return 0
 
-        if args.command == "cloudenv" and args.cloudenv_verb == "show" and (args.script or args.start_skill):
+        if (
+            args.command == "configuration"
+            and args.configuration_action == "show"
+            and (args.script or args.start_skill)
+        ):
             if args.as_json:
                 raise ValidationError("--script and --start-skill produce plain text. Omit --json for these options.")
             from .cloud_worker_env import build_spec
@@ -3620,7 +3652,7 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         # A watch, a session and the OpenSSH helpers write to stdout while they run. Everything else prints one result.
-        streams = args.command == "watch" or getattr(args, "compute_action", None) in (
+        streams = args.command == "dot watch" or getattr(args, "compute_action", None) in (
             "ssh",
             "attach",
             "proxy",
@@ -3632,7 +3664,7 @@ def main(argv: list[str] | None = None) -> int:
             DotsBackendClient(auth, base_url=args.base_url) as backend,
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
-            if args.command == "compute" and args.compute_action not in ("ls", "list"):
+            if args.command == "compute" and args.compute_action != "list":
                 from .compute_lifecycle import command
                 from .env_access import Environments
 
@@ -3707,7 +3739,7 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_host import repair
 
                     report, code = repair(manager, args.handle, apply=args.apply, restart=args.restart)
-                elif args.compute_action == "guest-up":
+                elif args.compute_action == "guest":
                     from .compute_guest import command as guest_command
 
                     report, code = guest_command(manager, args)
@@ -3719,7 +3751,7 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_share import run_carry
 
                         code = run_carry(manager, args.handle, args.share)
-                    elif args.host:
+                    elif args.ssh_target == "container":
                         code = run_proxy(manager, *chosen, host_plane=True)
                     else:
                         code = run_proxy(manager, *chosen)
@@ -3763,7 +3795,7 @@ def main(argv: list[str] | None = None) -> int:
                 if report is not None:
                     _emit(report, as_json=args.as_json)
                 return code
-            if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
+            if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
                 from .compute_machine import table, wants_table
                 from .owned_compute import inventory
 
@@ -3772,7 +3804,7 @@ def main(argv: list[str] | None = None) -> int:
                     backend,
                     asb,
                     offline=getattr(args, "offline", False),
-                    configurations_only=args.command == "cloudenv",
+                    configurations_only=args.command == "configuration",
                 )
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
@@ -3789,13 +3821,13 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_env(args, pctx, backend, asb)
             if args.command == "tailnet":
                 return _run_tailnet(args, pctx, asb, backend)
-            if args.command == "cloudenv":
+            if args.command == "configuration":
                 from . import cloud_slots
                 from .cloud_worker_env import OTHERS_RUN, cloudenv_command
                 from .compute_guest_bake import requested
                 from .compute_unsaved import terminal_question
 
-                if args.cloudenv_verb == "delete":
+                if args.configuration_action == "delete":
                     payload, code = cloud_slots.delete(
                         asb,
                         pctx.codex_home,
@@ -3824,13 +3856,13 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(payload, as_json=args.as_json)
                     return code
 
-                if args.cloudenv_verb == "update" and not args.as_json:
+                if args.configuration_action == "update" and not args.as_json:
                     print(OTHERS_RUN, file=sys.stderr, flush=True)
                 with requested(args):
                     payload, code = cloudenv_command(
                         asb,
                         pctx.codex_home,
-                        args.cloudenv_verb,
+                        args.configuration_action,
                         expected_upgrade=getattr(args, "if_release", None),
                         config_name=getattr(args, "config_name", None),
                         value=getattr(args, "selection", None),
@@ -3840,7 +3872,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 _emit(payload, as_json=args.as_json)
                 return code
-            if args.command == "workers":
+            if args.command == "dot-worker":
                 from .worker_plane import (
                     ORBIT_ORIGINATORS,
                     WorkerPool,
@@ -3848,12 +3880,12 @@ def main(argv: list[str] | None = None) -> int:
                     workers_command,
                 )
 
-                if args.dry_run and args.workers_action != "gc":
-                    raise ValidationError("Use --dry-run with workers gc.")
+                if args.dry_run and args.dot_worker_action != "gc":
+                    raise ValidationError("Use --dry-run with dot-worker gc.")
 
                 # Only an explicit --context-window (an integer or "default") is validated and resolved here.
                 # A plain probe keeps its released behaviour: no window is sent and model and effort pass through.
-                if args.workers_action == "probe" and args.context_window is not None:
+                if args.dot_worker_action == "probe" and args.context_window is not None:
                     from .catalog import ModelCatalog, cached_models
                     from .dots_workers import validate_dots
 
@@ -3890,16 +3922,16 @@ def main(argv: list[str] | None = None) -> int:
                     **pool_options_from_env(strategies=args.worker_strategy, spares=0),
                 )
                 try:
-                    if args.workers_action == "probe" and not args.force:
+                    if args.dot_worker_action == "probe" and not args.force:
                         dot_limits.admit(pctx.codex_home)
-                    if args.workers_action != "gc":
+                    if args.dot_worker_action != "gc":
                         # Every CLI start sweeps stale workers of dead processes (bounded; never fails the command).
                         pool.janitor_pass()
                     with dot_limits.request(force=args.force):
                         _emit(
                             workers_command(
                                 pool,
-                                args.workers_action,
+                                args.dot_worker_action,
                                 show_ids=args.show_ids,
                                 refresh=args.refresh,
                                 model=args.model,
@@ -3914,7 +3946,7 @@ def main(argv: list[str] | None = None) -> int:
                 finally:
                     pool.close()
                 return 0
-            if args.command == "list":
+            if args.command == "dot list":
                 dots = backend.list_dots(use_cache=not args.refresh)
                 _emit(
                     {
@@ -3932,7 +3964,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
 
-            if args.command == "send":
+            if args.command == "dot send":
                 resources = {"dot": args.dot, "message_id": args.reply_to}
                 res = backend.send_message(
                     args.text,
@@ -3943,7 +3975,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "read":
+            if args.command == "dot read":
                 if args.wait > 0 and not args.after:
                     raise ValidationError("--wait requires --after MSG_ID.")
                 if args.after and args.wait > 0:
@@ -3977,7 +4009,7 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(page, as_json=args.as_json)
                 return 0
 
-            if args.command == "react":
+            if args.command == "dot react":
                 if args.remove:
                     res = backend.remove_reaction(args.message_id, args.reaction, dot_name=args.dot)
                 else:
@@ -3985,22 +4017,22 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "mark-read":
+            if args.command == "dot mark-read":
                 res = backend.mark_read(dot_name=args.dot, last_read_at=args.last_read_at)
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "upload":
+            if args.command == "dot upload":
                 res = backend.upload_file(args.path, dot_name=args.dot)
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "download":
+            if args.command == "dot download":
                 res = backend.download_file(args.file_id, args.dest, dot_name=args.dot)
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "elicitation":
+            if args.command == "dot elicitation":
                 if args.respond_json:
                     try:
                         payload = json.loads(args.respond_json)
@@ -4012,7 +4044,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "threads":
+            if args.command == "dot threads":
                 resources = {"dot": args.dot}
                 if args.start:
                     res = backend.start_dot_thread(dot_name=args.dot)
@@ -4026,7 +4058,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "computers":
+            if args.command == "dot computers":
                 if args.action:
                     if not args.environment_id:
                         raise ValidationError("--environment-id is required with --action.")
@@ -4037,7 +4069,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "environment":
+            if args.command == "dot cloud-computer":
                 if args.action == "status":
                     res = backend.environment_status(dot_name=args.dot)
                 else:
@@ -4045,12 +4077,12 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "runtime":
+            if args.command == "dot runtime":
                 res = backend.runtime_action(args.action, dot_name=args.dot)
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "automations":
+            if args.command == "dot automations":
                 if args.action:
                     try:
                         payload = json.loads(args.payload_json or "{}")
@@ -4066,7 +4098,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "activity":
+            if args.command == "dot activity":
                 if args.topic_id:
                     res = backend.list_activity_items(args.topic_id, dot_name=args.dot)
                 else:
@@ -4074,7 +4106,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0
 
-            if args.command == "plugins":
+            if args.command == "dot plugins":
                 res = backend.list_plugins(dot_name=args.dot)
                 _emit(res, as_json=args.as_json)
                 return 0
@@ -4285,7 +4317,7 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=args.as_json)
                 return 0 if res.get("status") == "completed" else 1
 
-            if args.command == "watch":
+            if args.command == "dot watch":
                 return watch_events(
                     backend,
                     dot_name=args.dot,

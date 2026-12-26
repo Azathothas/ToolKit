@@ -213,7 +213,7 @@ def test_preflight_stale(manager):
     cloud._snapshot_pending(manager.home).unlink()
     manager.asb.configs[0]["start_skill"] = "old"
     result = env.executor_preflight(manager.home, manager.backend, manager.asb)
-    assert not result["ready"] and result["next_call"] == "dot_bridge cloudenv update"
+    assert not result["ready"] and result["next_call"] == "dot_bridge configuration update"
 
 
 @pytest.mark.parametrize("failure", ["approval_conflict", "approval_failed"])
@@ -248,7 +248,7 @@ def test_account_mismatch(manager):
 @pytest.mark.parametrize("timeout", ["nan", "inf", "0", "-1"])
 def test_deadline(timeout):
     with pytest.raises(SystemExit):
-        cli._build_parser().parse_args(["cloudenv", "build", "--timeout", timeout])
+        cli._build_parser().parse_args(["configuration", "build", "--timeout", timeout])
 
 
 def test_build_no_wait(manager):

@@ -2654,7 +2654,7 @@ function Invoke-ProfileSetup {
     if ($script:DelegateEfforts -cnotcontains $View.DelegateEffort) {
         throw "This delegateEffort value is refused for Dot workers. Choose one of $($script:DelegateEfforts -join ', ') before setup."
     }
-    $setupArgs = @('--codex-home', $View.EffectiveCodexDir, 'setup-profile', '--tool-set', 'agents', '--default-effort', $View.DelegateEffort)
+    $setupArgs = @('--codex-home', $View.EffectiveCodexDir, 'setup-profile', '--default-effort', $View.DelegateEffort)
     $configured = $null
     if ($View.Gateway) {
         $setupArgs += @('--port', [string]$View.Gateway['port'])

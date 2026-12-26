@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""cloudenv list shows every owned configuration and marks those linked to the profile."""
+"""configuration list shows every owned configuration and marks those linked to the profile."""
 
 import json
 from pathlib import Path
@@ -54,7 +54,7 @@ def account(tmp_path, services):
 
 
 def test_list_shows_unlinked_configurations(tmp_path, capsys, account):
-    code, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    code, out = invoke(tmp_path, capsys, "configuration", "list")
     assert code == 0 and out["status"] == "complete"
     rows = {r["name"]: r for r in out["configurations"]}
     assert {name: (r["linked"], r["state"]) for name, r in rows.items()} == {
@@ -69,18 +69,18 @@ def test_list_shows_unlinked_configurations(tmp_path, capsys, account):
     assert [c.args[0] for c in account.unary.call_args_list] == [cloud.CONFIG_METHODS["LIST"]]
     from dot_bridge import cli
 
-    assert cli.main(["--codex-home", str(tmp_path), "cloudenv", "list"]) == 0
+    assert cli.main(["--codex-home", str(tmp_path), "configuration", "list"]) == 0
     assert "1 linked, 2 more owned at the service." in capsys.readouterr().out
 
 
 def test_compute_ls_stays_scoped_to_the_profile(tmp_path, capsys, account):
-    _, out = invoke(tmp_path, capsys, "compute", "ls")
+    _, out = invoke(tmp_path, capsys, "compute", "list")
     assert [r["name"] for r in out["resources"] if r["kind"] == "configuration"] == ["vm-pool 2"]
 
 
 def test_list_does_not_claim_links_it_could_not_check(tmp_path, capsys, account):
     (tmp_path / ".dot_bridge/env/leases.json").write_text("not json")
-    code, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    code, out = invoke(tmp_path, capsys, "configuration", "list")
     assert code and out["status"] == "partial" and out["count"] == 3
     assert {r["linked"] for r in out["configurations"]} == {None}
     assert (out["linked_count"], out["unlinked_count"], out["unknown_link_count"]) == (0, 0, 3)
@@ -89,7 +89,7 @@ def test_list_does_not_claim_links_it_could_not_check(tmp_path, capsys, account)
 
 def test_failed_listing_reports_no_counts(tmp_path, capsys, account):
     account.unary.side_effect = cloud.CloudEnvConfigError("incomplete")
-    code, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    code, out = invoke(tmp_path, capsys, "configuration", "list")
     assert code and out["status"] == "partial" and out["errors"]["configurations"]
     assert "owned at the service" not in out["summary"]
 
@@ -99,19 +99,19 @@ def test_default_configurations_are_linked_with_their_own_reason(tmp_path, capsy
         config(cloud.CONFIG_NAME, "main"),
         config(cloud.OFFLINE_CONFIG_NAME, "offline"),
     ]
-    _, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    _, out = invoke(tmp_path, capsys, "configuration", "list")
     rows = {r["name"]: r for r in out["configurations"]}
     for name in (cloud.CONFIG_NAME, cloud.OFFLINE_CONFIG_NAME):
         assert rows[name]["linked"] is True and rows[name]["reason"].startswith("Default for ")
     assert out["summary"] == "3 linked, 2 more owned at the service."
     # The profile inventory keeps its scope.
-    _, out = invoke(tmp_path, capsys, "compute", "ls")
+    _, out = invoke(tmp_path, capsys, "compute", "list")
     assert [r["name"] for r in out["resources"] if r["kind"] == "configuration"] == ["vm-pool 2"]
 
 
 def test_configuration_chosen_by_the_environment_is_linked(tmp_path, capsys, account, monkeypatch):
     monkeypatch.setenv(cloud.ENV_OVERRIDE, "dot-bridge compute 3")
-    _, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    _, out = invoke(tmp_path, capsys, "configuration", "list")
     row = next(r for r in out["configurations"] if r["name"] == "dot-bridge compute 3")
     assert row["linked"] is True and cloud.ENV_OVERRIDE in row["reason"]
 
@@ -149,7 +149,7 @@ def test_compute_up_uses_its_default_and_pending_snapshots(tmp_path, capsys, acc
     name = "dot-bridge compute 4"
     record = dict(name=name, config="asenvcfg_compute4", generation="g", worker="env-" + "b" * 32)
     cloud._snapshot_pending(tmp_path, name).write_text(json.dumps(record))
-    _, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    _, out = invoke(tmp_path, capsys, "configuration", "list")
     rows = {r["name"]: (r["linked"], r["reason"]) for r in out["configurations"]}
     assert rows["dot-bridge compute"] == (True, "Default for compute up.")
     assert rows[name] == (True, "A snapshot of it is pending.") and rows["dot-bridge compute 3"][0] is False
@@ -164,7 +164,7 @@ def test_a_fork_lease_without_a_configuration_id_is_unknown(tmp_path, capsys, ac
         mode="fork", state="running", account=root, configuration=dict(source="selected:named", fallback=False)
     )
     path.write_text(json.dumps(rows))
-    _, out = invoke(tmp_path, capsys, "cloudenv", "list")
+    _, out = invoke(tmp_path, capsys, "configuration", "list")
     assert {r["name"]: r["linked"] for r in out["configurations"]} == {
         "vm-pool 2": True,
         "dot-bridge compute 3": None,

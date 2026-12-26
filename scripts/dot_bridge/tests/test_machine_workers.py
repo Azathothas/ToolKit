@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""agent_* with environment=machine: the real machine program and supervisor over an SSH stand-in."""
+"""worker_* with environment=machine: the real machine program and supervisor over an SSH stand-in."""
 
 import json
 import re

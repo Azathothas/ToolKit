@@ -301,7 +301,7 @@ def test_document_as_cli(project, preview):
     doc = folder / "README.md"
     doc.write_text("Hello")
     with pytest.raises(ValidationError, match="executable"):
-        hosts.install_claude(ctx, "claude-code", folder, "local", "agents", False, preview, claude_cli=doc)
+        hosts.install_claude(ctx, "claude-code", folder, "local", "workers", False, preview, claude_cli=doc)
     hosts.subprocess.run.assert_not_called()
 
 
@@ -309,12 +309,12 @@ def test_document_as_cli(project, preview):
 def test_local_noop(project, remove):
     ctx, folder, executable = project
     if remove:
-        entry = hosts.claude_entry(ctx.codex_home, "agents")
+        entry = hosts.claude_entry(ctx.codex_home, "workers")
         (folder / ".claude.json").write_text(
             json.dumps({"projects": {Path.cwd().as_posix(): {"mcpServers": {"dot_bridge": entry}}}})
         )
     with pytest.raises(ValidationError, match="verification failed"):
-        hosts.install_claude(ctx, "claude-code", folder, "local", "agents", remove, False, claude_cli=executable)
+        hosts.install_claude(ctx, "claude-code", folder, "local", "workers", remove, False, claude_cli=executable)
 
 
 def test_local_repair(project):
@@ -324,7 +324,7 @@ def test_local_repair(project):
         json.dumps({"projects": {Path.cwd().as_posix(): {"mcpServers": {"dot_bridge": entry}}}})
     )
     with pytest.raises(ValidationError) as err:
-        hosts.install_claude(ctx, "claude-code", folder, "local", "agents", False, True, claude_cli=executable)
+        hosts.install_claude(ctx, "claude-code", folder, "local", "workers", False, True, claude_cli=executable)
     assert all(
         part in str(err.value)
         for part in (
@@ -341,7 +341,7 @@ def test_local_repair(project):
 
 def test_hint_roundtrip(tmp_path, binaries, monkeypatch):
     hint = tmp_path / "AGENTS.md"
-    original = b"\xef\xbb\xbfdot_bridge agent_spawn\r\n"
+    original = b"\xef\xbb\xbfdot_bridge worker_spawn\r\n"
     hint.write_bytes(original)
     monkeypatch.setattr(
         post.subprocess,
@@ -355,7 +355,7 @@ def test_hint_roundtrip(tmp_path, binaries, monkeypatch):
 
 
 def test_preview_notice(tmp_path):
-    (tmp_path / "AGENTS.md").write_text("dot_bridge agent_spawn")
+    (tmp_path / "AGENTS.md").write_text("dot_bridge worker_spawn")
     result = hosts.install_skill(tmp_path, "codex", None, True)
     assert "plan" in result["notices"][0].lower() and "install" in result["notices"][0]
     assert not Path(result["path"]).exists()
@@ -464,8 +464,8 @@ def test_account_preview(tmp_path, monkeypatch, port):
     [
         ["analytics", "--table"],
         ["stats", "--table"],
-        ["cloudenv", "show", "--script"],
-        ["cloudenv", "show", "--start-skill"],
+        ["configuration", "show", "--script"],
+        ["configuration", "show", "--start-skill"],
     ],
 )
 @pytest.mark.parametrize("front", [True, False])
@@ -527,11 +527,16 @@ def test_read_out(tmp_path, backend, monkeypatch, capsys):
 @pytest.mark.parametrize(
     "argv,method,expected,ignored",
     [
-        (["threads", "--thread-id", "thread", "--dot", "unused"], "get_dot_by_thread", "thread_id", "unused"),
-        (["threads", "--start", "--thread-id", "unused", "--dot", "source"], "start_dot_thread", "dot", "unused"),
-        (["read", "--after", "cursor"], "read_messages_page", "message_id", "unused"),
-        (["read", "--reply-root", "cursor"], "read_messages_page", "message_id", "unused"),
-        (["computers", "--environment-id", "unused", "--dot", "source"], "list_computers", "dot", "unused"),
+        (["dot", "threads", "--thread-id", "thread", "--dot", "unused"], "get_dot_by_thread", "thread_id", "unused"),
+        (
+            ["dot", "threads", "--start", "--thread-id", "unused", "--dot", "source"],
+            "start_dot_thread",
+            "dot",
+            "unused",
+        ),
+        (["dot", "read", "--after", "cursor"], "read_messages_page", "message_id", "unused"),
+        (["dot", "read", "--reply-root", "cursor"], "read_messages_page", "message_id", "unused"),
+        (["dot", "computers", "--environment-id", "unused", "--dot", "source"], "list_computers", "dot", "unused"),
     ],
 )
 def test_404_context(tmp_path, backend, capsys, argv, method, expected, ignored):

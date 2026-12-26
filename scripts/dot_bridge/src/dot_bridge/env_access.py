@@ -3,8 +3,8 @@
 
 Targets:
 
-* `worker`: the managed container of a live bound worker (an agent_spawn name, a worker key, or a
-  `workers list` key-hash prefix). The container is shared with that worker's own turns.
+* `worker`: the managed container of a live bound worker (a worker_spawn name, a worker key, or a
+  `dot-worker list` key-hash prefix). The container is shared with that worker's own turns.
 * `dot_workspace`: the Dot's own cloud workspace. Explicit opt-in (`--target dot-workspace`).
 * `pc`: the operator's connected PC, status and info only. Exec, read and write there would run
   through the desktop exec-server relay, outside the desktop app's own guard and outside the Plane 3
@@ -221,7 +221,7 @@ def _agent_row(home: Path, name: str) -> dict[str, Any] | None:
 
 
 def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
-    """(key hash, registry row) for an agent_spawn name, a worker key, or a key-hash prefix (8+ hex)."""
+    """(key hash, registry row) for a worker_spawn name, a worker key, or a key-hash prefix (8+ hex)."""
     if not isinstance(token, str) or not token.strip():
         raise ValidationError("A worker name or key is required.")
     from .worker_plane import WorkerRegistry, key_hash
@@ -243,7 +243,7 @@ def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
             return matches[0], rows[matches[0]]
         if len(matches) > 1:
             raise ValidationError("Ambiguous worker key prefix.")
-    raise BridgeError("Unknown worker. Check `dot_bridge workers list` or agent_list.", code="unknown_id")
+    raise BridgeError("Unknown worker. Check `dot_bridge dot-worker list` or worker_list.", code="unknown_id")
 
 
 ATTACHMENT_TTL_S = 20
@@ -397,7 +397,7 @@ def resolve_target(
 
     if row.get("status") not in ACTIVE_STATES or not isinstance(row.get("thread_id"), str):
         raise BridgeError(
-            "The managed container is unavailable. Check agent_list for the worker state.",
+            "The managed container is unavailable. Check worker_list for the worker state.",
             code="cloud_env_expired",
         )
     if attachment:
@@ -452,7 +452,7 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
     if not candidates:
         return None
     if len(candidates) != len(values):
-        raise BridgeError("Ambiguous managed attachments. Check agent_list.", code="environment_unverified")
+        raise BridgeError("Ambiguous managed attachments. Check worker_list.", code="environment_unverified")
     previous = None
     if inventory is None:
         previous = attachment.proof["selected"]
@@ -1240,8 +1240,10 @@ def cleanup_report(row, worker=None, *, home=None):
 
         # A compute publication is reconciled through compute's own configuration, never the shared update.
         name = row.get("config_name")
-        action = name_update_calls("Run dot_bridge cloudenv update to reconcile the original approval.", name, home)
-        next_call = name_update_calls("dot_bridge cloudenv update", name, home)
+        action = name_update_calls(
+            "Run dot_bridge configuration update to reconcile the original approval.", name, home
+        )
+        next_call = name_update_calls("dot_bridge configuration update", name, home)
     elif reason == "configuration_deleted" and phase != "deleted":
         from .compute_draft import deleted_text
 
@@ -3740,7 +3742,7 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
     def result(code=None, delay=0):
         out = {"target": kind, "ready": code is None}
         if worker and code in ("unknown_id", "environment_not_found", "cloud_env_expired"):
-            out["next_command"] = "dot_bridge compute ls"
+            out["next_command"] = "dot_bridge compute list"
         if code:
             out["error_code"] = code
         if isinstance(delay, (int, float)) and math.isfinite(delay) and delay > 0:
@@ -3771,13 +3773,15 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
                 return {
                     **result("cloud_env_config_error"),
                     "suggested_action": str(exc),
-                    "next_call": exc.details.get("next_call", "dot_bridge cloudenv verify"),
+                    "next_call": exc.details.get("next_call", "dot_bridge configuration verify"),
                     **exc.details,
                 }
             if selection.source == "fallback:base":
                 return {
                     **result("cloud_env_config_error"),
-                    "next_call": "dot_bridge cloudenv create" if selection.needs_setup else "dot_bridge cloudenv show",
+                    "next_call": "dot_bridge configuration create"
+                    if selection.needs_setup
+                    else "dot_bridge configuration show",
                 }
             from .worker_plane import WorkerRegistry
 
@@ -3828,7 +3832,7 @@ def add_env_commands(envsub, sub_globals):
         "start",
         parents=[sub_globals],
         help="Start a lease without a model turn. A fork needs a source thread and holds the container fork "
-        "slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute ls or "
+        "slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute list or "
         "env status and stop with env stop.",
     )
     start.add_argument(

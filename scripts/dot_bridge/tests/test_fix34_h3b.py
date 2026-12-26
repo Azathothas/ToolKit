@@ -79,13 +79,13 @@ def test_defaults(tmp_path, capsys, services):
 @pytest.mark.parametrize(
     "args,argument,value",
     [
-        (["environment", "--action", "typo"], "--action", "typo"),
+        (["dot", "cloud-computer", "typo"], "action", "typo"),
         (["delegate", "--mode", "elsewhere", "work"], "--mode", "elsewhere"),
-        (["workers", "probe", "--context-window", "abc"], "--context-window", "abc"),
-        (["workers", "probe", "--worker-strategy", "typo"], "--worker-strategy", "typo"),
+        (["dot-worker", "probe", "--context-window", "abc"], "--context-window", "abc"),
+        (["dot-worker", "probe", "--worker-strategy", "typo"], "--worker-strategy", "typo"),
         (["env", "stop"], "--worker", None),
         (["pool", "create", "name"], "--members", None),
-        (["cloudenv", "pool", "delete"], "action", "delete"),
+        (["configuration", "pool", "delete"], "action", "delete"),
         (["analytics", "--by", "credits"], "--by", "credits"),
     ],
 )
@@ -102,7 +102,7 @@ def test_inventory(tmp_path, capsys, services):
         json.dumps({"schema_version": 1, "workers": {digest: {"status": "idle", "strategy": "fork"}}})
     )
     services[1].auth.read.return_value.account_id = "fixture"
-    code, doc = invoke(tmp_path, capsys, "compute", "ls", "--offline")
+    code, doc = invoke(tmp_path, capsys, "compute", "list", "--offline")
     assert code == 0
     workers = [r for r in doc["resources"] if r["kind"] == "worker"]
     assert len(workers) == 1 and digest[:12] in workers[0]["action"]
@@ -116,7 +116,7 @@ def test_help(capsys):
             cli.main([*args, "--help"])
         return " ".join(capsys.readouterr().out.split())
 
-    for name in ["delegate", "workers"]:
+    for name in ["delegate", "dot-worker"]:
         text = help_for(name)
         assert "56000" in text and "32000" in text
     assert "--haiku-model" not in help_for("use", "dots")
@@ -144,8 +144,8 @@ def test_requested(dispatcher):
 def test_hints(tmp_path, capsys):
     assert "recovery status" in recovery.reconcile(tmp_path, "unknown")["next_command"]
     with pytest.raises(SystemExit):
-        cli.main(["cloudenv", "pool", "--help"])
-    assert "cloudenv select default" in " ".join(capsys.readouterr().out.split())
+        cli.main(["configuration", "pool", "--help"])
+    assert "configuration select default" in " ".join(capsys.readouterr().out.split())
 
 
 def test_account_evidence_and_human_view(tmp_path, capsys, services):
@@ -209,7 +209,7 @@ def test_inventory_live_and_pool_removal(tmp_path, capsys, services, monkeypatch
             ]
         }
     }
-    code, out = invoke(tmp_path, capsys, "compute", "ls")
+    code, out = invoke(tmp_path, capsys, "compute", "list")
     assert code == 0
     by_kind = {r["kind"]: r for r in out["resources"]}
     assert by_kind["lease"]["action_argv"][-1] == handle and by_kind["draft"]["source"] == "live"
@@ -229,7 +229,7 @@ def test_quota_and_lookup_hint(tmp_path, capsys, services, monkeypatch):
     assert code == 0 and view["cost"]["balance"]["remaining"] is None
     assert view["cost"]["quote"]["status"] == "unpriced" and view["cost"]["first_turn_input_tokens"]["min"] >= 15000
     code, view = invoke(tmp_path, capsys, "env", "preflight", "--worker", "unknown")
-    assert code and view["next_command"] == "dot_bridge compute ls"
+    assert code and view["next_command"] == "dot_bridge compute list"
     with pytest.raises(SystemExit):
         cli.main(["delegate", "--help"])
     short = " ".join(capsys.readouterr().out.split()).split("--no-wait ")[-1]
@@ -280,7 +280,7 @@ def test_invalid_worker_window_before_pool(tmp_path, capsys, services, monkeypat
     from dot_bridge import worker_plane
 
     monkeypatch.setattr(worker_plane, "WorkerPool", MagicMock(side_effect=AssertionError("unexpected pool creation")))
-    code, err = invoke(tmp_path, capsys, "workers", "probe", "--context-window", "1024")
+    code, err = invoke(tmp_path, capsys, "dot-worker", "probe", "--context-window", "1024")
     assert code and err["pre_admission"] and err["argument"] == "--context-window"
     assert err["expected"]["minimum"] == 56000 and err["rejected_value"] == 1024
     services[1].unary.assert_not_called()

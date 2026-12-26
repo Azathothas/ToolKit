@@ -456,15 +456,15 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
 def action_for(data):
     code = data.get("error_code")
     if data.get("remote_archive") == "failed":
-        return "Retry agent_close to confirm cleanup before resubmitting."
+        return "Retry worker_close to confirm cleanup before resubmitting."
     if data.get("remote_archive") == "unknown" or (
         "remote_turn_created" in data and data["remote_turn_created"] is None
     ):
         return "Reconcile remote work and cleanup before resubmitting."
     if data.get("error_stage") == "close":
-        return "Check agent_list and retry agent_close once the worker is idle."
+        return "Check worker_list and retry worker_close once the worker is idle."
     if code == "model_unavailable":
-        return "Choose another model from agent_capabilities."
+        return "Choose another model from bridge_capabilities."
     if code == "worker_lost":
         return "Close the worker and spawn again after checking the original failure."
     if code in ("auth_error", "reauth_required", "forbidden", "edge_blocked"):
@@ -476,21 +476,21 @@ def action_for(data):
     ):
         return "Worker start failed before admission. Check both families with dot_bridge doctor --network."
     if code == "turn_timeout":
-        return "Call agent_result to check for a draft. Follow next_call before sending more work."
+        return "Call worker_result to check for a draft. Follow next_call before sending more work."
     if data.get("error_stage") == "validation":
         return "Correct the tool arguments and retry."
     if data.get("error_stage") == "queue":
         return "Check active workers and retry after capacity frees up."
     if data.get("retry_safe") and data.get("retryable"):
-        if (data.get("next_call") or {}).get("tool") == "agent_send":
+        if (data.get("next_call") or {}).get("tool") == "worker_send":
             return (
-                "Repeat agent_send after the retry delay. "
+                "Repeat worker_send after the retry delay. "
                 "Reuse the same request_key only when request_key_reusable is true."
             )
-        return "Call agent_close, then repeat agent_spawn after the retry delay."
+        return "Call worker_close, then repeat worker_spawn after the retry delay."
     if data.get("error_stage") in ("acquire", "fork", "verify"):
-        return "Check fork sources with agent_capabilities and verify cleanup."
-    return "Inspect agent_result before sending more work."
+        return "Check fork sources with bridge_capabilities and verify cleanup."
+    return "Inspect worker_result before sending more work."
 
 
 def start_failure_advisory(home):
@@ -620,20 +620,20 @@ atexit.register(flush_refusals)
 
 def record_refusal(profile, tool, arguments, exc):
     if tool not in (
-        "agent_spawn",
-        "agent_send",
-        "agent_close",
-        "agent_wait",
-        "agent_result",
-        "agent_adopt",
-        "agent_capabilities",
-        "agent_list",
+        "worker_spawn",
+        "worker_send",
+        "worker_close",
+        "worker_wait",
+        "worker_result",
+        "worker_adopt",
+        "bridge_capabilities",
+        "worker_list",
     ):
         return {}
     args = arguments if isinstance(arguments, dict) else {}
-    kind = "interrupt" if tool == "agent_send" and args.get("interrupt") is True else tool.removeprefix("agent_")
+    kind = "interrupt" if tool == "worker_send" and args.get("interrupt") is True else tool.partition("_")[2]
     stage = "validation" if isinstance(exc, ValidationError) else "queue"
-    if tool == "agent_close" and stage != "validation":
+    if tool == "worker_close" and stage != "validation":
         stage = "close"
     now = time.monotonic()
     flush_refusals(now=now)

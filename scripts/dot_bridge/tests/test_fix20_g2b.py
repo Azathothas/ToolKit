@@ -305,7 +305,7 @@ def test_extract_and_page_scopes(dispatcher):
     assert (result["save_scope"], result["extract_scope"]) == ("page_only", "full_answer")
     assert [item["bytes"] for item in result["written"]] == [6, 1]
     refused = tool(d, "result", name="team", export_artifacts=True, offset=1)["structuredContent"]
-    assert "offset" in refused["error"] and "agent_result" in refused["error"]
+    assert "offset" in refused["error"] and "worker_result" in refused["error"]
 
 
 def test_ack_cannot_release_another_wait(dispatcher):

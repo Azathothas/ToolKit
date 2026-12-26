@@ -242,10 +242,10 @@ class World:
                     args.setdefault(key, self.original[key])
         assert args["expected_generation_id"] == self.row["id"]
         assert self.row["owner"] != "peer"
-        if op == "agent_adopt":
+        if op == "worker_adopt":
             assert self.row["owner"] == "lost"
             self.row["owner"] = "local"
-        elif op == "agent_wait":
+        elif op == "worker_wait":
             # A default wait returns text. Count only the page the fake transport really showed.
             for key, helpers in self.row.pop("inflight").items():
                 turn = self.row["turns"][int(key) - 1]
@@ -253,7 +253,7 @@ class World:
                     body = turn["parts"][member]
                     if body and member not in self.row.get("released_names", ()):
                         self.show(turn, member, 0)
-        elif op == "agent_send":
+        elif op == "worker_send":
             task = (h, "question" if call.get("template") else "repair")
             assert task not in self.submitted
             self.submitted.add(task)
@@ -268,7 +268,7 @@ class World:
                 plan["continued_by"] = {p: self.row["turn"] + 1 for p in args["outputs"]}
             self.add({h: "never" if self.seed == 2709 else self.rng.choice(["present", "never"])})
             self.row["inflight"] = {str(self.row["turn"]): [h]}
-        elif op == "agent_spawn":
+        elif op == "worker_spawn":
             assert args["files"] == ["source"] and args["outputs"] == ["x", "y"]
             if "assignments" in self.original:
                 assert args["assignments"] == self.original["assignments"]
@@ -287,7 +287,7 @@ class World:
             self.submitted.add((h, "spawn"))
             self.add({h: "present"})
             self.row["inflight"] = {str(self.row["turn"]): [h]}
-        elif op == "agent_result":
+        elif op == "worker_result":
             turn = self.row["turns"][n - 1]
             if args.get("export_artifacts"):
                 assert not args.get("ack")
@@ -314,7 +314,7 @@ class World:
                     self.show(turn, h, start)
                 else:
                     self.row.setdefault("owner_delivered", {}).setdefault(str(n), []).append(h)
-        elif op == "agent_close":
+        elif op == "worker_close":
             if not args.get("discard_unread"):
                 for turn in self.row["turns"]:
                     for member, body in turn["parts"].items():
@@ -392,11 +392,11 @@ def test_seeded_walks():
             if seed in STARTS:
                 ops = [op for op, *_ in world.trace]
                 if STARTS[seed] == "admitted":
-                    assert ops[0] == "agent_wait" and "agent_spawn" not in ops
+                    assert ops[0] == "worker_wait" and "worker_spawn" not in ops
                 elif STARTS[seed] == "asb_rpc_error":
-                    assert ops == ["agent_result"] and world.row["inspected"]["1"] == ["a"]
+                    assert ops == ["worker_result"] and world.row["inspected"]["1"] == ["a"]
                 else:
-                    assert ops.count("agent_spawn") == 1
+                    assert ops.count("worker_spawn") == 1
         except Exception as exc:
             raise AssertionError((seed, world.managed, world.modes, world.events, world.trace)) from exc
     assert time.monotonic() - started < 60

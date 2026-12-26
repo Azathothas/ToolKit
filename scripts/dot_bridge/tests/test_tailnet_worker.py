@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 """Opt-in tailnet nodes for managed-container workers: configuration, join, health, leave with
-verification, the reaper, SSH argv, the agent_spawn and worker_plane hooks. Every step runs against
+verification, the reaper, SSH argv, the worker_spawn and worker_plane hooks. Every step runs against
 fakes; a minted key, node id, hostname or address never reaches a log, the registry or an error."""
 
 from __future__ import annotations

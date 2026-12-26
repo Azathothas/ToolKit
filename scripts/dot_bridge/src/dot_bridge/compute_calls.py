@@ -2,7 +2,7 @@
 """Callable compute entry points for callers without a terminal (the MCP compute tools).
 
 Each function goes through the same code as its CLI command: `compute up` (compute_admission.launch),
-`compute ls` (owned_compute.inventory), `compute status` (compute_lifecycle.command), `compute ssh LEASE -- CMD`
+`compute list` (owned_compute.inventory), `compute status` (compute_lifecycle.command), `compute ssh LEASE -- CMD`
 (compute_admission.connect) and `compute down` (compute_lifecycle.down). They keep the CLI's admission checks,
 evidence, error classification and refusals, and return the CLI's compute/1 report with its exit code.
 
@@ -185,7 +185,7 @@ class Capture:
 def _args(lease, route, **fields):
     if route not in ROUTES:
         raise ValidationError(f"route must be one of {', '.join(ROUTES)}.")
-    return SimpleNamespace(handle=lease, route=route, as_json=False, host=False, compute_action="ssh", **fields)
+    return SimpleNamespace(handle=lease, route=route, as_json=False, ssh_target="guest", compute_action="ssh", **fields)
 
 
 def _timeout_s(timeout_ms, default_ms=DEFAULT_TIMEOUT_MS):
@@ -271,7 +271,7 @@ def up(manager, **options):
 
 
 def inventory(manager, *, offline=False):
-    """`compute ls`: the report and its exit code."""
+    """`compute list`: the report and its exit code."""
     from .owned_compute import inventory as listing
 
     report = listing(manager.home, manager.backend, manager.asb, offline=offline)

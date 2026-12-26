@@ -605,7 +605,7 @@ def test_uncertain_fork_age_is_visible(fakes):
     assert 119 <= pool.forks.cleanup_view("owner")[0]["age_s"] <= 131
 
 
-# --- an open worker stays available for agent_send ---
+# --- an open worker stays available for worker_send ---
 
 
 @pytest.mark.parametrize("restart", [False, True])

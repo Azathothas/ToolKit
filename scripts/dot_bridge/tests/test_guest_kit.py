@@ -18,7 +18,7 @@ def test_parent_and_leaf_limits_and_integer_units(tmp_path):
     now = datetime(2026, 12, 18, 12, 15, 30, 123000, tzinfo=UTC)
     plan = sizing.plan(limits, aff, now=now)
     assert plan == dict(
-        cpus=3, cpu_list=[2, 3, 8], mem_mib=26214, disk_bytes=54 * 10**9, name="3v25g54d-dots-draft-20261218121530123"
+        cpus=3, cpu_list=[2, 3, 8], mem_mib=26214, disk_bytes=54 * 10**9, name="3v25g54d-draft-20261218121530123"
     )
     assert sizing.plan(limits, aff, now=now, occupied={plan["name"]})["name"].endswith("124")
     assert sizing.plan(limits, aff, ram_percent=90)["mem_mib"] == 29491

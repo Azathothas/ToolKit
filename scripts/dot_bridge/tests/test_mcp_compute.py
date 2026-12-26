@@ -463,8 +463,8 @@ def test_tool_list_budgets():
     expected = json.loads(doc_audit.CONTRACT.read_text(encoding="utf8"))["tool_list_bytes"]
     sizes = doc_audit.tool_list_sizes()
     # The default agents list must not grow.
-    assert sizes["stdio/agents"] <= expected["stdio/agents"] <= 8022
-    assert sizes["http/agents"] <= expected["http/agents"] <= 8040
+    assert sizes["stdio/workers"] <= expected["stdio/workers"] <= 8022
+    assert sizes["http/workers"] <= expected["http/workers"] <= 8040
     assert sizes["stdio/compute"] <= expected["stdio/compute"]
     assert sizes["http/compute"] <= expected["http/compute"]
     doc_audit.tool_list_budgets({"tool_list_bytes": expected})
@@ -474,7 +474,7 @@ def test_tool_list_budgets():
 
 def test_next_call_mapping():
     pre = ["dot_bridge", "--codex-home", "/home/user/.codex", "compute"]
-    assert mcp_compute.next_call(pre + ["ls"]) == {"tool": "compute_list", "arguments": {}}
+    assert mcp_compute.next_call(pre + ["list"]) == {"tool": "compute_list", "arguments": {}}
     assert mcp_compute.next_call(pre + ["up", "--resume", HANDLE]) == {
         "tool": "compute_up",
         "arguments": {"resume": HANDLE},
@@ -484,10 +484,12 @@ def test_next_call_mapping():
         "arguments": {"lease": HANDLE},
     }
     assert mcp_compute.next_call(pre + ["reap", HANDLE]) == {"tool": "compute_reap", "arguments": {"lease": HANDLE}}
-    assert mcp_compute.next_call(pre + ["guest-up", HANDLE, "ident"]) == {
-        "command": f"dot_bridge compute guest-up {HANDLE} ident"
+    assert mcp_compute.next_call(pre + ["guest", "ident", HANDLE]) == {
+        "command": f"dot_bridge compute guest ident {HANDLE}"
     }
-    assert mcp_compute.next_call(pre[:3] + ["cloudenv", "update"]) == {"command": "dot_bridge cloudenv update"}
+    assert mcp_compute.next_call(pre[:3] + ["configuration", "update"]) == {
+        "command": "dot_bridge configuration update"
+    }
 
 
 # --- Review fixes (rev-r2r4.md, R2 findings) -------------------------------------------------------------------
@@ -629,7 +631,7 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
             "state": "ready",
             "profile": str(f.m.home),
             "handle": HANDLE,
-            "next_argv": ["dot_bridge", "--codex-home", str(f.m.home), "compute", "ls"],
+            "next_argv": ["dot_bridge", "--codex-home", str(f.m.home), "compute", "list"],
             "checkpoint": {"path": str(f.m.home / "x.zip"), "sha256": "0" * 64},
             "worker": {"pid": 1},
             "advice": ["attach: Attach needs tmux"],
@@ -832,7 +834,7 @@ def test_next_call_names_missing_input():
         "arguments": {"lease": HANDLE},
         "missing": ["ttl"],
     }
-    assert "command" in mcp_compute.next_call(pre + ["ssh", HANDLE, "--host", "--route", "portal"])
+    assert "command" in mcp_compute.next_call(pre + ["ssh", HANDLE, "--ssh-target", "container", "--route", "portal"])
 
 
 # --- C12b: the older env_* tools over HTTP, and install-mcp --tool-set compute -----------------------------------
@@ -911,10 +913,10 @@ def test_install_mcp_accepts_the_compute_tool_set(tmp_path):
     entry = install_mcp.build_mcp_server_entry(tmp_path, command="dot_bridge", tool_set="compute")
     at = entry["args"].index("--tool-set")
     assert entry["args"][at + 1] == "compute"
-    assert install_mcp._configured_tool_set(["--tool-set=compute"], "agents") == "compute"
+    assert install_mcp._configured_tool_set(["--tool-set=compute"], "workers") == "compute"
     assert cli._build_parser().parse_args(["install-mcp", "--tool-set", "compute", "--dry-run"]).tool_set == "compute"
-    with pytest.raises(Exception, match="agents, full or compute"):
-        install_mcp._configured_tool_set(["--tool-set", "legacy"], "agents")
+    with pytest.raises(Exception, match="workers, full or compute"):
+        install_mcp._configured_tool_set(["--tool-set", "legacy"], "workers")
 
 
 def stock_guest_lease(f, monkeypatch, *, damaged=None):

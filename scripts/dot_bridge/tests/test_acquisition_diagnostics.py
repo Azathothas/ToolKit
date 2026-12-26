@@ -108,7 +108,7 @@ def test_lost_mutation_reply_never_replayed(workers, stage):
     assert page["error_stage"] == stage and not page["retry_safe"]
     step = page["next_call"]
     assert step == dict(
-        tool="agent_result",
+        tool="worker_result",
         arguments=dict(name="lost", turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]),
     )
     checked = tool(d, "result", **step["arguments"])["structuredContent"]
@@ -126,7 +126,7 @@ def test_refusal_before_dispatch_and_legacy_summary(workers):
     msg = {
         "id": 3,
         "method": "tools/call",
-        "params": {"name": "agent_send", "arguments": {"message": "privateQuestion"}},
+        "params": {"name": "worker_send", "arguments": {"message": "privateQuestion"}},
     }
     assert d.handle_message(msg)["error"]["code"] == -32602
     (rec,) = ledger.read_records()

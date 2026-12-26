@@ -199,7 +199,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         if len(owned_matches) == 1 and not any(cfg.get("id") == selection for cfg in configs):
             selected_id = owned_matches[0].get("id")
         local_ids.add(selected_id)
-        # cloudenv list only: the profile also uses its defaults and the configurations of its forks.
+        # configuration list only: the profile also uses its defaults and the configurations of its forks.
         uses = configured_uses() if configurations_only else {}
         for name, _, record in compute_journals(home) if configurations_only else ():
             uses[record.get("config") or name] = "A snapshot of it is pending."
@@ -225,14 +225,14 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             name = cfg.get("name") or "(unnamed)"
             selected = recorded and ident == selected_id
             if not use and recorded:
-                use = "It stays until you delete it. Run dot_bridge cloudenv delete with its name."
+                use = "It stays until you delete it. Run dot_bridge configuration delete with its name."
             elif not use and unknown:
                 use = "Unknown. A local record is unreadable or a lease does not name its configuration."
             entry(
                 "configuration",
                 name,
                 "ready" if is_ready(cfg) else "present",
-                ["cloudenv", "select", "default"] if selected else None,
+                ["configuration", "select", "default"] if selected else None,
                 linked=True if linked else None if unknown else False,
                 selected=selected,
                 action_effect="Clear selection" if selected else None,
@@ -278,8 +278,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             continue
         if record.get("status") == "closed":
             continue
-        close = dict(tool="agent_close", arguments=dict(name=name, expected_generation_id=generation))
-        action = "agent_close(" + json.dumps(close["arguments"], separators=(",", ":")) + ")"
+        close = dict(tool="worker_close", arguments=dict(name=name, expected_generation_id=generation))
+        action = "worker_close(" + json.dumps(close["arguments"], separators=(",", ":")) + ")"
         agent = entry(
             "agent", name, record.get("status", "unverified"), source="MCP generation", reason="Profile agent journal."
         )
@@ -311,7 +311,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         ):
             continue
         handle = key[:12] if prefixes[key[:12]] == 1 else key
-        action = ["workers", "close", handle]
+        action = ["dot-worker", "close", handle]
         item = entry(
             "worker",
             handle,
@@ -376,7 +376,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             attempt_row.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
         else:
             attempt_row["reason"] = (
-                "Nobody confirmed this fork. dot_bridge workers gc checks it again. Add --dry-run to list it there."
+                "Nobody confirmed this fork. dot_bridge dot-worker gc checks it again. Add --dry-run to list it there."
             )
     profile = profile_name(home) if leases else None
     for handle, lease in leases.items():
@@ -396,7 +396,15 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 action_tool=dict(tool="env_stop", arguments=dict(worker=handle)),
                 action_condition="CLI recovery requires owner exit. Use env_stop in the owning MCP session.",
             )
-        item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
+        item = entry(
+            "lease",
+            handle,
+            state,
+            command,
+            lease_class="build_draft" if lease.get("snapshot") else lease["mode"],
+            source="profile journal",
+            **custody,
+        )
         if isinstance(lease.get("compute"), dict) and lease["compute"].get("class") == "dot_draft":
             from .compute_draft import other_build
             from .compute_lifecycle import projection

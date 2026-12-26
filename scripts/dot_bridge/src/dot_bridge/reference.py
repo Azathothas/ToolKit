@@ -82,8 +82,8 @@ Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despit
 To restore native Codex after finishing Dot work, run `dot_bridge use codex`."""
 
 CLOUD_CLEANUP = """A published snapshot can still have a running onboarding environment.
-Create a missing worker configuration with `dot_bridge cloudenv create`.
-Clear a broken saved selection with `dot_bridge cloudenv select default`.
+Create a missing worker configuration with `dot_bridge configuration create`.
+Clear a broken saved selection with `dot_bridge configuration select default`.
 
 The bridge calls `EnvironmentConfigService/CompleteOnboardingDraftApproval` to finish approval.
 Snapshots request an onboarding thread with `start_thread=true`. Standalone drafts use `start_thread=false`.
@@ -101,7 +101,7 @@ Never discard an approved draft or remove reservation files by hand.
 Check `dot_bridge doctor` for blocked profile and account reservations. Age alone cannot release them.
 Select by full name or complete scoped ID. Output uses hashes unless you request IDs.
 
-Run `dot_bridge cloudenv update` to resume approval. The bridge reuses the key and operation.
+Run `dot_bridge configuration update` to resume approval. The bridge reuses the key and operation.
 Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
 Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
 
@@ -167,7 +167,7 @@ The `--out` option selects report paths. Use `--skip-git-repo-check` only for a 
 
 ### Dot worker refusals
 
-Check `dot_bridge quota`, `dot_bridge doctor`, `dot_bridge gateway status` or `agent_capabilities(refresh=true)`.
+Check `dot_bridge quota`, `dot_bridge doctor`, `dot_bridge gateway status` or `bridge_capabilities(refresh=true)`.
 Inspect `quota.limits.worker` in the capability result. Check `first_hit_at`, `count`, `observed_at` and `age_s`.
 Worker and room records are separate. Success clears the corresponding refusal.
 Evidence expires after a day. `local_active_workers` counts local active forks.
@@ -200,16 +200,16 @@ A refusal after the due time doubles it. The longest delay is 60 minutes.
 A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
-After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
+After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge dot-worker probe` in that profile.
 The probe can spend Dot credits. An unknown state means there is no current evidence.
 
 If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
 Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
 
-To try once, set `force=true` on `agent_spawn` or `agent_send`.
+To try once, set `force=true` on `worker_spawn` or `worker_send`.
 For the gateway, send `x-dot-bridge-force: 1`.
-For the CLI, add `--force` to `fleet run`, `fleet send`, `workers probe`,
+For the CLI, add `--force` to `fleet run`, `fleet send`, `dot-worker probe`,
 `doctor --live --probe-worker` or `mcp-probe --spawn`. Fleet applies it to the first request only.
 
 A forced request can spend Dot credits. Replay keys still apply.
@@ -243,8 +243,8 @@ Resolve conflicts separately if you edited the block. The skills remain installe
 
 After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
 Review custom changes manually.
-For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
-Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
+For a guarded update use `dot_bridge configuration update --if-release REVISION`.
+Use the `upgrade_revision` from `configuration verify --json`. Verify again if the configuration changes.
 
 Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
 Check the port in a foreign listener warning. Look for the process ID and executable.
@@ -454,14 +454,14 @@ def manual_prose(text):
         ("Unpriced models contribute zero.", "The provider estimate excludes models without prices."),
         (
             "Check `managed_slot.free` after close because a cooldown can outlast the last worker.",
-            "After close, check `managed_slot.free` with `agent_capabilities(refresh=true)`. A cooldown can persist.",
+            "After close, check `managed_slot.free` with `bridge_capabilities(refresh=true)`. A cooldown can persist.",
         ),
         (
-            "Check `missing_outputs` for absent files. Export available files with `agent_result` "
+            "Check `missing_outputs` for absent files. Export available files with `worker_result` "
             "and `export_artifacts=true`.",
             "Check `missing_outputs`. For `outputs_incomplete`, follow `next_call` to retry collection. "
-            "Keep the workspace until the bridge verifies every file. Use `agent_adopt` after owner exit. "
-            "Use `agent_result` with `export_artifacts=true` for the verified files.",
+            "Keep the workspace until the bridge verifies every file. Use `worker_adopt` after owner exit. "
+            "Use `worker_result` with `export_artifacts=true` for the verified files.",
         ),
         (
             "Each managed batch assignment releases its container when it finishes.",
@@ -474,8 +474,8 @@ def manual_prose(text):
             "It also schedules cloud preparation.",
         ),
         (
-            "Check `agent_capabilities` for the account state.",
-            "Check `agent_capabilities(refresh=true)` for the account state.",
+            "Check `bridge_capabilities` for the account state.",
+            "Check `bridge_capabilities(refresh=true)` for the account state.",
         ),
         (
             "for the verified result (normally `xhigh` and `server default`).",
@@ -490,7 +490,7 @@ def manual_prose(text):
         (
             "The server checks workspace roots, running counts and managed slot availability on each call.",
             "Each call checks workspace roots and running counts. "
-            "Call `agent_capabilities(refresh=true)` for slot availability, cloud checks and model settings.",
+            "Call `bridge_capabilities(refresh=true)` for slot availability, cloud checks and model settings.",
         ),
         (
             "A positive `offset` or a `limit` selects one page.",
@@ -503,13 +503,13 @@ def manual_prose(text):
             "Inspect fork sources, seed state and `server_version`. Use `refresh=true` for cloud readiness.",
         ),
         (
-            "Check `queue_reason` and `queued_s` in `agent_list`. A missing cloud configuration",
-            "Check `queue_reason` and `queued_s` in `agent_list`.\n\nA missing cloud configuration",
+            "Check `queue_reason` and `queued_s` in `worker_list`. A missing cloud configuration",
+            "Check `queue_reason` and `queued_s` in `worker_list`.\n\nA missing cloud configuration",
         ),
         (
             "For `remote_archive: pending`, wait for the active turn to finish and repeat close. "
             "For `status: cleanup_pending`, repeat close to check the stop.",
-            "For `remote_archive: pending` or `status: cleanup_pending`, check `agent_list`. "
+            "For `remote_archive: pending` or `status: cleanup_pending`, check `worker_list`. "
             "A fork or its slot can still need cleanup. Follow `retry_advice`. Repeat close after `retry_after_s`.",
         ),
         (
@@ -527,7 +527,7 @@ def manual_prose(text):
         (
             "The server waits through the cool-down and retries container admission.",
             "Set `queue_timeout_s` for the managed queue and fork capacity waits. "
-            "Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.",
+            "Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `worker_list`.",
         ),
         (
             "The turn timeout starts after preparation.",
@@ -537,7 +537,8 @@ def manual_prose(text):
             "- A Tailscale OAuth client limited to that tag (scopes `auth_keys` and `devices:core`). "
             "Put its `client_id=` and `client_secret=` lines in a file and pass it with `--tailscale-oauth-file` "
             "or `DOT_BRIDGE_TS_OAUTH_FILE`. There is no default path.\n"
-            "- The `agent_spawn tailnet=true` path reads `DOT_BRIDGE_TS_OAUTH_FILE` from the MCP server's environment.",
+            "- The `worker_spawn tailnet=true` path reads `DOT_BRIDGE_TS_OAUTH_FILE` from the MCP server's "
+            "environment.",
             "- Keep one UTF-8 credential file on the operator PC. The bridge uses it only locally. "
             "Use `--tailscale-credential-file FILE` or the existing `--tailscale-oauth-file FILE`.\n"
             "- For an API token, open Tailscale Settings, then Keys, then Generate access token. "
@@ -551,18 +552,18 @@ def manual_prose(text):
             "Grant `auth_keys` and `devices:core` write access only for `tag:dot-cloud-workers`. "
             "Save `client_id=` and `client_secret=` on separate lines. "
             "You may revoke the API token after setup. Keep a valid credential for join, leave and reap.\n"
-            "- For `agent_spawn tailnet=true`, set `DOT_BRIDGE_TS_CREDENTIAL_FILE` on the MCP server. "
+            "- For `worker_spawn tailnet=true`, set `DOT_BRIDGE_TS_CREDENTIAL_FILE` on the MCP server. "
             "The bridge also accepts `DOT_BRIDGE_TS_OAUTH_FILE` as a fallback."
             "\n- A managed gateway removes both variables from its child environment. "
             "For automatic joins, start the MCP server directly with the variable set.",
         ),
         (
             "Check `settings.requested`, `settings.confirmed` and `settings.route` on the first answer.",
-            "Use `verbose=true` with `agent_wait` or `agent_result` to check "
+            "Use `verbose=true` with `worker_wait` or `worker_result` to check "
             "`settings.requested`, `settings.confirmed` and `settings.route`.",
         ),
         (
-            " Use `verbose=true` with `agent_wait` or `agent_result` to see full settings again.",
+            " Use `verbose=true` with `worker_wait` or `worker_result` to see full settings again.",
             "",
         ),
         (
@@ -583,22 +584,22 @@ def manual_prose(text):
             "<!--fact:agents.http_extract_mib-->",
         ),
         (
-            "In `agent_capabilities`, the server's `defaults.effort.value` overrides each model's "
+            "In `bridge_capabilities`, the server's `defaults.effort.value` overrides each model's "
             "`catalog_default_effort` unless you specify an effort.",
-            "In `agent_capabilities`, `defaults.effort.value` overrides `catalog_effort_hint` "
+            "In `bridge_capabilities`, `defaults.effort.value` overrides `catalog_effort_hint` "
             "unless you specify an effort.",
         ),
         (
-            "`agent_send timeout_s` sets one follow-up's limit; without it a follow-up inherits the spawn's. "
+            "`worker_send timeout_s` sets one follow-up's limit; without it a follow-up inherits the spawn's. "
             "A turn that runs out ends with `turn_timeout` and keeps its partial text.",
-            "A follow-up inherits the spawn timeout unless you set `timeout_s` on `agent_send`. "
+            "A follow-up inherits the spawn timeout unless you set `timeout_s` on `worker_send`. "
             "<!--fact:agents.turn_clock--><!--/fact--> <!--fact:agents.startup_rule--><!--/fact-->",
         ),
         (
             "With `offset` or `limit`, it writes the selected page. "
             "You can save partial timeout text when `partial=true`.",
             "A positive `offset` or a `limit` selects one page. "
-            "To save a draft after a timeout, call `agent_result` with `save_to` and `allow_partial=true`.",
+            "To save a draft after a timeout, call `worker_result` with `save_to` and `allow_partial=true`.",
         ),
         (
             "Incomplete blocks prevent all writes.",
@@ -628,13 +629,13 @@ def manual_prose(text):
             "Check `inputs_ready` before direct `env_exec`. ",
             "<!--fact:agents.readiness_rule--><!--/fact--> Check `env_status` before direct `env_exec`.\n\n"
             "Check `missing_outputs` for absent files. "
-            "Export available files with `agent_result` and `export_artifacts=true`. "
+            "Export available files with `worker_result` and `export_artifacts=true`. "
             "Use `strip_prefix` to remove a matching folder prefix. Batch exports keep assignment folders.\n\n",
         ),
         (
             " A missing row gives no stop confirmation.",
             "\n\nA missing row cannot confirm a stop. For `unknown` or `ambiguous`, inspect the fork warning. "
-            "If close reports `uncertain_members`, call `agent_wait` before closing again.",
+            "If close reports `uncertain_members`, call `worker_wait` before closing again.",
         ),
         (
             "Bridge limit: one container fork slot per workspace for the bridge host's OS user. "
@@ -647,12 +648,12 @@ def manual_prose(text):
             "Dot limits show up as `server_notice` metadata and `is_throttled` room state. ",
             "Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. "
             "Check `error_code` and `error` for details.\n\n"
-            "The bridge reports recent refusals in `agent_capabilities.quota.limits`. "
+            "The bridge reports recent refusals in `bridge_capabilities.quota.limits`. "
             "See the Dot worker refusals section for reset evidence and force options.\n\n",
         ),
         (
             "s) per call; a longer `timeout` returns `capped_at_s`.",
-            "s) per call. The server refuses longer waits. Call `agent_wait` again to keep waiting.",
+            "s) per call. The server refuses longer waits. Call `worker_wait` again to keep waiting.",
         ),
         (
             "At least 32000. Applied to requests that name none, and advertised.",
@@ -704,7 +705,7 @@ def manual_prose(text):
         (
             "The default tool timeout is 300 seconds.",
             "The default tool timeout is <!--fact:codex.host_timeout_s--><!--/fact--> seconds. Poll "
-            "workers with `agent_wait`. Keep synchronous `env_exec` calls within the host timeout or "
+            "workers with `worker_wait`. Keep synchronous `env_exec` calls within the host timeout or "
             "raise it first.",
         ),
         (
@@ -764,12 +765,12 @@ def manual_prose(text):
             "`/v1/messages/count_tokens`",
         ),
         (
-            "`models`, `workers`, `env`, `tailnet`, `cloudenv`, `contract`",
-            "`models`, `workers`, `env`, `tailnet`, `cloudenv`, `computer`, `replay`, `contract`",
+            "`models`, `dot-worker`, `env`, `tailnet`, `configuration`, `contract`",
+            "`models`, `dot-worker`, `env`, `tailnet`, `configuration`, `local-work`, `replay`, `contract`",
         ),
         (
             "Run `dot_bridge --help` and `dot_bridge tailnet ssh --help`.",
-            "Run `dot_bridge --help` for the command list. See [headless Local Work](#computer) for Linux "
+            "Run `dot_bridge --help` for the command list. See [headless Local Work](#local-work) for Linux "
             "setup. See [replay](#replay) for pending provider requests.",
         ),
         (
@@ -825,12 +826,12 @@ def manual_prose(text):
             "share keys. Repeat the identical request to check a lost reply.",
         ),
         (
-            "After collecting a helper, use `agent_result` to read the whole finished batch again.",
-            "Use `agent_result` to reread a finished batch.\n\nCheck `delivery` on each completion. Another "
+            "After collecting a helper, use `worker_result` to read the whole finished batch again.",
+            "Use `worker_result` to reread a finished batch.\n\nCheck `delivery` on each completion. Another "
             "session can receive `redelivered` after the first collection. The same session sees `reread` "
             "with `legacy_delivery=redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first"
             " receipt. A pending confirmation sets `delivery_pending=true`.\n\nA plain result read leaves "
-            "delivery unchanged. Use `agent_result` with `ack=true` to collect it. For an exclusive claim, "
+            "delivery unchanged. Use `worker_result` with `ack=true` to collect it. For an exclusive claim, "
             "also set `expected_completion_id` to the returned `completion_id`. Act only on `claimed=true`. "
             "A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before manual recovery.\n\n"
             "A prior member claim blocks a batch claim. Confirm an interruption and its recovered answer "
@@ -871,11 +872,11 @@ def manual_prose(text):
         ),
         (
             "The bridge checks the named online configuration before queueing a managed spawn. For stale "
-            "content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and"
+            "content, run `dot_bridge configuration update` once and retry. The update takes the profile lock and"
             " publishes a snapshot using the single container slot.",
             "An unavailable explicit selection blocks admission. The implicit default can fall back to the "
             "base image. Check `source` and `fallback`. The setup of any earlier release is usable. For a setup of an "
-            "unknown version, run `dot_bridge cloudenv update`."
+            "unknown version, run `dot_bridge configuration update`."
             " The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.",
         ),
         (
@@ -904,8 +905,8 @@ def manual_prose(text):
         ),
         (
             "- Codex `exec`'s own Windows sandbox fails outside the app package identity. That is client-side.",
-            "- Headless [Local Work](#computer) requires Linux, Bubblewrap, user namespaces and user "
-            "sign-in. The manual executor ran a command on Linux. The `computer` commands have tests with "
+            "- Headless [Local Work](#local-work) requires Linux, Bubblewrap, user namespaces and user "
+            "sign-in. The manual executor ran a command on Linux. The `local-work` commands have tests with "
             "fakes. Live command acceptance remains open.",
         ),
         (
@@ -923,7 +924,7 @@ def manual_prose(text):
         ),
         (
             "Billing is proven only as availability. Per-turn Dot quota accounting is not attributed.",
-            "Check recent refusals in `agent_capabilities.quota.limits`. They give no account balance.",
+            "Check recent refusals in `bridge_capabilities.quota.limits`. They give no account balance.",
         ),
         (
             "A managed container binding is released after 30 idle minutes, because it holds "
@@ -1040,7 +1041,7 @@ def manual_prose(text):
         if line.startswith("| `model`, `effort` | Default "):
             line = (
                 "| `model`, `effort` | <!--fact:agents.effort_rule--><!--/fact--> "
-                "Check `agent_capabilities(refresh=true)` for valid choices. |"
+                "Check `bridge_capabilities(refresh=true)` for valid choices. |"
             )
         if line.startswith("| `files` | Up to ") and "Connection has <!--fact:" in line:
             line = line.split("A managed worker gets them")[0] + INPUT_ROWS
@@ -1049,7 +1050,7 @@ def manual_prose(text):
 
 
 INPUT_ROWS = (
-    "The same limits apply to `agent_send`. Use `data_base64` and `mimeType` for binary data. |\n"
+    "The same limits apply to `worker_send`. Use `data_base64` and `mimeType` for binary data. |\n"
     "| File sizes | Allow <!--fact:agents.managed_file_mib--><!--/fact--> MiB per file and "
     "<!--fact:agents.managed_total_mib--><!--/fact--> MiB total. The bridge counts decoded bytes. |\n"
     "| Direct inputs | Path text and inline text share <!--fact:agents.inline_kib--><!--/fact--> KiB "
@@ -1194,21 +1195,21 @@ MANUAL_ROWS = (
     ),
     (
         "| `worker_lost`, `worker_released` |",
-        "| `worker_lost` | Worker history is unavailable. Check `next_call` and `agent_list` before retrying. |\n"
+        "| `worker_lost` | Worker history is unavailable. Check `next_call` and `worker_list` before retrying. |\n"
         "| `worker_released` | The worker closed during startup. Spawn again. |\n"
-        "| `closed_generation` | The worker closed. Call `agent_spawn` with a fresh `request_key`. |\n"
+        "| `closed_generation` | The worker closed. Call `worker_spawn` with a fresh `request_key`. |\n"
         "| `file_type_mismatch` | The file header does not match its extension. "
-        "Use `agent_send` to request valid bytes in a base64 block. |\n"
+        "Use `worker_send` to request valid bytes in a base64 block. |\n"
         "| `tailnet_credential_auth_key` | A join key cannot list or delete devices. "
         "Run `dot_bridge tailnet setup` with an API token or OAuth client. |",
     ),
     (
-        "| `agent_adopt` | Take ownership after the previous owner disconnected",
-        "| `agent_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |",
+        "| `worker_adopt` | Take ownership after the previous owner disconnected",
+        "| `worker_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |",
     ),
     (
-        "| `agent_send` | Follow up with a worker or a single assignment.",
-        "| `agent_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule--><!--/fact--> "
+        "| `worker_send` | Follow up with a worker or a single assignment.",
+        "| `worker_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule--><!--/fact--> "
         "Use `interrupt=true` for one member only when the backend supports separate cancellation. |",
     ),
     (
@@ -1228,7 +1229,7 @@ MANUAL_ROWS = (
     (
         "| `dot_worker_limit` | Retryable Dot worker refusal.",
         "| `dot_worker_limit` | Dot refused a worker. Check `quota.limits` and honor `retry_after` when present. |\n"
-        "| `orbit_daily_limit` | Dot reported a daily limit. Check `agent_capabilities` before retrying. |",
+        "| `orbit_daily_limit` | Dot reported a daily limit. Check `bridge_capabilities` before retrying. |",
     ),
     (
         "| `registry_unavailable`, `invalid_registry` |",
@@ -1258,8 +1259,8 @@ MANUAL_ROWS = (
         "`high`, `xhigh` or `max`. |",
     ),
     (
-        "| `agent_capabilities` | Backends and Codex-only",
-        "| `agent_capabilities` | Check backends, models, efforts, windows, limits and workspace "
+        "| `bridge_capabilities` | Backends and Codex-only",
+        "| `bridge_capabilities` | Check backends, models, efforts, windows, limits and workspace "
         "roots. Only Codex reports quota windows. Use `refresh=true` to update them. Inspect fork "
         "sources, seed state, cloud readiness and `server_version`. After release, the managed slot "
         "reports `state: cooldown` and `retry_after_s`. |",
@@ -1273,20 +1274,20 @@ MANUAL_ROWS = (
     (
         "| `input_file_refused`, `input_upload_failed` | `files=",
         "| `input_file_refused` | A path, format or size violates the input rules. Check the file "
-        "roots and limits with `agent_capabilities`. |\n"
-        "| `input_upload_failed` | The upload failed. Check staging with `agent_list`. |",
+        "roots and limits with `bridge_capabilities`. |\n"
+        "| `input_upload_failed` | The upload failed. Check staging with `worker_list`. |",
     ),
     (
         "| `not_owner`, `unknown_id`, `name_in_use` |",
-        "| `not_owner` | Another session owns this worker. After it exits, call `agent_adopt`. |\n"
-        "| `unknown_id` | No worker or resource matches. Check `agent_list` or the resource list. |\n"
-        "| `name_in_use` | A worker already uses that name. Choose another name for `agent_spawn`. |",
+        "| `not_owner` | Another session owns this worker. After it exits, call `worker_adopt`. |\n"
+        "| `unknown_id` | No worker or resource matches. Check `worker_list` or the resource list. |\n"
+        "| `name_in_use` | A worker already uses that name. Choose another name for `worker_spawn`. |",
     ),
     (
         "| `model_not_found`, `unsupported_effort` |",
-        "| `model_not_found` | The catalog lacks this model. Check `agent_capabilities`. |\n"
+        "| `model_not_found` | The catalog lacks this model. Check `bridge_capabilities`. |\n"
         "| `unsupported_effort` | The model or worker cannot use that effort. Dot workers refuse "
-        "`ultra` and `persistent`. Check `agent_capabilities(refresh=true)` for supported efforts. |",
+        "`ultra` and `persistent`. Check `bridge_capabilities(refresh=true)` for supported efforts. |",
     ),
     (
         "Use `dot_bridge analytics --since 1h` or `dot_bridge logs review --since 1h` to see failures",
@@ -1301,7 +1302,7 @@ MANUAL_ROWS = (
         "only `none` or `room`.\n"
         "- Server options include `serve --default-plane subagent` and `--force-plane subagent`.\n"
         "- HTTP accepts `x-dot-bridge-plane: subagent`. Gateway mode accepts `subagent`.\n"
-        "- MCP accepts `agent_spawn backend=codex`.\n"
+        "- MCP accepts `worker_spawn backend=codex`.\n"
         "- CLI routes include `delegate --mode subagent`, `project run alpha review --plane subagent "
         "--allow-codex-credits` and `acp --mode subagent`.",
     ),
@@ -1728,7 +1729,7 @@ For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway co
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
 Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
 
-MCP workers use the assignment's `timeout_s`. An `agent_wait` timeout ends only that wait.
+MCP workers use the assignment's `timeout_s`. A `worker_wait` timeout ends only that wait.
 
 For a missing tool pause, the gateway checks up to three times. Each wait takes up to five seconds.
 Backoff adds up to six seconds. Worker acquisition and service calls can take longer.
@@ -1911,7 +1912,7 @@ A gateway with turn route `dot_worker` uses Dot workers for model calls.
 
 The commands below only start a draft. They give no task to a Dot worker. Use the same profile throughout.
 If the private compute configuration needs setup, create it once. This command also publishes it:
-`dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+`dot_bridge configuration create --compute-configuration "dot-bridge compute"`.
 
 Before allocation, check these points:
 
@@ -1932,15 +1933,16 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
-2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as HANDLE
+2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
-   - For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
+   - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
+   the current
      recovery step. If publication used a custom guest inbox, verify with that inbox. Do this before any update.
    - Correct the reported credential, timer or trust prerequisite first. Then resume the same handle.
    - Stop if the cause is unclear. Keep the handle for cleanup. A refusal can leave a lease allocated.
    - Run a suitable next step as an argument array. Keep the profile and the argument boundaries.
-3. Run one command with `dot_bridge compute ssh HANDLE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
@@ -1949,14 +1951,14 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
-4. Read `expires_at` in `dot_bridge compute status HANDLE --json`.
-   - Checkpoint declared outputs regularly with `dot_bridge compute checkpoint HANDLE --json` and verify copies on
+4. Read `expires_at` in `dot_bridge compute status LEASE --json`.
+   - Checkpoint declared outputs regularly with `dot_bridge compute checkpoint LEASE --json` and verify copies on
      the PC.
-   - Before expiry, request more time with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests
+   - Before expiry, request more time with `dot_bridge compute extend LEASE --ttl 90m --json`. This requests
      90 minutes from now. Check the returned deadline.
    - If the lease changed during observation, request status again.
    - On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
-5. Always run `dot_bridge compute down HANDLE --json` in cleanup. Do this also after a failed command. Do it too
+5. Always run `dot_bridge compute down LEASE --json` in cleanup. Do this also after a failed command. Do it too
    after an interrupted setup that returned a lease. Add `--yes` once you have saved what it lists as `unsaved`.
    - Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can return `state=released`
      without that field.
@@ -1969,13 +1971,13 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 
 Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
 
-1. Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
-2. Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
+1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
+2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
 3. Use paths relative to the server's configured file root. For example, try
-   `compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
-   and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
-4. Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
-5. Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
+   `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
+   and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
+4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
+5. Call `compute_checkpoint(lease="LEASE")` for declared outputs. Always finish with `compute_down(lease="LEASE")`
    (`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
 
 If the session ends early, tell the owner. Do the same if the list is partial. Give the owner the handle and the
@@ -1989,7 +1991,8 @@ COMPUTE = (
 
 compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
 workers and released bridges share. Create and publish it once with
-`dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
+`dot_bridge configuration create --compute-configuration "dot-bridge compute"`. Named configuration paths accept only
+this name.
 
 Start a UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
 allocates a draft on that configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs
@@ -1999,8 +2002,8 @@ Check `core_checks` for admission and `tool_checks` before running optional tool
 profile timer. The result includes the handle, the checks and a profile-qualified `next_argv`. Without --json a
 ready lease prints one READY line.
 
-Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main` with
-`dot_bridge compute attach HANDLE`.
+Open a shell or run a command with `dot_bridge compute ssh LEASE -- id -un`, or attach to tmux `main` with
+`dot_bridge compute attach LEASE`.
 
 A login needs a live proof of the lease: owner, container, host key, portal
 and grant. A complete proof that the timer or another login made in the last 3 minutes stands for a new one. Bridge
@@ -2013,7 +2016,7 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy LEASE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 32 connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
 lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
@@ -2025,8 +2028,8 @@ first after about 2 minutes and then after longer waits. Bridge limit (fixed): 3
 starts a pass at once. `compute down` also copies the outputs of a restarted lease that is not admitted again.
 
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
-`dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
-HANDLE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
+`dot_bridge compute known-host LEASE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
+LEASE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
 
 They get the same decision as `compute ssh`: nothing before the first full admission or after the proof is dropped.
 The KnownHostsCommand of a connection accepts the proof that its ProxyCommand used for another 60 s. While the
@@ -2058,7 +2061,7 @@ until the timer has admitted it again, a guest that does not answer, a container
 A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minutes while an upload waits for a guest or
 container that stands still, if the relay does not say by itself that it lives.
 
-Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
+Forward ports with `dot_bridge compute ssh LEASE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
 stanza, stock ssh does the same on every route: `ssh -N -L 8080:127.0.0.1:80 dev.dbr` opens one port of the lease on
 this PC, `ssh -N -D 1080 dev.dbr` opens a SOCKS port that reaches every port of the lease, and
 `ssh -W 127.0.0.1:80 dev.dbr` connects stdin and stdout with one port.
@@ -2069,12 +2072,12 @@ the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
-tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume LEASE --json`.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. A login
 without `--route` takes the tailnet by itself, beside the others, when the portal and `platform` do not open. Use
-`compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
+`compute ssh LEASE --ssh-target container` for an interactive session on the separately pinned container daemon.
 
 The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
 on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
@@ -2106,7 +2109,8 @@ NAME is optional, for a guest and for a plain container: 1 to 63 lowercase lette
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
 of the profile holds is refused with that lease.
 
-Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
+Each configuration holds one lease. Without `--compute-configuration` a start takes the first configuration of the
+profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
 more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
 option.
@@ -2119,7 +2123,7 @@ A restart keeps /workspace, the SSH key and the lease. It ends running programs,
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
-For a bulk transfer, select the resumable Worker with `dot_bridge compute ssh HANDLE --route rendezvous`. For stock
+For a bulk transfer, select the resumable Worker with `dot_bridge compute ssh LEASE --route rendezvous`. For stock
 SSH, scp or rsync, save the output of `dot_bridge compute ssh-config --route rendezvous` and pass that file to
 OpenSSH with -F. To select rendezvous for auto sessions and generated stanzas in one profile, set
 `bulk_route = "rendezvous"` under `[dot_bridge.compute]` in its config.toml. Select --route portal to use the owner
@@ -2165,9 +2169,10 @@ in it. The normal internet is back then, and the direct way is gone for this lea
 wait, and it also ends what somebody started meanwhile through the service's own client.
 
 If the node is lost while programs run, the bridge restarts nothing. `compute status` then says `no_internet`. Save your
-work and run `dot_bridge compute repair HANDLE --restart`, which ends every program in the container.
+work and run `dot_bridge compute repair LEASE --restart`, which ends every program in the container.
 
-`compute status` and `compute ls` show `direct_tailnet` as direct or relayed, as this PC measured the path to the node,
+`compute status` and `compute list` show `direct_tailnet` as direct or relayed, as this PC measured the path to the
+node,
 `up` if it could not measure it, or `off` with a reason. The end of the lease deletes the node, and `tailnet reap`
 finishes what Tailscale did not accept then.
 
@@ -2184,7 +2189,8 @@ TLS-inspecting proxy, get its CA and DER fingerprint independently from the prox
 that pin against the approved publication before installing the CA.
 
 To select a CA from a bundle or override the packaged inputs, run
-`cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` for the guarded update command. Supply
+`configuration verify --compute-configuration "dot-bridge compute" --guest-inbox DIR` for the guarded update command.
+Supply
 proxy-ca.pem and proxy-ca.sha256 together to select a different trust anchor. The filesystem tools are optional
 overrides. The same `DIR` can also supply pinned podnet, setup.sh and kit.pin.
 
@@ -2224,9 +2230,9 @@ why the guest last ended, for example a kernel fault or no sign of life. The bri
 key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged
 namespaces.
 
-On the PC, use `dot_bridge compute guest-up HANDLE ident` to inspect or manage an existing UML lease. After a
-restart, `compute up --resume HANDLE` certifies its new listener and the same guest identity. Both `compute up` and
-`compute guest-up` take `--net`, `--size` and `--ram-percent`.
+On the PC, use `dot_bridge compute guest ident LEASE` to inspect or manage an existing UML lease. After a
+restart, `compute up --resume LEASE` certifies its new listener and the same guest identity. Both `compute up` and
+`compute guest` take `--net`, `--size` and `--ram-percent`.
 
 The guest hostname is reported under `guest_name`. Every compute command and stock ssh also take that name. The
 Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`. Its actions are `up`, `stop`,
@@ -2252,7 +2258,7 @@ not come up, the router starts without it.
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
 without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
 credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
-`compute up --resume HANDLE`: its router starts again with the session, and the guest goes on.
+`compute up --resume LEASE`: its router starts again with the session, and the guest goes on.
 
 Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
 to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
@@ -2265,7 +2271,7 @@ programs in the guest go on. Connections through the router end. If the guest ha
 ends again within 60 s, the guest and the router both start again. In a guest with an older kernel a small service,
 dot-bridge-link, connects the link.
 
-The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
+The reply of `compute guest` lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
 directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
 confirmed tagged node before READY. Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment
 when credentials are absent.
@@ -2304,12 +2310,12 @@ The tailnet control route uses Tailscale SSH. Tailnet identity and the tailnet S
 22 on each tailnet address must present the enrolled node's Tailscale SSH identity. The lease daemon listens on
 loopback and its port must be unreachable through either tailnet address.
 
-List profile-owned resources with `dot_bridge compute ls --offline`. For a compute draft, inspect its receipt and
-service deadline with `dot_bridge compute status HANDLE --json`. Use `compute extend HANDLE --ttl 90m` to request 90
+List profile-owned resources with `dot_bridge compute list --offline`. For a compute draft, inspect its receipt and
+service deadline with `dot_bridge compute status LEASE --json`. Use `compute extend LEASE --ttl 90m` to request 90
 minutes from now. The original allocation time stays fixed. The bridge verifies the current grant, resumes once if
 needed, and reports the observed expiry and any shortfall.
 
-To renew a lease without further commands, use `compute up --keep 48h` or `compute keep HANDLE --for 48h`,
+To renew a lease without further commands, use `compute up --keep 48h` or `compute keep LEASE --for 48h`,
 `--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
@@ -2320,24 +2326,24 @@ of the start says when.
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
-Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`. The guest checks
+Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint LEASE --json`. The guest checks
 available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts. The result
 gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
 
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules another copy
 within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
-`compute down HANDLE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
+`compute down LEASE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
 15 minutes, frees its configuration without a command. Before that `compute reap` keeps a stopped lease, and
 `compute down` stays pending: the timer copies the outputs if the container comes back.
 
-Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft. Progress goes to stderr. After
+Use `dot_bridge compute down LEASE --json` to checkpoint and retire a running draft. Progress goes to stderr. After
 an acknowledged discard, the command waits up to six minutes until the service calls the machine deleted. A pending
 result includes the cause and recovery command.
 
-Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
-`dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
+Use `dot_bridge compute reap LEASE --dry-run` to inspect pending cleanup, then
+`dot_bridge compute reap LEASE --json` to retry that handle. An absent row reports no active record.
 
-In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
+In a terminal `dot_bridge compute list` prints a table of the leases: size, disk, processes, age, end, kernel and
 profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
 column SEEN tells how long ago, so ls opens no connection.
 
@@ -2452,7 +2458,7 @@ On Windows, a direct `uv tool install --force` cannot replace the files of a run
 start of this document has the command that ends the timer first.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
-command. Until then `compute ls` and `compute status` say since when it waits.
+command. Until then `compute list` and `compute status` say since when it waits.
 
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
@@ -2473,8 +2479,8 @@ question. `env stop` asks by the same rule if the handle is a compute lease.
 
 If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
 record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute
-reap HANDLE` and `compute down HANDLE` say so with the time. Bridge limit (fixed): 180 seconds after the request, the
-lease timer or `compute reap HANDLE` frees the name and the configuration, and you can start again.
+reap HANDLE` and `compute down LEASE` say so with the time. Bridge limit (fixed): 180 seconds after the request, the
+lease timer or `compute reap LEASE` frees the name and the configuration, and you can start again.
 
 If the configuration shows a container, the bridge looks into it first, because another computer of yours can have
 started it. The lease of another computer is left alone, and this start is over. A container with programs or new
@@ -2501,7 +2507,7 @@ The home directory of a direct host (`--plain`) belongs to its user. Toolchains,
 admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
 
 The bridge attests only its own programs, sshd and the CA files. If one of them changed, connections are refused
-with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply` restores it from the installer of
+with its path. `dot_bridge compute repair LEASE` shows what differs and `--apply` restores it from the installer of
 that lease. It works while SSH refuses and keeps a replaced file.
 
 Status of a direct host counts its processes and warns from 60 percent of the limit of about 32,000. It reports
@@ -2562,7 +2568,7 @@ Use `dot_bridge env preflight --target pc` for redacted readiness without execut
 
 The --proxy option on env start and tailnet join setup install a guest shell helper.
 
-Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
+Run `dot_bridge configuration pool add 1` only when you want another configuration.
 Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
@@ -2575,7 +2581,7 @@ teardown_error when cleanup fails.
 Request named outputs before release.
 
 ```text
-agent_spawn(name="rotate",environment="managed",allow_writes=true,files=["a.png"],
+worker_spawn(name="rotate",environment="managed",allow_writes=true,files=["a.png"],
             outputs=["out.png"],prompt="Rotate a.png clockwise into /workspace/out.png")
 ```
 Read native images or resources and the artifacts manifest on page zero of wait or result.
@@ -2585,7 +2591,7 @@ Fetch individual members for deferred batches over 32 MiB. Capture verifies gene
     + f"Capture uses {CAPTURE_SINGLE_KIB} KiB chunks for one path and {CAPTURE_MULTI_KIB} KiB for several paths."
     + """
 
-Use `agent_result(name="rotate",export_artifacts=true,dest="checkpoint")` before close.
+Use `worker_result(name="rotate",export_artifacts=true,dest="checkpoint")` before close.
 
 Pin expected_generation_id and expected_completion_id. Exports are atomic per file and grouped by assignment.
 
@@ -2610,8 +2616,8 @@ TOOL_GROUPS = (
             "dot_start_thread",
             "dot_computers",
             "dot_computer_action",
-            "dot_environment_status",
-            "dot_environment_action",
+            "dot_cloud_computer_status",
+            "dot_cloud_computer_action",
             "dot_runtime_action",
             "dot_automations",
             "dot_automation_action",

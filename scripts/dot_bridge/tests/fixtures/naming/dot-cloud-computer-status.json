@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge environment --action status --json"
+    "command": "dot_bridge dot cloud-computer status --json"
   },
   "phase": "running",
   "status": "connected"

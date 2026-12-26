@@ -155,7 +155,7 @@ function Assert-BridgeIdle {
         $timers = @($inUse | Where-Object { $_.CommandLine -match 'dot_bridge\.compute_maintenance' } | ForEach-Object { $_.ProcessId })
         if ($timers.Count) {
             Write-Output "Process $($timers -join ', ') is the lease timer. It renews your cloud machines and ends by itself after the last one."
-            Write-Output 'List them with dot_bridge compute ls. End each one with dot_bridge compute down NAME.'
+            Write-Output 'List them with dot_bridge compute list. End each one with dot_bridge compute down NAME.'
         }
         Write-Output 'Finish open work, run dot_bridge gateway stop, quit Codex and Claude Code, then run this script again.'
         exit 12

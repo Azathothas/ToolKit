@@ -44,8 +44,8 @@ def groups(root, membership):
     yield root
 
 
-def plan(available, affinity, *, ram_percent=80, size=None, payer="dots", kind="draft", now=None, occupied=()):
-    if payer not in {"dots", "codex"} or kind not in {"draft", "fork", "cloud", "wsl"} or ram_percent not in (80, 90):
+def plan(available, affinity, *, ram_percent=80, size=None, kind="draft", now=None, occupied=()):
+    if kind not in {"draft", "fork", "codex-cloud-task", "local-wsl"} or ram_percent not in (80, 90):
         raise ValueError("invalid guest class or RAM percentage")
     max_cpu, max_mem, free = available
     cpus, mem_mib, disk_gb = max_cpu, max_mem * ram_percent // (100 * MIB), free * 90 // (100 * GB)
@@ -59,7 +59,7 @@ def plan(available, affinity, *, ram_percent=80, size=None, payer="dots", kind="
         raise ValueError("guest size exceeds the available resources or rounds down to zero")
     stamp = (now or datetime.now(UTC)).astimezone(UTC)
     while True:
-        name = f"{cpus}v{mem_mib // 1024}g{disk_gb}d-{payer}-{kind}-{stamp:%Y%m%d%H%M%S}{stamp.microsecond // 1000:03d}"
+        name = f"{cpus}v{mem_mib // 1024}g{disk_gb}d-{kind}-{stamp:%Y%m%d%H%M%S}{stamp.microsecond // 1000:03d}"
         if len(name) > 63:
             raise ValueError("guest name exceeds 63 characters")
         if name not in occupied:
@@ -87,8 +87,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ram-percent", type=int, choices=(80, 90), default=80)
     parser.add_argument("--size", metavar="CPUSvGiBgGBd")
-    parser.add_argument("--kind", choices=("draft", "fork", "cloud", "wsl"), default="draft")
-    parser.add_argument("--payer", choices=("dots", "codex"), default="dots")
+    parser.add_argument("--kind", choices=("draft", "fork", "codex-cloud-task", "local-wsl"), default="draft")
     args = parser.parse_args()
     limits, affinity = measure("/workspace")
     print(json.dumps(plan(limits, affinity, **vars(args))))

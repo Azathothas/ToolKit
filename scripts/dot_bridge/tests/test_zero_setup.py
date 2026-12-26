@@ -201,7 +201,7 @@ def test_managed_batch_and_another_server_queue_in_order(tmp_path, managed, monk
         another = tool(second, "spawn", name="c", prompt="c", environment="managed")["structuredContent"]
         assert another["status"] == "queued" and another["queue_position"] == 2
         # An agent has no env command. It can check the slot with its own tool.
-        assert "agent_capabilities(slot_only=true)" in another["capacity_hint"]
+        assert "bridge_capabilities(slot_only=true)" in another["capacity_hint"]
         assert "dot_bridge env" not in another["capacity_hint"]
         gate.set()
         assert second_started.wait(4)

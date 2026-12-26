@@ -1675,7 +1675,7 @@ class DotsBackendClient:
     def register_computer(self, installation_id: str, display_name: str) -> str:
         """Upsert one Local Work computer. The executor is also its environment."""
         if not installation_id.strip() or not display_name.strip():
-            raise ValidationError("Registration needs a name and installation. Run dot_bridge computer register.")
+            raise ValidationError("Registration needs a name and installation. Run dot_bridge local-work register.")
         reply = self.request_json(
             "POST",
             BACKEND_PATHS["flora_executor"],
@@ -1687,7 +1687,7 @@ class DotsBackendClient:
         )
         executor = reply.get("executor_id") if isinstance(reply, dict) else None
         if not isinstance(executor, str) or not executor.strip():
-            raise BackendError("ChatGPT returned no executor. Retry dot_bridge computer register.")
+            raise BackendError("ChatGPT returned no executor. Retry dot_bridge local-work register.")
         return executor
 
     def computer_action(
@@ -1714,7 +1714,7 @@ class DotsBackendClient:
                 inventory = self._computer_inventory(dot_id, include_cloud=True, include_shareable_computers=True)
                 thread_id = inventory.get("thread_id") if isinstance(inventory, dict) else None
             if not isinstance(thread_id, str) or not thread_id.strip():
-                raise BackendError("Computer list lacks a thread_id. Run dot_bridge computers before connecting.")
+                raise BackendError("Computer list lacks a thread_id. Run dot_bridge dot computers before connecting.")
             params = {"expected_thread_id": thread_id}
         res = self.request_json(
             "POST",

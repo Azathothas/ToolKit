@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_environment_status"
+    "command": "dot_cloud_computer_status"
   },
   "success": {
     "content": [

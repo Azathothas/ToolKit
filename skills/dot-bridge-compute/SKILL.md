@@ -1,15 +1,15 @@
 ---
-name: dot-bridge-cloud
+name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=a5e1d48e81808a3f550881c68d2ea18f63a9f168719179c8b06fe81b45ed044d -->
+<!-- bridge-sha256: PinnedSha256=2af356dda634891d254d48ac01e92367d1c01d0d4f5c49452f4b415591c50313 -->
 
-# dot-bridge-cloud
+# dot-bridge-compute
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for worker_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-compute for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
+Before delegation, check tools/list and bridge_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -42,14 +42,14 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 
 ## Managed worker on the gateway host
 
-Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
+Ask for `worker_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
 
 The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
-It stays there until you delete it with `dot_bridge cloudenv delete NAME`.
+It stays there until you delete it with `dot_bridge configuration delete NAME`.
 The receipt says so in `creates_configuration`.
 
-inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
+inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check worker_list. Wait for exec_ready=true and inputs_ready=true.
 
 Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
 MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
@@ -60,7 +60,7 @@ The gateway request body limit defaults to 64 MiB (--max-body-mib).
 The profile queue separately allows 8 managed jobs and 64 MiB,
 including queued follow-ups.
 
-Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
+Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `worker_list`.
 Set `queue_timeout_s` for queueing. The default is 300 seconds.
 
 The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
@@ -72,8 +72,8 @@ Check `input_route` for the transfer and `route` for the worker. The bridge can 
 Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
 Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
 
-Check `managed_slot` for forks in `agent_capabilities(refresh=true)`.
-Poll `agent_capabilities(slot_only=true)` for the fork alone.
+Check `managed_slot` for forks in `bridge_capabilities(refresh=true)`.
+Poll `bridge_capabilities(slot_only=true)` for the fork alone.
 Run `dot_bridge doctor` for a held reservation.
 Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
 
@@ -81,9 +81,9 @@ For `cleanup_pending`, follow `next_call`. Use `dot_bridge env gc --recheck HAND
 Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
-Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
+Use `dot_bridge configuration pool add 1` only if you want another configuration. It stays until you delete it.
 
-`dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
+`dot_bridge configuration pool update --dry-run` shows which numbered configurations have an older setup.
 Without `--dry-run` it names them, asks and updates one after the other. Each one usually takes 2 to 4 minutes.
 Press Ctrl+C to stop. Run it again to go on.
 Releases before this one cannot use an updated configuration.
@@ -91,9 +91,9 @@ Releases before this one cannot use an updated configuration.
 The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
 Update and delete therefore change only configurations that this computer made, and the question names the risk.
 All others stay as they are and usable. You may know that no other computer runs a machine on one of them.
-Then name it with `--not-in-use` for `cloudenv pool update` or `cloudenv delete`.
+Then name it with `--not-in-use` for `configuration pool update` or `configuration delete`.
 
-`dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
+`dot_bridge configuration delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
 
 Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
@@ -172,7 +172,7 @@ A gateway with turn route `dot_worker` uses Dot workers for model calls.
 
 The commands below only start a draft. They give no task to a Dot worker. Use the same profile throughout.
 If the private compute configuration needs setup, create it once. This command also publishes it:
-`dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+`dot_bridge configuration create --compute-configuration "dot-bridge compute"`.
 
 Before allocation, check these points:
 
@@ -193,15 +193,16 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Otherwise the subagents share one guest. Give each a separate tmux window and output directory.
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
-2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as HANDLE
+2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
-   - For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
+   - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
+   the current
      recovery step. If publication used a custom guest inbox, verify with that inbox. Do this before any update.
    - Correct the reported credential, timer or trust prerequisite first. Then resume the same handle.
    - Stop if the cause is unclear. Keep the handle for cleanup. A refusal can leave a lease allocated.
    - Run a suitable next step as an argument array. Keep the profile and the argument boundaries.
-3. Run one command with `dot_bridge compute ssh HANDLE -- uname -a`. This is the CLI spelling of compute exec.
+3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
@@ -210,14 +211,14 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
-4. Read `expires_at` in `dot_bridge compute status HANDLE --json`.
-   - Checkpoint declared outputs regularly with `dot_bridge compute checkpoint HANDLE --json` and verify copies on
+4. Read `expires_at` in `dot_bridge compute status LEASE --json`.
+   - Checkpoint declared outputs regularly with `dot_bridge compute checkpoint LEASE --json` and verify copies on
      the PC.
-   - Before expiry, request more time with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests
+   - Before expiry, request more time with `dot_bridge compute extend LEASE --ttl 90m --json`. This requests
      90 minutes from now. Check the returned deadline.
    - If the lease changed during observation, request status again.
    - On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
-5. Always run `dot_bridge compute down HANDLE --json` in cleanup. Do this also after a failed command. Do it too
+5. Always run `dot_bridge compute down LEASE --json` in cleanup. Do this also after a failed command. Do it too
    after an interrupted setup that returned a lease. Add `--yes` once you have saved what it lists as `unsaved`.
    - Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can return `state=released`
      without that field.
@@ -230,13 +231,13 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 
 Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
 
-1. Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
-2. Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
+1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
+2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
 3. Use paths relative to the server's configured file root. For example, try
-   `compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
-   and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
-4. Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
-5. Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
+   `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
+   and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
+4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
+5. Call `compute_checkpoint(lease="LEASE")` for declared outputs. Always finish with `compute_down(lease="LEASE")`
    (`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
 
 If the session ends early, tell the owner. Do the same if the list is partial. Give the owner the handle and the
@@ -308,8 +309,8 @@ The other tools of the set only read.
 
 
 A published snapshot can still have a running onboarding environment.
-Create a missing worker configuration with `dot_bridge cloudenv create`.
-Clear a broken saved selection with `dot_bridge cloudenv select default`.
+Create a missing worker configuration with `dot_bridge configuration create`.
+Clear a broken saved selection with `dot_bridge configuration select default`.
 
 The bridge calls `EnvironmentConfigService/CompleteOnboardingDraftApproval` to finish approval.
 Snapshots request an onboarding thread with `start_thread=true`. Standalone drafts use `start_thread=false`.
@@ -327,7 +328,7 @@ Never discard an approved draft or remove reservation files by hand.
 Check `dot_bridge doctor` for blocked profile and account reservations. Age alone cannot release them.
 Select by full name or complete scoped ID. Output uses hashes unless you request IDs.
 
-Run `dot_bridge cloudenv update` to resume approval. The bridge reuses the key and operation.
+Run `dot_bridge configuration update` to resume approval. The bridge reuses the key and operation.
 Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
 Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
 
@@ -467,42 +468,42 @@ dot_bridge replay resolve REF
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
 
-### computer
+### local-work
 
 `Serve Local Work from this Linux computer for a Dot, without a desktop app.`
 
 ```sh
-dot_bridge computer --help
+dot_bridge local-work --help
 ```
 
-Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Run `dot_bridge computer status` before registration. Check for `sandbox=ready`.
+Headless Local Work requires explicit opt-in. On the host, run `codex login` with the same ChatGPT user and workspace. Keep the same profile and Dot throughout. Run `dot_bridge local-work status` before registration. Check for `sandbox=ready`.
 
 Registration, serving and attachment require a working Linux sandbox. Install Bubblewrap (`bwrap`) and enable user namespaces. The bridge refuses to register, serve or attach on Windows.
 
-Run `dot_bridge computer register` once. Run `dot_bridge computer serve` from a dedicated folder without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. With `--allow-unsandboxed`, commands run with your full host permissions for this session. The sandbox check still applies.
+Run `dot_bridge local-work register` once. Run `dot_bridge local-work serve` from a dedicated folder without secrets. The sandbox shares host networking. It mounts this folder read-only at `/work`. With `--allow-unsandboxed`, commands run with your full host permissions for this session. The sandbox check still applies.
 
-In another terminal, run `dot_bridge computer attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Run `dot_bridge computer status` again. Check `registered`, `connected` and `attached`. Wait for `usable=true` before sending work.
+In another terminal, run `dot_bridge local-work attach` when status shows `connected=true`. The desktop stays attached unless you pass `--replace`. Run `dot_bridge local-work status` again. Check `registered`, `connected` and `attached`. Wait for `usable=true` before sending work.
 
-Run `dot_bridge computer detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
+Run `dot_bridge local-work detach` to disconnect this computer. Stopping the service also tries to detach it. Only the ChatGPT UI can delete a registration.
 
-### computer register
+### local-work register
 
 `Register this host or update its name.`
 
 ```sh
-dot_bridge computer register --display-name build-host
+dot_bridge local-work register --display-name build-host
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--display-name DISPLAY_NAME` | `optional` | `Computer name in ChatGPT. Defaults to the host name.` |
 
-### computer serve
+### local-work serve
 
 `Run in the foreground. By default, the executor shares the current directory read-only at /work.`
 
 ```sh
-dot_bridge computer serve
+dot_bridge local-work serve
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -510,12 +511,12 @@ dot_bridge computer serve
 | `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 | `--allow-unsandboxed` | `optional` | `Allow commands with your full host permissions for this run. The sandbox check still applies.` |
 
-### computer attach
+### local-work attach
 
 `Add this computer beside the desktop.`
 
 ```sh
-dot_bridge computer attach
+dot_bridge local-work attach
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -523,24 +524,24 @@ dot_bridge computer attach
 | `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 | `--replace` | `optional` | `Replace existing attachments on this Dot.` |
 
-### computer detach
+### local-work detach
 
 `Disconnect this computer only.`
 
 ```sh
-dot_bridge computer detach
+dot_bridge local-work detach
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--dot DOT` | `optional` | `Dot name. Defaults to the primary Dot.` |
 
-### computer status
+### local-work status
 
 `Check registration, connection, attachment, usability and sandbox.`
 
 ```sh
-dot_bridge computer status
+dot_bridge local-work status
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -552,7 +553,7 @@ dot_bridge computer status
 `Run leases without a Dot worker, and list this profile's leases and the other cloud resources and bridge records it can see.`
 
 ```sh
-dot_bridge compute ls --offline
+dot_bridge compute list --offline
 ```
 
 ### compute up
@@ -566,9 +567,9 @@ dot_bridge compute up dev --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
-| `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
+| `--compute-configuration NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
-| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge cloudenv delete.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -582,21 +583,21 @@ dot_bridge compute up dev --ttl 2h --json
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
-| `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+| `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
-### compute guest-up
+### compute guest
 
-`Manage the UML guest of an owned draft.`
+`Start, stop or inspect the guest of a lease.`
 
 ```sh
-dot_bridge compute guest-up HANDLE ident
+dot_bridge compute guest ident LEASE
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `{up,stop,restart,kill,status,ident}` | `required` | `guest action` |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `--net {passt,podnet}` | `optional` | `Guest network selected on first boot.` |
 | `--ram-percent {80,90}` | `optional` | `Guest share of the container memory limit.` |
 | `--size SIZE` | `optional` | `Explicit allocation such as 4v24g53d.` |
@@ -606,12 +607,12 @@ dot_bridge compute guest-up HANDLE ident
 `Open SSH or run the command after --.`
 
 ```sh
-dot_bridge compute ssh HANDLE -- id -un
+dot_bridge compute ssh LEASE -- id -un
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--host` | `optional` | `Connect to the certified container control plane.` |
+| `--ssh-target {guest,container}` | `optional, default guest` | `The SSH server to reach: the guest (default), or the container that runs it.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
@@ -624,7 +625,7 @@ dot_bridge compute ssh HANDLE -- id -un
 `Attach to tmux main.`
 
 ```sh
-dot_bridge compute attach HANDLE
+dot_bridge compute attach LEASE
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -637,31 +638,31 @@ dot_bridge compute attach HANDLE
 `OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
 
 ```sh
-dot_bridge compute proxy HANDLE.dbr
+dot_bridge compute proxy LEASE.dbr
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--host` | `optional` | `Select the certified container listener.` |
+| `--ssh-target {guest,container}` | `optional, default guest` | `The SSH server to reach: the guest (default), or the container that runs it.` |
 | `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
-| `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
 
 `OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.`
 
 ```sh
-dot_bridge compute known-host HANDLE.dbr
+dot_bridge compute known-host LEASE.dbr
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
 ### compute ssh-config
 
-`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is enough: later leases need no new stanza.`
+`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough: later leases need no new stanza.`
 
 ```sh
 dot_bridge compute ssh-config
@@ -672,12 +673,12 @@ dot_bridge compute ssh-config
 | `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
-### compute ls
+### compute list
 
 `List this profile's leases, Dot workers, held slots, configurations and gateway pools with their management commands. Inspect the gateway with gateway status.`
 
 ```sh
-dot_bridge compute ls --json
+dot_bridge compute list --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -687,18 +688,6 @@ dot_bridge compute ls --json
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
-
-### compute list
-
-`List this profile's leases, Dot workers, held slots, configurations and gateway pools with their management commands. Inspect the gateway with gateway status.`
-
-```sh
-dot_bridge compute list --offline
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `--offline` | `optional` | `Only inspect local records.` |
 
 ### compute top
 
@@ -718,7 +707,7 @@ dot_bridge compute top --json
 `Extend an owned compute lease and verify the service deadline.`
 
 ```sh
-dot_bridge compute extend HANDLE --ttl 90m --json
+dot_bridge compute extend LEASE --ttl 90m --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -732,7 +721,7 @@ dot_bridge compute extend HANDLE --ttl 90m --json
 `Inspect the creation receipt and service deadline for an owned compute draft.`
 
 ```sh
-dot_bridge compute status HANDLE --json
+dot_bridge compute status LEASE --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -745,7 +734,7 @@ dot_bridge compute status HANDLE --json
 `Reconcile pending cleanup for one compute draft.`
 
 ```sh
-dot_bridge compute reap HANDLE --json
+dot_bridge compute reap LEASE --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -759,7 +748,7 @@ dot_bridge compute reap HANDLE --json
 `Copy verified workspace outputs to the profile.`
 
 ```sh
-dot_bridge compute checkpoint HANDLE --json
+dot_bridge compute checkpoint LEASE --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -771,7 +760,7 @@ dot_bridge compute checkpoint HANDLE --json
 `Checkpoint and retire one owned compute draft.`
 
 ```sh
-dot_bridge compute down HANDLE --json
+dot_bridge compute down LEASE --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -833,7 +822,7 @@ dot_bridge compute grow HANDLE 80 --json
 `Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.`
 
 ```sh
-dot_bridge compute repair HANDLE --json
+dot_bridge compute repair LEASE --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -872,7 +861,7 @@ dot_bridge compute autostart status --json
 `Renew a lease until a time you name, or until you turn it off.`
 
 ```sh
-dot_bridge compute keep HANDLE --for 48h --json
+dot_bridge compute keep LEASE --for 48h --json
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -892,7 +881,7 @@ dot_bridge env --help
 
 ### env start
 
-`Start a lease without a model turn. A fork needs a source thread and holds the container fork slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute ls or env status and stop with env stop.`
+`Start a lease without a model turn. A fork needs a source thread and holds the container fork slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute list or env status and stop with env stop.`
 
 ```sh
 dot_bridge env start
@@ -956,7 +945,7 @@ dot_bridge env status --worker NAME
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--show-ids` | `optional` | `Add the raw id of the container, for tools that open their own connection to it.` |
 
@@ -970,7 +959,7 @@ dot_bridge env info --worker NAME
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--docker` | `optional` | `Probe daemon driver, disk usage and available workspace space.` |
 
@@ -984,7 +973,7 @@ dot_bridge env exec --worker NAME -- hostname
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--output-bytes-cap N` | `optional` | `Bytes of stdout/stderr or file data returned (default 65536).` |
 | `--cwd CWD` | `optional` | `Absolute working directory (worker default /workspace).` |
@@ -1001,7 +990,7 @@ dot_bridge env read --worker NAME /workspace/in
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--output-bytes-cap N` | `optional` | `Bytes of stdout/stderr or file data returned (default 65536).` |
 | `PATH` | `required` | `path` |
@@ -1018,7 +1007,7 @@ dot_bridge env write --worker NAME /workspace/in --text data
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `PATH` | `required` | `path` |
 | `--from FROM_FILE` | `choose one in group 1` | `Local file to upload.` |
@@ -1034,7 +1023,7 @@ dot_bridge env ls --worker NAME /workspace
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `PATH` | `required` | `path` |
 
@@ -1048,7 +1037,7 @@ dot_bridge env push --worker NAME input.txt /workspace/in
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `LOCAL` | `required` | `local` |
 | `REMOTE` | `required` | `remote` |
@@ -1063,7 +1052,7 @@ dot_bridge env pull --worker NAME /workspace/in output.txt
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's worker_spawn name, worker key or key-hash prefix from dot-worker list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `REMOTE` | `required` | `remote` |
 | `LOCAL` | `required` | `local` |
@@ -1081,19 +1070,19 @@ dot_bridge env history
 | --- | --- | --- |
 | `--limit N` | `optional, default 50` | `limit` |
 
-### workers
+### dot-worker
 
-`List, probe, clean up or close Dot workers tracked across processes for this profile. Use agent_list for the named workers in one MCP session.`
+`List, probe, clean up or close Dot workers tracked across processes for this profile. Use worker_list for the named workers in one MCP session.`
 
 ```sh
-dot_bridge workers list
+dot_bridge dot-worker list
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
-| `{list,probe,gc,close}` | `required` | `workers action` |
-| `[KEY]` | `optional` | `close: the worker key, or a key-hash prefix from workers list.` |
+| `{list,probe,gc,close}` | `required` | `dot worker action` |
+| `[KEY]` | `optional` | `close: the worker key, or a key-hash prefix from dot-worker list.` |
 | `--model MODEL` | `optional, default gpt-6.2-sol` | `probe: requested model.` |
 | `--effort EFFORT` | `optional, default low` | `probe: requested reasoning effort.` |
 | `--context-window CONTEXT_WINDOW` | `optional` | `Room delegation uses the room-managed window. ASB overrides range from 32000 to 872000. Dot workers: 56000 to the model-specific maximum (models --workers). Use default for the standard window.` |
@@ -1103,11 +1092,11 @@ dot_bridge workers list
 | `--show-ids` | `optional` | `Print raw thread ids and key hashes.` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 
-Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
+Use `dot_bridge dot-worker probe` to test a fork. Review idle entries with `dot_bridge dot-worker gc --dry-run`. Apply with `dot_bridge dot-worker gc`.
 
 These times count after the owner process ended. A later bridge process does the work.
 
-Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
+Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge dot-worker close KEY` for one worker.
 
 ### tailnet
 
@@ -1156,7 +1145,7 @@ dot_bridge tailnet join --worker NAME --tailscale-credential-file FILE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--tailscale-oauth-file, --tailscale-credential-file FILE` | `optional` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
-| `--worker WORKER` | `required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `--worker WORKER` | `required` | `A worker_spawn name, a worker key, or a key-hash prefix.` |
 
 Tailnet setup checks tag policy. Two registration refusals with HTTP 403 stop the join. Check the control_plane_blocked step. Ask for a trusted HTTPS relay with Tailbridge control support. Set DOT_BRIDGE_TS_CONTROL_RELAY or save its URL in `~/.config/dot_bridge/control-relay`. Retry `dot_bridge tailnet join --worker NAME --tailscale-credential-file FILE`.
 
@@ -1171,7 +1160,7 @@ dot_bridge tailnet leave --worker NAME --tailscale-credential-file FILE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--tailscale-oauth-file, --tailscale-credential-file FILE` | `optional` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
-| `--worker WORKER` | `required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `--worker WORKER` | `required` | `A worker_spawn name, a worker key, or a key-hash prefix.` |
 
 ### tailnet reap
 
@@ -1197,7 +1186,7 @@ dot_bridge tailnet ssh --worker NAME -- hostname
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--tailscale-oauth-file, --tailscale-credential-file FILE` | `optional` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
-| `--worker WORKER` | `required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `--worker WORKER` | `required` | `A worker_spawn name, a worker key, or a key-hash prefix.` |
 | `-- ARGV ...` | `optional` | `-- [SSH OPTIONS] [COMMAND]` |
 
 ### tailnet scp
@@ -1211,51 +1200,51 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--tailscale-oauth-file, --tailscale-credential-file FILE` | `optional` | `Local UTF-8 file with one API access token (optional api_key= prefix) or client_id= and client_secret= lines. Overrides DOT_BRIDGE_TS_CREDENTIAL_FILE and its fallback DOT_BRIDGE_TS_OAUTH_FILE.` |
-| `--worker WORKER` | `required` | `An agent_spawn name, a worker key, or a key-hash prefix.` |
+| `--worker WORKER` | `required` | `A worker_spawn name, a worker key, or a key-hash prefix.` |
 | `-- ARGV ...` | `optional` | `-- SRC DST (remote side as :/path)` |
 
-### cloudenv
+### configuration
 
 `Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/.`
 
 ```sh
-dot_bridge cloudenv --help
+dot_bridge configuration --help
 ```
 
-### cloudenv list
+### configuration list
 
 `List every configuration that you own and mark those linked to this profile.`
 
 ```sh
-dot_bridge cloudenv list --json
+dot_bridge configuration list --json
 ```
 
-### cloudenv pool
+### configuration pool
 
-`Add numbered worker configurations or update their setup. Use cloudenv select default to clear a selection and cloudenv delete to remove a configuration.`
+`Add numbered worker configurations or update their setup. Use configuration select default to clear a selection and configuration delete to remove a configuration.`
 
 ```sh
-dot_bridge cloudenv pool --help
+dot_bridge configuration pool --help
 ```
 
-### cloudenv pool add
+### configuration pool add
 
-`Create N numbered worker configurations, each with its own draft slot. They stay until you delete them with cloudenv delete. Use env stop to release a lease.`
+`Create N numbered worker configurations, each with its own draft slot. They stay until you delete them with configuration delete. Use env stop to release a lease.`
 
 ```sh
-dot_bridge cloudenv pool add 1
+dot_bridge configuration pool add 1
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `N` | `required` | `Number of configurations to add.` |
 
-### cloudenv pool update
+### configuration pool update
 
 `Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers (see --not-in-use). One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
-dot_bridge cloudenv pool update --dry-run
+dot_bridge configuration pool update --dry-run
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1266,12 +1255,12 @@ dot_bridge cloudenv pool update --dry-run
 | `--not-in-use` | `optional` | `I know that no other computer runs a machine on the named ones. Update them although this computer has no record that it made them. A machine that runs there all the same keeps the setup of its start.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
-### cloudenv delete
+### configuration delete
 
 `Delete worker configurations for good. Only one that this computer made can go, or any with --not-in-use. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
-dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
+dot_bridge configuration delete 'dot-bridge vm-pool 2' --dry-run
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1282,12 +1271,12 @@ dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
 | `--yes` | `optional` | `Delete without a question.` |
 | `--not-in-use` | `optional` | `I know that no other computer runs a machine on it. Delete it although this computer has no record that it made it. A machine that runs there all the same can no longer be used or stopped.` |
 
-### cloudenv show
+### configuration show
 
 `Show local sources, the published configuration revision and how the worker configuration resolves, including its base configuration fallback.`
 
 ```sh
-dot_bridge cloudenv show
+dot_bridge configuration show
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1296,12 +1285,12 @@ dot_bridge cloudenv show
 | `--script` | `optional` | `Print the rendered install script only (offline).` |
 | `--start-skill` | `optional` | `Print the start skill only (offline).` |
 
-### cloudenv create
+### configuration create
 
 `Create the config once and wait for a ready version.`
 
 ```sh
-dot_bridge cloudenv create
+dot_bridge configuration create
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1309,14 +1298,14 @@ dot_bridge cloudenv create
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
-| `--config-name CONFIG_NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
+| `--compute-configuration NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
 
-### cloudenv update
+### configuration update
 
 `Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
-dot_bridge cloudenv update
+dot_bridge configuration update
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1324,41 +1313,41 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
-| `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
+| `--compute-configuration NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
 | `--guest-inbox GUEST_INBOX` | `optional` | `Override the packaged guest bake inputs for the dedicated compute configuration.` |
-| `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
+| `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by configuration verify.` |
 
-### cloudenv build
+### configuration build
 
 `Run the install in an onboarding environment and snapshot it.`
 
 ```sh
-dot_bridge cloudenv build
+dot_bridge configuration build
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 
-### cloudenv verify
+### configuration verify
 
 `Check the live config against the sources (exit 1 when not).`
 
 ```sh
-dot_bridge cloudenv verify
+dot_bridge configuration verify
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--guest-inbox GUEST_INBOX` | `optional` | `Compare this inbox to the dedicated compute publication.` |
-| `--config-name CONFIG_NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
+| `--compute-configuration NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
 
-### cloudenv offline
+### configuration offline
 
-`The network-disabled config agent_spawn network=false forks onto: show it, or create it once.`
+`The network-disabled config worker_spawn network=false forks onto: show it, or create it once.`
 
 ```sh
-dot_bridge cloudenv offline
+dot_bridge configuration offline
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1366,12 +1355,12 @@ dot_bridge cloudenv offline
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `[{show,create}]` | `optional, default show` | `selection` |
 
-### cloudenv select
+### configuration select
 
 `Choose the worker configuration by name or asenvcfg_ id. Use base for the base configuration or default to clear the choice.`
 
 ```sh
-dot_bridge cloudenv select base
+dot_bridge configuration select base
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1380,7 +1369,7 @@ dot_bridge cloudenv select base
 
 ## Negotiated MCP tools
 
-Replace HANDLE with the worker value from env_start.
+Replace HANDLE with the worker value from env_start and LEASE with a lease from compute_list.
 
 On the client, call only tools that tools/list advertises. The gateway operator sets server flags. Each example shows a tool and its JSON arguments. Check the result for errors before using its data.
 
@@ -1396,7 +1385,7 @@ Personal fields require an explicit request where offered. Keep the default reda
 
 `Copy the outputs to the profile as a verified ZIP.`
 
-`compute_checkpoint({"lease": "HANDLE"})`
+`compute_checkpoint({"lease": "LEASE"})`
 
 Required inputs are `lease`.
 
@@ -1406,7 +1395,7 @@ Check availability for `lease, verbose`.
 
 `Copy the outputs and end the lease. Unsaved work needs yes.`
 
-`compute_down({"lease": "HANDLE"})`
+`compute_down({"lease": "LEASE"})`
 
 Required inputs are `lease`.
 
@@ -1416,7 +1405,7 @@ Check availability for `lease, verbose, yes`.
 
 `Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).`
 
-`compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
+`compute_exec({"argv": ["uname", "-a"], "lease": "LEASE"})`
 
 Required inputs are `lease, argv`.
 
@@ -1426,7 +1415,7 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 `Extend to ttl from now, keep renewed, or grow the guest disk.`
 
-`compute_extend({"lease": "HANDLE", "ttl": "90m"})`
+`compute_extend({"lease": "LEASE", "ttl": "90m"})`
 
 Required inputs are `lease`.
 
@@ -1446,7 +1435,7 @@ Check availability for `offline, verbose`.
 
 `Download from the lease and verify SHA-256.`
 
-`compute_pull({"lease": "HANDLE", "local": "output.txt", "remote": "work/out.txt"})`
+`compute_pull({"lease": "LEASE", "local": "output.txt", "remote": "work/out.txt"})`
 
 Required inputs are `lease, remote, local`.
 
@@ -1456,7 +1445,7 @@ Check availability for `force, lease, local, remote, route, timeout_ms`.
 
 `Upload to the lease and verify SHA-256.`
 
-`compute_push({"lease": "HANDLE", "local": "input.txt", "remote": "work/in.txt"})`
+`compute_push({"lease": "LEASE", "local": "input.txt", "remote": "work/in.txt"})`
 
 Required inputs are `lease, local, remote`.
 
@@ -1466,7 +1455,7 @@ Check availability for `lease, local, remote, route, timeout_ms`.
 
 `Finish pending cleanup of one lease (stdio, no lease: of all).`
 
-`compute_reap({"dry_run": true, "lease": "HANDLE"})`
+`compute_reap({"dry_run": true, "lease": "LEASE"})`
 
 Required inputs are `none`.
 
@@ -1476,7 +1465,7 @@ Check availability for `dry_run, lease, verbose`.
 
 `Live proof, routes, checks, deadline and next step of a lease.`
 
-`compute_status({"lease": "HANDLE"})`
+`compute_status({"lease": "LEASE"})`
 
 Required inputs are `lease`.
 
@@ -1490,7 +1479,7 @@ Check availability for `lease, verbose`.
 
 Required inputs are `none`.
 
-Check availability for `config, group, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `compute_configuration, group, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 

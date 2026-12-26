@@ -1262,7 +1262,7 @@ def test_agent_wait_does_not_end_quiet_worker(h, monkeypatch, tmp_path):
     home = tmp_path / "worker"
     home.mkdir()
     dispatcher = McpDispatcher(
-        resolve_profile(codex_home=home), client_factory=lambda _: bundle, tool_set="agents", max_wait_seconds=5
+        resolve_profile(codex_home=home), client_factory=lambda _: bundle, tool_set="workers", max_wait_seconds=5
     )
     dispatcher.team.pool_factory = lambda _: make_pool(home, bundle.backend, bundle.asb)
     try:

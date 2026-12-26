@@ -86,7 +86,7 @@ def test_probe_standard(tmp_path, services, capsys, monkeypatch):
     monkeypatch.setattr(worker_plane, "WorkerPool", Mock(return_value=pool))
     fake = Mock(return_value={"ok": True})
     monkeypatch.setattr(worker_plane, "workers_command", fake)
-    code, _ = invoke(tmp_path, capsys, "workers", "probe", "--model", MODEL, "--context-window", "default")
+    code, _ = invoke(tmp_path, capsys, "dot-worker", "probe", "--model", MODEL, "--context-window", "default")
     assert code == 0 and fake.call_args.kwargs["context_window"] is None
 
 
@@ -98,7 +98,7 @@ def test_plain_probe_keeps_its_released_behaviour(tmp_path, services, capsys, mo
     monkeypatch.setattr(worker_plane, "WorkerPool", Mock(return_value=Mock()))
     fake = Mock(return_value={"ok": True})
     monkeypatch.setattr(worker_plane, "workers_command", fake)
-    code, _ = invoke(tmp_path, capsys, "workers", "probe", *extra)
+    code, _ = invoke(tmp_path, capsys, "dot-worker", "probe", *extra)
     assert code == 0 and fake.call_args.kwargs["context_window"] is None
 
 
@@ -153,7 +153,7 @@ def test_configuration_listing(compute, services, capsys, monkeypatch):
     services[1].unary.return_value = {
         "data": {"values": [dict(id=n, name=n, is_owner=True) for n in ("blue", "other")]}
     }
-    code, result = invoke(home, capsys, "cloudenv", "list", "--json")
+    code, result = invoke(home, capsys, "configuration", "list", "--json")
     assert code == 0 and result["status"] == "complete"
     assert [(r["name"], r["linked"], r["selected"]) for r in result["configurations"]] == [
         ("blue", True, True),
@@ -161,7 +161,7 @@ def test_configuration_listing(compute, services, capsys, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("name", ["pool", "cloudenv"])
+@pytest.mark.parametrize("name", ["pool", "configuration"])
 def test_missing_verb_names_listing(tmp_path, capsys, name):
     code, result = invoke(tmp_path, capsys, name)
     assert code == 2 and f"{name} list" in result["error"]

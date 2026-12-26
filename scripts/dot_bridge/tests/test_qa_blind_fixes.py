@@ -123,7 +123,7 @@ def test_stdio_answer_text_is_in_structured_content_and_content(tmp_path, dots):
     server = McpDispatcher(
         resolve_profile(codex_home=tmp_path),
         client_factory=lambda ctx: dots,
-        tool_set="agents",
+        tool_set="workers",
         max_wait_seconds=5,
         max_result_chars=3000,
     )
@@ -142,11 +142,11 @@ def test_stdio_answer_text_is_in_structured_content_and_content(tmp_path, dots):
         yield req(1, "initialize", {"clientInfo": {"name": "claude-code", "version": "2"}})
         expect(1)
         tool = "tools/call"
-        yield req(2, tool, {"name": "agent_spawn", "arguments": {"name": "solo", "prompt": "2+2?"}})
+        yield req(2, tool, {"name": "worker_spawn", "arguments": {"name": "solo", "prompt": "2+2?"}})
         expect(2)
-        yield req(3, tool, {"name": "agent_wait", "arguments": {"names": ["solo"], "timeout": 5}})
+        yield req(3, tool, {"name": "worker_wait", "arguments": {"names": ["solo"], "timeout": 5}})
         expect(3)
-        yield req(4, tool, {"name": "agent_result", "arguments": {"name": "solo"}})
+        yield req(4, tool, {"name": "worker_result", "arguments": {"name": "solo"}})
         expect(4)
 
     assert run_stdio_server(server, stdin=stdin(), stdout=out) == 0
@@ -157,12 +157,12 @@ def test_stdio_answer_text_is_in_structured_content_and_content(tmp_path, dots):
     assert ready["text"] == "answer to: 2+2?", "the answer must stay in structuredContent"
     assert wait["content"][0]["text"] == "answer to: 2+2?", "content leads with the answer"
     meta = wait["content"][1]["text"]
-    assert meta.startswith("[agent_wait] name=solo turn=1 status=completed") and "\n" not in meta
+    assert meta.startswith("[worker_wait] name=solo turn=1 status=completed") and "\n" not in meta
     assert "ok" in meta.split() or "effort unverified" in meta
     result = replies[4]["result"]
     assert result["structuredContent"]["text"] == "answer to: 2+2?"
     assert result["content"][0]["text"] == "answer to: 2+2?"
-    assert result["content"][1]["text"].startswith("[agent_result] name=solo turn=1")
+    assert result["content"][1]["text"].startswith("[worker_result] name=solo turn=1")
 
 
 def finish_after(asb, delays):
@@ -320,7 +320,7 @@ def test_async_cloud_env_busy_keeps_its_code_message_and_retry(tmp_path, dots):
     assert pool.attempts == 3
     assert ready["error_code"] == "cloud_env_busy" and ready["retry_after_s"] == 120
     assert "fork or draft slot" in ready["error"]
-    assert "agent_capabilities(slot_only=true)" in ready["error"]
+    assert "bridge_capabilities(slot_only=true)" in ready["error"]
     assert "--draft" not in ready["error"] and "quota" not in ready["error"]
     roster = call(a, "list")["structuredContent"]["agents"][0]
     assert roster["error_code"] == "cloud_env_busy" and roster["retry_after_s"] == 120
@@ -648,7 +648,7 @@ def test_agent_result_saves_and_extracts_under_the_result_root(tmp_path, dots):
     server = McpDispatcher(
         resolve_profile(codex_home=home),
         client_factory=lambda ctx: dots,
-        tool_set="agents",
+        tool_set="workers",
         max_wait_seconds=2,
         result_root=project,
     )
@@ -699,9 +699,9 @@ def test_mcp_cli_passes_the_result_root(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
-    assert cli.main(["--codex-home", str(home), "mcp", "--tool-set", "agents"]) == 0
+    assert cli.main(["--codex-home", str(home), "mcp", "--tool-set", "workers"]) == 0
     assert Path(seen["root"]).resolve() == tmp_path.resolve()
-    assert cli.main(["--codex-home", str(home), "mcp", "--tool-set", "agents", "--result-root", str(home)]) == 0
+    assert cli.main(["--codex-home", str(home), "mcp", "--tool-set", "workers", "--result-root", str(home)]) == 0
     assert Path(seen["root"]) == home
 
 
@@ -958,7 +958,7 @@ def test_a_container_that_never_started_is_cloud_env_busy_not_success(tmp_path, 
         ready["status"] == "failed" and ready["error_code"] == "cloud_env_busy" and 30 <= ready["retry_after_s"] <= 600
     )
     assert "fork or draft slot" in ready["error"]
-    assert "agent_capabilities(slot_only=true)" in ready["error"] and "--draft" not in ready["error"]
+    assert "bridge_capabilities(slot_only=true)" in ready["error"] and "--draft" not in ready["error"]
     assert ready["remote_turn_created"] and not ready["retry_safe"]
     assert len(asb.added) == len(asb.forks) == len(asb.archived) == 1
     call(a, "close", name="cloud")
@@ -1097,9 +1097,9 @@ def test_empty_and_non_empty_answers_both_stay_in_structured_content(tmp_path, d
             "next_offset": None,
             "text": text,
         }
-        content = _answer_content("agent_result", structured)
+        content = _answer_content("worker_result", structured)
         assert structured["text"] == text
         if text:
-            assert content[0]["text"] == text and content[1]["text"].startswith("[agent_result] name=x")
+            assert content[0]["text"] == text and content[1]["text"].startswith("[worker_result] name=x")
         else:
             assert json.loads(content[0]["text"])["text"] == ""

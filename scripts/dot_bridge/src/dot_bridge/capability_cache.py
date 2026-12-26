@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Bound the latency of agent_capabilities without caching admission decisions or workspace state."""
+"""Bound the latency of bridge_capabilities without caching admission decisions or workspace state."""
 
 import threading
 import time

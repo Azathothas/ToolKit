@@ -319,7 +319,7 @@ def test_p1_batch(team):
     a._save(r)
     with pytest.raises(BridgeError) as error:
         a._result("job", None, dict(export_artifacts=True, allow_partial=True), CTX)
-    assert error.value.details["next_call_template"]["tool"] == "agent_spawn"
+    assert error.value.details["next_call_template"]["tool"] == "worker_spawn"
     assert error.value.details["written"] == []
 
 
@@ -354,7 +354,7 @@ def test_stale_spawn(tmp_path, monkeypatch):
     monkeypatch.delenv(cloud.ENV_OVERRIDE, raising=False)
     with pytest.raises(cloud.CloudEnvConfigError) as error:
         cloud.resolve(Cloud([ready_config(start_skill="old")]), tmp_path, use_cache=False)
-    assert "dot_bridge cloudenv update" in str(error.value) and "2 to 4 minutes" in str(error.value)
+    assert "dot_bridge configuration update" in str(error.value) and "2 to 4 minutes" in str(error.value)
 
 
 def older_release(monkeypatch, cfg):
@@ -375,7 +375,7 @@ def test_offer_update(binaries, tmp_path, monkeypatch, capsys, yes, reply, build
                 argv, 0, json.dumps({"issues": [], "auth": {"claims": {"expired": False}}})
             )
         assert str(tmp_path) in argv
-        calls.append(argv[argv.index("cloudenv") + 1])
+        calls.append(argv[argv.index("configuration") + 1])
         if "update" in argv:
             assert argv[argv.index("--if-release") + 1] == report["upgrade_revision"]
             return subprocess.CompletedProcess(argv, 0, json.dumps({"status": "published"}))
@@ -395,7 +395,7 @@ def test_spawn_advice(client, monkeypatch):
     monkeypatch.setattr(cloud.ConfigService, "find_named", lambda *a: [ready_config(start_skill="old")])
     result = spawn(client)
     assert result["error_code"] == "cloud_env_config_error"
-    assert "dot_bridge cloudenv update" in str(result) and "2 to 4 minutes" in str(result)
+    assert "dot_bridge configuration update" in str(result) and "2 to 4 minutes" in str(result)
 
 
 @pytest.mark.parametrize(
@@ -803,7 +803,7 @@ def test_custom_drift_manual_only(tmp_path, monkeypatch):
     plan = {}
     assert post._offer_cloud_update(plan, tmp_path, yes=True, as_json=True) == 0
     detail = plan["cloud_update"]["detail"]
-    assert "installer" in detail and "start skill" in detail and "cloudenv update" in detail
+    assert "installer" in detail and "start skill" in detail and "configuration update" in detail
     run.assert_called_once()
 
 
@@ -828,7 +828,7 @@ def test_setup_decision_requires_terminal(binaries, tmp_path, monkeypatch, capsy
 
 @pytest.mark.parametrize("as_json", [True, False])
 def test_setup_preserves_cleanup(tmp_path, monkeypatch, as_json, capsys):
-    report = {"upgrade_available": True, "upgrade_revision": "a" * 64, "next_call": "dot_bridge cloudenv update"}
+    report = {"upgrade_available": True, "upgrade_revision": "a" * 64, "next_call": "dot_bridge configuration update"}
     updated = {
         "status": "published_cleanup_pending",
         "cleanup": {"state": "cleanup_pending", "private": "marker"},
@@ -878,7 +878,7 @@ def test_guarded_update_reports_actual_publication(snapshot, monkeypatch):
     def run(argv, **kw):
         args = cli._build_parser().parse_args(argv[4:])
         report, code = cloud.cloudenv_command(
-            snapshot.asb, snapshot.home, args.cloudenv_verb, expected_upgrade=getattr(args, "if_release", None)
+            snapshot.asb, snapshot.home, args.configuration_action, expected_upgrade=getattr(args, "if_release", None)
         )
         return subprocess.CompletedProcess(argv, code, json.dumps(report))
 

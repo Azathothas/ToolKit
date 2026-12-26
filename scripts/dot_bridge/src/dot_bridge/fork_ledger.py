@@ -166,7 +166,7 @@ class ForkLedger:
         with self._edit() as data:
             if ref not in data["uncertain"]:
                 if sum(v.get("state") == "open" for v in data["uncertain"].values()) >= MAX_OPEN:
-                    raise OSError("Too many unsettled fork attempts. Run agent_close before retrying.")
+                    raise OSError("Too many unsettled fork attempts. Run worker_close before retrying.")
                 data["uncertain"][ref] = {
                     **({"reservation": reservation} if reservation else {}),
                     "source": source,

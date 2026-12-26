@@ -155,16 +155,14 @@ def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok)
     monkeypatch.setattr(life, "grant_deadline", lambda *_: m["grant"])
     ssh = Mock(return_value=SimpleNamespace(returncode=0 if host_ok else 255, stdout=b"agent"))
     monkeypatch.setattr(session, "ssh", ssh)
-    args = SimpleNamespace(handle=HANDLE, route="auto", host=True, as_json=True)
+    args = SimpleNamespace(handle=HANDLE, route="auto", ssh_target="container", as_json=True)
     out, code = admission.connect(lease.m, args)
     assert (code == 0) == host_ok and bool(out["ssh_argv"]) == host_ok
     assert ssh.call_args.kwargs["host_plane"]
     if host_ok:
         base_plan = admission.derive(lease.m, HANDLE, row)
-        argv = [*admission.prefix(lease.m), "ssh", HANDLE, "--host", "--route", "portal"]
-        base_plan.update(
-            execution_target="container", ssh_argv=argv, next_argv=argv, attach_argv=None, route_chosen="portal"
-        )
+        argv = [*admission.prefix(lease.m), "ssh", HANDLE, "--ssh-target", "container", "--route", "portal"]
+        base_plan.update(ssh_target="container", ssh_argv=argv, next_argv=argv, attach_argv=None, route_chosen="portal")
         for key, value in base_plan.items():
             assert out[key] == value, key
         assert out["host_route"]["ok"]
@@ -415,7 +413,7 @@ def test_host_specific_refusals(lease, monkeypatch, reason):
     monkeypatch.setattr(session, "identity", Mock())
     monkeypatch.setattr(session, "origin", lambda *_: member["ssh"]["origin"])
     monkeypatch.setattr(life, "grant_deadline", lambda *_: row["create_at"] + 10)
-    args = SimpleNamespace(handle=HANDLE, route="portal", host=True, as_json=True)
+    args = SimpleNamespace(handle=HANDLE, route="portal", ssh_target="container", as_json=True)
     out, code = admission.connect(lease.m, args)
     assert code and out["reason"] == reason and out["ssh_argv"] is None
 

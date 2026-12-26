@@ -21,7 +21,7 @@ Describe 'Profile setup and launch defaults' {
         Install-BridgeProfiles $cfg 6>$null
         $script:SetupLines.Count | Should Be 2
         foreach ($line in $script:SetupLines) {
-            $line | Should Match '\.codex\|setup-profile\|--tool-set\|agents\|--default-effort\|xhigh\|--json$'
+            $line | Should Match '\.codex\|setup-profile\|--default-effort\|xhigh\|--json$'
         }
     }
 
@@ -34,7 +34,7 @@ Describe 'Profile setup and launch defaults' {
         }
         Set-Variable -Name DryRun -Value $true
         Invoke-ProfileSetup (Get-ProfileView $cfg demo) 6>$null
-        $script:SetupLine | Should Match '--tool-set\|agents\|--default-effort\|high\|--port\|18537\|--no-max-models\|--dry-run\|--json$'
+        $script:SetupLine | Should Match 'setup-profile\|--default-effort\|high\|--port\|18537\|--no-max-models\|--dry-run\|--json$'
         $cfg.profiles.demo.delegateEffort = 'invalid'
         ((Test-Config $cfg).Errors -join ' ') | Should Match 'delegateEffort'
     }

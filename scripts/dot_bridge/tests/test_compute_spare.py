@@ -909,7 +909,7 @@ def test_warnings_do_not_make_the_wait_longer(monkeypatch):
         (["--codex-home", "HOME", "compute", "proxy", "dev.dbr"], True),
         (["--codex-home", "HOME", "compute", "known-host", "dev.dbr"], True),
         (["--codex-home", "HOME", "compute", "proxy", "--route", "portal", "dev.dbr"], False),
-        (["--codex-home", "HOME", "compute", "proxy", "--host"], False),
+        (["--codex-home", "HOME", "compute", "proxy", "--ssh-target", "container"], False),
         (["--codex-home", "relative", "compute", "proxy", "dev.dbr"], False),
         (["--codex-home", "HOME", "compute", "ssh", "dev.dbr"], False),
     ],

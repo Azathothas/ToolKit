@@ -15,6 +15,7 @@ import pytest
 from provider_harness import TOKEN, sse_events
 
 from dot_bridge import mcp_stdio
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.analytics import AnalyticsLedger, ModelCapabilityResolver, QuotaInspector
 from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
 from dot_bridge.mcp_stdio import McpDispatcher, run_stdio_server
@@ -22,7 +23,7 @@ from dot_bridge.profiles import resolve_profile
 
 
 def tool(number, action, **args):
-    return {"id": number, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": args}}
+    return {"id": number, "method": "tools/call", "params": {"name": worker_tool(action), "arguments": args}}
 
 
 class Pipe:
@@ -59,7 +60,7 @@ def transport(request, tmp_path):
     bundle.sessions.model_resolver.get_catalog.return_value = []
     dispatcher = McpDispatcher(
         resolve_profile(codex_home=tmp_path),
-        tool_set="agents",
+        tool_set="workers",
         client_factory=lambda _: bundle,
         allow_codex_credits=True,
     )
@@ -246,7 +247,7 @@ def cancel(number):
 
 
 def test_http_cancel_scoped_at_capacity(tmp_path, monkeypatch):
-    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="agents")
+    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="workers")
     entered = threading.Barrier(3, timeout=4)
 
     def observe(self, action, args, ctx):
@@ -294,7 +295,7 @@ def test_cancel_wait_and_reuse_id(transport, monkeypatch):
 
 def test_stdio_atomic_lines_and_backpressure(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_stdio, "STDIO_WORKERS", 4)
-    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="agents")
+    dispatcher = McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="workers")
     pipe = Pipe()
     started = threading.Barrier(5, timeout=3)
     finish = threading.Event()

@@ -21,13 +21,13 @@ def test_host_merge_and_backup(tmp_path, target, name, monkeypatch):
     monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: None)
 
     def install(uninstall=False, dry=False):
-        return install_claude(ctx, target, tmp_path, "user", "agents", uninstall, dry)
+        return install_claude(ctx, target, tmp_path, "user", "workers", uninstall, dry)
 
     config = tmp_path / name
     original = '{"unrelated":42,"mcpServers":{"keep":{}}}'
     config.write_text(original)
     args = install(dry=True)["entry"]["args"]
-    assert args[-5:] == ["--codex-home", str(tmp_path), "mcp", "--tool-set", "agents"]
+    assert args[-3:] == ["--codex-home", str(tmp_path), "mcp"]
     assert config.read_text() == original
     result = install()
     assert Path(result["backup_path"]).read_text() == original
@@ -47,7 +47,7 @@ def test_chat_original_shape_and_skill_cleanup(tmp_path):
     path = tmp_path / "claude_desktop_config.json"
     path.write_bytes(b'{"other":42}')
     for uninstall in (False, True):
-        install_claude(ctx, "claude-desktop", tmp_path, "user", "agents", uninstall, False)
+        install_claude(ctx, "claude-desktop", tmp_path, "user", "workers", uninstall, False)
     assert path.read_bytes() == b'{"other":42}'
     result = install_skill(tmp_path, "codex", None, False)
     assert result["skill_current"]

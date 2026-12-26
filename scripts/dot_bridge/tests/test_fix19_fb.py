@@ -84,12 +84,12 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     member = call(a, "result", name="fast")
     assert not member["isError"] and member["structuredContent"]["outcome"] == "worker_failure"
     page = member["structuredContent"]
-    assert page["next_call"]["tool"] == "agent_spawn"
+    assert page["next_call"]["tool"] == "worker_spawn"
     batch = call(a, "result", name="team")["structuredContent"]
     assert batch["next_call"] == dw.read_call(dict(id=page["generation_id"]), "tests", 1, ack=True)
     call(a, "result", **batch["next_call"]["arguments"])
     inspected = call(a, "result", name="team")["structuredContent"]
-    assert inspected["next_call"]["tool"] == "agent_spawn" and inspected["retry_safe"]
+    assert inspected["next_call"]["tool"] == "worker_spawn" and inspected["retry_safe"]
     assert set(args) <= inspected["next_call"]["arguments"].keys()
     batch = call(a, "result", name="team")["structuredContent"]
     assert batch["error_code"] == "batch_failed" and batch["error"].count("Every assignment failed") == 1
@@ -130,11 +130,11 @@ def test_partial_write_success(dispatcher, tmp_path):
 
 def test_partial_flags():
     page = {"status": "failed"}
-    assert not _reports_failure("agent_result", page)
+    assert not _reports_failure("worker_result", page)
     assert page["outcome"] == "worker_failure"
-    assert not _reports_failure("agent_send", dict(page, replayed=True))
-    assert not _reports_failure("agent_wait", dict(ready=[page], pending=[{}]))
-    assert not _reports_failure("agent_wait", dict(ready=[page, {"status": "completed"}]))
+    assert not _reports_failure("worker_send", dict(page, replayed=True))
+    assert not _reports_failure("worker_wait", dict(ready=[page], pending=[{}]))
+    assert not _reports_failure("worker_wait", dict(ready=[page, {"status": "completed"}]))
 
 
 def test_artifact_page(dispatcher):
@@ -170,7 +170,7 @@ def test_pending_read_and_delivery(dispatcher):
         assert page["newer_pending"] and page["pending_turns"] == [2]
         assert not tool(d, "result", name="solo", last_completed=True)["structuredContent"].get("newer_pending")
         running = tool(d, "result", name="solo", turn=2)["structuredContent"]
-        assert running["status"] == "running" and running["next_call"]["tool"] == "agent_wait"
+        assert running["status"] == "running" and running["next_call"]["tool"] == "worker_wait"
     finally:
         done.set()
 
@@ -207,8 +207,8 @@ def test_empty_slice(dispatcher, tmp_path):
 
 def test_unnamed_admission(dispatcher):
     d, _ = dispatcher
-    spawn = d.admit_tool(8, dict(name="agent_spawn", arguments={"assignments": [{"name": "docs"}]}), "")
-    send = d.admit_tool(9, dict(name="agent_send", arguments={"name": "docs-batch"}), "")
+    spawn = d.admit_tool(8, dict(name="worker_spawn", arguments={"assignments": [{"name": "docs"}]}), "")
+    send = d.admit_tool(9, dict(name="worker_send", arguments={"name": "docs-batch"}), "")
     try:
         assert ("", "docs-batch") in spawn.workers
         assert ("", "docs") in send.workers
@@ -223,9 +223,9 @@ def test_wait_validation(dispatcher):
     tool(d, "spawn", name="solo", prompt="work")
     bad = tool(d, "wait", names=["solo", "typo"], timeout=0)
     assert bad["structuredContent"]["code"] == "unknown_id"
-    assert "Check agent_list" in bad["structuredContent"]["error"]
+    assert "Check worker_list" in bad["structuredContent"]["error"]
     bad = tool(d, "wait", timeout=d.team.max_wait + 1)
-    assert bad["isError"] and "agent_wait" in bad["structuredContent"]["error"]
+    assert bad["isError"] and "worker_wait" in bad["structuredContent"]["error"]
     assert wait_ready(d, ["solo"])[0]["text"] == "one"
 
 
@@ -270,7 +270,7 @@ def test_actions(dispatcher):
             retryable=True,
             error_stage="start",
             retry_after_ms=7000,
-            next_call=dict(tool="agent_send", arguments={"name": "batch"}),
+            next_call=dict(tool="worker_send", arguments={"name": "batch"}),
         ),
     )
     t = dict(turn=2, status="failed", assignment="a", settings={"confirmed": {"a": info}})
@@ -288,7 +288,7 @@ def test_actions(dispatcher):
     assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 4, ack=True)
     row["inflight"] = {"5": ["a"]}
     assert team._turn_advice(row, t)["later_turns"] == [4, 5]
-    assert team._turn_advice(row, t)["next_call"]["tool"] == "agent_wait"
+    assert team._turn_advice(row, t)["next_call"]["tool"] == "worker_wait"
     for state in [info, dict(status="needs_input")]:
         first = dict(
             turn=1,
@@ -298,7 +298,7 @@ def test_actions(dispatcher):
         )
         managed = dict(id="g", name="batch", helpers=["a", "b"], environment={"mode": "managed"}, turns=[first])
         action = team._guidance(managed, "a")
-        assert action["next_call_template"]["tool"] == ("agent_spawn" if state == info else "agent_send")
+        assert action["next_call_template"]["tool"] == ("worker_spawn" if state == info else "worker_send")
         assert action["next_call_template"]["arguments"]["expected_generation_id"] == "g"
 
 
@@ -436,7 +436,7 @@ def test_broadcast_refusal_only_retries_one(tmp_path, bundle):
     assert not result["isError"] and page["submission"] == "rejected"
     assert page["remote_archive"] == "not_needed" and page["retry_safe"]
     retry = page["next_call"]
-    assert retry["tool"] == "agent_send" and retry["arguments"]["name"] == "tests"
+    assert retry["tool"] == "worker_send" and retry["arguments"]["name"] == "tests"
     assert retry["arguments"]["expected_generation_id"] == page["generation_id"]
     assert retry["arguments"]["request_key"] and not page["request_key_reusable"]
     bundle.asb.add_user_message = real
@@ -467,7 +467,7 @@ def test_refuse_uncertain_member(dispatcher):
     with pytest.raises(BridgeError, match="worker") as failure:
         dispatcher[0].team._check_history(dict(row, id="g"), "a")
     assert failure.value.code == "worker_lost"
-    assert "agent_spawn" not in str(failure.value) and not failure.value.details["retry_safe"]
+    assert "worker_spawn" not in str(failure.value) and not failure.value.details["retry_safe"]
     assert failure.value.details["next_call"] == dw.read_call(dict(id="g"), "b", 1, ack=True)
     assert dispatcher[0].team._guidance(dict(row, id="g"), "a")["next_call"] == dw.read_call(
         dict(id="g"), "a", 1, verbose=True, ack=True
@@ -542,7 +542,7 @@ def test_cleanup_delay_and_aborted(dispatcher):
         msg = agents._member_error_text(
             {"error_code": "batch_aborted", "diagnostics": {"blocked_by": "sibling", "remote_archive": archive}}
         )
-        assert "sibling" in msg and "archived" not in msg and "agent_send" not in msg
+        assert "sibling" in msg and "archived" not in msg and "worker_send" not in msg
 
 
 def test_inventory_and_wording():
@@ -556,7 +556,7 @@ def test_inventory_and_wording():
     } <= registry.FILES.keys()
     assert "(base64)" in agent_spec.QUESTION_RULE
     assert "parent" in agent_spec.error_text("name_in_use")
-    spawn = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_spawn")
+    spawn = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "worker_spawn")
     assert "lost reply" in spawn["request_key"]["description"]
     with pytest.raises(BridgeError, match="Dot workers require a context window"):
         dw._one_setting("model", "high", agent_spec.DOTS_CONTEXT_WINDOW_MIN - 1, None)
@@ -603,7 +603,7 @@ def test_managed_serial_failure(tmp_path, managed, monkeypatch):
             tool(d, "wait", names=["batch"], timeout=1, all=True)
         assert page["status"] == "partial_failure"
         assert page["failed_members"][0]["name"] == "second"
-        assert page["next_call"]["tool"] == "agent_spawn"
+        assert page["next_call"]["tool"] == "worker_spawn"
         assert tool(d, "result", name="first", turn=1)["structuredContent"]["text"]
     finally:
         d.close()
@@ -618,12 +618,12 @@ def test_pending_snapshot_guidance(tmp_path):
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text("{}", encoding="utf-8")
     report, _ = cloud.cloudenv_command(FakeAsb([ready_config()]), tmp_path, "verify")
-    assert "this configuration" in report["action"] and "cloudenv update" in report["action"]
+    assert "this configuration" in report["action"] and "configuration update" in report["action"]
 
 
 def test_wait_schema_and_retry_text(dispatcher):
     d, _ = dispatcher
     listing = d.handle_message({"id": 11, "method": "tools/list"})["result"]["tools"]
-    timeout = next(t for t in listing if t["name"] == "agent_wait")["inputSchema"]["properties"]["timeout"]
+    timeout = next(t for t in listing if t["name"] == "worker_wait")["inputSchema"]["properties"]["timeout"]
     assert timeout["maximum"] == timeout["default"] == d.team.max_wait
     assert tool(d, "wait", timeout=d.team.max_wait + 1)["structuredContent"]["code"] == "validation_error"

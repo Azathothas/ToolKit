@@ -66,7 +66,7 @@ def test_same_window_all_commands_and_views(tmp_path):
     plain = report(tmp_path, "stats", "--table")
     assert "140+" in plain and "Refused" in plain and "agent" in plain and "all time" not in plain
     assert "Daily models" in report(tmp_path, options="--by day")
-    assert "Inspect agent_result before" not in report(tmp_path, options="--view health")
+    assert "Inspect worker_result before" not in report(tmp_path, options="--view health")
     assert "groups" in report(tmp_path, "analytics", "--group-by plane", document=True)
 
 

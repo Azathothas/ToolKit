@@ -215,7 +215,7 @@ def test_capability_holder_visibility(tmp_path, dots, args, transport):  # noqa:
         ContainerLock.compute(root).acquire(client="fixture", worker=HANDLE, session=HANDLE)
         for scope in (owner, json.dumps(["principal", "second"])):
             mcp_compute._owners(d)[HANDLE] = scope if transport == "stdio" else owner
-            msg = {"id": 7, "method": "tools/call", "params": {"name": "agent_capabilities", "arguments": args}}
+            msg = {"id": 7, "method": "tools/call", "params": {"name": "bridge_capabilities", "arguments": args}}
             transport_args = {} if transport == "stdio" else dict(scope=scope, http_client=("test", ""))
             result = d.handle_message(msg, **transport_args)["result"]["structuredContent"]
             if scope == owner:
@@ -459,7 +459,7 @@ def test_the_queue_names_no_worker_of_another_principal(tmp_path, dots, http):  
         msg = {
             "id": 7,
             "method": "tools/call",
-            "params": {"name": "agent_capabilities", "arguments": {"slot_only": True}},
+            "params": {"name": "bridge_capabilities", "arguments": {"slot_only": True}},
         }
         extra = dict(scope=json.dumps(["principal", "one"]), http_client=("test", "")) if http else {}
         slot = d.handle_message(msg, **extra)["result"]["structuredContent"]["managed_slot"]

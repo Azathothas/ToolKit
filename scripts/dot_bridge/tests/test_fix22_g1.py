@@ -166,7 +166,7 @@ def test_draft_advice(dispatcher, tmp_path, code, include):
         if include:
             assert out["text"] == "draft" and out["next_call"] is None
         else:
-            assert out["next_call"] == dict(tool="agent_result", arguments=args)
+            assert out["next_call"] == dict(tool="worker_result", arguments=args)
     part = call(d, "result", **args, limit=2)
     assert part["text"] == "dr"
     if not include:
@@ -194,7 +194,7 @@ def test_wait_counts():
     from dot_bridge.mcp_stdio import _reports_failure
 
     data = dict(ready=[dict(status=s) for s in ("completed", "failed", "cancelled")])
-    assert not _reports_failure("agent_wait", data)
+    assert not _reports_failure("worker_wait", data)
     assert data["outcome"] == "mixed" and data["counts"] == dict(completed=1, failed=1, cancelled=1)
 
 
@@ -490,7 +490,7 @@ def test_success_pending(dispatcher):
     try:
         page = call(d, "result", name="solo", last_successful=True)
         assert page["status"] in ("running", "queued")
-        assert page["next_call"]["tool"] == "agent_wait"
+        assert page["next_call"]["tool"] == "worker_wait"
     finally:
         gate.set()
         wait_ready(d, ["solo"])
@@ -527,7 +527,7 @@ def test_polaris_bad_files(dispatcher, tmp_path):
         assert raw["status"] == ("outputs_incomplete" if member == "verifylib" else "invalid_files")
         assert raw["artifact_validation"] == "invalid"
         assert raw["selected_turn"] == number and not raw["skipped_turns"]
-        assert not raw["retry_safe"] and "agent_wait" not in raw["error"]
+        assert not raw["retry_safe"] and "worker_wait" not in raw["error"]
         extracted = tool(d, "result", name=member, turn=number, extract_files=True, save_to=member, allow_partial=True)
         if member == "verifylib":
             assert extracted["structuredContent"]["files_incomplete"] == ["broken.txt"]
@@ -604,7 +604,7 @@ def test_polaris_no_available_copy(dispatcher, tmp_path):
     error = reply["structuredContent"]
     assert error["selected_turn"] is None and not error.get("acknowledged")
     assert [x["reason"] for x in error["skipped_turns"]] == ["outputs_incomplete", "artifact_unavailable"]
-    assert error["next_call"]["tool"] == "agent_result"
+    assert error["next_call"]["tool"] == "worker_result"
     assert "export_artifacts" not in error["next_call"]["arguments"]
     inspected = call(d, "result", **error["next_call"]["arguments"])
     assert inspected["status"] != "completed"
@@ -683,7 +683,7 @@ def test_newer_pending_follow_next_call(dispatcher):
         assert history["status"] == completed["status"] == "historical"
         assert history["skipped_turns"][0]["turn"] == 2
         for page in [raw, completed, history]:
-            assert page["next_call"]["tool"] == "agent_wait"
+            assert page["next_call"]["tool"] == "worker_wait"
     finally:
         gate.set()
     ready = call(d, "wait", **history["next_call"]["arguments"])
@@ -756,7 +756,7 @@ def test_unavailable_only_copy_inspection(dispatcher, tmp_path):
     reply = tool(d, "result", name="team", last_successful=True, export_artifacts=True, expected_files=paths, ack=True)
     assert reply["isError"]
     call_info = reply["structuredContent"]["next_call"]
-    assert call_info["tool"] == "agent_result"
+    assert call_info["tool"] == "worker_result"
     inspected = call(d, "result", **call_info["arguments"])
     assert inspected["status"] == "outputs_incomplete" and inspected["available"] is False
     rescue = inspected["next_call"]

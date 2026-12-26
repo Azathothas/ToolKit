@@ -257,12 +257,12 @@ class ContainerLock:
         elif self.durable:
             what = (
                 f"{SLOT_HELD_BY} {who} for {held} s, possibly in another profile. "
-                "If that worker is done, close it with agent_close in its own session. "
+                "If that worker is done, close it with worker_close in its own session. "
                 "If its process is gone, run dot_bridge env gc."
             )
         else:
             what = (
-                f"{SLOT_HELD_BY} {who} for {held} s. If that worker is done, close it with agent_close, "
+                f"{SLOT_HELD_BY} {who} for {held} s. If that worker is done, close it with worker_close, "
                 f"or retry in about {HELD_RETRY_S} s."
             )
         err = CloudEnvBusyError(what, retry_after=HELD_RETRY_S)

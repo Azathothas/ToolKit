@@ -115,7 +115,7 @@ def test_tailnet_env_for_refuses_without_a_way_to_list_computers(tmp_path: Any) 
 def test_agent_close_and_interrupt_are_not_gated_as_destructive() -> None:
     from dot_bridge.mcp_stdio import DESTRUCTIVE_GATED_TOOLS
 
-    assert "agent_close" not in DESTRUCTIVE_GATED_TOOLS
+    assert "worker_close" not in DESTRUCTIVE_GATED_TOOLS
     # Truly destructive tools stay gated on the HTTP gateway.
     assert {"dot_exec_kill", "dot_project_reset", "dot_computer_action"} <= DESTRUCTIVE_GATED_TOOLS
 
@@ -124,5 +124,5 @@ def test_serve_mcp_exposes_agent_tools_and_refuses_files_without_a_root() -> Non
     from dot_bridge.cli import _build_parser
 
     args = _build_parser().parse_args(["serve", "--port", "18999"])
-    assert args.mcp_tool_set == "agents"  # remote clients never see PC- or account-acting tools by default
+    assert args.mcp_tool_set == "workers"  # remote clients never see PC- or account-acting tools by default
     assert args.mcp_result_root is None

@@ -5,7 +5,7 @@ Dot credits pay for the worker plane (forked Dot worker threads, including manag
 them) and the room plane (the Dot itself). These are the defaults and the only automatic choice.
 
 Codex credits pay for the subagent plane: fresh ASB Prewarm threads (`origin="prewarm"`), `delegate --mode
-subagent`, project sessions with `plane=subagent`, MCP `agent_spawn backend=codex` and the gateway plane
+subagent`, project sessions with `plane=subagent`, MCP `worker_spawn backend=codex` and the gateway plane
 `subagent`. They are never a default and never a fallback. They run only when the operator starts the
 process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCodexCredits: true`).
 """

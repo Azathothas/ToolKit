@@ -27,7 +27,7 @@ def test_watch_delivers_records_before_next_event(tmp_path, monkeypatch, capsys,
 
     monkeypatch.setattr(watch.DotsWsClient, "stream_events", events)
     monkeypatch.setattr(cli.AsbClient, "__exit__", Mock(side_effect=cleanup, return_value=None))
-    rc = cli.main(["--codex-home", str(tmp_path), "watch", "--json", "--max-events", "2"])
+    rc = cli.main(["--codex-home", str(tmp_path), "dot", "watch", "--json", "--max-events", "2"])
     assert json.loads(seen[0])["type"] == "watch_started"
     assert json.loads(seen[1])["offset"] == 1
     remaining = capsys.readouterr()
@@ -48,7 +48,7 @@ def test_local_lock_timeout_keeps_busy_diagnosis(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(cli.DotsBackendClient, "list_dots", contend)
     with FileLock(lock.mutex.lock_file):
-        rc = cli.main(["--codex-home", str(tmp_path), "list", "--json"])
+        rc = cli.main(["--codex-home", str(tmp_path), "dot", "list", "--json"])
     captured = capsys.readouterr()
     result = json.loads(captured.out)
     assert rc == 1 and captured.err == ""

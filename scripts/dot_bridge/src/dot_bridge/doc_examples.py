@@ -21,7 +21,7 @@ BRIDGE = HERE.parents[1]
 FENCES = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.M | re.S)
 COMMAND = re.compile(r"""(?:^|\s|/|\\)(dot_bridge|cg_profile)(?:\.(?:ps1|cmd|exe))?['"]?\)?\s+(.+)$""")
 INLINE = re.compile(r"`([^`\n]+)`")
-CALL = re.compile(r"(?:agent|dot|env|compute)_\w+\(.*\)$", re.S)
+CALL = re.compile(r"(?:worker|bridge|dot|env|compute)_\w+\(.*\)$", re.S)
 
 
 def validate_call(call, spec):
@@ -66,7 +66,7 @@ def validate_call(call, spec):
             continue
         check(example_arguments(name, args), json.loads(ad)["inputSchema"])
         if (
-            name == "agent_spawn"
+            name == "worker_spawn"
             and agent_spec.BATCH_INPUT not in args
             and not args.keys() >= set(agent_spec.SOLO_INPUTS)
         ):
@@ -115,7 +115,7 @@ def examples(text, spec, profile_examples):
                 ):
                     raise ValueError(f"Stale schema {name}")
             continue
-        if lang == "text" and re.match(r"(?:agent|dot|env|compute)_\w+\(", body):
+        if lang == "text" and re.match(r"(?:worker|bridge|dot|env|compute)_\w+\(", body):
             for node in ast.parse(body).body:
                 validate_call(ast.get_source_segment(body, node), spec)
                 count += 1

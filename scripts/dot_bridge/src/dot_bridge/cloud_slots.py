@@ -54,8 +54,8 @@ NO_RECORD = (
     "on it"
 )
 UNSEEN = "The service does not say whether another computer runs a machine there. Such a machine"
-UPDATE = "dot_bridge cloudenv pool update"
-DELETE = "dot_bridge cloudenv delete"
+UPDATE = "dot_bridge configuration pool update"
+DELETE = "dot_bridge configuration delete"
 NEEDS_CONFIRMATION = 11
 
 
@@ -159,7 +159,7 @@ def update(
         raise ValidationError("Name the configurations that --not-in-use is about.")
     for name in names:
         if name == CONFIG_NAME:
-            raise ValidationError(f"{name!r} is the default configuration. Run dot_bridge cloudenv update.")
+            raise ValidationError(f"{name!r} is the default configuration. Run dot_bridge configuration update.")
         if not numbered_config_name(name):
             raise ValidationError(f"{name!r} is no numbered configuration such as 'dot-bridge vm-pool 2'.")
     service = ConfigService(asb)
@@ -297,7 +297,7 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     if journal.get("generation") and journal.get("config") == ident:
         return "a build of it is not finished"
     if read_selection(home) in (name, ident):
-        return "this profile selected it. Run dot_bridge cloudenv select default first"
+        return "this profile selected it. Run dot_bridge configuration select default first"
     uses = configured_uses()
     if name not in (CONFIG_NAME, OFFLINE_CONFIG_NAME) and (use := uses.get(name) or uses.get(ident)):
         return use.rstrip(".")

@@ -310,7 +310,7 @@ def test_launch_calls_the_hook_only_for_a_stored_lease(tmp_path, monkeypatch):
     calls = []
     failing = SimpleNamespace(home=tmp_path, start=Mock(side_effect=RuntimeError("no machine")), records=dict)
     monkeypatch.setattr(admission, "allocation_recovery", lambda *a: ["x"])
-    args = cli._build_parser().parse_args(["compute", "up", "--plain", "--config", "dot-bridge compute"])
+    args = cli._build_parser().parse_args(["compute", "up", "--plain", "--compute-configuration", "dot-bridge compute"])
     args.on_lease = lambda: calls.append("lease")
     assert admission.launch(failing, args)[1] == 1 and not calls
     stored = SimpleNamespace(home=tmp_path, start=lambda **k: {"worker": HANDLE}, record=lambda worker: {"compute": {}})

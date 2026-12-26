@@ -10,7 +10,7 @@ import pytest
 from conftest import write_auth_json
 
 from dot_bridge import agents, cli, doc_spec, dot_limits, fileio, gateway, model_health, rescue
-from dot_bridge.agent_spec import DEFAULT_MODEL
+from dot_bridge.agent_spec import DEFAULT_MODEL, worker_tool
 from dot_bridge.errors import SignInMissing, ValidationError, require_sign_in
 from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.model_aliases import choices
@@ -30,7 +30,7 @@ def server(tmp_path, monkeypatch):
 
 
 def call(d, tool, **args):
-    message = {"id": 3, "method": "tools/call", "params": {"name": "agent_" + tool, "arguments": args}}
+    message = {"id": 3, "method": "tools/call", "params": {"name": worker_tool(tool), "arguments": args}}
     result = d.handle_message(message)["result"]
     return result["structuredContent"], result["isError"]
 
@@ -232,7 +232,7 @@ def test_a_taken_name_says_what_to_do(server, monkeypatch):
     failed_worker(server, monkeypatch)
     monkeypatch.setattr(agents, "require_sign_in", lambda *a, **kw: None)
     answer, failed = call(server, "spawn", name="one", prompt="another")
-    assert failed and all(word in answer["error"] for word in ("agent_send", "agent_close", "another name"))
+    assert failed and all(word in answer["error"] for word in ("worker_send", "worker_close", "another name"))
 
 
 def test_the_status_says_who_answers_on_the_port(tmp_path, monkeypatch):
@@ -244,10 +244,10 @@ def test_the_status_says_who_answers_on_the_port(tmp_path, monkeypatch):
 
 
 NEEDED = {
-    "agent_spawn": ("force", "request_key", "outputs", "require_fresh", "ephemeral"),
-    "agent_send": ("interrupt", "steer"),
-    "agent_wait": ("include_text",),
-    "agent_result": (
+    "worker_spawn": ("force", "request_key", "outputs", "require_fresh", "ephemeral"),
+    "worker_send": ("interrupt", "steer"),
+    "worker_wait": ("include_text",),
+    "worker_result": (
         "expected_generation_id",
         "last_completed",
         "ack",
@@ -257,13 +257,13 @@ NEEDED = {
         "extract_files",
         "dest",
     ),
-    "agent_close": ("discard_unread",),
+    "worker_close": ("discard_unread",),
 }
 
 
 def test_the_parameters_that_go_wrong_are_described():
     for mode, tools in doc_spec.listings():
-        if mode != "stdio/agents":
+        if mode != "stdio/workers":
             continue
         for tool in tools:
             fields = tool["inputSchema"]["properties"]

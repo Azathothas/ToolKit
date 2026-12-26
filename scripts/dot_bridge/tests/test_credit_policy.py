@@ -2,7 +2,7 @@
 """Operator ruling 2026-12-14: "dots means always use dots credits, never codex/main credit".
 
 Dot credits (worker plane, room plane) are every default and the only automatic choice. Codex credits (the
-subagent plane: Prewarm threads, delegate/project subagent, agent_spawn backend=codex) run only behind an
+subagent plane: Prewarm threads, delegate/project subagent, worker_spawn backend=codex) run only behind an
 explicit opt-in and are never a fallback."""
 
 from __future__ import annotations
@@ -299,11 +299,11 @@ def test_mcp_tools_default_to_dot_credits_and_refuse_codex_without_the_server_fl
     init = d.handle_message({"id": 0, "method": "initialize", "params": {}})["result"]["instructions"]
     assert "Dot credits are the default" in init and "--allow-codex-credits" in init
     tools = {t["name"]: t for t in d.handle_message({"id": 2, "method": "tools/list"})["result"]["tools"]}
-    assert tools["agent_spawn"]["inputSchema"]["properties"]["backend"]["default"] == "dots"
+    assert tools["worker_spawn"]["inputSchema"]["properties"]["backend"]["default"] == "dots"
     assert tools["dot_delegate"]["inputSchema"]["properties"]["mode"]["default"] == "room"
     assert tools["dot_project_run"]["inputSchema"]["properties"]["plane"]["default"] == "room"
     for tool, args in (
-        ("agent_spawn", dict(name="a", prompt="x", backend="codex")),
+        ("worker_spawn", dict(name="a", prompt="x", backend="codex")),
         ("dot_delegate", dict(task="x", mode="subagent")),
         ("dot_project_run", dict(project_id="p", prompt="x", plane="subagent")),
         ("dot_project_fanout", dict(tasks=[dict(project_id="p", prompt="x")], plane="subagent")),

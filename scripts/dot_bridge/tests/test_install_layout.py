@@ -370,7 +370,7 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     else:
         # Windows cannot replace the launcher of a running client. The update stops and the client goes on.
         client = subprocess.Popen(
-            [bridge, "mcp", "--tool-set", "agents"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
+            [bridge, "mcp", "--tool-set", "workers"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
         )
 
         def count():

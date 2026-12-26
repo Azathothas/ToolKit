@@ -88,10 +88,10 @@ def test_copy_advice(dispatcher, block, cause):
     result = call(d, "result", name="one")
     assert cause in result["suggested_action"].lower()
     read = result["next_call"]
-    if read["tool"] == "agent_result":
+    if read["tool"] == "worker_result":
         result = call(d, "result", **read["arguments"])
     repair = result["next_call"]
-    assert repair["tool"] == "agent_send"
+    assert repair["tool"] == "worker_send"
     message = repair["arguments"]["message"].lower()
     assert "return the complete set of declared file blocks" in message and cause in message
 
@@ -126,7 +126,7 @@ def test_economy(dispatcher):
 
 
 def test_description():
-    fields = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_result")
+    fields = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "worker_result")
     assert "offset or limit only that page" in fields["save_to"]["description"]
 
 
@@ -175,7 +175,7 @@ def test_orphan_manifest(clients, managed):
     exit_at(owner, row)
     result = call(peer, "result", name="job", turn=1)
     assert result["never_captured"] == ["second"]
-    preview = mcp_stdio._answer_content("agent_result", dict(result, text="ANSWER"))[0]["text"]
+    preview = mcp_stdio._answer_content("worker_result", dict(result, text="ANSWER"))[0]["text"]
     assert preview.index("second") < preview.index("ANSWER")
 
 
@@ -204,7 +204,7 @@ def test_adopter_controls(clients, managed, monkeypatch):
             assert reply["error_code"] == "recovering" and reply["retryable"] and reply["retry_after_s"] > 0
             assert reply["next_call"]["arguments"]["expected_generation_id"] == row["id"]
         wait = reply["next_call"]
-        assert wait["tool"] == "agent_wait"
+        assert wait["tool"] == "worker_wait"
         observe = peer.team._observe
 
         def finish_recovery_at_wait(*args, **kwargs):
@@ -239,7 +239,7 @@ def test_pinned_supersession(dispatcher):
     d.team._save(row)
     result = tool(d, "result", name="job", turn=2)["structuredContent"]
     assert result["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="job", turn=3, expected_generation_id=row["id"])
+        tool="worker_result", arguments=dict(name="job", turn=3, expected_generation_id=row["id"])
     )
     assert "turn 3" in result["suggested_action"] and "retry" not in result["suggested_action"].lower()
     assert result["follow_up"] == "superseded" and result["superseded_by"] == 3 and "dropped_turns" not in result

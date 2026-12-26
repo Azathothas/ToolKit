@@ -124,7 +124,7 @@ def test_range_and_eof(dispatcher):
     wait_ready(d, ["solo"])
     for args in (dict(limit=0), dict(offset=-1), dict(offset=4)):
         out = tool(d, "result", name="solo", **args)["structuredContent"]
-        assert "3 characters" in out["error"] and "agent_result" in out["error"]
+        assert "3 characters" in out["error"] and "worker_result" in out["error"]
         assert out["total_chars"] == 3 and out["total_bytes"] == 4
     empty = tool(d, "result", name="solo", offset=3, save_to="empty")["structuredContent"]
     assert "0 to 2" in empty["error"] and empty["total_chars"] == 3
@@ -199,7 +199,7 @@ def test_active_exports(dispatcher, tmp_path):
         for args in (dict(save_to="a"), dict(extract_files=True), dict(export_artifacts=True), dict(turn=1)):
             reply = tool(d, "result", name="one", **args)
             assert not reply["isError"]
-            assert reply["structuredContent"]["next_call"]["tool"] == "agent_wait"
+            assert reply["structuredContent"]["next_call"]["tool"] == "worker_wait"
             assert not (tmp_path / "a").exists()
     finally:
         finish.set()

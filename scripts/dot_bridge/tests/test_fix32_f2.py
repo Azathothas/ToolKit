@@ -139,7 +139,7 @@ def test_descriptions(dispatcher):
     listing = d.handle_message({"id": 2, "method": "tools/list"})["result"]
     desc = {t["name"]: t["description"] for t in listing["tools"]}
     assert len(desc) == 8 and len(json.dumps(listing).encode()) < 8192
-    assert "extract_files" not in desc["agent_spawn"]
+    assert "extract_files" not in desc["worker_spawn"]
     assert all(len(v.split()) >= 5 for v in desc.values()), desc
     assert "exact attached path" in call(d, "capabilities", refresh=True)["return_formats"]["image_copy"]
 

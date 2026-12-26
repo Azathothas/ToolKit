@@ -73,7 +73,7 @@ def test_connection_cut_and_machine_away_during_a_start(farm, monkeypatch):
     monkeypatch.setattr(machines, "call", call)
     monkeypatch.setattr(machine_workers, "SUBMIT_S", 1)
     row = farm.spawn(prompt=farm.count("w") + "SLEEP 1")
-    assert row["submission"] == "pending" and row["next_call"]["tool"] == "agent_wait"
+    assert row["submission"] == "pending" and row["next_call"]["tool"] == "worker_wait"
     farm.session.close()
     farm.connect()
     # A wait ends on time, also while the machine has not refused yet. On a busy PC that takes more than one second.
@@ -125,7 +125,7 @@ def test_restart_of_the_machine(farm):
     end_host(farm.folder / "hosts")  # every process of the machine ends at once
     page = farm.one()
     assert (page["status"], page["error_code"]) == ("interrupted", "interrupted")
-    assert "agent_send" in page["suggested_action"] and Path(page["workdir"]).is_dir()
+    assert "worker_send" in page["suggested_action"] and Path(page["workdir"]).is_dir()
     farm.good("send", name="w", message="go on")
     page = farm.one()
     assert page["status"] == "completed" and "message 2" in page["text"]
@@ -201,7 +201,7 @@ def test_replaced_machine(farm):
     end_host(farm.folder / "hosts")
     os.rename(host / "dir", host / "old")
     page = farm.one()
-    assert page["error_code"] == "worker_lost" and "agent_spawn" in page["suggested_action"]
+    assert page["error_code"] == "worker_lost" and "worker_spawn" in page["suggested_action"]
     farm.good("close", name="w")
     until(lambda: farm.supervisor.value.states["m1"]["state"] == "up")
     farm.spawn(prompt="MODEL new")  # a new token comes by itself

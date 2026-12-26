@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Write a worker's answer, or the files it emitted, into an allowed local folder.
 
-`agent_result(save_to=...)` writes the full answer to one file; `agent_result(extract_files=true)` parses
+`worker_result(save_to=...)` writes the full answer to one file; `worker_result(extract_files=true)` parses
 `=== FILE: relative/path ===` blocks (or ```` ```lang path=relative/path ```` fences) and writes each
 file. Both keep the text out of the caller's context.
 
@@ -170,16 +170,16 @@ def _check_conflicts(entries: list[tuple[str, str]], *, argument: str = "files")
     def conflict(first: tuple[str, str], second: tuple[str, str], reason: str) -> None:
         (path, source), (other, origin) = first, second
         if "save_to" in (source, origin):
-            advice = "Call agent_result with a separate save_to path."
+            advice = "Call worker_result with a separate save_to path."
         elif argument == "extract_files":
             if source == origin:
-                advice = "Call agent_send to request distinct paths."
+                advice = "Call worker_send to request distinct paths."
             else:
-                advice = "Call agent_result separately for each assignment."
+                advice = "Call worker_result separately for each assignment."
         elif argument == "export_artifacts":
-            advice = "Call agent_result without export_artifacts to inspect the original paths."
+            advice = "Call worker_result without export_artifacts to inspect the original paths."
         else:
-            advice = f"Call agent_result with distinct {argument} paths."
+            advice = f"Call worker_result with distinct {argument} paths."
         raise ResultFileError(f"{reason}. {source} {path!r} conflicts with {origin} {other!r}. {advice}")
 
     seen = {}
@@ -598,7 +598,7 @@ class ResultWriter:
                 raise
             raise ResultFileError(
                 f"Publication stopped after {len(committed)} of {len(files)} files ({type(exc).__name__}). "
-                "Check the destination before repeating agent_result.",
+                "Check the destination before repeating worker_result.",
                 details={"written": committed, "status": "partial_failure" if committed else "failed"},
             ) from exc
         return written
@@ -742,13 +742,13 @@ def _check_signature(path: str, body: str | bytes) -> None:
         return
     raise ResultFileError(
         f"{path!r} lacks the {kind.upper()} signature. "
-        f"Call agent_send to request valid bytes in '=== FILE: {path} (base64) ==='.",
+        f"Call worker_send to request valid bytes in '=== FILE: {path} (base64) ==='.",
         code="file_type_mismatch",
     )
 
 
 def _literal_help(path: str | None) -> str:
-    return f"For literal examples, call agent_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
+    return f"For literal examples, call worker_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
 
 
 def _fence_path(info):
@@ -902,7 +902,7 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=N
                 binary = marker.startswith("FILE (base64):")
                 if path.endswith(" (base64)"):
                     if binary:
-                        raise ResultFileError("Duplicate base64 tag. Call agent_send to request one tag.")
+                        raise ResultFileError("Duplicate base64 tag. Call worker_send to request one tag.")
                     path = path.removesuffix(" (base64)")
                     binary = True
                 if not path:
@@ -991,7 +991,7 @@ def file_blocks(
                 body = base64.b64decode(body.replace("\r", "").replace("\n", ""), validate=True)
             except ValueError as exc:
                 raise ResultFileError(
-                    f"Invalid base64 for {path!r}. Call agent_send to request the complete encoded file."
+                    f"Invalid base64 for {path!r}. Call worker_send to request the complete encoded file."
                 ) from exc
             binary = False
         _check_signature(path, body)
@@ -1172,7 +1172,7 @@ class TurnArtifacts:
         from .fileio import atomic_write_bytes
 
         if len(data) != item["bytes"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
-            raise ResultFileError("Workspace bytes changed. Call agent_result for the original turn.")
+            raise ResultFileError("Workspace bytes changed. Call worker_result for the original turn.")
         path = self._blob(generation, turn, item)
         atomic_write_bytes(path, data, private=True)
         self.read({"generation_id": generation, "turn": turn}, item)
@@ -1380,7 +1380,7 @@ class TurnArtifacts:
             except OSError:
                 pass
             raise ResultFileError(
-                "The saved file is missing or corrupt. Call agent_result with turn and export_artifacts=true."
+                "The saved file is missing or corrupt. Call worker_result with turn and export_artifacts=true."
             )
         with self.lock:
             found = self.entries.get(item["id"])
@@ -1392,7 +1392,8 @@ class TurnArtifacts:
             ):
                 raise ResultFileError(
                     "Artifact unavailable in this session or expired. "
-                    "Call agent_result in the original session or ask the worker to recreate the file with agent_send."
+                    "Call worker_result in the original session or ask the worker to recreate the file with "
+                    "worker_send."
                 )
             return found[-1]
 
@@ -1437,21 +1438,21 @@ class TurnArtifacts:
                 raise ResultFileError(
                     f"Artifacts do not match expected_files (missing {missing}, extra {extra}, "
                     f"missing outputs {absent[:20]}). The bridge wrote nothing. "
-                    "Call agent_result without export_artifacts to inspect the available paths."
+                    "Call worker_result without export_artifacts to inspect the available paths."
                 )
         if not files:
             raise ResultFileError(
                 (
                     "Use extract_files=true for this answer. "
                     if "extract_files" in page.get("delivery_modes", ())
-                    else "Read this answer with agent_result. "
+                    else "Read this answer with worker_result. "
                 )
                 + "This turn has no artifacts to export. export_artifacts writes managed /workspace checkpoints "
                 "(declare them with outputs=[paths] on an environment=managed worker) and generated images. "
                 "For '=== FILE: path ===' blocks in the answer, use extract_files=true."
             )
         if prefix and not matched and require_match:
-            raise ResultFileError("No artifact uses that folder. Call agent_result with a matching strip_prefix.")
+            raise ResultFileError("No artifact uses that folder. Call worker_result with a matching strip_prefix.")
         return files
 
     def export(self, page, writer, base, overwrite, *, strip_prefix=None, expected_files=None, plan=None):

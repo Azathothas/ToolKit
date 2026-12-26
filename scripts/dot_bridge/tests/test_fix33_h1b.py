@@ -12,6 +12,7 @@ from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_w3_a import pdf_text
 
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.mcp_stdio import run_stdio_server
 
 
@@ -81,7 +82,7 @@ def test_stdio_window(dispatcher, tmp_path):
 
     def stdin():
         calls = [("initialize", {"clientInfo": {"name": "window-check", "version": "1"}})]
-        calls.extend(("tools/call", dict(name="agent_" + action, arguments=args)) for action, args in WINDOW_CALLS)
+        calls.extend(("tools/call", dict(name=worker_tool(action), arguments=args)) for action, args in WINDOW_CALLS)
         for request_id, (method, params) in enumerate(calls, 1):
             yield json.dumps(dict(jsonrpc="2.0", id=request_id, method=method, params=params)) + "\n"
             reply = stdout.replies.get(timeout=15)

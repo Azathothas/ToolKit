@@ -30,7 +30,7 @@ def test_discovery(dispatcher, tmp_path):
 
 def test_wait_cost_is_discoverable():
     for mode, tools in doc_spec.listings():
-        if "/agents" in mode:
+        if "/workers" in mode:
             assert len(json.dumps({"tools": tools}).encode()) <= 8042, mode
     assert "read" in agent_spec.wait_description()
     guide = (doc_spec.HERE / "delegation.md.in").read_text(encoding="utf-8")
@@ -59,7 +59,7 @@ def test_broken_blocks(dispatcher, tmp_path, declared, rescue):
             assert receipt["status"] == "outputs_incomplete"
             assert receipt["files_incomplete"] == ["lost.txt", "tail.txt"]
             repair = receipt["repair_call"]
-            assert repair["tool"] == "agent_send" and repair["arguments"]["name"] == "worker"
+            assert repair["tool"] == "worker_send" and repair["arguments"]["name"] == "worker"
         assert tool(client, "result", name="worker", extract_files=True)["isError"]
         call(client, "send", **repair["arguments"])
 
@@ -170,7 +170,7 @@ def test_cli_gc_preview_preserves_profile(tmp_path, capsys, populated):
         return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in tmp_path.rglob("*")}
 
     before = snapshot()
-    assert cli.main(["--codex-home", str(tmp_path), "workers", "gc", "--dry-run", "--json"]) == 0
+    assert cli.main(["--codex-home", str(tmp_path), "dot-worker", "gc", "--dry-run", "--json"]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert snapshot() == before
     assert plan["registry_reconciliation"] == dict(pruned=int(populated), orphaned=int(populated))

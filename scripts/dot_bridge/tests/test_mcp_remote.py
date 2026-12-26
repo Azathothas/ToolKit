@@ -14,6 +14,7 @@ from provider_harness import TOKEN, sse_events
 from test_qa_blind_fixes import make_bundle, write_catalog
 from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, notif
 
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.errors import BridgeError
 from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
 from dot_bridge.mcp_stdio import McpDispatcher
@@ -26,7 +27,7 @@ def rpc(method, **params):
 
 
 def call(client, tool, **args):
-    reply = client.post("/mcp", json=rpc("tools/call", name="agent_" + tool, arguments=args))
+    reply = client.post("/mcp", json=rpc("tools/call", name=worker_tool(tool), arguments=args))
     return reply.json()["result"]["structuredContent"]
 
 
@@ -39,7 +40,10 @@ def remote(tmp_path, monkeypatch):
         [{"slug": "gpt-6.2-astra", "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "xhigh"]}],
     )
     dispatcher = McpDispatcher(
-        resolve_profile(codex_home=tmp_path), tool_set="agents", default_effort="xhigh", client_factory=lambda _: bundle
+        resolve_profile(codex_home=tmp_path),
+        tool_set="workers",
+        default_effort="xhigh",
+        client_factory=lambda _: bundle,
     )
     config = HttpGatewayConfig(
         port=0,
@@ -88,7 +92,7 @@ def test_remote_sessions_owners_and_defaults(remote, tmp_path):
     assert cap["models"][0]["catalog_effort_hint"] == "low"
     assert "client-side" in cap["result_root"]
     client.headers["Authorization"] = "Bearer another-token"
-    request = rpc("tools/call", name="agent_spawn", arguments={"name": "other", "prompt": "private prompt"})
+    request = rpc("tools/call", name="worker_spawn", arguments={"name": "other", "prompt": "private prompt"})
     refused = client.post("/mcp", json=request)
     assert refused.status_code == 404 and refused.json()["error"]["code"] == "session_not_found"
     del client.headers["Mcp-Session-Id"]
@@ -116,7 +120,7 @@ def test_remote_files_and_explicit_server_root(remote, tmp_path):
     request["params"]["_meta"] = {"progressToken": "listing"}
     stream = client.post("/mcp", json=request, headers={"Accept": "text/event-stream"})
     assert len(stream.content) < 8192 and sse_events(stream.text)[-1] == reply.json()
-    description = next(t["description"] for t in listing if t["name"] == "agent_result")
+    description = next(t["description"] for t in listing if t["name"] == "worker_result")
     assert "file_output_disabled" in description and "content" in description
     call(client, "spawn", name="build", assignments=[{"name": "impl", "prompt": "emit files"}])
     # Observe completion without consuming the shared inbox before the zero-time SSE wait.
@@ -124,7 +128,7 @@ def test_remote_files_and_explicit_server_root(remote, tmp_path):
     while call(client, "list")["agents"][0]["status"] != "completed":
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    request = rpc("tools/call", name="agent_wait", arguments={"timeout": 0}, _meta={"progressToken": "files"})
+    request = rpc("tools/call", name="worker_wait", arguments={"timeout": 0}, _meta={"progressToken": "files"})
     frames = sse_events(client.post("/mcp", json=request, headers={"Accept": "text/event-stream"}).text)
     assert frames[-2]["params"] == {"progressToken": "files", "progress": 1, "message": "impl completed"}
     assert frames[-1]["result"]["structuredContent"]["ready"]
@@ -169,7 +173,7 @@ def test_wait_stream_delivers_both_assignments_before_completion(remote):
     client, _, asb = remote
     asb.script = lambda *_: []
     call(client, "spawn", name="pair", assignments=[{"name": n, "prompt": "test"} for n in ("impl", "check")])
-    request = rpc("tools/call", name="agent_wait", arguments={"timeout": 6}, _meta={"progressToken": 0})
+    request = rpc("tools/call", name="worker_wait", arguments={"timeout": 6}, _meta={"progressToken": 0})
     with client.stream(
         "POST", "/mcp", json=request, headers={"Accept": "application/json, text/event-stream"}
     ) as response:

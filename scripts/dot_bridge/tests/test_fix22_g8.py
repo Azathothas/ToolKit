@@ -27,16 +27,16 @@ def guides():
     return (
         files[docs.BRIDGE / "README.md"],
         files[docs.SKILLS / "dot-bridge/SKILL.md"],
-        files[docs.SKILLS / "dot-bridge-cloud/SKILL.md"],
+        files[docs.SKILLS / "dot-bridge-compute/SKILL.md"],
     )
 
 
 def test_result_switches_and_budget():
     for mode, tools in doc_spec.listings():
-        if "/agents" not in mode:
+        if "/workers" not in mode:
             continue
         assert len(json.dumps({"tools": tools}).encode()) < 8192, mode
-        result = next(t for t in tools if t["name"] == "agent_result")
+        result = next(t for t in tools if t["name"] == "worker_result")
         description, fields = result["description"], result["inputSchema"]["properties"]
         for word in ("turn", "member", "batch", "pages", "eof"):
             assert word in description, mode
@@ -44,7 +44,7 @@ def test_result_switches_and_budget():
         assert "read" in fields["ack"]["description"] and "next_offset" in fields["offset"]["description"]
         if "save_to" in fields:
             assert "page" in fields["save_to"]["description"]
-        caps = next(t for t in tools if t["name"] == "agent_capabilities")
+        caps = next(t for t in tools if t["name"] == "bridge_capabilities")
         assert "refresh=true" in caps["description"]
 
 
@@ -135,7 +135,7 @@ def test_incomplete_checks(dispatcher, monkeypatch):
     summary = tool(server, "capabilities")["structuredContent"]
     assert summary["status"] == "pending"
     assert summary["fork_seed"]["state"] == "unknown"
-    assert summary["next_call"] == {"tool": "agent_capabilities", "arguments": {"refresh": True}}
+    assert summary["next_call"] == {"tool": "bridge_capabilities", "arguments": {"refresh": True}}
     snapshot["cache"]["refreshing"] = False
     snapshot["cloud_configs"] = {"managed": "unknown"}
     full = follow(server, summary)
@@ -147,7 +147,7 @@ def test_incomplete_checks(dispatcher, monkeypatch):
 
 def follow(client, receipt, **extra):
     step = receipt["next_call"]
-    return tool(client, step["tool"].removeprefix("agent_"), **(step["arguments"] | extra))["structuredContent"]
+    return tool(client, step["tool"].partition("_")[2], **(step["arguments"] | extra))["structuredContent"]
 
 
 @pytest.mark.parametrize("fallback", [True, False])
@@ -192,10 +192,10 @@ def test_fork_sample():
 def test_conditional_upgrade(tmp_path, target, filename):
     hint = documentation.bundle(target)[filename]
     assert "ordinary local work" in hint and len(hint.splitlines()) <= 7
-    assert hint.index("Before delegation") < hint.index("agent_capabilities")
-    for mode in ("agents", "full"):
+    assert hint.index("Before delegation") < hint.index("bridge_capabilities")
+    for mode in ("workers", "full"):
         guide = spec.server_instructions(allow_codex_credits=False, max_wait=30, page_chars=6000, tool_set=mode)
-        assert guide.index("delegation") < guide.index("agent_capabilities")
+        assert guide.index("delegation") < guide.index("bridge_capabilities")
     path = tmp_path / filename
     old = documentation.stamped(
         "<!-- dot_bridge:begin -->\nRead this index before choosing a tool.\n<!-- dot_bridge:end -->\n"
@@ -268,7 +268,7 @@ def test_dropped_send_after_owner_exit(dispatcher, monkeypatch, guides):
     old = tool(client, "result", name="team", turn=2)["structuredContent"]
     assert old["superseded_by"] == 3 and not old["retryable"]
     assert not old["retry_safe"] and old["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="team", turn=3, expected_generation_id=old["generation_id"])
+        tool="worker_result", arguments=dict(name="team", turn=3, expected_generation_id=old["generation_id"])
     )
     assert follow(client, old)["status"] == "completed"
     assert "Never replay unknown or superseded work" in guides[1]

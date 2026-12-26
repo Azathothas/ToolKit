@@ -45,7 +45,7 @@ is the one page to read.
 | ⭐ [`tools/text-tool/`](tools/text-tool/README.md) | one program that writes a file, adds to a file, changes part of a file, and converts line endings, without the shell ever touching the payload. ⭐ It is PUBLISHED for Windows and Linux, so an agent downloads one asset and needs no clone. Its `eol` mode is the whole of `dos2unix` and `unix2dos` |
 | [`tools/repo/`](tools/repo/) | the tools that are NOT gate rules: the mutation harness, open-items reader, `git-sync`, release verifier/tagger, binfmt probe, `deslop`, and licence filler |
 | [`LICENSES/`](LICENSES/README.md) | the SPDX texts `scripts/common/fill-license.sh` reads |
-| [`skills/`](skills/) | nine skills for an agent driving this repository's products: `wsl-toolkit` itself, the agents that run under herdr inside a base (`wsl-toolkit-agents`), `text-tool`, `stormwatch`, `cg-profile`, and the four `dot-bridge` skills (`dot-bridge`, `dot-bridge-cloud`, `dot-bridge-operator`, `dot-bridge-remote`). ⭐ Each stands alone and tells the reader to generate the manual rather than carrying a flag list that rots |
+| [`skills/`](skills/) | nine skills for an agent driving this repository's products: `wsl-toolkit` itself, the agents that run under herdr inside a base (`wsl-toolkit-agents`), `text-tool`, `stormwatch`, `cg-profile`, and the four `dot-bridge` skills (`dot-bridge`, `dot-bridge-compute`, `dot-bridge-operator`, `dot-bridge-remote`). ⭐ Each stands alone and tells the reader to generate the manual rather than carrying a flag list that rots |
 
 Every tool has a `.md` beside it that stands alone. **Read the tool's own page,
 not this one**, before using it.

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from test_fix_f import adopt, server, tool, wait_ready
 
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.errors import BridgeError
 
 pytest_plugins = ["test_fix_f"]
@@ -15,7 +16,7 @@ pytest_plugins = ["test_fix_f"]
 
 def remote(d, principal, action, **args):
     return d.handle_message(
-        {"id": 9, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": args}},
+        {"id": 9, "method": "tools/call", "params": {"name": worker_tool(action), "arguments": args}},
         profile_override=d.profile_ctx,
         http_client=("client", "1"),
         scope=json.dumps([principal, "session"]),

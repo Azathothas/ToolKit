@@ -53,16 +53,16 @@
       "actual": null,
       "expected": "b0b3d6dc480c5b704d1a58a6e191e57b434ca237ee71c037d0cc606e488a2345"
     },
-    "skills/dot-bridge-cloud/SKILL.md": {
+    "skills/dot-bridge-compute/SKILL.md": {
       "status": "missing",
       "action": "install",
-      "path": "profile/skills/dot-bridge-cloud/SKILL.md",
+      "path": "profile/skills/dot-bridge-compute/SKILL.md",
       "creates_folder": true,
       "shared": false,
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "401b5f0b45d034faa99bd32a8feb8878f822191539959f9d170ccd1b2b15bbc0"
+      "expected": "0dfdbef5693312af91e72ebb21a1c27fabddd417b32f2483e453850d149d1065"
     },
     "skills/dot-bridge-remote/SKILL.md": {
       "status": "missing",

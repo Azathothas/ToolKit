@@ -100,18 +100,18 @@ def test_acceptance_checks_server_effort(tmp_path, monkeypatch, override, actual
         if method == "tools/list":
             return {"tools": [{"name": name} for name in mcp_probe._AGENT_TOOLS]}
         args = params["arguments"]
-        if params["name"] == "agent_spawn":
+        if params["name"] == "worker_spawn":
             spawns.append(args)
             row = dict(name=args["name"], turn=1, status="running", model="alpha", effort=actual, effort_source=source)
             return {"structuredContent": row}
-        if params["name"] == "agent_wait":
+        if params["name"] == "worker_wait":
             return {"structuredContent": {"ready": [dict(name=args["names"][0], turn=1, status="completed")]}}
-        if params["name"] == "agent_result":
+        if params["name"] == "worker_result":
             marker = args["name"].removeprefix("acceptance-")
             marker = f"=== FILE: probe.txt ===\n{marker}\n=== END FILE ==="
             row = worker_result(args["name"], "alpha", actual, marker=marker)
             return {"content": [{"text": marker}], "structuredContent": row}
-        assert params["name"] == "agent_close"
+        assert params["name"] == "worker_close"
         return {}
 
     rpc = Mock(return_value=Mock(request=request))

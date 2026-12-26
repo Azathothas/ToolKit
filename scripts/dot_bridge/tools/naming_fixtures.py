@@ -55,18 +55,18 @@ backups prune --dry-run --include-unindexed
 recovery status
 replay status
 logs review
-list
-read
-elicitation message-1
-threads
-threads --thread-id thread-1
-threads --root-only
-computers
-environment --action status
-automations
-activity
-activity --topic-id topic-1
-plugins
+dot list
+dot read
+dot elicitation message-1
+dot threads
+dot threads --thread-id thread-1
+dot threads --root-only
+dot computers
+dot cloud-computer status
+dot automations
+dot activity
+dot activity --topic-id topic-1
+dot plugins
 project list
 project status project-1
 delegate list
@@ -88,10 +88,10 @@ fleet list
 fleet watch --once
 models defaults
 models defaults --dry-run --reset
-compute ls --offline
-cloudenv list
+compute list --offline
+configuration list
 status
-watch --max-events 1
+dot watch --max-events 1
 watch-codex --once events.jsonl
 usage --offline
 analytics --offline
@@ -105,11 +105,11 @@ exec watch --all --max-events 1 --timeout 1
 tailnet status
 env gc --forget {FIXTURE_LEASE} --dry-run
 env preflight --target pc
-workers list
-workers gc --dry-run
-cloudenv show
-cloudenv verify
-cloudenv offline show
+dot-worker list
+dot-worker gc --dry-run
+configuration show
+configuration verify
+configuration offline show
 use status
 use claude --status
 gateway status --port 18426
@@ -129,7 +129,7 @@ doctor --docs-only
 doctor
 contract
 mcp-probe --url https://fixture.invalid/mcp --token-file probe-token
-computer status
+local-work status
 tailnet setup --dry-run
 tailnet reap --dry-run
 update --dry-run
@@ -138,14 +138,14 @@ MCP = {
     "dot_delegate_wait_any": {"ids": ["job-1"]},
     "dot_models": {},
     "dot_quota": {},
-    "agent_list": {},
-    "agent_wait": {"names": ["sample"], "timeout_s": 0},
-    "agent_result": {"name": "sample"},
-    "agent_capabilities": {},
+    "worker_list": {},
+    "worker_wait": {"names": ["sample"], "timeout_s": 0},
+    "worker_result": {"name": "sample"},
+    "bridge_capabilities": {},
     "dot_list": {},
     "dot_read": {},
     "dot_threads": {},
-    "dot_environment_status": {},
+    "dot_cloud_computer_status": {},
     "dot_elicitation_get": {"message_id": "message-1"},
     "dot_computers": {},
     "dot_automations": {},
@@ -521,8 +521,8 @@ COMPUTE_CLI = {
     "compute reap --dry-run": 0,
     f"compute reap {PENDING} --dry-run": 0,
     # The guest control reply comes from a running guest; without a running lease both refuse the same way.
-    f"compute guest-up {ABSENT} status": 1,
-    f"compute guest-up {ABSENT} ident": 1,
+    f"compute guest status {ABSENT}": 1,
+    f"compute guest ident {ABSENT}": 1,
 }
 COMPUTE_MCP = {
     "compute_list": ({"offline": True}, []),
@@ -617,7 +617,7 @@ def render_cli(command, expect=0):
             # The holder of a lease's work lock notes when its process started. Linux reads that outside the inputs.
             stack.enter_context(patch("dot_bridge.worker_plane._process_start", return_value="1"))
         code = cli.main([*argv, "--json"])
-    if command.startswith(("fleet watch", "exec watch", "watch-codex", "watch --")) and not code:
+    if command.startswith(("fleet watch", "exec watch", "watch-codex", "dot watch --")) and not code:
         return [json.loads(line) for line in output.getvalue().splitlines()]
     payload = json.loads(output.getvalue())
     if command in {"doctor", "doctor --local-only"} and code == 1 and payload.get("ok") is False:
@@ -678,7 +678,7 @@ def render():
             "dot_usage": [{"include_history": True}, {"include_breakdown": True}],
             "dot_threads": [{"thread_id": "thread-1"}, {"root_only": True}],
             "dot_list": [{"refresh": True}],
-            "agent_wait": [{"names": ["sample"], "timeout_s": 0, "include_text": False}],
+            "worker_wait": [{"names": ["sample"], "timeout_s": 0, "include_text": False}],
         }.items():
             responses = [render_call(server, name, arguments) for arguments in variants]
             if any(reply["isError"] for reply in responses):

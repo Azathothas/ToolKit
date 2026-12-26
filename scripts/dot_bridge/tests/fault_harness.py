@@ -58,7 +58,7 @@ def client(home, bundle):
     return McpDispatcher(
         resolve_profile(codex_home=home),
         client_factory=lambda ctx: bundle,
-        tool_set="agents",
+        tool_set="workers",
         allow_codex_credits=True,
         max_wait_seconds=3,
     )

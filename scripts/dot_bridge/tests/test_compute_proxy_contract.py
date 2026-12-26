@@ -283,7 +283,7 @@ def test_the_short_way_leaves_everything_else_to_the_complete_command_line():
     plain = ["--codex-home", "x", "compute", "proxy", "dev"]
     assert compute_dial.recognize(plain).handle == "dev"
     for argv in (
-        [*plain, "--host"],
+        [*plain, "--ssh-target", "container"],
         [*plain, "--route", "rendezvous"],
         [*plain, "-h"],
         [*plain, "--base-url", "x"],

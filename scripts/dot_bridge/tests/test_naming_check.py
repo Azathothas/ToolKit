@@ -27,6 +27,16 @@ import naming_scan as S  # noqa: E402
 
 REG = R.load(C.REGISTRY)
 
+
+def before_020():
+    """The registry without the rows that tools/rename_020.py applied, for tests that need a rename still to come."""
+    reg = copy.deepcopy(REG)
+    for row in reg["renames"]["items"]:
+        if "rename_020" in row.pop("applied_in", ""):
+            row["status"] = "proposed"
+    return reg
+
+
 README = """# Bridge
 
 ## Limits
@@ -364,7 +374,7 @@ def test_refused_choice_explained(tree):
 
 
 def test_after_rules_are_pending(tree):
-    res = scan_tree(tree)
+    res = scan_tree(tree, before_020())
     assert hits(res, "mcp_tool_shape", match="agent_spawn", outcome="pending")
     assert hits(res, "error_code_shape", match="weird_code", outcome="pending")
     assert hits(res, "env_var_prefix", match="MY_TOOL_VAR", outcome="pending")
@@ -394,7 +404,7 @@ def test_installed_skill_copy(tree, tmp_path):
 
 
 def test_applied_rename_becomes_strict(tree):
-    reg = copy.deepcopy(REG)
+    reg = before_020()
     next(r for r in reg["renames"]["items"] if r["id"] == "RN-0201")["status"] = "applied"
     res = scan_tree(tree, reg)
     assert hits(res, "rename_applied", match="agent_spawn", outcome="error")
@@ -542,7 +552,8 @@ def test_inventory_fails_when_a_capability_disappears(tree, tmp_path, capsys):
     assert C.main(["--registry", str(reg_file), *base]) == 1
 
 
-def test_inventory_accepts_an_applied_rename(tree, tmp_path):
+def test_inventory_accepts_an_applied_rename(tree, tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "load_registry", lambda path: before_020())
     dump = tmp_path / "dump.json"
     dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
     inv = tmp_path / "inventory.json"
@@ -552,7 +563,7 @@ def test_inventory_accepts_an_applied_rename(tree, tmp_path):
     renamed["mcp"] = {"worker_spawn": renamed["mcp"]["agent_spawn"]}
     dump.write_text(json.dumps(renamed), encoding="utf-8")
     assert C.main(base) == 1
-    reg = copy.deepcopy(REG)
+    reg = before_020()
     next(r for r in reg["renames"]["items"] if r["id"] == "RN-0201")["status"] = "applied"
     assert C.explained("agent_spawn", reg) == "RN-0201"
     assert C.explained("agent_spawn.prompt", reg) == "RN-0201"
@@ -768,7 +779,7 @@ def test_h6_shared_options_per_path_and_exact_renames(tree, tmp_path, capsys):
     dump["cli"][1]["shared_args"] = [{"opts": ["--json"], "dest": "as_json", "choices": None}]
     inv = C.inventory_of(dump)
     assert "gateway --json" in inv["options"]  # a shared parent option is listed under each path
-    reg = copy.deepcopy(REG)
+    reg = before_020()
     reg["renames"]["items"].append(
         {"id": "RN-1099", "group": "G10", "term": "dot", "surface": "cli_name", "from": ["list"], "to": ["dot list"]}
         | {"status": "applied"}
@@ -1027,7 +1038,7 @@ def test_v3_rename_target_already_exists():  # RT-07
 
 
 def test_v3_rename_target_in_the_parser_dump():  # RT-07, against the tree's runtime inventory
-    reg = copy.deepcopy(REG)
+    reg = before_020()
     rn = next(r for r in reg["renames"]["items"] if r["id"] == "RN-0201")
     rn["to"] = ["dot_project_run"] + rn["to"][1:]  # an MCP tool that exists today, not one RN-0201 moves
     inv = {"mcp_tools": ["dot_project_run"], "options": ["gateway --quiet"], "error_codes": [], "env_vars": []}
@@ -1038,10 +1049,10 @@ def test_v3_rename_target_in_the_parser_dump():  # RT-07, against the tree's run
 def test_v3_help_requires():  # RT-16
     audit = copy.deepcopy(AUDIT)
     next(x for x in audit if x["id"] == "P10").pop("requires")
-    assert any("help finding P10" in e and "RN-0201" in e for e in v3_errors(REG, audit))
+    assert any("help finding P10" in e and "RN-0201" in e for e in v3_errors(before_020(), audit))
     audit = copy.deepcopy(AUDIT)
     audit[0]["requires"] = ["RN-9999"]
-    assert any("RN-9999 is not a rename id" in e for e in v3_errors(REG, audit))
+    assert any("RN-9999 is not a rename id" in e for e in v3_errors(before_020(), audit))
     ok = [dict(AUDIT[0], id="X1", proposed="List the Dots of the member this profile is signed in as.")]
     ok[0].pop("requires", None)
     assert not [e for e in v3_errors(REG, ok) if "X1" in e]
@@ -1130,7 +1141,7 @@ def test_released_golden_outputs():
     folder = Path(__file__).parent / "fixtures" / "naming"
     gateway = json.loads((folder / "gateway-status-port-18426.json").read_text(encoding="utf-8"))
     assert gateway["checkout_version"] == "1.2.3+" + "ab" * 32
-    agents = json.loads((folder / "agent_list.json").read_text(encoding="utf-8"))["success"]
+    agents = json.loads((folder / "worker_list.json").read_text(encoding="utf-8"))["success"]
     assert agents["structuredContent"]["server_version"] == "1.2.3+" + "ab" * 6
     assert json.loads(agents["content"][0]["text"]) == agents["structuredContent"]
 
@@ -1155,7 +1166,7 @@ def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path)
 
 @pytest.mark.parametrize("replacement", ["removed", None, [], ["dot_bridge"], "dot_bridge"])
 def test_one_gateway_pool_cannot_lose_its_command(tmp_path, replacement):
-    name = "compute-ls-offline"
+    name = "compute-list-offline"
     fixture = Path(__file__).parent / "fixtures" / "naming" / f"{name}.json"
     prior = json.loads(fixture.read_text(encoding="utf-8"))
     committed = [(name, copy.deepcopy(prior))]
@@ -1290,10 +1301,12 @@ def test_rel020_capabilities_include_every_earlier_line():
     # State files, no capability: one receipt for each key replaced the rolling index of 0.1.17.
     retired = {"D/room-replies.good.json", "D/room-replies.json", "D/room-replies.lock"}
     merged = json.loads((C.NAMING / "inventory-rel020.json").read_text(encoding="utf-8"))["items"]
+    table = json.loads((C.NAMING / "renames-020.json").read_text(encoding="utf-8"))["capabilities"]
     for name in ("released", "dogfood", "c10a"):
         earlier = json.loads((C.NAMING / f"inventory-{name}.json").read_text(encoding="utf-8"))["items"]
         for kind, items in earlier.items():
-            assert not set(items) - set(merged.get(kind, [])) - retired, (name, kind)
+            now = {table.get(kind, {}).get(item, item) for item in items} - {""}
+            assert not now - set(merged.get(kind, [])) - retired, (name, kind)
 
 
 def test_fixture_records_a_nonzero_exit_code(tmp_path):
@@ -1310,9 +1323,9 @@ def test_compute_line_fixtures_cover_the_deferred_read_commands():
     commands = {json.loads(p.read_text(encoding="utf-8"))["_fixture"]["command"] for p in folder.glob("*.json")}
     if "compute_status" not in commands and C.detect_tree(REG, C.REPO) != "rel020":
         pytest.skip("the compute-line fixtures belong to the 0.2.0 tree")
-    for prefix in ("compute status", "compute guest-up", "compute reap"):
+    for prefix in ("compute status", "compute guest", "compute reap"):
         assert any(c.startswith(f"dot_bridge {prefix} ") for c in commands), prefix
-    assert {"guest-up", "status", "ident"} <= {w for c in commands if "guest-up" in c for w in c.split()}
+    assert {"guest", "status", "ident"} <= {w for c in commands if "compute guest" in c for w in c.split()}
     assert {"compute_list", "compute_status", "compute_reap"} <= commands
 
 

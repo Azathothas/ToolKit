@@ -39,6 +39,7 @@ from .catalog import (
 from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
 from .fileio import atomic_write_bytes
+from .new_names import TOOL_SETS
 from .profiles import discover_profiles, resolve_profile
 from .registry import process as bridge_env
 from .registry import registered_path
@@ -96,7 +97,7 @@ def probe_spec(info: dict[str, Any]) -> dict[str, Any]:
 
 
 # Tool sets an installed client entry may pin (`dot_bridge mcp --tool-set`). compute is new in 0.2.0.
-MCP_TOOL_SETS = ("agents", "full", "compute")
+MCP_TOOL_SETS = ("workers", "full", "compute")
 
 
 def _configured_tool_set(args: list[str], default: str) -> str:
@@ -106,9 +107,43 @@ def _configured_tool_set(args: list[str], default: str) -> str:
         key, sep, value = word.partition("=")
         if key == "--tool-set":
             default = value if sep else next(words, "")
+            # An entry written by 0.1.x. The next write leaves the default set out.
+            default = TOOL_SETS.get(default, default)
             if default not in MCP_TOOL_SETS:
-                raise ValidationError("Expected --tool-set agents, full or compute.")
+                raise ValidationError("Expected --tool-set workers, full or compute.")
     return default
+
+
+def _tool_set_args(tool_set: str) -> list[str]:
+    """The default set is never written: a saved entry then means the same to every release."""
+    return [] if tool_set == MCP_TOOL_SETS[0] else ["--tool-set", tool_set]
+
+
+def names_old_tool_set(args: list[str]) -> bool:
+    """A saved entry that still selects a tool set by its 0.1.x name. The server refuses to start with it."""
+    pairs = zip(args, [*args[1:], ""], strict=False)
+    values = (
+        word[11:] if word.startswith("--tool-set=") else after for word, after in pairs if word[:10] == "--tool-set"
+    )
+    return any(value in TOOL_SETS for value in values)
+
+
+def without_old_tool_set(args: list[str]) -> list[str]:
+    """The same arguments with every tool set selection replaced by the last one, in its current spelling."""
+    if not names_old_tool_set(args):
+        return args
+    selected = _tool_set_args(_configured_tool_set(args, MCP_TOOL_SETS[0]))
+    out, words = [], iter(args)
+    for word in words:
+        key, sep, _ = word.partition("=")
+        if key == "--tool-set":
+            if not sep:
+                next(words, None)
+            out.extend(selected)
+            selected = []
+        else:
+            out.append(word)
+    return out
 
 
 def validate_worker_effort(effort: str) -> str:
@@ -126,7 +161,7 @@ def validate_worker_effort(effort: str) -> str:
 
 
 def validate_worker_model(model: str) -> str:
-    """Check the spelling only. The account's catalog decides at each agent_spawn."""
+    """Check the spelling only. The account's catalog decides at each worker_spawn."""
     from .model_aliases import _NAME
 
     name = model.strip()
@@ -179,8 +214,12 @@ def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) ->
     except ValidationError as exc:
         status["model_error"] = str(exc)
         model = None
-    tool_set = _configured_tool_set(options, "agents")
+    tool_set = _configured_tool_set(options, "workers")
     status["tool_set"] = tool_set
+    if names_old_tool_set(options):
+        # The server refuses this value at startup. `repair` names the command that rewrites the entry.
+        status.update(reachable=False, probe_skipped="The entry selects its tool set by a name from 0.1.x.")
+        probe = False
     forwarded = entry.get("env_vars")
     if isinstance(forwarded, list):
         missing = sorted(key for key in _GENERATED_ENV_VARS if key in forwarded and not bridge_env.get(key))
@@ -197,9 +236,9 @@ def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) ->
         return status
     # Only probe one of our own complete argv patterns. Never run arbitrary commands from config.
     patterns = [expected["args"]]
-    if tool_set == "agents":
-        # Pre-migration launchers use the same default. Never admit other flags to a probe.
-        patterns.append(expected["args"][:3] + expected["args"][5:])
+    if tool_set == "workers":
+        # An entry may name the default set. Never admit other flags to a probe.
+        patterns.append([*expected["args"][:3], "--tool-set", tool_set, *expected["args"][3:]])
     launcher = Path(resolved).resolve() == Path(expected["command"]).resolve() and args in patterns
     direct = Path(resolved).resolve() == Path(sys.executable).resolve() and args in [
         ["-P", "-m", "dot_bridge", *pattern] for pattern in patterns
@@ -252,7 +291,7 @@ def build_mcp_server_entry(
     codex_home: Path,
     *,
     command: str | None = None,
-    tool_set: str = "agents",
+    tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
     allow_cross_profile: bool = False,
@@ -269,8 +308,8 @@ def build_mcp_server_entry(
         args.append("--allow-direct-refresh")
     args.append("mcp")
     if tool_set not in MCP_TOOL_SETS:
-        raise ValidationError("Expected tool_set agents, full or compute.")
-    args.extend(["--tool-set", tool_set])
+        raise ValidationError("Expected tool_set workers, full or compute.")
+    args.extend(_tool_set_args(tool_set))
     if default_effort is not None:
         args.extend(["--default-effort", validate_worker_effort(default_effort)])
     if default_model is not None:
@@ -647,15 +686,16 @@ def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[s
     if not args:
         return {**desired, **current, "command": desired["command"], "args": desired["args"]}
     defaults = desired["args"]
-    selection = defaults.index("--tool-set")
-    tool_set = _configured_tool_set(args, defaults[selection + 1])
+    wanted = defaults[defaults.index("mcp") + 1 :]
+    tool_set = _configured_tool_set(args, _configured_tool_set(wanted, MCP_TOOL_SETS[0]))
+    wanted = wanted[2:] if wanted[:1] == ["--tool-set"] else wanted
     replaced = {"--codex-home", "--profile", "--tool-set"}
     replaced.update({"--default-effort", "--default-model"}.intersection(defaults))
     options = []
     words = enumerate(args)
     for index, word in words:
         if index == command_index:
-            options.extend(["mcp", "--tool-set", tool_set])
+            options.extend(["mcp", *_tool_set_args(tool_set)])
             continue
         key, sep, _ = word.partition("=")
         if key in replaced:
@@ -667,7 +707,7 @@ def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[s
         **desired,
         **current,
         "command": desired["command"],
-        "args": [*defaults[:2], *options, *defaults[selection + 2 :]],
+        "args": [*defaults[:2], *options, *wanted],
     }
 
 
@@ -712,7 +752,7 @@ def update_codex_config(
     codex_home: Path,
     *,
     command: str | None = None,
-    tool_set: str = "agents",
+    tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
     preserve_settings: bool = False,
@@ -879,7 +919,7 @@ def install_mcp_for_targets(
     all_profiles: bool = False,
     config_path: Path | None = None,
     command: str | None = None,
-    tool_set: str = "agents",
+    tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
     allow_cross_profile: bool = False,
@@ -1126,7 +1166,7 @@ def _prepare_cloud(home: Path, auth: Any) -> None:
             try:
                 outcome = ensure_config(asb, home, offline=offline)
                 if not outcome:
-                    raise ValidationError("Missing setup receipt. Run dot_bridge cloudenv show.")
+                    raise ValidationError("Missing setup receipt. Run dot_bridge configuration show.")
                 _, receipt = outcome
                 if (
                     receipt.get("status") not in (None, "published")
@@ -1135,13 +1175,15 @@ def _prepare_cloud(home: Path, auth: Any) -> None:
                     or receipt.get("previous_cleanup")
                     or receipt.get("cleanup", {}).get("state", "released") != "released"
                 ):
-                    raise ValidationError(receipt.get("suggested_action") or "Check dot_bridge cloudenv verify.")
+                    raise ValidationError(receipt.get("suggested_action") or "Check dot_bridge configuration verify.")
                 selection = (resolve_offline if offline else resolve)(asb, home, use_cache=False)
                 if selection.source == "fallback:base":
-                    raise ValidationError("Selection unavailable. Check dot_bridge cloudenv show.")
+                    raise ValidationError("Selection unavailable. Check dot_bridge configuration show.")
             except (BridgeError, OSError) as exc:
                 mode = "offline" if offline else "managed"
-                message = str(exc) if isinstance(exc, BridgeError) else "Lookup failed. Run dot_bridge cloudenv show."
+                message = (
+                    str(exc) if isinstance(exc, BridgeError) else "Lookup failed. Run dot_bridge configuration show."
+                )
                 failed.append(f"{mode} setup failed. {message}")
         if failed:
             raise ValidationError("Cloud setup incomplete. " + " ".join(failed))
@@ -1212,7 +1254,7 @@ def _account_setup(
 def setup_profile(
     home: Path,
     *,
-    tool_set: str = "agents",
+    tool_set: str = "workers",
     port: int | None = None,
     effort: str = "xhigh",
     max_models: bool = True,

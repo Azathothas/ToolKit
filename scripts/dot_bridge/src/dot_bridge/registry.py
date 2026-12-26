@@ -1469,7 +1469,7 @@ FAILURES = {
     "interrupted": Failure(
         "other",
         "asb env_access agents",
-        "Work stopped or the owner exited. Check agent_result for worker progress. "
+        "Work stopped or the owner exited. Check worker_result for worker progress. "
         "Do not resend while admission remains unknown.",
     ),
     "invalid_argument": Failure("other", "asb", "Correct the input or enable the required server feature."),
@@ -1637,7 +1637,7 @@ FAILURES = {
     "workspace_offline": Failure(
         "other",
         "mcp_stdio",
-        "Call dot_environment_action(action='wake'). Wait until dot_environment_status reports connected. "
+        "Call dot_cloud_computer_action(action='wake'). Wait until dot_cloud_computer_status reports connected. "
         "Retry the original call.",
     ),
 }

@@ -1692,7 +1692,7 @@ def recovery(manager, worker, reason):
     pre = prefix(manager)
     row = manager.record(worker) if worker else None
     if worker is None or row is None:
-        return pre + ["ls"]
+        return pre + ["list"]
     if reason == "environment_replaced" or (row.get("compute") or {}).get("replaced"):
         return pre + ["down", worker]
     if reason == "command_too_long":  # The same start would fail again.
@@ -1717,8 +1717,8 @@ def build_recovery(manager, name):
 
     journal = _snapshot_pending(manager.home, name)
     made = _pending_record(journal).get("config") or not journal.exists()  # Bound as soon as the service has made it.
-    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
-    return [*base, "update" if made else "create", "--config-name", name, "--json"]
+    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "configuration"]
+    return [*base, "update" if made else "create", "--compute-configuration", name, "--json"]
 
 
 def allocation_recovery(manager, name):
@@ -1727,15 +1727,15 @@ def allocation_recovery(manager, name):
     from .compute_guest_bake import requested
     from .install_mcp import launcher_command
 
-    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
+    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "configuration"]
     try:
-        with requested(SimpleNamespace(cloudenv_verb="verify", config_name=name)):
+        with requested(SimpleNamespace(configuration_action="verify", config_name=name)):
             report, _ = cloudenv_command(manager.asb, manager.home, "verify", config_name=name)
     except Exception as exc:
         outcome = classify_failure(exc)
         action = "create" if outcome != Outcome.TRANSIENT and isinstance(exc, CloudEnvConfigError) else "verify"
-        return base + [action, "--config-name", name, "--json"]
-    argv = report.get("next_argv") or base + ["verify", "--config-name", name]
+        return base + [action, "--compute-configuration", name, "--json"]
+    argv = report.get("next_argv") or base + ["verify", "--compute-configuration", name]
     return argv if "--json" in argv else [*argv, "--json"]
 
 
@@ -1945,7 +1945,7 @@ def what_stays(manager, worker, added):
             f"checks before. To end it now: dot_bridge compute down {called}."
         )
     if added:
-        text += f" The new configuration {added!r} stays. To delete it: dot_bridge cloudenv delete {added!r}."
+        text += f" The new configuration {added!r} stays. To delete it: dot_bridge configuration delete {added!r}."
     return text.strip()
 
 
@@ -2004,7 +2004,7 @@ def launched(manager, args):
                 raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
         adding = bool(getattr(args, "add_configuration", False))
         if adding and (worker is not None or args.config_name is not None):
-            other = "--resume" if worker is not None else "--config"
+            other = "--resume" if worker is not None else "--compute-configuration"
             raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
         if worker is None:
             from .compute_checkpoint import paths
@@ -2106,7 +2106,9 @@ def launched(manager, args):
                 bound = (row["compute"].get("publication") or {}).get("name")
                 foreign = not compute_config_name(bound)
                 require_compute_config(bound)
-                require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
+                require(
+                    args.config_name in (None, bound), "--compute-configuration differs from the lease's configuration."
+                )
                 require(
                     alias in (None, compute_session.alias_of(row["compute"])),
                     "The name differs from the name of this lease.",
@@ -2184,13 +2186,13 @@ def launched(manager, args):
             # The configuration is fine: another lease or a pause of the bridge stands in the way.
             details = getattr(exc, "details", {})
             holder = details.get("holder")
-            out.update(next_argv=prefix(manager) + (["status", holder] if holder else ["ls"]))
+            out.update(next_argv=prefix(manager) + (["status", holder] if holder else ["list"]))
             if label := details.get("label"):
                 out["holder"] = label
         elif name is not None:
             out.update(next_argv=allocation_recovery(manager, name))
         else:
-            out.update(next_argv=prefix(manager) + ["ls"])
+            out.update(next_argv=prefix(manager) + ["list"])
         return out, 1
 
 
@@ -2220,7 +2222,7 @@ def connect_host(manager, worker, args):
     grant = AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
     snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
     out = derive(manager, worker, snapshot)
-    out.update(execution_target="container", attach_argv=None)
+    out.update(ssh_target="container", attach_argv=None)
     if out["reason"] == "insufficient_lifetime":
         out.update(state="refused", ssh_argv=None)
         return out, 1
@@ -2244,7 +2246,7 @@ def connect_host(manager, worker, args):
         member.get("tickets", {}).pop(_digest(token), None)
     manager._store(worker, row)
     require(observation["ok"], "Container portal login failed.")
-    argv = [*prefix(manager), "ssh", worker, "--host", "--route", "portal"]
+    argv = [*prefix(manager), "ssh", worker, "--ssh-target", "container", "--route", "portal"]
     if not out["ssh_argv"]:
         out.update(state="ready", reason="ready")
     out.update(
@@ -2297,7 +2299,7 @@ def connect(manager, args, *, attempt=0):
     derived = None
     try:
         worker = compute_session.resolve_handle(manager, worker)
-        if getattr(args, "host", False):
+        if getattr(args, "ssh_target", "guest") == "container":
             return connect_host(manager, worker, args)
         row = manager.record(worker)
         if row is None:
@@ -2407,7 +2409,7 @@ def ready_line(out):
     from .owned_compute import _display_command
 
     command = _display_command(out["ssh_argv"])["action"]
-    kind = out.get("class") or "dot_draft"
+    kind = out.get("lease_class") or "draft"
     fallback = out.get("engine_fallback")
     engine = f" | kernel fallback {fallback['preferred']} to {fallback['selected']}" if fallback else ""
     _, renewed, until = (out.get("lifetime") or "").partition(compute_lifecycle.RENEWED)

@@ -8,6 +8,7 @@ from provider_harness import Harness, sse_events
 from test_worker_plane import notif
 
 from dot_bridge import provider_bridge as pb
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.cloud_env import NONE, EnvironmentSpec
 from dot_bridge.errors import BridgeError
 from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
@@ -31,7 +32,7 @@ def test_mapped_agents(two_profiles_env):
 
     alpha = resolve_profile(codex_home=two_profiles_env["alpha"], config_path=two_profiles_env["config"])
     factory = Mock(side_effect=lambda ctx: codex_bundle())
-    disp = McpDispatcher(alpha, tool_set="agents", client_factory=factory, allow_codex_credits=True)
+    disp = McpDispatcher(alpha, tool_set="workers", client_factory=factory, allow_codex_credits=True)
     config = HttpGatewayConfig(port=0, principals=parse_token_specs(["alpha=token1", "beta=token2"]))
     server = create_http_server(disp, config)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -43,7 +44,7 @@ def test_mapped_agents(two_profiles_env):
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
-                    "params": {"name": "agent_" + action, "arguments": args},
+                    "params": {"name": worker_tool(action), "arguments": args},
                 }
                 response = client.post("/mcp", json=msg, headers={"Authorization": "Bearer " + token})
                 assert response.status_code == 200

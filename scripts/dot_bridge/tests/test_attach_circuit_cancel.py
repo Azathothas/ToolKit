@@ -93,7 +93,7 @@ def test_repeated_interrupts_do_not_open_the_attach_circuit(tmp_path):
         if turn == 3:
             driver.detach()  # a stale reader retired locally ends the same way
         else:
-            driver.interrupt()  # agent_send(interrupt=true): the old turn's stream is closed by us
+            driver.interrupt()  # worker_send(interrupt=true): the old turn's stream is closed by us
         assert driver.wait(5) in (TURN_INTERRUPTED, "failed")
         _join_readers(driver)
     circuit = asb._circuit_attach
@@ -270,11 +270,11 @@ def test_a_refused_follow_up_says_to_send_again():
     assert data["retry_after_ms"] == 9000
     step = _decision(row, data)
     args = step["next_call_template"]["arguments"]
-    assert step["next_call"] is None and step["next_call_template"]["tool"] == "agent_send"
+    assert step["next_call"] is None and step["next_call_template"]["tool"] == "worker_send"
     assert step["next_call_template"]["required"] == ["message"]
     assert args["name"] == "essay" and args["expected_generation_id"] == "g" and args["request_key"]
-    assert "agent_send" in step["suggested_action"] and "request_key" in step["suggested_action"]
-    assert "agent_close" not in step["suggested_action"]
+    assert "worker_send" in step["suggested_action"] and "request_key" in step["suggested_action"]
+    assert "worker_close" not in step["suggested_action"]
     text = agent_spec.error_text("upstream_unavailable")
     assert "retry once" not in text.lower() and "next_call" in text
     # The turn-level record keeps the same advice.
@@ -289,9 +289,9 @@ def test_a_refused_spawn_retries_the_original_tool():
     step = _decision(row, data)
     assert step["next_call"] is None
     retry = step["next_call_template"]
-    assert retry["tool"] == "agent_spawn" and retry["required"] == ["prompt"]
+    assert retry["tool"] == "worker_spawn" and retry["required"] == ["prompt"]
     assert retry["arguments"]["expected_generation_id"] == "g" and retry["arguments"]["request_key"]
-    assert step["retry_safe"] and "agent_spawn" in step["suggested_action"]
+    assert step["retry_safe"] and "worker_spawn" in step["suggested_action"]
 
 
 def test_a_partly_run_batch_never_advises_repeating_the_send():
@@ -306,6 +306,6 @@ def test_a_partly_run_batch_never_advises_repeating_the_send():
     )
     step = _decision(row, out, parts={"essay": "", "cli": "answer"}, settings=dict(confirmed=members))
     assert step["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="cli", turn=2, ack=True, expected_generation_id="g")
+        tool="worker_result", arguments=dict(name="cli", turn=2, ack=True, expected_generation_id="g")
     )
     assert not step["retry_safe"]

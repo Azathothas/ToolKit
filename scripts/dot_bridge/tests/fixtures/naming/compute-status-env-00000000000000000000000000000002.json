@@ -9,8 +9,7 @@
   "handle": "env-00000000000000000000000000000002",
   "name": null,
   "condition": null,
-  "class": null,
-  "backend": null,
+  "lease_class": null,
   "route_requested": null,
   "route_chosen": null,
   "route_reason": null,
@@ -46,6 +45,6 @@
     "--codex-home",
     "profile",
     "compute",
-    "ls"
+    "list"
   ]
 }

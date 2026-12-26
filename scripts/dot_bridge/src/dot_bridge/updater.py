@@ -521,7 +521,7 @@ def left_behind(tag, homes, launcher):
         except BridgeError as exc:
             errors["the list of all leases"] = exc.code
         if errors:  # Each of them can be a machine that this step would leave alone.
-            look = command_line([launcher, "--codex-home", home, "compute", "ls"])
+            look = command_line([launcher, "--codex-home", home, "compute", "list"])
             raise ValueError(
                 f"{tag} does not know leased machines, and records of this computer cannot be read: "
                 f"{', '.join(sorted(errors))}. Nothing was changed. Look at them first: {look}"

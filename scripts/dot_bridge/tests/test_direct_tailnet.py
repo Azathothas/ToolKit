@@ -220,7 +220,7 @@ def test_two_machines_that_start_together_both_find_their_own_node(world):
     world.ts.devices = {}
     (
         join("old", age=3600),
-        join("guest", hostname="4v25g54d-dots-draft-20261219000000000"),
+        join("guest", hostname="4v25g54d-draft-20261219000000000"),
         join("worker", "dot-0a1b2c3d"),
     )
     start(world)
@@ -343,7 +343,7 @@ def test_a_repair_that_was_killed_goes_on_at_the_next_visit(world, step):
         road.heal(world.m, HANDLE, world.row)
     row = world.m.record(HANDLE)
     seen = lifecycle.projection(world.home, HANDLE, row)["direct_tailnet"]
-    assert seen["reason"] == "no_internet" and "repair HANDLE --restart" in seen["detail"]
+    assert seen["reason"] == "no_internet" and "repair LEASE --restart" in seen["detail"]
     world.fail = {}
     assert road.heal(world.m, HANDLE, row) is (step != "after")
     note = world.m.record(HANDLE)["compute"]["direct_tailnet"]
@@ -378,7 +378,7 @@ def test_reap_finishes_what_tailscale_did_not_take_at_the_end(world):
 
 @pytest.mark.parametrize("action", ["up", "restart", "ident", "stop"])
 def test_every_start_of_a_guest_looks_after_the_internet_first(world, monkeypatch, action):
-    """The timer, an admission and the user's own `compute guest-up` all come through `control`."""
+    """The timer, an admission and the user's own `compute guest` all come through `control`."""
     from dot_bridge import compute_guest
 
     order = []
@@ -447,7 +447,7 @@ def test_status_says_direct_or_relayed_only_as_measured(world, monkeypatch, way,
     world.row["compute"]["direct_tailnet"]["seen"] = 0
     road.observe(world.m, HANDLE, world.row)
     seen = road.report(world.row)
-    assert seen["state"] == "off" and "no internet" in seen["detail"] and "repair HANDLE --restart" in seen["detail"]
+    assert seen["state"] == "off" and "no internet" in seen["detail"] and "repair LEASE --restart" in seen["detail"]
 
 
 def test_a_lease_that_did_not_ask_is_left_alone(lease, monkeypatch):  # noqa: F811
@@ -495,7 +495,7 @@ def test_a_guest_with_passt_is_refused_before_anything_is_allocated(world, monke
     world.row["compute"]["guest_net"] = "passt"
     seen = road.report(world.row)
     assert seen["state"] == "off" and seen["reason"] == "guest_network" and "passt" in seen["detail"]
-    # The user's own `compute guest-up --net passt`.
+    # The user's own `compute guest --net passt`.
     world.row["state"] = "running"
     world.row["compute"]["guest_options"] = {"net": "podnet"}
     world.m._store(HANDLE, world.row)

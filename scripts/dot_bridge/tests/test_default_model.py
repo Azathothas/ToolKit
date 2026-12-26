@@ -215,7 +215,7 @@ def test_the_saved_entries_hold_the_model(tmp_path, capsys):
     install_mcp.update_codex_config(tmp_path, preserve_settings=True, default_model=ALT)
     kept = entry()["args"]
     assert kept[kept.index("--default-model") + 1] == ALT and kept.count("--default-model") == 1
-    assert hosts.claude_entry(tmp_path, "agents", default_model=ALT)["args"][-2:] == ["--default-model", ALT]
+    assert hosts.claude_entry(tmp_path, "workers", default_model=ALT)["args"][-2:] == ["--default-model", ALT]
     assert main([*base, "--default-model", "two words", "--json"]) != 0
     assert "--default-model" in "".join(capsys.readouterr())
 

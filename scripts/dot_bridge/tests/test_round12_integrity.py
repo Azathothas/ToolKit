@@ -294,7 +294,7 @@ def test_legacy_key_cannot_silently_replay(dispatcher):
 def test_dot_schema_minimum(dispatcher):
     d, _ = dispatcher
     tools = d.handle_message({"id": 2, "method": "tools/list"})["result"]["tools"]
-    props = next(t["inputSchema"]["properties"] for t in tools if t["name"] == "agent_spawn")
+    props = next(t["inputSchema"]["properties"] for t in tools if t["name"] == "worker_spawn")
     batch_window = props["assignments"]["items"]["properties"]["context_window"]
     assert batch_window == props["context_window"]
     assert props["context_window"]["oneOf"] == [{"type": "integer", "minimum": 56000}, {"const": "default"}]

@@ -215,7 +215,7 @@ def test_managed_spawn_names_the_configuration_that_it_creates(first_use):
         ],
     ):
         assert f"creates the private configuration '{cloud.CONFIG_NAME}' on your account" in text
-        assert "stays" in text and "dot_bridge cloudenv delete" in text
+        assert "stays" in text and "dot_bridge configuration delete" in text
     wait_ready(d, ["box"])
     assert bundle.service.names().count("CreateConfig") == 1
     # The configuration exists now.
@@ -489,7 +489,7 @@ def test_unconfirmed_fork_names_a_command_that_shows_it(tmp_path):
     ledger.record(ref, [], state="ambiguous", reason="incomplete_listing")
     report = owned_compute.inventory(tmp_path, FakeBackend(), FakeAsb(), offline=True)
     (row,) = [r for r in report["resources"] if r["kind"] == "fork_attempt"]
-    assert "dot_bridge workers gc" in row["reason"] and "recovery status" not in row["reason"]
+    assert "dot_bridge dot-worker gc" in row["reason"] and "recovery status" not in row["reason"]
     pool = make_pool(tmp_path, FakeBackend(), FakeAsb(), clock=lambda: clock[0])
     try:
         assert ref in pool.gc(older_than_s=3600, dry_run=True)["would_reconcile"]
@@ -682,7 +682,7 @@ def test_refusals_belong_to_their_client(agent, monkeypatch):
     d, ledger = agent
     clock = [time.monotonic()]
     monkeypatch.setattr(analytics.time, "monotonic", lambda: clock[0])
-    refused = lambda: analytics.record_refusal(d.profile_ctx, "agent_result", {"name": "x"}, AsbRpcError("no"))  # noqa: E731
+    refused = lambda: analytics.record_refusal(d.profile_ctx, "worker_result", {"name": "x"}, AsbRpcError("no"))  # noqa: E731
     for name, count in (("codex", 3), ("claude", 2)):
         with analytics.client_context(name):
             for _ in range(count):

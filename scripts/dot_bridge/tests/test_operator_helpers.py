@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from dot_bridge import remote_mcp
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.cli import main
 from dot_bridge.watch_codex import Stream
 
@@ -26,7 +27,7 @@ def test_watch_multiple_logs_and_redaction(tmp_path, capsys):
             "type": "item.completed",
             "item": {"type": "file_change", "changes": [{"kind": "add", "path": "private/code.py"}]},
         },
-        {"type": "item.completed", "item": {"type": "mcp_tool_call", "tool": "agent_wait", "arguments": "private"}},
+        {"type": "item.completed", "item": {"type": "mcp_tool_call", "tool": "worker_wait", "arguments": "private"}},
         {"type": "item.completed", "item": {"type": "reasoning", "text": "checking dependencies"}},
         {"type": "item.completed", "item": {"type": "agent_message", "text": "done", "id": "private"}},
         {"type": "turn.completed", "usage": {"input_tokens": 7, "cached_input_tokens": 2, "output_tokens": 4}},
@@ -41,7 +42,7 @@ def test_watch_multiple_logs_and_redaction(tmp_path, capsys):
         "two.jsonl",
         "exit 0",
         "add code.py",
-        "agent_wait",
+        "worker_wait",
         "dependencies",
         "agent_message done",
         "input=7 cached=2 output=4",
@@ -73,7 +74,7 @@ def test_remote_plan_isolated_stable_and_loopback(tmp_path, monkeypatch, capsys)
     assert plan["token_status"] == "preview" and plan["port"] == 18444
     assert not (tmp_path / ".dot_bridge").exists()
     assert "serve --host 127.0.0.1 --port 18444" in plan["serve"]
-    assert "--mcp-tool-set agents" in plan["serve"] and "--token-file" in plan["serve"]
+    assert "--mcp-tool-set workers" in plan["serve"] and "--token-file" in plan["serve"]
     assert "relay.py" in plan["tunnel"]
     assert "user@host 18444" in plan["tunnel"]
     shell = plan["remote_setup"]
@@ -210,19 +211,19 @@ def test_mcp_probe_json_sse_cleanup(tmp_path, monkeypatch, capsys, mode):
                 headers={"Mcp-Session-Id": "private-session"},
             )
         if method == "tools/list":
-            tools = ["agent_" + s for s in ("capabilities", "spawn", "wait", "result", "close")]
+            tools = [worker_tool(s) for s in ("capabilities", "spawn", "wait", "result", "close")]
             return httpx.Response(200, json=response({"tools": [{"name": t} for t in tools]}))
         args = params["arguments"]
-        if action == "agent_capabilities":
+        if action == "bridge_capabilities":
             result = {
                 "defaults": {"model": "demo", "effort": {"value": "xhigh", "source": "server --default-effort"}},
                 "fork_sources": 2,
                 "private": "synthetic-bearer",
             }
-        elif action == "agent_spawn":
+        elif action == "worker_spawn":
             name = args["name"]
             result = {"name": name, "turn": 1, "status": "running", "model": "demo", "effort": "xhigh"}
-        elif action == "agent_wait":
+        elif action == "worker_wait":
             assert args["names"] == [name] and params["_meta"]["progressToken"]
             ready = {"name": name, "turn": 1, "status": "completed"}
             final = response({"structuredContent": {"ready": [ready]}})
@@ -231,14 +232,14 @@ def test_mcp_probe_json_sse_cleanup(tmp_path, monkeypatch, capsys, mode):
                 headers={"Content-Type": "text/event-stream"},
                 text='data: {"method":"notifications/progress"}\n\ndata: ' + json.dumps(final) + "\n\n",
             )
-        elif action == "agent_result":
+        elif action == "worker_result":
             assert args["name"] == name and args["turn"] == 1 and args["verbose"]
             if mode == "failed":
                 return httpx.Response(200, json=response({"isError": True, "content": [{"text": "synthetic-bearer"}]}))
             result = worker_result(name, "demo", "xhigh")
             result["settings"]["confirmed"][name]["private"] = "synthetic-bearer"
         else:
-            assert action == "agent_close" and args["name"] == name
+            assert action == "worker_close" and args["name"] == name
             result = {"status": "closed", "remote_archive": "confirmed"}
         return httpx.Response(200, json=response({"structuredContent": result}))
 
@@ -249,8 +250,8 @@ def test_mcp_probe_json_sse_cleanup(tmp_path, monkeypatch, capsys, mode):
     out = capsys.readouterr().out
     assert "synthetic-bearer" not in out and "private" not in out
     assert code == (1 if mode == "failed" else 0)
-    assert calls[:4] == ["initialize", "notifications/initialized", "tools/list", "agent_capabilities"]
-    assert calls[4:] == ([] if mode == "inspect" else ["agent_spawn", "agent_wait", "agent_result", "agent_close"])
+    assert calls[:4] == ["initialize", "notifications/initialized", "tools/list", "bridge_capabilities"]
+    assert calls[4:] == ([] if mode == "inspect" else ["worker_spawn", "worker_wait", "worker_result", "worker_close"])
     if mode != "failed":
         defaults = json.loads(out)["capabilities"]["defaults"]
         assert defaults["effort"] == "xhigh" and defaults["effort_source"] == "server --default-effort"

@@ -81,7 +81,7 @@ def test_profile_setup_migrates_preserving_user_settings_and_bytes(tmp_path, mon
         'model_provider = "dot_bridge"\nmodel = "custom"\n[model_providers.dot_bridge]\n'
         'env_key = "DOT_BRIDGE_HTTP_TOKEN"\nrequires_openai_auth = true\nrequest_max_retries = 7\n'
         '[mcp_servers.dot_bridge]\ncommand = "dot_bridge"\n'
-        'args = ["--codex-home", "old", "mcp", "--tool-set", "agents", '
+        'args = ["--codex-home", "old", "mcp", "--tool-set", "workers", '
         '"--disable-file-tools", "--default-effort=low"]\n'
         'tool_timeout_sec = 720\nenabled = false\n[mcp_servers.other]\ncommand = "another"\n'
     )
@@ -103,8 +103,6 @@ def test_profile_setup_migrates_preserving_user_settings_and_bytes(tmp_path, mon
         "--codex-home",
         str(tmp_path.resolve()),
         "mcp",
-        "--tool-set",
-        "agents",
         "--disable-file-tools",
         "--default-effort",
         "xhigh",
@@ -115,7 +113,7 @@ def test_profile_setup_migrates_preserving_user_settings_and_bytes(tmp_path, mon
     assert "env_key" not in provider and "usage_url" not in provider
     assert read_local_catalog(local_catalog_path(tmp_path))[-1]["slug"].endswith("-max")
     hint = (tmp_path / "AGENTS.md").read_bytes()
-    assert hint.startswith(original + b"\r\n\r\n") and hint.count(b"agent_spawn") == 1
+    assert hint.startswith(original + b"\r\n\r\n") and hint.count(b"worker_spawn") == 1
     assert next(tmp_path.glob("AGENTS.md.dot_bridge-backup-*")).read_bytes() == original
     assert next(skill.glob("SKILL.md.dot_bridge-backup-*")).read_text() == "old skill"
     before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*") if p.is_file() and p.suffix != ".lock"}
@@ -131,7 +129,7 @@ def test_setup_dry_run_and_explicit_codex(tmp_path):
     assert not home.exists()
     home.mkdir()
     (home / "config.toml").write_text('model_provider = "openai"\n')
-    hint = "Delegate with dot-bridge agent_spawn."
+    hint = "Delegate with dot-bridge worker_spawn."
     (home / "AGENTS.md").write_text(hint)
     assert setup_profile(home, port=18537, effort="high")["changes"] == ["MCP", "skill"]
     assert config(home)["model_provider"] == "openai" and "model_providers" not in config(home)
@@ -141,14 +139,23 @@ def test_setup_dry_run_and_explicit_codex(tmp_path):
 
 
 def test_install_effort_cli_and_probe(tmp_path, capsys):
-    argv = ["--codex-home", str(tmp_path), "install-mcp", "--tool-set", "agents", "--default-effort", "xhigh", "--json"]
+    argv = [
+        "--codex-home",
+        str(tmp_path),
+        "install-mcp",
+        "--tool-set",
+        "workers",
+        "--default-effort",
+        "xhigh",
+        "--json",
+    ]
     for changed in (True, False):
         assert main(argv) == 0
         result = json.loads(capsys.readouterr().out)["results"][0]
         assert result["changed"] is changed
     entry = config(tmp_path)["mcp_servers"]["dot_bridge"]
     assert entry["args"][-2:] == ["--default-effort", "xhigh"]
-    assert install_mcp.inspect_server(entry, tmp_path)["tool_set"] == "agents"
+    assert install_mcp.inspect_server(entry, tmp_path)["tool_set"] == "workers"
 
 
 def test_background_checks_once_per_account_and_retries_failure(tmp_path, monkeypatch):

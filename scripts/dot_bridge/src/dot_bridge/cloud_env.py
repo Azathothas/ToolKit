@@ -97,7 +97,7 @@ class EnvironmentSpec:
     allow_writes: bool = False
     network: bool = False
     pc_cwd: str | None = None
-    # agent_spawn network=false: fork onto the network-disabled config (cloud_worker_env.resolve_offline).
+    # worker_spawn network=false: fork onto the network-disabled config (cloud_worker_env.resolve_offline).
     offline: bool = False
 
     def __post_init__(self) -> None:

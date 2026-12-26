@@ -51,7 +51,7 @@ def account(tmp_path, monkeypatch):
             raise error
         raise BridgeError("started", code="stand_in")
 
-    def cloudenv(asb, home, verb, *, config_name, timeout_s):
+    def configuration(asb, home, verb, *, config_name, timeout_s):
         state.created.append((verb, config_name, len(state.said)))
         publish(config_name)
         return {"created": True}, 0
@@ -59,8 +59,8 @@ def account(tmp_path, monkeypatch):
     service = SimpleNamespace(list=lambda: [{"name": name} for name in (*state.names, *state.elsewhere)])
     state.elsewhere = []
     monkeypatch.setattr(configurations, "ConfigService", lambda asb: service)
-    monkeypatch.setattr(configurations, "cloudenv_command", cloudenv)
-    monkeypatch.setattr(admission, "allocation_recovery", lambda manager, name: ["cloudenv", name])
+    monkeypatch.setattr(configurations, "cloudenv_command", configuration)
+    monkeypatch.setattr(admission, "allocation_recovery", lambda manager, name: ["configuration", name])
     state.records = lambda **options: state.rows
     state.publish, state.lease, state.start, state.root = publish, lease, start, root
 
@@ -114,13 +114,13 @@ def test_another_error_does_not_try_the_other_configurations(account):
     account.publish(BASE, f"{BASE} 2")
     account.refuse[BASE] = BridgeError("Stale publication.", code="environment_unverified")
     out, code = account.up()
-    assert code == 1 and account.starts == [BASE] and out["next_argv"] == ["cloudenv", BASE]
+    assert code == 1 and account.starts == [BASE] and out["next_argv"] == ["configuration", BASE]
 
 
 def test_a_named_configuration_is_the_only_one(account):
     account.publish(BASE, f"{BASE} 2")
     account.refuse[f"{BASE} 2"] = held(f"{BASE} 2")
-    out, code = account.up("--config", f"{BASE} 2")
+    out, code = account.up("--compute-configuration", f"{BASE} 2")
     assert code == 1 and account.starts == [f"{BASE} 2"] and out["reason"] == "compute_slot_held"
 
 
@@ -169,10 +169,10 @@ def failing_checks(account, monkeypatch, fault):
 def test_a_failed_start_says_what_stays_and_how_to_end_it(account, monkeypatch):
     account.publish(BASE)
     tries = failing_checks(account, monkeypatch, AsbRpcError("Something went wrong.", rpc_code="13", status_code=500))
-    out, code = account.up("--config", BASE)
+    out, code = account.up("--compute-configuration", BASE)
     assert code == 1 and len(tries) == 3 and out["error_class"] == "transient"
     assert f"The machine box exists and occupies the configuration '{BASE}'." in out["detail"]
-    assert "dot_bridge compute down box" in out["detail"] and "cloudenv delete" not in out["detail"]
+    assert "dot_bridge compute down box" in out["detail"] and "configuration delete" not in out["detail"]
 
 
 def test_a_failed_start_with_a_new_configuration_names_that_too(account, monkeypatch):
@@ -182,7 +182,7 @@ def test_a_failed_start_with_a_new_configuration_names_that_too(account, monkeyp
     failing_checks(account, monkeypatch, AsbRpcError("Something went wrong.", rpc_code="13", status_code=500))
     out, _ = account.up("--add-configuration")
     assert f"occupies the configuration '{BASE} 2'" in out["detail"]
-    assert f"dot_bridge cloudenv delete '{BASE} 2'" in out["detail"]
+    assert f"dot_bridge configuration delete '{BASE} 2'" in out["detail"]
 
 
 def test_a_refused_resume_says_once_how_to_end_the_machine(account, monkeypatch):
@@ -223,7 +223,7 @@ def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account)
     assert len(account.created) == 1 and (verb, name) == ("create", f"{BASE} 4") and account.starts[-1] == name
     before = " ".join(account.said[:said])
     assert (
-        "stays until you delete it with dot_bridge cloudenv delete" in before
+        "stays until you delete it with dot_bridge configuration delete" in before
         and "30 minutes" in before
         and f"{BASE} 4" in before
     )
@@ -299,7 +299,13 @@ def test_after_a_failed_image_the_next_step_is_the_command_that_goes_on_with_it(
     account.record = lambda worker: account.rows.get(worker)
     out, code = account.up("--add-configuration")
     assert code == 1 and "The file is in use" in out["detail"], out
-    assert out["next_argv"][3:] == ["cloudenv", "update" if made else "create", "--config-name", name, "--json"]
+    assert out["next_argv"][3:] == [
+        "configuration",
+        "update" if made else "create",
+        "--compute-configuration",
+        name,
+        "--json",
+    ]
 
 
 def test_the_option_adds_nothing_while_one_is_free(account):
@@ -329,7 +335,7 @@ def test_an_interrupted_addition_is_finished_before_another_one(account, monkeyp
     working = configurations.cloudenv_command
     monkeypatch.setattr(configurations, "cloudenv_command", interrupted)
     out, code = account.up("--add-configuration")
-    assert code == 1 and out["next_argv"][-4:] == ["create", "--config-name", f"{BASE} 2", "--json"], out
+    assert code == 1 and out["next_argv"][-4:] == ["create", "--compute-configuration", f"{BASE} 2", "--json"], out
     assert account.starts == [BASE, BASE]
     monkeypatch.setattr(configurations, "cloudenv_command", working)
     account.up("--add-configuration")
@@ -367,7 +373,7 @@ def test_the_intent_that_is_written_first_fits_the_real_creation(tmp_path, monke
     assert created == [name] and set(seen[0]) == {"fingerprint", "guest_inbox"} and not pending.exists()
 
 
-@pytest.mark.parametrize("other", [["--config", BASE], ["--resume", HANDLES[0]]])
+@pytest.mark.parametrize("other", [["--compute-configuration", BASE], ["--resume", HANDLES[0]]])
 def test_the_option_does_not_go_with_a_given_configuration_or_lease(account, other):
     account.publish(BASE)
     out, code = account.up("--add-configuration", *other)
@@ -381,4 +387,4 @@ def test_a_configuration_that_the_user_deleted_is_passed_over(account):
     assert account.starts == [BASE, f"{BASE} 2"]
     account.refuse[f"{BASE} 2"] = cwe.CloudEnvConfigError("found 0", details={"count": 0})
     out, code = account.up()
-    assert code == 1 and out["next_argv"] == ["cloudenv", f"{BASE} 2"]
+    assert code == 1 and out["next_argv"] == ["configuration", f"{BASE} 2"]

@@ -9,8 +9,7 @@
   "handle": "env-00000000000000000000000000000003",
   "name": null,
   "condition": "ending",
-  "class": "dot_draft",
-  "backend": "cloud",
+  "lease_class": "draft",
   "route_requested": null,
   "route_chosen": null,
   "route_reason": null,
@@ -64,7 +63,7 @@
     "kind": "draft"
   },
   "observed_at": "2024-01-02T12:00:00Z",
-  "execution_target": "uml",
+  "ssh_target": "guest",
   "guest_name": "fixture",
   "guest_network": "passt",
   "guest_engine": "inproc"

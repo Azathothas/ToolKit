@@ -20,6 +20,7 @@ from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
 from dot_bridge import __version__, agents, container_lock, dot_limits, env_access, worker_plane
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
@@ -121,7 +122,7 @@ def test_damaged_declared_file_names_the_repair(dispatcher):
     for view in (ready, page):
         assert view["status"] == "outputs_incomplete" and view["files_incomplete"] == ["out.txt"]
         assert "out.txt" in view["error"]
-    assert page["next_call"]["tool"] == "agent_send" and page["next_call"]["arguments"]["outputs"] == ["out.txt"]
+    assert page["next_call"]["tool"] == "worker_send" and page["next_call"]["arguments"]["outputs"] == ["out.txt"]
 
 
 def test_incomplete_always_names_a_step(dispatcher):
@@ -130,16 +131,16 @@ def test_incomplete_always_names_a_step(dispatcher):
     assert ready["status"] == "outputs_incomplete" and ready["next_call"]
     call(d, "result", name="job", ack=True)
     for page in (call(d, "result", name="job"), call(d, "list", name="job")["agents"][0]):
-        assert page["next_call"]["tool"] == "agent_send", page
+        assert page["next_call"]["tool"] == "worker_send", page
         assert "lost.txt" in page["next_call"]["arguments"]["message"]
     # The repair itself fails: the answer can only be accepted as it is, and the advice ends there.
     call(d, "send", **page["next_call"]["arguments"])
     wait_ready(d, ["job"])
     page = call(d, "result", name="job", ack=True)
     assert page["turn"] == 2 and page["status"] == "outputs_incomplete"
-    assert page["next_call"]["tool"] == "agent_result" and page["next_call"]["arguments"]["allow_partial"]
+    assert page["next_call"]["tool"] == "worker_result" and page["next_call"]["arguments"]["allow_partial"]
     page = call(d, "result", **page["next_call"]["arguments"])
-    assert page["next_call"]["tool"] == "agent_close"
+    assert page["next_call"]["tool"] == "worker_close"
     assert call(d, "close", **page["next_call"]["arguments"])["name_free"]
 
 
@@ -249,12 +250,12 @@ def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, fi
         assert time.monotonic() - started < options["timeout"] + 3
         page = reply["structuredContent"]
         assert not reply["isError"] and page["registry_busy"] and page["ready"] == []
-        assert "agent_wait" in page["registry_note"]
+        assert "worker_wait" in page["registry_note"]
         (agent,) = page["agents"]
         assert agent["name"] == "job" and agent["status"] == ("completed" if finished else "running")
         assert bool(page["pending"]) is not finished
         if finished:
-            assert agent["next_call"]["tool"] == "agent_result"
+            assert agent["next_call"]["tool"] == "worker_result"
     for options in ({}, dict(compact=True), dict(name="job")):
         reply = locked("list", **options)
         page = reply["structuredContent"]
@@ -273,11 +274,11 @@ def test_busy_registry_is_a_named_state_for_reads(dispatcher, monkeypatch, actio
     options = dict(name="job") if action == "result" else {}
     with FileLock(str(d.team.root / "team.lock"), timeout=5):
         reply = d.handle_message(
-            {"id": 7, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": options}}
+            {"id": 7, "method": "tools/call", "params": {"name": worker_tool(action), "arguments": options}}
         )
     page = reply["result"]["structuredContent"]
     assert reply["result"]["isError"] and page["error_code"] == "busy"
-    assert page["retryable"] and page["retry_safe"] and page["next_call"]["tool"] == "agent_" + action
+    assert page["retryable"] and page["retry_safe"] and page["next_call"]["tool"] == worker_tool(action)
     assert not tool(d, action, **page["next_call"]["arguments"])["isError"]
 
 
@@ -521,7 +522,7 @@ def test_a_restart_does_not_lose_the_slot(clients, managed, monkeypatch, real_qu
         until(lambda: "queue_holder" in call(second, "list", name="two")["agents"][0])
         holder = call(second, "list", name="two")["agents"][0]["queue_holder"]
         assert holder["worker"] == "one" and holder["state"] == "completed" and holder["age_s"] >= 0
-        assert holder["free_call"]["tool"] == "agent_adopt" and "agent_adopt" in holder["free_with"]
+        assert holder["free_call"]["tool"] == "worker_adopt" and "worker_adopt" in holder["free_with"]
         assert call(second, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["worker"] == "one"
         call(second, "adopt", **holder["free_call"]["arguments"])
     assert wait_ready(second, ["two"])[0]["status"] == "completed"
@@ -575,7 +576,7 @@ def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):
     assert not call(first, "list", name="one")["agents"][0].get("released")
     with pytest.raises(BridgeError) as refusal:
         slot.acquire(client="other", session="b" * 32, worker="c" * 64)
-    assert "held by" in str(refusal.value) and "agent_close" in str(refusal.value)
+    assert "held by" in str(refusal.value) and "worker_close" in str(refusal.value)
     # One refusal is not a queue. The caller must still be there when the warning has run out.
     until(lambda: call(first, "list", name="one")["agents"][0].get("release_warning"))
     time.sleep(1)
@@ -591,9 +592,9 @@ def test_a_refusal_names_the_holder_and_the_call_that_frees_it(clients, managed,
     until(lambda: "queue_holder" in call(first, "list", name="mine")["agents"][0])
     holder = call(first, "list", name="mine")["agents"][0]["queue_holder"]
     assert holder["worker"] == "one" and holder["state"] == "completed" and holder["age_s"] >= 0
-    assert holder["free_call"]["tool"] == "agent_close" and holder["free_call"]["arguments"]["name"] == "one"
+    assert holder["free_call"]["tool"] == "worker_close" and holder["free_call"]["arguments"]["name"] == "one"
     failed = wait_ready(first, ["mine"])[0]
-    assert failed["error_code"] == "queue_timeout" and "'one'" in failed["error"] and "agent_close" in failed["error"]
+    assert failed["error_code"] == "queue_timeout" and "'one'" in failed["error"] and "worker_close" in failed["error"]
     slot = call(second, "capabilities", slot_only=True)["managed_slot"]
     assert slot["queue_holder"]["worker"] == "one" and "free_call" not in slot["queue_holder"]
     call(first, "close", **holder["free_call"]["arguments"], discard_unread=True)
@@ -612,8 +613,8 @@ def test_no_step_ends_a_holder_that_still_works(clients, managed):
         for client in (first, second):
             holder = call(client, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]
             assert holder["worker"] == "one" and holder["state"] == "running"
-            assert "free_call" not in holder and "agent_close" not in holder["free_with"]
-        assert "agent_wait" in call(first, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["free_with"]
+            assert "free_call" not in holder and "worker_close" not in holder["free_with"]
+        assert "worker_wait" in call(first, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["free_with"]
     finally:
         call(first, "close", name="one", discard_unread=True)
 
@@ -650,7 +651,7 @@ def test_long_silence_is_checked_once_and_only_reported(working, monkeypatch, re
         assert agent["status"] == "running" and agent["silent_s"] >= agents.SILENCE_CHECK_S
         assert agent["silence_check"]["status"] == ("unknown" if remote == "lost" else remote)
     # The state at the service alone does not tell the caller what to do.
-    assert ("agent_wait" in agent["silence_check"].get("suggested_action", "")) is (remote == "completed")
+    assert ("worker_wait" in agent["silence_check"].get("suggested_action", "")) is (remote == "completed")
     assert agent["silence_check"].get("error_code") == ("upstream_unavailable" if remote == "lost" else None)
     assert len(lookups) == 1 and len(asb.added) == submissions
     stream.add("job", "event", "usage")

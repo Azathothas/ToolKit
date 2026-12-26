@@ -26,7 +26,7 @@ def test_expired_refusal_is_actionable(tmp_path, clock, signed_in):
     snap = limits.snapshot(tmp_path)
     assert snap["state"] == "probe_due"
     for row in (snap["planes"]["worker"], limits.quota(tmp_path)["limits"]["worker"]):
-        assert row["probe_due"] and row["probe_command"] == "dot_bridge workers probe"
+        assert row["probe_due"] and row["probe_command"] == "dot_bridge dot-worker probe"
     assert "retry_after" not in limits.quota(tmp_path)["limits"]["worker"]
     if signed_in:
         with limits.request():

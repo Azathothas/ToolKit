@@ -315,7 +315,7 @@ def test_the_refusal_names_the_reason_and_stays_short(tmp_path):
         cloud.ConfigService(Listed(*pool)).draft_candidates(tmp_path)
     text = str(error.value)
     assert "setup of an unknown version: 'dot-bridge vm-pool 10', " in text and " and 33 more)" in text
-    assert text.endswith("Run dot_bridge cloudenv create for a new one.") and len(text) < 400
+    assert text.endswith("Run dot_bridge configuration create for a new one.") and len(text) < 400
 
 
 def test_an_unknown_pool_setup_is_not_sent_to_a_command_that_cannot_change_it(tmp_path):
@@ -323,10 +323,10 @@ def test_an_unknown_pool_setup_is_not_sent_to_a_command_that_cannot_change_it(tm
     cloud.write_selection(tmp_path, cfg["name"])
     with pytest.raises(cloud.CloudEnvConfigError) as error:
         cloud.resolve(Listed(cfg), tmp_path, use_cache=False)
-    assert "Setup of an unknown version: 'dot-bridge vm-pool 2'" in str(error.value) and "cloudenv update" not in str(
+    assert "Setup of an unknown version: 'dot-bridge vm-pool 2'" in str(
         error.value
-    )
-    assert error.value.details["next_call"] == "dot_bridge cloudenv select default"
+    ) and "configuration update" not in str(error.value)
+    assert error.value.details["next_call"] == "dot_bridge configuration select default"
 
 
 @pytest.mark.parametrize("release, offered", [("older", True), ("later", False)])
@@ -341,7 +341,9 @@ def test_verify_offers_an_update_and_never_asks_for_it(tmp_path, releases, relea
 
 def test_a_build_of_another_setup_names_the_update(tmp_path, releases):
     asb = Listed(config(cloud.CONFIG_NAME, "main", **releases["later"]))
-    with pytest.raises(cloud.CloudEnvConfigError, match="setup of another release. Run dot_bridge cloudenv update"):
+    with pytest.raises(
+        cloud.CloudEnvConfigError, match="setup of another release. Run dot_bridge configuration update"
+    ):
         cloud.cloudenv_command(asb, tmp_path, "build")
     assert not asb.drafts
 

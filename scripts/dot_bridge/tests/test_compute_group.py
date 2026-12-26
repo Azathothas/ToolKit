@@ -149,7 +149,7 @@ def test_a_machine_gets_the_others_by_name_with_their_keys_and_they_get_it(owner
 def test_the_secret_of_a_pair_is_only_in_private_files(owner, capsys):
     owner.member()
     said = [json.dumps(owner.run("group", "dev", "--join", "team")[0])]
-    for argv in (["group"], ["ls", "--offline"], ["top"], ["status", "dev"]):
+    for argv in (["group"], ["list", "--offline"], ["top"], ["status", "dev"]):
         said.append(json.dumps(owner.run(*argv)[0]))
     said += [json.dumps(owner.machine.calls), json.dumps(owner.m.record(HANDLE))]
     assert not any("secret-of-" in text for text in said)

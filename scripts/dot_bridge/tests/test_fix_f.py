@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: 0BSD
 """Fix F (TOOL-57 QA round 2): one call shape for both backends, one spec for tools/instructions/skill,
-agent_capabilities, input files, verbose results, batch addressing, polish, network=false through the
+bridge_capabilities, input files, verbose results, batch addressing, polish, network=false through the
 offline config, the thread-level sandbox, the version handshake, result-file hardening and ASB retries."""
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from test_worker_plane import FakeAsb
 from dot_bridge import agent_spec as spec_mod
 from dot_bridge import agents as agents_mod
 from dot_bridge import cloud_worker_env
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.asb import AsbClient, is_idempotent_method
 from dot_bridge.cloud_env import EnvironmentSpec
 from dot_bridge.cloud_worker_env import Resolution
@@ -84,7 +85,7 @@ def server(tmp_path, bundle, *, allow_codex=True, result_root=None, max_chars=30
     d = McpDispatcher(
         resolve_profile(codex_home=tmp_path / "home"),
         client_factory=lambda ctx: bundle,
-        tool_set="agents",
+        tool_set="workers",
         max_wait_seconds=2,
         max_result_chars=max_chars,
         allow_codex_credits=allow_codex,
@@ -95,7 +96,7 @@ def server(tmp_path, bundle, *, allow_codex=True, result_root=None, max_chars=30
 
 
 def tool(d, _tool, **args):
-    msg = {"id": 7, "method": "tools/call", "params": {"name": "agent_" + _tool, "arguments": args}}
+    msg = {"id": 7, "method": "tools/call", "params": {"name": worker_tool(_tool), "arguments": args}}
     return d.handle_message(msg)["result"]
 
 
@@ -120,7 +121,7 @@ def resolve_next_call(page, row):
 
 
 def poll(d, done=lambda page: True, *, timeout=0, **args):
-    """Repeat agent_wait until `done` accepts the page. A busy registry leaves the inbox unread."""
+    """Repeat worker_wait until `done` accepts the page. A busy registry leaves the inbox unread."""
     end = time.monotonic() + 30
     while True:
         page = tool(d, "wait", timeout=timeout, **args)["structuredContent"]
@@ -130,7 +131,7 @@ def poll(d, done=lambda page: True, *, timeout=0, **args):
 
 
 def adopt(d, name):
-    """agent_adopt answers after 1.5 s at the latest. Let the recovery behind it finish."""
+    """worker_adopt answers after 1.5 s at the latest. Let the recovery behind it finish."""
     page = tool(d, "adopt", name=name)["structuredContent"]
     if page.get("status") == "recovering":
         if thread := d.team._rescues.get(d.team._path(name)):
@@ -202,7 +203,7 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     # A partial batch page does not confirm either member's complete answer.
     pending = tool(d, "close", name="team")["structuredContent"]
     assert pending["status"] == "unread_results" and pending["name_free"] is False
-    assert pending["next_call"]["tool"] == "agent_result"
+    assert pending["next_call"]["tool"] == "worker_result"
     for member in ("a1", "a2"):
         part = tool(d, "result", name=member, turn=1, ack=True)["structuredContent"]
         if not part["eof"]:
@@ -276,7 +277,7 @@ def test_instructions_and_descriptions_come_from_the_spec_with_no_stale_text(tmp
         blob = text + json.dumps(listing)
         for stale in ("Limit four", "default backend uses Codex", "four active", "select backend=dots explicitly"):
             assert stale not in blob
-        assert next(t for t in listing if t["name"] == "agent_spawn")["description"] == spec_mod.spawn_description()
+        assert next(t for t in listing if t["name"] == "worker_spawn")["description"] == spec_mod.spawn_description()
         assert len(json.dumps({"tools": listing}).encode()) < 8192
         d.close()
     skill = spec_mod.SKILL_PATH.read_text(encoding="utf-8")
@@ -299,7 +300,7 @@ def test_every_error_code_the_agent_path_raises_is_documented():
         assert "Check the selected backend and quota" not in text
 
 
-# --- B3: agent_capabilities ---
+# --- B3: bridge_capabilities ---
 
 
 def test_capabilities_reports_backends_models_limits_and_slot_without_network(tmp_path, dots):
@@ -637,7 +638,7 @@ def test_a_fresh_server_closes_a_dead_owners_worker_and_not_owner_says_adopt(tmp
     second = server(tmp_path, dots)
     refused = tool(second, "send", name="left", message="y")["structuredContent"]
     assert refused["code"] == "not_owner" and "Adopt" in refused["error"]
-    assert refused["next_call"]["tool"] == "agent_adopt"
+    assert refused["next_call"]["tool"] == "worker_adopt"
     assert refused["next_call"]["arguments"]["name"] == "left"
     assert refused["next_call"]["arguments"]["expected_generation_id"]
     closed = tool(second, "close", name="left")["structuredContent"]

@@ -89,10 +89,10 @@ def drill(profile, persistent):
             initial = None
             for action in ("initial", "restart", "reset"):
                 if action == "restart":
-                    cli("guest-up", handle, "restart")
+                    cli("guest", "restart", handle)
                 if action == "reset":
-                    cli("guest-up", handle, "kill")
-                    cli("guest-up", handle, "up")
+                    cli("guest", "kill", handle)
+                    cli("guest", "up", handle)
                 ready = cli("up", "--resume", handle)
                 if ready.get("state") != "ready":
                     raise RuntimeError("admission did not reach READY")

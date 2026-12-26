@@ -29,7 +29,7 @@ def test_reference_bytes_and_coverage(monkeypatch):
 
 def test_compute_only_recipe(spec):
     outputs = dict(docs.outputs(spec))
-    for path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-cloud/SKILL.md"):
+    for path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-compute/SKILL.md"):
         recipe = outputs[path].split("## Compute only with native subagents", 1)[1].split("\n## ", 1)[0]
         for term in (
             "Claude Code",
@@ -41,7 +41,7 @@ def test_compute_only_recipe(spec):
             "next_argv",
             "compute ssh-config",
             "ssh dev.dbr",
-            "compute ssh HANDLE --",
+            "compute ssh LEASE --",
             "compute extend",
             "expires_at",
             "compute down",
@@ -57,7 +57,7 @@ def test_compute_only_recipe(spec):
 
 def test_compute_only_delayed_cleanup(spec):
     for path, text in docs.outputs(spec):
-        if path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-cloud/SKILL.md"):
+        if path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-compute/SKILL.md"):
             recipe = text.split("## Compute only with native subagents", 1)[1].split("\n## ", 1)[0]
             assert "retirement.lease_absent" in recipe
             assert "state=released" in recipe
@@ -68,11 +68,11 @@ def test_local_work_and_replay_guidance(spec):
     outputs = dict(docs.outputs(spec))
     for path in (
         docs.BRIDGE / "README.md",
-        docs.SKILLS / "dot-bridge-cloud/SKILL.md",
+        docs.SKILLS / "dot-bridge-compute/SKILL.md",
         docs.SKILLS / "dot-bridge-operator/SKILL.md",
     ):
         text = outputs[path]
-        computer = text.split("### computer\n")[1].split("### ")[0]
+        computer = text.split("### local-work\n")[1].split("### ")[0]
         for term in ("opt-in", "codex login", "bwrap", "Windows", "--replace", "ChatGPT UI", "--allow-unsandboxed"):
             assert term in computer, path
         replay = text.split("### replay\n")[1].split("### ")[0]
@@ -159,7 +159,7 @@ def test_manual_edit_and_deleted_skill_line(tmp_path, spec):
     path.write_bytes(damaged.encode())
     with pytest.raises(ValueError, match="Stale generated"):
         docs.compare(path, docs.sections(damaged, {"mcp": "actual"}))
-    skill = dict(docs.skills(spec))[docs.SKILLS / "dot-bridge-cloud/SKILL.md"]
+    skill = dict(docs.skills(spec))[docs.SKILLS / "dot-bridge-compute/SKILL.md"]
     copy = tmp_path / "SKILL.md"
     copy.write_bytes(skill.replace("dot_bridge tailnet ssh --worker NAME -- hostname\n", "").encode())
     with pytest.raises(ValueError, match="SKILL.md"):
@@ -178,7 +178,7 @@ def test_missing_citation(text):
         "tailnet scp --worker test -- a b",
         "gateway start --owner-only",
         "project run x review --plane subagent --workspace read --allow-codex-credits --workspace-root /work",
-        "workers close",
+        "dot-worker close",
         "tailnet ssh --worker test --bad-flag",
     ],
 )
@@ -190,9 +190,9 @@ def test_bad_examples(spec, argv):
 @pytest.mark.parametrize(
     "call",
     [
-        "agent_result(extract_files=true)",
+        "worker_result(extract_files=true)",
         "dot_delegate(wait=false)",
-        "agent_send(name='x',message='test',partial=true)",
+        "worker_send(name='x',message='test',partial=true)",
     ],
 )
 def test_mcp_example_schema(spec, call):

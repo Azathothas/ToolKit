@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from dot_bridge.agent_spec import worker_tool
 from dot_bridge.errors import BackendError
 from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.profiles import resolve_profile
@@ -21,7 +22,7 @@ def client(home, name, bundle):
     server = McpDispatcher(
         resolve_profile(codex_home=home),
         client_factory=lambda ctx: bundle,
-        tool_set="agents",
+        tool_set="workers",
         max_wait_seconds=2,
         max_result_chars=3000,
         allow_codex_credits=True,
@@ -39,14 +40,14 @@ def client(home, name, bundle):
 def call(d, action, **args):
     if action == "spawn":
         args.setdefault("backend", "codex")
-    msg = {"id": 3, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": args}}
+    msg = {"id": 3, "method": "tools/call", "params": {"name": worker_tool(action), "arguments": args}}
     return d.handle_message(msg)["result"]
 
 
 @contextmanager
 def long_waits(d):
-    """Allow agent_wait(all=true) 30 seconds instead of two. At its limit it hands out what is ready by then."""
-    with patch.dict(d._tools["agent_wait"].properties["timeout"], maximum=30), patch.object(d.team, "max_wait", 30):
+    """Allow worker_wait(all=true) 30 seconds instead of two. At its limit it hands out what is ready by then."""
+    with patch.dict(d._tools["worker_wait"].properties["timeout"], maximum=30), patch.object(d.team, "max_wait", 30):
         yield
 
 
@@ -92,7 +93,7 @@ def test_shared_inbox_archive_retry_and_restart(tmp_path, bundle):
     assert page["status"] == "unread_results"
     for offset in range(3000, 100000, 3000):
         step = page["next_call"]
-        assert step["tool"] == "agent_result" and step["arguments"]["offset"] == offset
+        assert step["tool"] == "worker_result" and step["arguments"]["offset"] == offset
         page = call(b, "result", **step["arguments"])["structuredContent"]
         assert page["text"] == "A" * min(3000, 100000 - offset)
     assert page["eof"]
@@ -181,7 +182,7 @@ def test_cancel_wait_only_and_validate(tmp_path, bundle):
                 {
                     "id": "wait",
                     "method": "tools/call",
-                    "params": {"name": "agent_wait", "_meta": {"progressToken": 1}, "arguments": {"timeout": 2}},
+                    "params": {"name": "worker_wait", "_meta": {"progressToken": 1}, "arguments": {"timeout": 2}},
                 },
                 emit_notification=lambda msg: notified.set(),
             )

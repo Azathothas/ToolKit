@@ -65,19 +65,19 @@ def test_reconcile_probe(monkeypatch, mode):
     closes = []
 
     def tool(action, **args):
-        if action == "agent_spawn":
+        if action == "worker_spawn":
             attempts.append(args)
             if mode == "lost" and len(attempts) == 1:
                 raise ValidationError("lost reply")
             if mode == "collision":
                 raise ValidationError("name in use")
             return {"status": "running", "name": args["name"]}
-        if action == "agent_close":
+        if action == "worker_close":
             closes.append(args)
             if len(closes) == 1 or mode == "forever":
                 return {"status": "stopping", "remote_archive": "pending"}
             return {"status": "closed", "remote_archive": "confirmed"}
-        if action == "agent_wait":
+        if action == "worker_wait":
             return {"ready": [{"name": args["names"][0]}]}
         return {"status": "completed", "text": "REMOTE_OK"}
 
@@ -113,7 +113,7 @@ def test_probe_spec_comparison(monkeypatch):
             assert "invalid" not in json.dumps(report)
 
 
-@pytest.mark.parametrize("name", ["agent_wait", "agent_result"])
+@pytest.mark.parametrize("name", ["worker_wait", "worker_result"])
 def test_offline_bootstrap_display(tmp_path, monkeypatch, name):
     from dot_bridge import cli
     from dot_bridge.agents import AgentTeam
@@ -132,20 +132,20 @@ def test_offline_bootstrap_display(tmp_path, monkeypatch, name):
         return {"ready": [item]} if action == "wait" else item
 
     monkeypatch.setattr(AgentTeam, "call", result)
-    dispatcher = cli.McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="agents")
+    dispatcher = cli.McpDispatcher(resolve_profile(codex_home=tmp_path), tool_set="workers")
     try:
         msg = {
             "id": 1,
             "method": "tools/call",
             "params": {
                 "name": name,
-                "arguments": {"names": ["sample"]} if name == "agent_wait" else {"name": "sample"},
+                "arguments": {"names": ["sample"]} if name == "worker_wait" else {"name": "sample"},
             },
         }
         reply = dispatcher.handle_message(msg)["result"]
         assert "cloud_env_config_error" not in json.dumps(reply)
         data = reply["structuredContent"]
-        setup = (data["ready"][0] if name == "agent_wait" else data)["environment_setup"]
+        setup = (data["ready"][0] if name == "worker_wait" else data)["environment_setup"]
         assert setup["bootstrap"] == {"state": "skipped", "reason": "no_install_script"}
         assert setup["session_start"]["error_code"] == "other"
     finally:

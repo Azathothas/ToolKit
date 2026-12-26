@@ -43,7 +43,7 @@ def test_literal_retry(dispatcher, monkeypatch, queued):
     wait_ready(d, ["team"], n=2 if queued else 1)
     page = call(d, "result", name="team", turn=2 if queued else 1)
     step = page["next_call"]
-    retry = call(d, step["tool"].removeprefix("agent_"), **step["arguments"])
+    retry = call(d, step["tool"].partition("_")[2], **step["arguments"])
     assert step["arguments"]["force"] is True
     assert retry["turn"] == (3 if queued else 2)
 
@@ -117,13 +117,13 @@ def test_adopter_reads(clients, managed, monkeypatch, collecting):
             monkeypatch.setattr(peer.team, "_transfer_progress", lambda *a, **k: [transfer])
         for compact in (False, True):
             listing = call(peer, "list", name="job", compact=compact)["agents"][0]
-            assert listing["status"] == "recovering" and listing["next_call"]["tool"] == "agent_wait"
+            assert listing["status"] == "recovering" and listing["next_call"]["tool"] == "worker_wait"
             if collecting:
-                assert listing["transfer_call"]["tool"] == "agent_result" and listing["files_to_rescue"] == [transfer]
+                assert listing["transfer_call"]["tool"] == "worker_result" and listing["files_to_rescue"] == [transfer]
         for options in (dict(snapshot=True), {}, dict(save_to="saved")):
             page = tool(peer, "result", name="job", turn=1, **options)["structuredContent"]
             assert page["status"] == "recovering" and page["error_code"] == "recovering"
-            assert page["next_call"]["tool"] == "agent_wait"
+            assert page["next_call"]["tool"] == "worker_wait"
             assert page["next_call"]["arguments"]["expected_generation_id"] == row["id"]
     finally:
         gate.set()
@@ -268,6 +268,6 @@ def test_standalone_slot(compute, fields):
 
 def test_listing_headroom():
     for mode, listing in doc_spec.listings():
-        if "/agents" in mode:
+        if "/workers" in mode:
             limit = 8022 if mode.startswith("stdio/") else 8040
             assert len(json.dumps({"tools": listing}).encode()) <= limit, mode

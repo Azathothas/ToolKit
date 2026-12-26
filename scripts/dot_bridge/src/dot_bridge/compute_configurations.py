@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Which of compute's configurations `compute up` uses, and how it adds one.
 
-Every configuration holds one lease. Without --config a start takes the first configuration of this profile that has
+Every configuration holds one lease. Without --compute-configuration a start takes the first configuration of this
+profile that has
 none. Only --add-configuration makes another one, because it stays until somebody deletes it."""
 
 import re
@@ -27,7 +28,7 @@ from .errors import BridgeError
 ADD_WAIT_S = 2700
 BAKE_S = 1800
 MAX_NUMBER = 9999
-STAYS = "A configuration stays until you delete it with dot_bridge cloudenv delete."
+STAYS = "A configuration stays until you delete it with dot_bridge configuration delete."
 
 
 def number(name):
@@ -131,7 +132,7 @@ def add(manager, count, say):
     )
     phase("making the image", "4 to 6")  # 264, 300 and 343 s measured.
     try:
-        with requested(SimpleNamespace(cloudenv_verb="create", config_name=name)):
+        with requested(SimpleNamespace(configuration_action="create", config_name=name)):
             pending = _snapshot_pending(manager.home, name)
             if not pending.exists():
                 # Written before the request, so that an interrupted addition is found and finished.

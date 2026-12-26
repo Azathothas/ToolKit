@@ -446,7 +446,7 @@ def test_no_word_of_a_machine_reaches_the_terminal_as_a_command(machine, monkeyp
     watched(machine.m, monkeypatch, **{**FULL, "kernel": wild, "memory_largest": [wild, 5]})
     machine.visit()
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
-    for argv in (["ls", "--offline"], ["top"]):
+    for argv in (["list", "--offline"], ["top"]):
         cli.main(["--codex-home", str(machine.m.home), "compute", *argv])
         said = capsys.readouterr().out
         assert not set("\x1b\x07\u202e") & set(said) and "\nfake" not in said, argv

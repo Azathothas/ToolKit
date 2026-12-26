@@ -52,7 +52,7 @@ def test_retry_size_includes_generation_pin():
     original = dict(name="one", prompt="\u00e9" * 330)
     args = dict(original, request_key="once", expected_generation_id="g" * 32)
     assert len(json.dumps(original).encode()) < RETRY_ARGUMENT_BYTES < len(json.dumps(args).encode())
-    fields = call_fields(dict(tool="agent_spawn", arguments=args, template=True, required=list(original)))
+    fields = call_fields(dict(tool="worker_spawn", arguments=args, template=True, required=list(original)))
     assert fields["next_call"] is None and fields["next_call_template"]["required"] == ["prompt"]
     assert fields["next_call_template"]["arguments"] == {k: v for k, v in args.items() if k != "prompt"}
 
@@ -143,9 +143,9 @@ def test_replay_transport(dispatcher, monkeypatch, tmp_path):
         for mode, rows in listings()
         if mode.startswith("http")
         for t in rows
-        if t["name"] == "agent_spawn" and "workspace_root" not in t["inputSchema"]["properties"]
+        if t["name"] == "worker_spawn" and "workspace_root" not in t["inputSchema"]["properties"]
     )
-    monkeypatch.setitem(d._tools, "agent_spawn", replace(d._tools["agent_spawn"], properties=properties))
+    monkeypatch.setitem(d._tools, "worker_spawn", replace(d._tools["worker_spawn"], properties=properties))
     page = call(d, "result", name="team", turn=1)
     assert not page.get("next_call")
     template = page["next_call_template"]

@@ -43,12 +43,12 @@ def test_transfer_receipt(clients, managed):
         assert receipt["files_to_rescue"][0]["files_done"] == 1
         assert receipt["retryable"]
         if action == "adopt":
-            assert receipt["status"] == "recovering" and receipt["next_call"]["tool"] == "agent_wait"
-            assert receipt["transfer_call"]["tool"] == "agent_result"
+            assert receipt["status"] == "recovering" and receipt["next_call"]["tool"] == "worker_wait"
+            assert receipt["transfer_call"]["tool"] == "worker_result"
         else:
-            assert receipt["next_call"]["tool"] == "agent_result"
+            assert receipt["next_call"]["tool"] == "worker_result"
     page = dict(status="outputs_incomplete", missing_outputs=["second"], text="DONE")
-    text = mcp_stdio._answer_content("agent_result", page)[0]["text"]
+    text = mcp_stdio._answer_content("worker_result", page)[0]["text"]
     assert text.startswith("outputs_incomplete") and text.index("second") < text.index("DONE")
 
 
@@ -70,7 +70,7 @@ def test_repeated_member_rejections(dispatcher, monkeypatch):
         call(d, "wait", names=["job"], timeout=0),
     ):
         assert {i["name"] for i in receipt["unsent_members"]} == {"left", "right"}
-        assert receipt["next_call"]["tool"] == "agent_spawn"
+        assert receipt["next_call"]["tool"] == "worker_spawn"
     for turn, target in enumerate(tasks, 3):
         current = call(d, "result", name="job")
         item = next(i for i in current["unsent_members"] if i["name"] == target["name"])
@@ -84,7 +84,7 @@ def test_repeated_member_rejections(dispatcher, monkeypatch):
         assert envelope["batch_counts"] == dict(completed=turn - 2, failed=4 - turn, cancelled=0)
         if turn == 3:
             assert [m["name"] for m in envelope["unsent_members"]] == ["right"]
-            assert envelope["next_call"]["tool"] == "agent_spawn"
+            assert envelope["next_call"]["tool"] == "worker_spawn"
     final = call(d, "result", name="job")
     assert not final.get("unsent_members")
     assert final["batch_counts"] == dict(completed=2, failed=0, cancelled=0)
@@ -258,7 +258,7 @@ def test_pinned_page_with_background_work(dispatcher):
         assert entered.wait(5)
         page = call(d, "result", name="job", turn=1, limit=3, ack=True)
         assert not page["eof"] and page["next_call"]["arguments"]["offset"] == 3
-        assert page["background_call"]["tool"] == "agent_wait"
+        assert page["background_call"]["tool"] == "worker_wait"
         assert call(d, "result", **page["next_call"]["arguments"])["text"] == "def"
     finally:
         release.set()

@@ -7,6 +7,7 @@ import tomllib
 from pathlib import Path
 
 from .errors import BridgeError
+from .new_names import TOOL_SETS
 from .registry import process as bridge_env
 
 
@@ -35,13 +36,14 @@ def _mcp_sets(servers):
         if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
             raise ValueError
         words = iter(args)
-        selection = "agents"
+        selection = "workers"
         for arg in words:
             if arg == "--tool-set":
                 selection = next(words, "")
             elif arg.startswith("--tool-set="):
                 selection = arg.partition("=")[2]
-        if selection not in ("agents", "full"):
+        selection = TOOL_SETS.get(selection, selection)
+        if selection not in ("workers", "full", "compute"):
             raise ValueError
         sets.append("disabled" if entry.get("enabled") is False else "remote" if "url" in entry else selection)
     return sorted(sets)
@@ -231,7 +233,7 @@ def _managed_summary(root):
         ),
         active_forks=sum(r.get("origin") == "fork" and r["status"] == "active" for r in workers.values()),
         account_slot="unverified",
-        account_slot_reason="Run dot_bridge compute ls to check the account reservation.",
+        account_slot_reason="Run dot_bridge compute list to check the account reservation.",
     )
 
 

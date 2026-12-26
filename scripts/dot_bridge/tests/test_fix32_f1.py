@@ -72,9 +72,9 @@ def test_inline_extraction_delivery(remote):
 
 def assert_read(view, member, turn):
     step = view["next_call"]
-    assert step["tool"] == "agent_result"
+    assert step["tool"] == "worker_result"
     assert (step["arguments"]["name"], step["arguments"]["turn"]) == (member, turn)
-    assert view["suggested_action"] == f"Read {member!r} turn {turn} with agent_result."
+    assert view["suggested_action"] == f"Read {member!r} turn {turn} with worker_result."
 
 
 def assert_complete(view):
@@ -132,9 +132,9 @@ def test_closed_send_gives_next_step(dispatcher):
     assert reply["isError"]
     message = reply["content"][0]["text"]
     assert "[closed_generation]" in message
-    assert "agent_spawn" in message and "name_free" in message
+    assert "worker_spawn" in message and "name_free" in message
     assert "request_key" not in message
-    assert "agent_spawn" in reply["structuredContent"]["suggested_action"]
+    assert "worker_spawn" in reply["structuredContent"]["suggested_action"]
 
 
 @pytest.mark.parametrize("mode", ["no_ack", "failed_write", "failed_flush", "slice"])
@@ -155,7 +155,7 @@ def test_incomplete_delivery_stays_unread(dispatcher, mode):
     if mode == "slice":
         assert refused["first_read"] == dict(name=name, turn=1, offset=0)
         step = refused["next_call"]
-        assert step["tool"] == "agent_result" and step["gap_fill"]
+        assert step["tool"] == "worker_result" and step["gap_fill"]
         assert step["arguments"]["limit"] == 4
         call(d, "result", **step["arguments"])
         assert call(d, "close", name=name)["status"] == "closed"

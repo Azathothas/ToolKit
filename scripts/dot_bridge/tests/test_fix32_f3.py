@@ -44,7 +44,7 @@ def test_preserve_claude_pin_and_override(invoke, tmp_path):
     assert "existing" in plan["tool_set_reason"] and "full" in plan["tool_set_reason"]
     invoke(*MCP)
     assert path.read_bytes() == before
-    assert invoke(*MCP, "--tool-set", "agents")["results"][0]["changed"]
+    assert invoke(*MCP, "--tool-set", "workers")["results"][0]["changed"]
 
 
 def test_default_claude_config(invoke, tmp_path):

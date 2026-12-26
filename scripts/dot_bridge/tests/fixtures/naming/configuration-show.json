@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge cloudenv show --json"
+    "command": "dot_bridge configuration show --json"
   },
   "local": {
     "name": "dot-bridge cloud worker",

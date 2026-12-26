@@ -181,12 +181,12 @@ def test_stale_allocation_offers_runnable_inbox_bound_update(tmp_path, monkeypat
     refusal, code = admission.launch(manager, parser.parse_args(["compute", "up", "--plain"]))
     assert code == 1
     args = parser.parse_args(refusal["next_argv"][1:])
-    assert args.cloudenv_verb == "update" and args.if_release
+    assert args.configuration_action == "update" and args.if_release
     with compute_guest_bake.requested(args):
         report, _ = cwe.cloudenv_command(service, tmp_path, "verify", config_name=args.config_name)
         assert args.if_release == report["upgrade_revision"]
         _, code = cwe.cloudenv_command(
-            service, tmp_path, args.cloudenv_verb, config_name=args.config_name, expected_upgrade=args.if_release
+            service, tmp_path, args.configuration_action, config_name=args.config_name, expected_upgrade=args.if_release
         )
     assert code == 0 and "UpdateConfigDraft" in service.names() and published.called
 
@@ -201,7 +201,7 @@ def test_compute_update_honours_a_supplied_digest(tmp_path, monkeypatch):
         cwe.cloudenv_command(
             service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade="b" * 64
         )
-    assert "changed since cloudenv verify offered" in str(caught.value)
+    assert "changed since configuration verify offered" in str(caught.value)
     assert "UpdateConfigDraft" not in service.names() and not published.called
     cwe.cloudenv_command(service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade=offered)
     assert "UpdateConfigDraft" in service.names() and published.called
@@ -363,7 +363,7 @@ def test_pending_bake_recovery_and_guarded_pin_rotation(tmp_path, monkeypatch):
         cwe.cloudenv_command(service, tmp_path, "update", config_name=name)
     item = next(row for row in manager.recovery_status() if row["scope"] == "snapshot")
     assert item["cause"] == "guest_bake_failed" and "bwrap" in item["blocking_cause"]
-    assert launcher_command() in item["command"] and "cloudenv update --config-name" in item["command"]
+    assert launcher_command() in item["command"] and "configuration update --compute-configuration" in item["command"]
     assert item["command"] in str(failure.value) and item["ref"] in str(failure.value)
     assert manager.gc(recheck=item["ref"])["command"] == item["command"]
     monkeypatch.setattr(cwe, "_desired_inbox", lambda: "b" * 64)

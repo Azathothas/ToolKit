@@ -18,7 +18,7 @@ def test_batch_close_names_one_member(dispatcher):
     page = call(d, "close", name="team")
     assert page["status"] == "unread_results"
     first = page["first_read"]["name"]
-    assert page["next_call"]["tool"] == "agent_result"
+    assert page["next_call"]["tool"] == "worker_result"
     assert page["next_call"]["arguments"]["name"] == first
     assert repr(first) in page["suggested_action"]
     listed = call(d, "list", name="team")["agents"][0]

@@ -268,7 +268,7 @@ def test_63_claude_cli_option_and_existing_entry(project, capsys, tmp_path):
     config.write_text(json.dumps({"projects": {folder.as_posix(): {"mcpServers": {"dot_bridge": entry}}}}))
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
     assert code == 0 and not json.loads(out)["results"][0]["changed"]
-    code, out, _ = _run([*base, "--claude-cli", str(stub), "--tool-set", "agents", "--dry-run", "--json"], capsys)
+    code, out, _ = _run([*base, "--claude-cli", str(stub), "--tool-set", "workers", "--dry-run", "--json"], capsys)
     assert code == 1
     assert "--scope local --uninstall --claude-cli" in json.loads(out)["error"]
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--uninstall", "--json"], capsys)
@@ -330,11 +330,11 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
 # through _emit or its own JSON writer when it runs. A new command must join one of the two lists.
 NOT_OFFLINE = {
     "update",  # Resolves the target against the repository releases, including in preview.
-    "acceptance", "acp", "activity", "automations", "cloudenv", "computer", "computers", "contract", "delegate",
-    "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
-    "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",
-    "renew-sign-in", "runtime", "send", "serve", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
-    "workers", "claude", "pool",  # Pool creation needs two accounts. Both JSON forms run in test_fix29_m5.
+    "acceptance", "acp", "configuration", "dot", "local-work", "contract", "delegate",
+    "env", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
+    "logs", "mcp", "mcp-probe", "models", "project", "quota", 
+    "renew-sign-in", "serve", "tailnet", "usage", "use", "watch-codex",
+    "dot-worker", "claude", "pool",  # Pool creation needs two accounts. Both JSON forms run in test_fix29_m5.
 }  # fmt: skip
 
 
@@ -347,7 +347,7 @@ def _offline_cases(home: Path, tmp: Path):
         "recovery": ["--codex-home", str(home), "recovery", "status"],
         "replay": ["--codex-home", str(home), "replay", "status"],
         "machine": ["--codex-home", str(home), "machine", "list"],
-        "compute": ["--codex-home", str(home), "compute", "ls", "--offline"],
+        "compute": ["--codex-home", str(home), "compute", "list", "--offline"],
         "analytics": ["--codex-home", str(home), "analytics"],
         "stats": ["--codex-home", str(home), "stats"],
         "post-install": ["--codex-home", str(home), "post-install", "--dry-run"],

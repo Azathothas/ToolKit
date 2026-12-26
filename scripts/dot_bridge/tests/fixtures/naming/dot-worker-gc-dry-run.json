@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge workers gc --dry-run --json"
+    "command": "dot_bridge dot-worker gc --dry-run --json"
   },
   "archived": 0,
   "failed": 0,

@@ -33,21 +33,23 @@ def decide(facts):
     if transfer := facts.get("transfer"):
         return transfer["next_call"], transfer["suggested_action"]
     if facts.get("lost"):  # 3
-        return dict(tool="agent_adopt", arguments=target), "The owner exited. Adopt this generation."
+        return dict(tool="worker_adopt", arguments=target), "The owner exited. Adopt this generation."
     if facts.get("discard"):  # 4
-        return dict(tool="agent_close", arguments=dict(target, discard_unread=True)), "Discard is draining. Poll close."
+        return dict(
+            tool="worker_close", arguments=dict(target, discard_unread=True)
+        ), "Discard is draining. Poll close."
     if facts.get("pending"):
         args = dict(names=[name if facts.get("batch_retry_pending") else facts.get("member") or name], **pin)
         if facts.get("batch_retry_pending"):
             return dict(
-                tool="agent_wait", arguments=args
+                tool="worker_wait", arguments=args
             ), "Wait for the current batch operation before retrying rejected assignments."
         reason = (
             "This turn was cancelled. Wait for the remaining work."
             if facts.get("cancelled_turn")
             else "Work or file collection is pending. Wait for completion."
         )
-        return dict(tool="agent_wait", arguments=args), reason
+        return dict(tool="worker_wait", arguments=args), reason
     if outstanding := facts.get("outstanding"):
         names = ", ".join(i["name"] for i in outstanding)
         first = outstanding[0]
@@ -59,8 +61,8 @@ def decide(facts):
             args = dict(name=item["name"], **pin)
             if item.get("missing"):
                 args["outputs"] = list(item["missing"])
-            call = dict(tool="agent_send", arguments=args, template=True, required=["message"])
-            return call, f"Answer {item['name']!r} with agent_send."
+            call = dict(tool="worker_send", arguments=args, template=True, required=["message"])
+            return call, f"Answer {item['name']!r} with worker_send."
     for item in items:  # 6
         if "offset" in item:
             args = dict(ack=True)
@@ -75,7 +77,7 @@ def decide(facts):
                 return call, f"Fill the acknowledgement gap on turn {item['turn']} at offset {item['offset']}."
             return read_call(
                 facts, item["name"], item["turn"], **args
-            ), f"Read {item['name']!r} turn {item['turn']} with agent_result."
+            ), f"Read {item['name']!r} turn {item['turn']} with worker_result."
     warnings = [item for item in items if item.get("freshness_warning") and item.get("require_fresh") is not False]
     for item in items:  # 7
         if item in warnings:
@@ -121,14 +123,16 @@ def decide(facts):
                 if item.get("inspected"):
                     if facts.get("member") or any(i.get("uncertain") for i in items):
                         return None, blocked
-                    return dict(tool="agent_close", arguments=target), blocked + " Close it when you accept the answer."
+                    return dict(
+                        tool="worker_close", arguments=target
+                    ), blocked + " Close it when you accept the answer."
                 # Name the step that accepts the answer as it is. The inspection receipt ends the loop.
                 call = read_call(facts, item["name"], item["turn"], allow_partial=True, verbose=True, ack=True)
                 return call, blocked + " Read the partial answer once to accept it."
             if "damaged_blocks" in item:
                 args = dict(name=item["name"], message=repair_message(item["damaged_blocks"]), **pin)
                 args["request_key"] = item["repair_key"]
-                return dict(tool="agent_send", arguments=args), "Request complete FILE blocks."
+                return dict(tool="worker_send", arguments=args), "Request complete FILE blocks."
             args = dict(
                 name=item["name"],
                 message="Return the complete set of declared FILE blocks.",
@@ -139,22 +143,22 @@ def decide(facts):
             cause = item.get("extraction_error") or "Declared FILE blocks missing."
             if cause != "Declared FILE blocks missing.":
                 args["message"] += " " + cause
-            return dict(tool="agent_send", arguments=args), cause
+            return dict(tool="worker_send", arguments=args), cause
     if facts.get("cleanup_pending") and not facts.get("member"):
-        return dict(tool="agent_close", arguments=target), "Repeat close to reconcile this generation."
+        return dict(tool="worker_close", arguments=target), "Repeat close to reconcile this generation."
     for item in ordered_retries(items):  # 10
         retry = item["unsent"]
         if item.get("send_blocked"):
             return None, item["send_blocked"]
         if retry.get("repeated"):
             if (
-                retry.get("tool") == "agent_spawn"
+                retry.get("tool") == "worker_spawn"
                 and not facts.get("member")
                 and not any(i.get("uncertain") for i in items)
                 and facts.get("retire")
             ):
                 return dict(
-                    tool="agent_close", arguments=target
+                    tool="worker_close", arguments=target
                 ), "Startup failed again. Close this generation before a new spawn."
             return None, "The retry was not submitted. Review the original arguments before trying again."
         args = dict(retry.get("arguments", {}))
@@ -170,7 +174,7 @@ def decide(facts):
         if facts.get("member"):
             return None, "The batch owner must finish the remaining assignments before closing."
         return dict(
-            tool="agent_close", arguments=dict(target, abandon=absent)
+            tool="worker_close", arguments=dict(target, abandon=absent)
         ), "Recheck and abandon only the named paths."
     if uncertain:  # 12
         for item in uncertain:
@@ -185,7 +189,7 @@ def decide(facts):
         member, turn = failure
         return read_call(facts, member, turn, verbose=True), f"Inspect the failure for {member!r} on turn {turn}."
     if facts.get("retire") and not facts.get("member"):  # 13
-        return dict(tool="agent_close", arguments=target), "Delivery complete. Close this generation."
+        return dict(tool="worker_close", arguments=target), "Delivery complete. Close this generation."
     return None, DELIVERED
 
 
@@ -209,14 +213,14 @@ def guidance(facts):
         out.update(
             generation_state="recovering",
             recovery_wait=dict(
-                tool="agent_wait", arguments=dict(names=[facts["name"]], expected_generation_id=facts["id"])
+                tool="worker_wait", arguments=dict(names=[facts["name"]], expected_generation_id=facts["id"])
             ),
         )
     if counts := facts.get("batch_counts"):
         out["batch_counts"] = counts
     if outstanding := facts.get("outstanding"):
         out["unsent_members"] = outstanding
-    if call and call["tool"] == "agent_result" and "turn" in call["arguments"]:
+    if call and call["tool"] == "worker_result" and "turn" in call["arguments"]:
         for item in facts.get("items", ()):
             if (
                 item.get("ack_gap")
@@ -229,7 +233,7 @@ def guidance(facts):
                 break
     if facts.get("lost") and call:
         out["terminal_state"] = "owner_lost"
-    if call and (call.get("template") or outstanding) and call["tool"] in ("agent_send", "agent_spawn"):
+    if call and (call.get("template") or outstanding) and call["tool"] in ("worker_send", "worker_spawn"):
         question = next((i["question"] for i in facts["items"] if i.get("question")), None)
         if question:
             out["question"] = question

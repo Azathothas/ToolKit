@@ -181,7 +181,7 @@ def test_stdio_live_progress_uses_wait_token_and_throttles_bursts(tmp_path, toke
     asb.script = script
     bundle = make_bundle(asb)
     dispatcher = McpDispatcher(
-        resolve_profile(codex_home=tmp_path), client_factory=lambda ctx: bundle, tool_set="agents", max_wait_seconds=6
+        resolve_profile(codex_home=tmp_path), client_factory=lambda ctx: bundle, tool_set="workers", max_wait_seconds=6
     )
     output = Output()
     updates = []
@@ -198,13 +198,13 @@ def test_stdio_live_progress_uses_wait_token_and_throttles_bursts(tmp_path, toke
     def stdin():
         yield request(1, "initialize", capabilities={})
         assert receive()["id"] == 1
-        yield request(2, "tools/call", name="agent_spawn", arguments={"name": "solo", "prompt": "test"})
+        yield request(2, "tools/call", name="worker_spawn", arguments={"name": "solo", "prompt": "test"})
         assert receive()["id"] == 2 and started.wait(3)
         turn = asb.added[0]
         thread, tid = turn["thread"], turn["turn"]
         feed = asb.feed(thread)
         meta = {} if token is None else {"progressToken": token}
-        yield request(3, "tools/call", name="agent_wait", arguments={"names": ["solo"], "timeout": 6}, _meta=meta)
+        yield request(3, "tools/call", name="worker_wait", arguments={"names": ["solo"], "timeout": 6}, _meta=meta)
         try:
             if token is not None:
                 assert receive()["method"] == "notifications/progress"

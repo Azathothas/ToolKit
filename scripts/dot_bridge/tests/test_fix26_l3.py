@@ -39,7 +39,7 @@ def test_four_finished(dispatcher):
         assert short["next_call"] == page["next_call"]
         detail = short["detail_call"]
         assert detail == dict(
-            tool="agent_result",
+            tool="worker_result",
             arguments=dict(
                 name=page["name"], turn=page["turn"], expected_generation_id=page["generation_id"], verbose=True
             ),
@@ -129,11 +129,11 @@ def test_peer_list(clients):
     for compact in (True, False):
         view = call(peer, "list", compact=compact)["agents"][0]
         assert set(view) == {"owner_host", "name", "status", "age_s"}
-    assert "Call agent_list" not in call(peer, "list", name="job")["agents"][0]["recovery"]
+    assert "Call worker_list" not in call(peer, "list", name="job")["agents"][0]["recovery"]
     exit_at(d, snapshot(d))
     orphan = call(peer, "list")["agents"][0]
     assert set(orphan) == {"owner_host", "name", "status", "age_s"}
-    assert call(peer, "list", name="job", compact=True)["agents"][0]["next_call"]["tool"] == "agent_adopt"
+    assert call(peer, "list", name="job", compact=True)["agents"][0]["next_call"]["tool"] == "worker_adopt"
 
 
 def test_unchecked(dispatcher):
@@ -162,7 +162,7 @@ def test_missing(dispatcher, tmp_path):
         assert page["status"] == "outputs_incomplete"
         assert page["missing_outputs"] == ["other"]
         follow = page["next_call"]
-        assert follow["tool"] == "agent_send" and follow["arguments"]["name"] == "job"
+        assert follow["tool"] == "worker_send" and follow["arguments"]["name"] == "job"
     assert tool(d, "result", name="job", extract_files=True)["isError"]
     assert not (tmp_path / "hello.txt").exists()
     b.asb.script = respond(BODY + "\n" + BODY.replace("hello.txt", "other"))
@@ -254,7 +254,7 @@ def test_compact_missing(dispatcher):
     # contents and keep the original budget for the rest of the receipt.
     decision = dict(
         error="Declared FILE blocks missing.",
-        suggested_action="Read 'job' turn 1 with agent_result.",
+        suggested_action="Read 'job' turn 1 with worker_result.",
         retryable=False,
         retry_safe=False,
         outputs_incomplete=True,
@@ -262,9 +262,9 @@ def test_compact_missing(dispatcher):
     assert {key: page[key] for key in decision} == decision
     assert len(json.dumps({k: v for k, v in page.items() if k not in decision})) - timing <= 500
     assert page["missing_outputs"] == ["missing"] and page["status"] == "outputs_incomplete"
-    assert page["next_call"]["tool"] == "agent_result" and page["next_call"]["arguments"]["ack"]
+    assert page["next_call"]["tool"] == "worker_result" and page["next_call"]["arguments"]["ack"]
     read = tool(d, "result", **page["next_call"]["arguments"])["structuredContent"]
-    assert read["text"] == "skipped" and read["next_call"]["tool"] == "agent_send"
+    assert read["text"] == "skipped" and read["next_call"]["tool"] == "worker_send"
     assert "confirmed" in page and "total_bytes" in page
 
 
@@ -364,7 +364,7 @@ def test_repair_once(dispatcher):
     wait_ready(d, ["job"], include_text=False)
     assert call(d, "send", **args)["replayed"]
     nxt = call(d, "result", name="job", turn=1)["next_call"]
-    assert nxt["tool"] == "agent_result" and nxt["arguments"]["turn"] == 2
+    assert nxt["tool"] == "worker_result" and nxt["arguments"]["turn"] == 2
     assert call(d, "result", **nxt["arguments"])["text"] == BODY
     assert len(b.asb.added) == 2
 
@@ -430,7 +430,7 @@ def test_compact_pinned_reuse(dispatcher):
     call(d, "spawn", name="job", prompt="work", outputs=[f"long-missing-path-{i}" for i in range(15)])
     page = wait_ready(d, ["job"], include_text=False)[0]
     args = page["next_call"]["arguments"]
-    assert page["next_call"]["tool"] == "agent_result" and args["expected_generation_id"] == page["generation_id"]
+    assert page["next_call"]["tool"] == "worker_result" and args["expected_generation_id"] == page["generation_id"]
     assert call(d, "close", name="job")["status"] == "unread_results"
     assert call(d, "close", name="job", discard_unread=True)["status"] == "closed"
     call(d, "spawn", name="job", prompt="new")
@@ -459,7 +459,7 @@ def test_compact_flags_and_question():
         row = agent_spec.wait_receipt(dict(base, **decision))
         assert row["partial"] and row["fallback"] and "context_window" in row["settings_mismatch"]
         assert row["next_call_template"]["arguments"]["expected_generation_id"] == "g"
-        assert row["question"] == "?" * length and row["next_call_template"]["tool"] == "agent_send"
+        assert row["question"] == "?" * length and row["next_call_template"]["tool"] == "worker_send"
         batch = agent_spec.wait_receipt(
             dict(base, name="batch", assignments=[dict(base, **decision)], settings_mismatch={}, **decision)
         )
@@ -480,7 +480,7 @@ def test_compact_multiple_managed():
             capture={"active": False},
             missing_outputs=["p" * 150],
             next_call=dict(
-                tool="agent_result",
+                tool="worker_result",
                 arguments=dict(
                     name=name,
                     turn=1,

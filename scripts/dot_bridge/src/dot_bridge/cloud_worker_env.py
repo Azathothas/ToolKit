@@ -20,7 +20,7 @@ worker container starts with the result; `bootstrap` runs it in any container as
 A config is usable when it is owned, ready and its current version is the latest ready version.
 
 `resolve_worker_env_config(asb, home)` is the one read path for which config a worker forks onto:
-the env override, then `dot_bridge cloudenv select`, then an overridden wire.json
+the env override, then `dot_bridge configuration select`, then an overridden wire.json
 `cloud.managed_environment_config_id`, then the named config; `asenvcfg_base` is the reported fallback.
 
 Config ids are account-scoped identifiers, not secrets; output shows an 8-character hash unless
@@ -140,7 +140,8 @@ def compute_config_name(name):
 
 
 def named_config_target(name):
-    """The one guard for every named configuration path (cloudenv create/update/verify --config-name, compute
+    """The one guard for every named configuration path (configuration create/update/verify --compute-configuration,
+    compute
     allocation and bakes). Only compute's own configuration may be named; the shared worker, offline and pool
     configurations are refused before any service call."""
     return require_compute_config(name)
@@ -255,7 +256,7 @@ def _by_id(choice):
     if _CONFIG_ID.fullmatch(choice):
         return True
     if "~asenvcfg_" in choice or choice.startswith("asenvcfg_"):
-        raise CloudEnvConfigError("Invalid config ID format. Run dot_bridge cloudenv show.")
+        raise CloudEnvConfigError("Invalid config ID format. Run dot_bridge configuration show.")
     return False
 
 
@@ -533,11 +534,13 @@ def resolve_offline(
         override = bool((env.get(OFFLINE_ENV_OVERRIDE) or "").strip())
         missing = needs_setup and not override
         if override:
-            action = f"Correct or unset {OFFLINE_ENV_OVERRIDE}. Then run dot_bridge cloudenv offline show."
+            action = f"Correct or unset {OFFLINE_ENV_OVERRIDE}. Then run dot_bridge configuration offline show."
         elif missing:
-            action = "Run dot_bridge cloudenv offline create."
+            action = "Run dot_bridge configuration offline create."
         else:
-            action = "Check the offline configuration in Codex settings. Then run dot_bridge cloudenv offline show."
+            action = (
+                "Check the offline configuration in Codex settings. Then run dot_bridge configuration offline show."
+            )
         return BridgeError(
             f"network=false requires a verified offline configuration ({why}). {action}",
             code="network_isolation_unsupported",
@@ -597,7 +600,7 @@ def resolve_offline(
 
 
 def offline_command(asb: Any, home: Path, action: str, *, show_ids: bool = False) -> tuple[dict[str, Any], int]:
-    """`cloudenv offline show|create`: the network-disabled config network=false workers use."""
+    """`configuration offline show|create`: the network-disabled config network=false workers use."""
     service = ConfigService(asb)
     spec = offline_spec()
     if action == "create" and (bridge_env.get(OFFLINE_ENV_OVERRIDE) or "").strip():
@@ -608,7 +611,7 @@ def offline_command(asb: Any, home: Path, action: str, *, show_ids: bool = False
     elif action == "show":
         matches = service.find_named(spec.name)
     else:
-        raise ValidationError("cloudenv offline takes show or create.")
+        raise ValidationError("configuration offline takes show or create.")
     out: dict[str, Any] = {"live": [config_view(c, show_ids=show_ids) for c in matches]}
     try:
         out["resolves_to"] = resolve_offline(asb, home, use_cache=False).public()
@@ -654,7 +657,7 @@ def _remaining(seconds):
         return seconds
     left = deadline - time.monotonic()
     if left <= 0:
-        raise CloudEnvConfigTimeout("Cloud setup timed out. Check dot_bridge cloudenv verify.")
+        raise CloudEnvConfigTimeout("Cloud setup timed out. Check dot_bridge configuration verify.")
     return min(seconds, left)
 
 
@@ -683,7 +686,7 @@ def _check_cancelled():
     end = current_deadline()
     if end is not None and time.monotonic() >= end:
         raise BridgeError(
-            "Cloud setup reached the startup deadline before admission. Check agent_result with verbose=true.",
+            "Cloud setup reached the startup deadline before admission. Check worker_result with verbose=true.",
             code="turn_timeout",
         )
 
@@ -700,7 +703,7 @@ def _preparation_wait(seconds):
 def creation_notice(name, *, when="This spawn creates"):
     return (
         f"{when} the private configuration '{name}' on your account. It stays there. "
-        "Only dot_bridge cloudenv delete removes it."
+        "Only dot_bridge configuration delete removes it."
     )
 
 
@@ -827,7 +830,7 @@ class ConfigService:
                     p.get(k) for p in parts for k in ("error", "partial", "next", "next_page_token", "nextPageToken")
                 )
             ):
-                raise CloudEnvConfigError("Incomplete cloud configuration listing. Run dot_bridge cloudenv show.")
+                raise CloudEnvConfigError("Incomplete cloud configuration listing. Run dot_bridge configuration show.")
             if on_page is not None:
                 on_page(items)
             out.extend(items)
@@ -876,7 +879,7 @@ class ConfigService:
         if len(matches) != 1:
             raise CloudEnvConfigError(
                 f"Expected exactly one owned config named {name!r}, found {len(matches)}. "
-                + ("Rename duplicates in Codex settings." if matches else "Run dot_bridge cloudenv create."),
+                + ("Rename duplicates in Codex settings." if matches else "Run dot_bridge configuration create."),
                 details={"count": len(matches)},
             )
         ident = matches[0].get("id")
@@ -897,7 +900,8 @@ class ConfigService:
         existing = self.find_named(spec.name)
         if existing:
             raise CloudEnvConfigError(
-                f"A config named {spec.name!r} already exists; use `cloudenv update`.", details={"count": len(existing)}
+                f"A config named {spec.name!r} already exists; use `configuration update`.",
+                details={"count": len(existing)},
             )
         res = self._call("CREATE", spec.create_request(), timeout=120.0)
         cfg = _field(res, "config")
@@ -911,7 +915,7 @@ class ConfigService:
         """Draft the new content on the live version, then approve it (the approval builds a new version)."""
         cfg = self.read(config_id)
         if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
-            raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+            raise CloudEnvConfigError("The selected config changed. Run dot_bridge configuration verify.")
         if cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields().get("portals")):
             raise CloudEnvConfigError(
                 "Foreign portal configuration. Updating this target would replace existing ports."
@@ -923,9 +927,9 @@ class ConfigService:
             or not base
             or not all(verify(cfg, spec)["checks"][k] for k in ("private", "provider_caas", "no_secrets"))
         ):
-            raise CloudEnvConfigError("Cannot verify the config base or policy. Check dot_bridge cloudenv verify.")
+            raise CloudEnvConfigError("Cannot verify the config base or policy. Check dot_bridge configuration verify.")
         if expected_upgrade is not None and expected_upgrade != _upgrade_revision(cfg, spec):
-            raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
+            raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge configuration verify.")
         if authorized_source is not None and _publication_source(cfg) != authorized_source:
             raise CloudEnvConfigError("The authorized source changed before update.")
         if before_write:
@@ -986,7 +990,7 @@ class ConfigService:
                 or str(exc.rpc_code).upper() not in ("NONE", "12", "UNIMPLEMENTED")
             ):
                 raise CloudEnvConfigError(
-                    "Config approval remains unconfirmed. Run dot_bridge cloudenv verify."
+                    "Config approval remains unconfirmed. Run dot_bridge configuration verify."
                 ) from exc
             first = exc
         try:
@@ -1024,7 +1028,7 @@ class ConfigService:
             if state in ("FAILED", "MANAGED_ENVIRONMENT_OPERATION_STATE_FAILED"):
                 failure = _field(op, "failure") if isinstance(_field(op, "failure"), dict) else {}
                 raise CloudEnvConfigError(
-                    "The config build failed. Check dot_bridge cloudenv verify.",
+                    "The config build failed. Check dot_bridge configuration verify.",
                     details={"code": str(failure.get("code") or "unknown"), "operation_failed": True},
                 )
             if self.clock() >= end:
@@ -1049,7 +1053,7 @@ class ConfigService:
 def _require_vacant(cfg):
     if cfg.get("draft") is not None:
         raise CloudEnvConfigError(
-            "Finish the existing draft in Codex settings. Then run dot_bridge cloudenv update.",
+            "Finish the existing draft in Codex settings. Then run dot_bridge configuration update.",
             details={"next_call": None},
         )
 
@@ -1152,7 +1156,7 @@ def _why_unusable(cfg, spec, home):
             call = _publication_exit(_pending_record(_snapshot_pending(home)), home)[1]
         except (BridgeError, OSError, TypeError, ValueError):
             call = None
-        return "unfinished snapshot, run " + (call or "dot_bridge cloudenv verify")
+        return "unfinished snapshot, run " + (call or "dot_bridge configuration verify")
     if not (checks["content_known"] and checks["cwd"]):
         return "setup of an unknown version"
     if not checks["ready"]:
@@ -1165,7 +1169,7 @@ def _why_unusable(cfg, spec, home):
 def _none_usable(unusable):
     """No draft can start: each reason with the names it holds for, then the one command that helps."""
     if not unusable:
-        return "No worker configuration on this account. Run dot_bridge cloudenv create."
+        return "No worker configuration on this account. Run dot_bridge configuration create."
     parts = []
     for reason, names in unusable.items():
         parts.append(f"{reason}: {_some(names)}")
@@ -1173,8 +1177,8 @@ def _none_usable(unusable):
     if any(", run " in reason for reason in unusable):
         return text
     if any(CONFIG_NAME in names for names in unusable.values()):
-        return text + " Run dot_bridge cloudenv verify."
-    return text + " Run dot_bridge cloudenv create for a new one."
+        return text + " Run dot_bridge configuration verify."
+    return text + " Run dot_bridge configuration create for a new one."
 
 
 _BRIDGE_NAME = re.compile(r"dot-bridge [a-z-]+(?: [a-z-]+)*(?: [1-9][0-9]{0,3})?")
@@ -1219,8 +1223,8 @@ def draft_refusal(configs, home, retry, busy_until):
         # Offered once. The new configuration is current, so later refusals leave it out.
         if not numbered:
             text += (
-                " Only if the owner wants one more slot for good: dot_bridge cloudenv pool add 1. "
-                "That configuration stays until dot_bridge cloudenv delete."
+                " Only if the owner wants one more slot for good: dot_bridge configuration pool add 1. "
+                "That configuration stays until dot_bridge configuration delete."
             )
     return text
 
@@ -1250,20 +1254,22 @@ def _selection_path(home: Path) -> Path:
 
 
 def read_selection(home: Path) -> str | None:
-    """The `cloudenv select` choice: a config name, an asenvcfg_ id, or None."""
+    """The `configuration select` choice: a config name, an asenvcfg_ id, or None."""
     try:
         data = json.loads(_selection_path(home).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        raise CloudEnvConfigError("Cannot read the saved selection. Run dot_bridge cloudenv select default.") from exc
+        raise CloudEnvConfigError(
+            "Cannot read the saved selection. Run dot_bridge configuration select default."
+        ) from exc
     if isinstance(data, dict) and data.get("version") != SELECTION_VERSION:
         return None
     if isinstance(data, dict):
         value = data.get("config")
         if isinstance(value, str) and value.strip():
             return value
-    raise CloudEnvConfigError("Invalid saved selection. Run dot_bridge cloudenv select default.")
+    raise CloudEnvConfigError("Invalid saved selection. Run dot_bridge configuration select default.")
 
 
 def write_selection(home: Path, value: str | None) -> Path:
@@ -1352,7 +1358,7 @@ def resolve(
 ) -> Resolution:
     """Which environment config a managed worker forks onto.
 
-    Order: DOT_BRIDGE_CLOUD_ENV_CONFIG, `cloudenv select`, an overridden wire.json
+    Order: DOT_BRIDGE_CLOUD_ENV_CONFIG, `configuration select`, an overridden wire.json
     `cloud.managed_environment_config_id`, then
     the config named CONFIG_NAME. A choice is a config name, an `asenvcfg_` id, or `base`. A name
     resolves to an owned config with a ready version. Explicit selections fail closed.
@@ -1367,7 +1373,7 @@ def resolve(
     if not (choice and choice.strip()):
         choice, origin = read_selection(home), "selected"
         if choice is None and _selection_path(home).exists():
-            raise CloudEnvConfigError("Unsupported saved selection. Run dot_bridge cloudenv select default.")
+            raise CloudEnvConfigError("Unsupported saved selection. Run dot_bridge configuration select default.")
     if not choice:
         choice, origin = _wire_choice(), "wire"
     if not choice:
@@ -1392,7 +1398,7 @@ def resolve(
         if origin != "default" and res.source == "fallback:base":
             raise CloudEnvConfigError(
                 f"Required worker configuration unavailable ({res.detail}). {_DESELECT[origin]}",
-                details={"next_call": "dot_bridge cloudenv select default" if origin == "selected" else None},
+                details={"next_call": "dot_bridge configuration select default" if origin == "selected" else None},
             )
         if not use_cache and (res.detail or "").startswith("lookup failed:"):
             raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
@@ -1421,7 +1427,7 @@ def _require_publication(home):
 _DESELECT = {
     "env": f"Unset {ENV_OVERRIDE} to use the profile selection.",
     "wire": f"Remove the {WIRE_KEY} override from wire.json.",
-    "selected": "Run dot_bridge cloudenv select default.",
+    "selected": "Run dot_bridge configuration select default.",
 }
 
 
@@ -1469,20 +1475,22 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
         if not checks["content_known"]:
             if cfg.get("draft") is not None:
                 _require_vacant(cfg)
-            # cloudenv update changes only the configuration with the default name.
+            # configuration update changes only the configuration with the default name.
             main = name == CONFIG_NAME
             action = (
-                "Run `dot_bridge cloudenv update` to replace the setup (usually 2 to 4 minutes)."
+                "Run `dot_bridge configuration update` to replace the setup (usually 2 to 4 minutes)."
                 if main
-                else _DESELECT.get(origin, "Run dot_bridge cloudenv verify.")
+                else _DESELECT.get(origin, "Run dot_bridge configuration verify.")
             )
-            call = "dot_bridge cloudenv select default" if origin == "selected" else None
+            call = "dot_bridge configuration select default" if origin == "selected" else None
             raise CloudEnvConfigError(
                 f"Setup of an unknown version: {name!r}. {action}",
-                details={"next_call": "dot_bridge cloudenv update" if main else call},
+                details={"next_call": "dot_bridge configuration update" if main else call},
             )
         if not all(checks.values()):
-            raise CloudEnvConfigError("The named worker config failed verification. Run `dot_bridge cloudenv verify`.")
+            raise CloudEnvConfigError(
+                "The named worker config failed verification. Run `dot_bridge configuration verify`."
+            )
     return Resolution(
         str(cfg["id"]),
         str(cfg.get("cwd") or WORKSPACE_CWD),
@@ -1514,7 +1522,7 @@ def list_skills(asb: Any, env_id: str, cwd: str = WORKSPACE_CWD) -> list[dict[st
     return out
 
 
-# --- `dot_bridge cloudenv` ---
+# --- `dot_bridge configuration` ---
 
 
 def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str, Any]:
@@ -1555,7 +1563,7 @@ def guest_manifest(env, environment_id, *, expected=None, guest=False, relay_dig
     if result.get("exit_code") != 0 or not _HEX64.fullmatch(actual) or (expected is not None and actual != expected):
         detail = _manifest_difference(result.get("stderr")) if expected is not None else ""
         if detail:
-            detail += " Run `dot_bridge compute repair HANDLE` to see what it can restore."
+            detail += " Run `dot_bridge compute repair LEASE` to see what it can restore."
         unfinished = result.get("exit_code") is None  # The service ended the check, so it says nothing.
         raise CloudEnvConfigError(
             "Snapshot executable or manifest verification failed." + detail,
@@ -1582,16 +1590,16 @@ def _manifest_difference(stderr):
     return f" Changed since the bake: {'; '.join(entries)}{more}."
 
 
-_UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?cloudenv (update|verify)\b`?(?!`? --config-name| offered)")
+_UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?configuration (update|verify)\b`?(?!`? --compute-configuration| offered)")
 
 
 def name_update_calls(value, name, home=None):
     """compute's own publication: every update suggestion names compute's configuration.
 
-    A plain `cloudenv update` republishes the shared worker configuration, which compute never changes. Applied
+    A plain `configuration update` republishes the shared worker configuration, which compute never changes. Applied
     to messages, details and argv emitted for a compute publication (strings, lists and dicts, recursively)."""
     if numbered_config_name(name) and isinstance(value, str):
-        return _UPDATE_CALL.sub(f'dot_bridge cloudenv pool update "{name}"', value)
+        return _UPDATE_CALL.sub(f'dot_bridge configuration pool update "{name}"', value)
     if numbered_config_name(name) and isinstance(value, dict):
         return {k: name_update_calls(v, name, home) for k, v in value.items()}
     if not compute_config_name(name):
@@ -1602,25 +1610,35 @@ def name_update_calls(value, name, home=None):
         def command(match):
             verb = match[1]
             if home is None:
-                return f'dot_bridge cloudenv {verb} --config-name "{name}"'
-            argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
+                return f'dot_bridge configuration {verb} --compute-configuration "{name}"'
+            argv = [
+                launcher_command(),
+                "--codex-home",
+                str(home.resolve()),
+                "configuration",
+                verb,
+                "--compute-configuration",
+                name,
+            ]
             return _display_command(argv)["action"]
 
         if home is not None:
             # Cleanup may already have supplied the name before it learned the profile.
-            named = re.compile(r'dot_bridge cloudenv (update|verify) --config-name "' + re.escape(name) + r'"')
+            named = re.compile(
+                r'dot_bridge configuration (update|verify) --compute-configuration "' + re.escape(name) + r'"'
+            )
             value = named.sub(command, value)
         return _UPDATE_CALL.sub(command, value)
     if isinstance(value, list):
         if (
             all(isinstance(v, str) for v in value)
-            and "cloudenv" in value
-            and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] in (["update"], ["verify"])
+            and "configuration" in value
+            and value[value.index("configuration") + 1 : value.index("configuration") + 2] in (["update"], ["verify"])
         ):
-            at = value.index("cloudenv") + 2
+            at = value.index("configuration") + 2
             argv = list(value)
-            if "--config-name" not in argv:
-                argv[at:at] = ["--config-name", name]
+            if "--compute-configuration" not in argv:
+                argv[at:at] = ["--compute-configuration", name]
             if home is not None and "--codex-home" not in argv and argv[0] == "dot_bridge":
                 argv[1:1] = ["--codex-home", str(home.resolve())]
             if argv[0] == "dot_bridge":
@@ -1811,7 +1829,7 @@ def ensure_config(
                     selected = cfg["id"]
                     cfg = service.read(selected)
                     if _identity_error(cfg, selected) or cfg.get("name") != name:
-                        raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+                        raise CloudEnvConfigError("The selected config changed. Run dot_bridge configuration verify.")
             else:
                 spec = offline_spec() if offline else build_spec()
                 if not offline:
@@ -1820,16 +1838,18 @@ def ensure_config(
                 if not offline:
                     _bind_pending(pending, spec, str(cfg["id"]), source=_publication_source(cfg), own=True)
             if error := _identity_error(cfg):
-                raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge cloudenv verify.")
+                raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge configuration verify.")
             config_id = str(cfg["id"])
             out = {"changed": not matches}
             if wait and not is_ready(cfg):
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             if _identity_error(cfg, config_id) or cfg.get("name") != name:
-                raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+                raise CloudEnvConfigError("The selected config changed. Run dot_bridge configuration verify.")
             if not wait and not offline and pending.exists():
                 out.update(
-                    status="publication_pending", publication_pending=True, action="Run dot_bridge cloudenv update."
+                    status="publication_pending",
+                    publication_pending=True,
+                    action="Run dot_bridge configuration update.",
                 )
             if wait and not offline and pending.exists():
                 _check_cancelled()
@@ -1841,7 +1861,7 @@ def ensure_config(
                 if not out["verify"]["ok"]:
                     out.update(
                         status="unverified",
-                        suggested_action="Worker config is invalid. Run dot_bridge cloudenv verify.",
+                        suggested_action="Worker config is invalid. Run dot_bridge configuration verify.",
                     )
                 elif not out.get("status"):
                     _show_cleanup(out, asb, home, config_id)
@@ -1858,7 +1878,9 @@ def ensure_config(
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
         cause = setup_cause(exc)
         cleanup = getattr(exc, "details", {}).get("cleanup")
-        action = (cleanup.get("recovery") or "Run dot_bridge env gc.") if cleanup else "Run dot_bridge cloudenv verify."
+        action = (
+            (cleanup.get("recovery") or "Run dot_bridge env gc.") if cleanup else "Run dot_bridge configuration verify."
+        )
         unsent = "The task was not sent. " if _preparing.get() is not None else ""
         raise CloudEnvConfigError(
             f"Cloud setup failed ({cause}). {unsent}{action}",
@@ -1882,7 +1904,7 @@ def _publication_exit(record, home):
             return "Approval proof is missing. Ask cloud support to check the original approval.", None
     if record.get("approval_failed") or record.get("approval_conflict"):
         return "Ask cloud support to check the original approval.", None
-    return "Run dot_bridge cloudenv update.", "dot_bridge cloudenv update"
+    return "Run dot_bridge configuration update.", "dot_bridge configuration update"
 
 
 def _publication_view(home, live):
@@ -1896,7 +1918,8 @@ def _publication_view(home, live):
     except CloudEnvConfigError as exc:
         record, state, action, call = {}, "unreadable", str(exc), None
     effect = (
-        "dot_bridge cloudenv update builds the snapshot in a container. Then it publishes the snapshot to this private "
+        "dot_bridge configuration update builds the snapshot in a container. Then it publishes the snapshot to this "
+        "private "
         "configuration on your account. "
     ) + (
         "The next managed worker also does this."
@@ -2019,16 +2042,16 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
             or not operation
             or _field(op, "environment_id") not in (None, "", record["environment_id"])
         ):
-            raise CloudEnvConfigError("Cannot verify the approval receipt. Run dot_bridge cloudenv update.")
+            raise CloudEnvConfigError("Cannot verify the approval receipt. Run dot_bridge configuration update.")
         if _pending_record(pending) != record:
-            raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+            raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge configuration verify.")
         # Keep a second, generation-bound receipt if the pending file write fails.
         lease["approval_operation"] = operation
         try:
             _store_snapshot(service.asb, lease)
         finally:
             if _pending_record(pending) != record:
-                raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+                raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge configuration verify.")
             record = {**record, "operation": operation}
             _write_journal(pending, record)
     if not record.get("published_version"):
@@ -2055,7 +2078,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
             if before:
                 _write_journal(pending, _preparation_record(record))
                 raise CloudEnvConfigError(
-                    "Approval failed before the snapshot. Run dot_bridge cloudenv update."
+                    "Approval failed before the snapshot. Run dot_bridge configuration update."
                 ) from exc
             _write_journal(pending, {**record, "approval_failed": True})
             raise CloudEnvConfigError(
@@ -2093,7 +2116,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
         lease.update(published=True, published_version=version, approval_operation=operation, state="cleanup_pending")
         _store_snapshot(service.asb, lease)
     if _pending_record(pending) != committed:
-        raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+        raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge configuration verify.")
     if record.get("manifest"):
         path = home / ".dot_bridge" / "cloud-readiness.json"
         with FileLock(str(path) + ".lock"):
@@ -2116,7 +2139,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
         retry_sharing_violation(pending.unlink, attempts=JOURNAL_ATTEMPTS)
     except OSError as exc:
         if compute_config_name(spec.name):
-            raise _PublicationJournalPending("Run dot_bridge cloudenv update.") from exc
+            raise _PublicationJournalPending("Run dot_bridge configuration update.") from exc
         raise
     clear_resolution_cache()
     return cfg
@@ -2302,7 +2325,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
 OTHERS_RUN = "Machines and workers of other computers can run on it. What runs keeps its setup."
 UPGRADE_NOTE = (
     "This configuration works. Its setup is from an older release. "
-    f"Optional: run dot_bridge cloudenv update (usually 2 to 4 minutes). {OTHERS_RUN} "
+    f"Optional: run dot_bridge configuration update (usually 2 to 4 minutes). {OTHERS_RUN} "
     f"Releases before {SETUP_CHANGE[0]} cannot use it after that."
 )
 
@@ -2493,16 +2516,18 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         (pending.exists() and (journal.get("generation") or journal.get("config") != config_id))
         or expected_upgrade != _upgrade_revision(cfg, spec, rebake=rebake)
     ):
-        raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
+        raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge configuration verify.")
     if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
-        raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+        raise CloudEnvConfigError("The selected config changed. Run dot_bridge configuration verify.")
     if not all(current["checks"][k] for k in ("private", "provider_caas", "no_secrets")):
         raise CloudEnvConfigError(
             "The worker config must be private, CAAS and free of secrets or runtime requirements. "
             "Correct the worker configuration in Codex settings."
         )
     if not wait and _pending_record(pending).get("generation"):
-        raise ValidationError("Resuming approval requires waiting. Run dot_bridge cloudenv update without --no-wait.")
+        raise ValidationError(
+            "Resuming approval requires waiting. Run dot_bridge configuration update without --no-wait."
+        )
     resumed = _resume_snapshot(service, pending, config_id, timeout_s)
     if resumed:
         cfg, build = resumed
@@ -2523,7 +2548,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     with draft_mutex(root):
         if _pending_record(pending).get("config", config_id) != config_id:
             raise CloudEnvConfigError(
-                "A different config has an unfinished snapshot. Check dot_bridge cloudenv verify."
+                "A different config has an unfinished snapshot. Check dot_bridge configuration verify."
             )
         _require_vacant(cfg)
         held = ContainerLock.compute(root, config_id).holder()
@@ -2579,7 +2604,9 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         cfg, build = _publish(service, config_id, spec, pending, timeout_s)
         _snapshot_result(out, build)
     else:
-        out.update(status="publication_pending", publication_pending=True, action="Run dot_bridge cloudenv update.")
+        out.update(
+            status="publication_pending", publication_pending=True, action="Run dot_bridge configuration update."
+        )
     out.update({"config": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)})
     return out
 
@@ -2612,15 +2639,15 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         checks = verify(cfg, spec)["checks"]
         if expected is not None and expected != _upgrade_revision(cfg, spec, rebake=not published):
             raise CloudEnvConfigError(
-                "The compute configuration changed since cloudenv verify offered this update. "
-                "Run dot_bridge cloudenv verify again."
+                "The compute configuration changed since configuration verify offered this update. "
+                "Run dot_bridge configuration verify again."
             )
         journal, intent, unfinished = publication_journal(home, spec.name, config_id)
         if journal != pending:
             # Both writers use cloud-config.lock. Move only an exactly bound legacy receipt,
             # without displacing a scoped predecessor or changing any receipt bytes.
             if pending.exists():
-                raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
+                raise _PublicationJournalPending("Run dot_bridge configuration update.")
             retry_sharing_violation(lambda: journal.rename(pending), attempts=JOURNAL_ATTEMPTS)
         if unfinished or not published or not verify(cfg, spec)["ok"]:
             if (
@@ -2635,7 +2662,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
             if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
                 raise CloudEnvConfigError(
-                    "The compute configuration exists with other content. Run cloudenv verify, then "
+                    "The compute configuration exists with other content. Run configuration verify, then "
                     "the update it offers."
                 )
             if not (checks["content_current"] and checks["portal_current"]):
@@ -2671,7 +2698,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 raise
             _snapshot_result(out, build)
             if publication_journal(home, spec.name, config_id)[2]:
-                raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
+                raise _PublicationJournalPending("Run dot_bridge configuration update.")
         out.update(config=config_view(cfg, show_ids=show_ids), verify=verify(cfg, spec))
         return out
 
@@ -2679,8 +2706,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
 def bake_recovery(home, name, record):
     from .owned_compute import _display_command
 
-    way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--config-name", name]
-    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", *way]
+    way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--compute-configuration", name]
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "configuration", *way]
     return dict(
         cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
         blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
@@ -2724,7 +2751,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
         ):
             return
         if record not in (intended, bound):
-            raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
+            raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry configuration update.")
     if source is not None:
         bound.update(name=spec.name, authorized_source=source, bake_source=source)
     _write_journal(pending, {**bound, "own_create": True} if own and config_id else bound)
@@ -2738,11 +2765,11 @@ def _publish(service, config_id, spec, pending, timeout_s):
         cfg = service.read(config_id)
         _check_bake_source(_pending_record(pending), cfg, spec)
         if cfg.get("id") != config_id or cfg.get("name") != spec.name or not all(_worker_checks(cfg, spec).values()):
-            raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
+            raise CloudEnvConfigError("Snapshot identity or content changed. Check configuration verify.")
         if not verify(cfg, spec)["ok"]:
             raise CloudEnvConfigError(
-                "This configuration has the setup of another release. Run dot_bridge cloudenv update.",
-                details={"next_call": "dot_bridge cloudenv update"},
+                "This configuration has the setup of another release. Run dot_bridge configuration update.",
+                details={"next_call": "dot_bridge configuration update"},
             )
         return cfg
 
@@ -2750,7 +2777,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
     desired = _desired_inbox()
     if intent and desired is not None and intent.get("guest_inbox") != desired:
         raise CloudEnvConfigError(
-            "Pending snapshot targets another guest inbox. Run dot_bridge cloudenv verify for fresh consent."
+            "Pending snapshot targets another guest inbox. Run dot_bridge configuration verify for fresh consent."
         )
     if resumed := _resume_snapshot(service, pending, config_id, timeout_s):
         return resumed
@@ -2848,14 +2875,14 @@ def _cloudenv_command(
         # Before any service call: a named path never reaches the shared, offline or pool configurations.
         named_config_target(config_name)
         if verb not in ("create", "update", "verify"):
-            raise ValidationError("--config-name applies to cloudenv create, update and verify only.")
+            raise ValidationError("--compute-configuration applies to configuration create, update and verify only.")
     service = ConfigService(asb)
     if verb == "pool":
         from .container_lock import compute_root, draft_mutex
 
         if type(value) is not int or value < 1:
             raise ValidationError("pool add requires a positive count.")
-        warning = "Creates configurations that stay until you delete them with dot_bridge cloudenv delete."
+        warning = "Creates configurations that stay until you delete them with dot_bridge configuration delete."
         root = compute_root(home, asb)
         created = []
         with draft_mutex(root):
@@ -2889,7 +2916,7 @@ def _cloudenv_command(
             candidate = _resolve_choice(asb, requested, "selected", home)
             if candidate.source == "fallback:base":
                 raise CloudEnvConfigError(
-                    f"Cannot select this config ({candidate.detail}). Run dot_bridge cloudenv select default."
+                    f"Cannot select this config ({candidate.detail}). Run dot_bridge configuration select default."
                 )
         path = write_selection(home, None if clearing else requested)
         clear_resolution_cache()
@@ -2944,7 +2971,7 @@ def _cloudenv_command(
         try:
             pending.parent.mkdir(parents=True, exist_ok=True)
             if verb == "build" and not wait:
-                raise ValidationError("Build requires waiting. Run dot_bridge cloudenv build without --no-wait.")
+                raise ValidationError("Build requires waiting. Run dot_bridge configuration build without --no-wait.")
             with (
                 request_deadline(time.monotonic() + _remaining(timeout_s)),
                 FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
@@ -2966,11 +2993,11 @@ def _cloudenv_command(
         except (Timeout, OSError) as exc:
             if pending.exists() and _pending_record(pending).get("generation"):
                 raise CloudEnvConfigError(
-                    "Snapshot bookkeeping is incomplete. Run dot_bridge cloudenv update.",
+                    "Snapshot bookkeeping is incomplete. Run dot_bridge configuration update.",
                     details=getattr(exc, "details", {}),
                 ) from exc
             raise CloudEnvConfigError(
-                "Could not record or lock the snapshot update. Run dot_bridge cloudenv verify."
+                "Could not record or lock the snapshot update. Run dot_bridge configuration verify."
             ) from exc
     if verb == "create":
         cfg, out = ensure_config(asb, home, wait=wait, timeout_s=timeout_s)
@@ -2978,8 +3005,8 @@ def _cloudenv_command(
         if not out.get("publication_pending") and not out["verify"]["ok"]:
             out.update(
                 status="unverified",
-                suggested_action="Run dot_bridge cloudenv verify.",
-                next_call="dot_bridge cloudenv verify",
+                suggested_action="Run dot_bridge configuration verify.",
+                next_call="dot_bridge configuration verify",
             )
             return out, 1
         if not out.get("status"):
@@ -2998,7 +3025,7 @@ def _cloudenv_command(
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
         if report["publication_pending"]:
             report["action"] = (
-                "This snapshot is unfinished. Run `dot_bridge cloudenv update` before using this configuration."
+                "This snapshot is unfinished. Run `dot_bridge configuration update` before using this configuration."
             )
         report["ok"] = report["ok"] and not report["publication_pending"]
         rebake = False
@@ -3038,7 +3065,7 @@ def _cloudenv_command(
                 report.update(action=action, next_call=call)
             elif cfg.get("draft") is not None:
                 report.update(
-                    action="Finish the existing edit in Codex settings. Then run dot_bridge cloudenv verify.",
+                    action="Finish the existing edit in Codex settings. Then run dot_bridge configuration verify.",
                     next_call=None,
                 )
             elif not all(
@@ -3048,8 +3075,10 @@ def _cloudenv_command(
                     action="Check the named configuration and its ownership in Codex settings.", next_call=None
                 )
             else:
-                report.setdefault("action", "The worker configuration needs an update. Run dot_bridge cloudenv update.")
-                report["next_call"] = "dot_bridge cloudenv update"
+                report.setdefault(
+                    "action", "The worker configuration needs an update. Run dot_bridge configuration update."
+                )
+                report["next_call"] = "dot_bridge configuration update"
                 report["differences"] = [
                     label
                     for field, label in (
@@ -3075,19 +3104,25 @@ def _cloudenv_command(
                     report.update(upgrade_available=True, upgrade_revision=revision)
                     if needs_consent:
                         report["action"] = "The publication base needs fresh consent."
-                        report["next_call"] = f"dot_bridge cloudenv update --if-release {revision}"
+                        report["next_call"] = f"dot_bridge configuration update --if-release {revision}"
                 elif report["differences"] and not report["publication_pending"]:
                     report["action"] = (
                         "Review changed "
                         + ", ".join(report["differences"])
-                        + " before manually running dot_bridge cloudenv update. This replaces custom content."
+                        + " before manually running dot_bridge configuration update. This replaces custom content."
                     )
             if config_name is not None:
                 from .owned_compute import _display_command
 
-                args = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv"]
+                args = [launcher_command(), "--codex-home", str(home.resolve()), "configuration"]
                 if report.get("upgrade_available"):
-                    args += ["update", "--config-name", config_name, "--if-release", report["upgrade_revision"]]
+                    args += [
+                        "update",
+                        "--compute-configuration",
+                        config_name,
+                        "--if-release",
+                        report["upgrade_revision"],
+                    ]
                 elif (
                     pending_receipt.get("config") == config_id
                     and pending_receipt.get("fingerprint") == spec.fingerprint
@@ -3095,9 +3130,9 @@ def _cloudenv_command(
                     and (pending_receipt.get("generation") or _resume_base(pending_receipt, cfg, spec))
                     and verify(cfg, spec)["ok"]
                 ):
-                    args += ["update", "--config-name", config_name]
+                    args += ["update", "--compute-configuration", config_name]
                 else:
-                    args += ["verify", "--config-name", config_name]
+                    args += ["verify", "--compute-configuration", config_name]
                 from .compute_guest_bake import inbox_args
 
                 args += inbox_args()
@@ -3110,7 +3145,7 @@ def _cloudenv_command(
                 )
             report["suggested_action"] = report["action"]
         return report, 0 if report["ok"] else 1
-    raise ValidationError(f"Unknown cloudenv verb {verb!r}.")
+    raise ValidationError(f"Unknown configuration verb {verb!r}.")
 
 
 # --- bridge-side bootstrap ---
@@ -3210,7 +3245,9 @@ def bootstrap(
         if current_deadline() is not None:
             left = min(left, current_deadline() - time.monotonic())
         if left <= 0:
-            raise CloudEnvConfigTimeout("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
+            raise CloudEnvConfigTimeout(
+                "Timed out waiting for the install script. Check dot_bridge configuration verify."
+            )
         return left
 
     env = EnvService(asb)
@@ -3222,7 +3259,9 @@ def bootstrap(
         spec = _field(spec, "spec") if isinstance(_field(spec, "spec"), dict) else {}
         install_script = _field(spec, "install_script")
     if not isinstance(install_script, str) or not install_script:
-        raise CloudEnvConfigError("The environment has no install script to run. Check dot_bridge cloudenv verify.")
+        raise CloudEnvConfigError(
+            "The environment has no install script to run. Check dot_bridge configuration verify."
+        )
     digest = hashlib.sha256(install_script.encode("utf-8")).hexdigest()
     run = uuid.uuid4().hex
     env.write_file(
@@ -3408,7 +3447,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                         row["create_intent"] = False
                         service.read(config_id)
                         raise CloudEnvBusyError(
-                            "The server refused this draft. Run dot_bridge cloudenv show.", retry_after=5
+                            "The server refused this draft. Run dot_bridge configuration show.", retry_after=5
                         ) from exc
                     if isinstance(exc, CloudEnvBusyError):
                         exc.retry_after = slot.note_refused(exc.retry_after)
@@ -3515,7 +3554,7 @@ def _build_snapshot(
                 or marker.get("generation")
                 or not verify(before, spec)["ok"]
             ):
-                raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
+                raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge configuration verify.")
         boot = bootstrap(
             asb,
             env_id,
@@ -3559,7 +3598,7 @@ def _build_snapshot(
                 or _field(info, "environment_id") not in (None, env_id)
                 or _marker(pending) != marker
             ):
-                raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
+                raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge configuration verify.")
             if "authorized_source" in marker:
                 _check_bake_source(marker, service.read(config_id), spec)
             record = dict(

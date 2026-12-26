@@ -142,7 +142,7 @@ def test_timeout_explains_admission_and_next_call(workers):
     tool(client, "spawn", name="slow", prompt="work", timeout_s=1)
     page = wait_ready(client, ["slow"], verbose=True)[0]
     assert page["error_code"] == "turn_timeout"
-    assert "admission" in page["error"] and "agent_result" not in page["error"]
+    assert "admission" in page["error"] and "worker_result" not in page["error"]
     assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
     assert "turn_timeout" in page["suggested_action"]
     assert "admission" in agents.TIMEOUT_S["description"]
@@ -238,7 +238,7 @@ def test_strict_export_expired_content(tmp_path):
         page = dict(generation_id="team", turn=1, artifacts=items)
         # Model an evicted entry despite a matching saved manifest.
         cache.entries.popitem()
-        with pytest.raises(ResultFileError, match="agent_"):
+        with pytest.raises(ResultFileError, match="worker_"):
             cache.export(page, ResultWriter(tmp_path), "dest", True, expected_files=["first", "last"])
         assert not (tmp_path / "dest").exists()
     finally:

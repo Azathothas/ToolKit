@@ -24,6 +24,7 @@ from .install_mcp import (
     build_mcp_server_entry,
     inspect_server,
     launcher_directory,
+    without_old_tool_set,
 )
 from .native_exe import windows_image_problem
 from .registry import process as bridge_env
@@ -334,9 +335,9 @@ def install_claude(
                 or any(a.split("=")[0] == "--codex-home" for a in args[2:])
             ):
                 raise ValidationError("Claude entry belongs to a different Codex home.")
-        selected = tool_set or "agents"
+        selected = tool_set or "workers"
         if current and not uninstall and tool_set is None:
-            selected = _configured_tool_set(args[args.index("mcp") + 1 :], "agents")
+            selected = _configured_tool_set(args[args.index("mcp") + 1 :], "workers")
             out["tool_set_reason"] = f"Keeping {selected} from the existing entry because --tool-set was omitted."
         entry = (
             None
@@ -345,7 +346,7 @@ def install_claude(
         )
         if existing_only and entry is not None:
             # Retain host settings and MCP arguments added to a managed entry.
-            entry = {**current, **entry, "args": args}
+            entry = {**current, **entry, "args": without_old_tool_set(args)}
         out["entry"] = entry
         out["changed"] = entry != current
         # The dry run checks the same prerequisites as the real run.

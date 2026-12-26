@@ -1,6 +1,6 @@
 {
   "_fixture": {
-    "command": "dot_bridge compute ls --offline --json"
+    "command": "dot_bridge compute list --offline --json"
   },
   "status": "partial",
   "coverage": {
@@ -18,12 +18,12 @@
       "kind": "agent",
       "name": "sample",
       "state": "completed",
-      "action": "agent_close({\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"})",
+      "action": "worker_close({\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"})",
       "action_argv": null,
       "source": "MCP generation",
       "reason": "Profile agent journal.",
       "action_tool": {
-        "tool": "agent_close",
+        "tool": "worker_close",
         "arguments": {
           "name": "sample",
           "expected_generation_id": "generation-1"

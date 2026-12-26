@@ -163,7 +163,7 @@ def no_claude_cli(monkeypatch):
 
 def _cycle(tmp_path, *, edit=None, reinstall=False):
     ctx = _ctx(tmp_path)
-    install_claude(ctx, "claude-desktop", tmp_path, "user", "agents", False, False)
+    install_claude(ctx, "claude-desktop", tmp_path, "user", "workers", False, False)
     if reinstall:
         install_claude(ctx, "claude-desktop", tmp_path, "user", "full", False, False)
     path = tmp_path / "claude_desktop_config.json"
@@ -171,7 +171,7 @@ def _cycle(tmp_path, *, edit=None, reinstall=False):
         doc = json.loads(path.read_text())
         doc.update(edit)
         path.write_text(json.dumps(doc, indent=2) + "\n")
-    install_claude(ctx, "claude-desktop", tmp_path, "user", "agents", True, False)
+    install_claude(ctx, "claude-desktop", tmp_path, "user", "workers", True, False)
     return path
 
 
@@ -232,8 +232,8 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
 
     monkeypatch.setattr("dot_bridge.hosts.subprocess.run", fake_claude)
     ctx = _ctx(tmp_path)
-    install_claude(ctx, "claude-code", tmp_path, "user", "agents", False, False)
-    install_claude(ctx, "claude-code", tmp_path, "user", "agents", True, False)
+    install_claude(ctx, "claude-code", tmp_path, "user", "workers", False, False)
+    install_claude(ctx, "claude-code", tmp_path, "user", "workers", True, False)
     assert path.read_bytes() == b'{"a": 1}'
 
 
