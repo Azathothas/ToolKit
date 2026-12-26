@@ -233,10 +233,10 @@ class Helper:
         from .compute_admission import proof_age
 
         ws, opened_for = self.spares.get(worker, (None, None))
-        if ws and (not ws.fresh(QUIET_S) or opened_for != self.identity(manager, row)):
-            with self.lock:
-                ws = self.spares.pop(worker, None) and self.close(ws)
-        return ws is not None and proof_age(row["compute"]) < PROVE_S
+        if ws and ws.fresh(QUIET_S) and opened_for == self.identity(manager, row):
+            return proof_age(row["compute"]) < PROVE_S
+        self.drop(keep=set(self.spares) - {worker})
+        return False
 
     def prepare(self, worker):
         from .compute_admission import authorize, proof_age, prove
