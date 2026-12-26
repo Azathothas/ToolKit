@@ -242,6 +242,21 @@ def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypat
     )
 
 
+@pytest.mark.parametrize(
+    ("fault", "lost"),
+    [(AsbRpcError("Unavailable", rpc_code="UNAVAILABLE", status_code=503), True), (ValueError("a bug"), False)],
+    ids=["unreachable", "another fault"],
+)
+def test_a_visit_that_fails_is_noted_and_comes_again(guest, monkeypatch, fault, lost):
+    """The timer reports lost contact only for a machine that it could not reach, and it always looks again."""
+    monkeypatch.setattr(guest.m, "_check_lease", Mock(side_effect=fault))
+    visits = compute_maintenance.Visits(lambda: guest.m)
+    visits.visit(HANDLE, guest.m.record(HANDLE), None)
+    failed = guest.member["timer"]["failed"]
+    assert failed["step"] == "check" and failed.get("contact_lost", False) is lost
+    assert visits.failures[HANDLE] == 1 and visits.due[HANDLE] > time.time()
+
+
 def reboot(guest):
     guest.why = HALTED
     guest.dial_for(10)

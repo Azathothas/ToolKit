@@ -316,6 +316,7 @@ class Visits:
         return bool(leases) or self.active()
 
     def visit(self, worker, row, renewal):
+        from .compute_admission import unavailable
         from .compute_draft import CONTAINER_STOPPED
         from .compute_lifecycle import must_renew_first
 
