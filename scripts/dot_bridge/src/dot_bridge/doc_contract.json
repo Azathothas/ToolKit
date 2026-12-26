@@ -3124,7 +3124,7 @@
     "scripts/dot_bridge/dot_bridge.ps1 providers": "et/taXUZJ3nXPiO5kJqqdPO1JE/RHIMyneESwiZbDWU=",
     "scripts/dot_bridge/dot_bridge.ps1 state": "3BnNa6LbH235NmaEsNUcrTpKFnBbPzNYISL+TF6k/1M=",
     "scripts/dot_bridge/install.ps1 names": "w3fRAvgv4yIK4jjINGacE/6J6Ap1vzl/BE8ICorPwik=",
-    "scripts/dot_bridge/install.ps1 providers": "4PmHgxptD0MO78wghE/oLdESNMPhKBjEzA51HwcAsfI=",
+    "scripts/dot_bridge/install.ps1 providers": "vqZeR7lXjw+Jm+XQZMK6cLp1ZeQqc5w6sF3pfpoIbq4=",
     "scripts/dot_bridge/install.ps1 state": "be7TA2ZGkwDRN7Fi0JvXEoN+LkzA3fPyxO679Eug74c=",
     "scripts/dot_bridge/install.sh names": "cdryFVDhr/s0iRYnndqsTC49Kb5i6zUErQBG3N9dni8=",
     "scripts/dot_bridge/install.sh state": "vHhmMCNXqpuyNwkyHwd+JPrcYXMpA8MgrueI8jt4EPg=",
@@ -3202,6 +3202,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py errors": "NY2TY8Y8BLnL0NgAOWsjXhHjADgtcGnw4ZYuOa+/H6E=",
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py names": "a+SiySmn8bMqgKztqOhL5RG5RSTu4GuskLf2/mmLMpM=",
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py state": "SjaCgBxWApRvIZl08hhJNpJelGt3F+xY+EyAwd4orYw=",
+    "scripts/dot_bridge/src/dot_bridge/compute_autostart.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE=",
     "scripts/dot_bridge/src/dot_bridge/compute_autostart.py state": "8O+WOr7YQmcwPAhTtuMES2MjDGsPMj40o97qP9HspvA=",
     "scripts/dot_bridge/src/dot_bridge/compute_calls.py errors": "J5mFGNdReyoKEvG6ZmV9nB1fxYERE1G5fVr61ZL8h1s=",
     "scripts/dot_bridge/src/dot_bridge/compute_calls.py state": "w82hEM/wBI7WMUK9oGR6gKpLFDSIoqwIj2e+RGAUQCM=",
@@ -3474,7 +3475,7 @@
     "scripts/dot_bridge/src/dot_bridge/updater.py state": "C7hGuO47YwIoUW4i1+M/AEE7QZNqa4ZLW3rvbzzKXkE=",
     "scripts/dot_bridge/src/dot_bridge/upgrade_install.py environment": "MPyNlWzC14bjvq48vzyfhet0lI9ojw5h/oEKRa7J/Ck=",
     "scripts/dot_bridge/src/dot_bridge/upgrade_install.py errors": "j0EPxnc7iPCFoL1xJMg+72QKdIbhyxydGN9qpSw8vS0=",
-    "scripts/dot_bridge/src/dot_bridge/upgrade_install.py state": "s0nH9rEVpfMUIQwNDawVsRT0DWbTJxRbnk5OY6/G1Iw=",
+    "scripts/dot_bridge/src/dot_bridge/upgrade_install.py state": "U25qx765h0rOcAxhL44mrDIiJAaVcZ1u1cPP77PdFQo=",
     "scripts/dot_bridge/src/dot_bridge/upstream.py errors": "WHFQObOtInTo/EwaRgw63S70oBNRGN+Mieprmv5i3+o=",
     "scripts/dot_bridge/src/dot_bridge/upstream.py state": "CSKqGO4RpKijJNYI8UGoBr9icSu6ljlKL5YWglqCrck=",
     "scripts/dot_bridge/src/dot_bridge/usage_report.py errors": "G8JKxxvIcNqROj+Q+mRTDNOud2hcYC6AZJ3C2ZoxeQQ=",
@@ -3505,8 +3506,7 @@
     "scripts/dot_bridge/src/dot_bridge/workspace.py state": "P6Oj6KeeolZzdS6eXsdzuGgJZYQ+51GGRA/3BBpydic=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "G7zF/bQZmJHYzpPxHbQ0jbZbBcgPUQBIWyLCEpn2xZ0=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
-    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0=",
-    "scripts/dot_bridge/src/dot_bridge/compute_autostart.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE="
+    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
