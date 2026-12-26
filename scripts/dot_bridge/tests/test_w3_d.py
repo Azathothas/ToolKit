@@ -692,3 +692,14 @@ def test_first_output_race_uses_real_handoff_and_isolated_fork(tmp_path):
     finally:
         pool.close()
         owner.close()
+
+
+def test_validate_joined_tool_batch_before_first_submission(monkeypatch):
+    monkeypatch.setattr(media, "MAX_PARTS", 1)
+    binding = bridge.Binding("k", "header", "scope", calls={"a": "1", "b": "2"})
+    sent = []
+    live = SimpleNamespace(submit_tool_output=lambda *args, **kw: sent.append(args))
+    delta = parse([result("a", "ok"), result("b", picture()), msg(picture())]).items
+    with pytest.raises(media.MediaError) as error:
+        bridge.WorkerBridge._continue(binding, live, delta)
+    assert error.value.status_code == 413 and sent == []

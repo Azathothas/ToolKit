@@ -3354,6 +3354,8 @@ class WorkerBridge:
         if outputs and model_changed and any(i.get("type") == "message" and i.get("role") == "user" for i in others):
             # A new message for another model ends the old turn. Its results travel with the message.
             outputs, others = [], delta
+        update = _instruction_update(binding, req.leading_text) if outputs else ""
+        prepared = self._prepare_replies(binding.paused.get("calls") or binding.calls, delta, update) if outputs else []
         if outputs and binding.paused:
             paused = binding.paused
             calls = paused["calls"]
@@ -3447,7 +3449,7 @@ class WorkerBridge:
         if outputs:
             # A verification can prove that the service took the results of an earlier attempt.
             taken = binding.paused and not binding.calls
-            update, resend = "", None
+            resend = None
             try:
                 if req.receipt:
                     req.receipt.answered()
@@ -3467,9 +3469,8 @@ class WorkerBridge:
                         acknowledged=req.receipt.data.get("acknowledged", []),
                         response_id=req.receipt.response_id,
                     )
-                update = _instruction_update(binding, req.leading_text)
                 if not taken:
-                    self._continue(binding, live, delta, receipt=req.receipt, update=update)
+                    self._continue(binding, live, delta, receipt=req.receipt, prepared=prepared)
             except BridgeError as exc:
                 fault = self._pause_fault(st, binding, req, live, exc)
                 if fault is exc:
@@ -3900,11 +3901,11 @@ class WorkerBridge:
         return out
 
     @staticmethod
-    def _continue(binding: Binding, live: Any, delta: list[dict[str, Any]], *, receipt=None, update="") -> None:
+    def _prepare_replies(calls, delta, update):
         # Keep additions between two results there, not after the entire batch.
         # Build every response before answering the first request.
         replies = []
-        waiting = set(binding.calls)
+        waiting = set(calls)
         # Attach to the first result only. A redelivery skips already acknowledged calls.
         prefix = [update, "\n\n"] if update else []
         for item, (label, body) in _render_items(delta):
@@ -3918,6 +3919,14 @@ class WorkerBridge:
                     replies[-1][1].append(extra)
                 else:
                     prefix.extend([extra, "\n\n"])
+        return [(out, blocks, at, checked_input(_join(blocks), tool=True)) for out, blocks, at in replies]
+
+    @staticmethod
+    def _continue(
+        binding: Binding, live: Any, delta: list[dict[str, Any]], *, receipt=None, update="", prepared=None
+    ) -> None:
+        if prepared is None:
+            prepared = WorkerBridge._prepare_replies(binding.calls, delta, update)
         # Without a receipt the binding itself remembers the calls that the service confirmed.
         paused = binding.paused
         answered = set(receipt.data.get("acknowledged", []) if receipt else paused.get("acknowledged", []))
@@ -3931,12 +3940,12 @@ class WorkerBridge:
                 exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
                 raise
 
-        def submit(call_id, blocks, success, at=0):
+        def submit(call_id, blocks, output, success, at=0):
             if call_id in answered:
                 return
             if call_id not in refused:
                 try:
-                    deliver(call_id, _join(blocks), success)
+                    deliver(call_id, output, success)
                 except AsbRpcError as exc:
                     if not (note := _oversize_note(exc, blocks[at])):
                         raise
@@ -3954,10 +3963,11 @@ class WorkerBridge:
                 elif paused:
                     paused["acknowledged"] = sorted(answered)
 
-        for out, blocks, at in replies:
-            submit(out["call_id"], blocks, not out.get("is_error", False), at)
+        for out, blocks, at, output in prepared:
+            submit(out["call_id"], blocks, output, not out.get("is_error", False), at)
         for call_id in binding.calls:
-            submit(call_id, ["The client returned no result for this call."], False)
+            note = "The client returned no result for this call."
+            submit(call_id, [note], note, False)
         binding.answered.extend(binding.calls.values())
         binding.leading_text = None
         binding.calls = {}
