@@ -38,10 +38,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "a6daa793777e6d1c5def73ca9fd46c4b11355908cbd43841ad4b023de49ee564"  # PinnedSha256
+KIT_DIGEST = "454c4d203ab8d1cd97381fea8a84141ee73e0334f9d69cf16eae9f065de674d0"  # PinnedSha256
 STAGE_DIGEST = "300bb96618baff647686bce28987bf5598fc041c2a53be69883c535fd382e042"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "a6daa793777e6d1c5def73ca9fd46c4b11355908cbd43841ad4b023de49ee564",  # PinnedSha256, e65aeef2
     "3057a15127a353f310ec6ec61f7a19d9bb272c0d202f73ee5f46a3af922aaed7",  # PinnedSha256, 49bf550c
     "dbdfe108ed4bc90c39e21446ddf313c6e76898f2ceb5f79fc605122f7b426309",  # PinnedSha256, 78087452
     "7d8ea24dbbc3ca424259b7bd3179c49d7da41e87cbb88f6d1acdb2ec45f4f95e",  # PinnedSha256, 53fb3c36
