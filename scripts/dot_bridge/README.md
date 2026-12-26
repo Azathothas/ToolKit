@@ -154,7 +154,7 @@ backend-api serves Dots, rooms and threads. The ASB API creates forks, drafts an
 
 ⚠ Using `direct_source` or `prewarm_orbit` to run a worker directly requires opt-in. Automatic seeding uses `prewarm_orbit` only to create a reusable fork source. Dot quota admission for `prewarm_orbit` rests on a label the client claims, so the server does not prove it.
 
-`dot-worker list` shows the fork sources. On an empty list, the bridge first tries to [create a source](#worker_spawn) unless you disable that step. If no strategy succeeds, the pool reports `worker_unavailable` with the reasons.
+`dot-worker list` shows the fork sources. On an empty list, the bridge first tries to [create a source](#worker_spawn) unless you disable that step. If the service refuses a seed or history check, creation stops with `cyber_policy`. If the strategies are exhausted, the pool reports `worker_unavailable` with the reasons.
 
 ### Sub-agents
 
@@ -617,6 +617,7 @@ dot_bridge machine run HOST NAME prompt.md
 
 The first command installs Codex and its code-mode companion and checks the tunnel and gateway. Use `--ssh-program PROGRAM` to select an OpenSSH-compatible executable and `--ssh-config FILE` to select its host configuration. Workers share one gateway per profile and run on the machine with the SSH user's permissions. A running loopback `serve` with a single local principal and a raw `--token-file` can supply the worker gateway. Otherwise the profile can start its own managed worker gateway. The local client can keep its current provider.
 
+A `cyber_policy` decision ends the machine turn. The supervisor returns the saved refusal on a repeat.
 On `gateway_busy`, retry the readiness check. On `invalid_registry`, preserve the worker record and check its format and permissions. On `name_in_use`, choose another worker name.
 
 Check progress with `dot_bridge machine status HOST` and read the result with `dot_bridge machine answer HOST NAME`. Put the next prompt in next.md and run `dot_bridge machine send HOST NAME next.md`. Use `dot_bridge machine kill HOST NAME` to stop the current turn. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
@@ -676,7 +677,7 @@ Over HTTP, a configured `serve --mcp-result-root DIR` points to a directory on t
 
 ## Follow changes
 
-The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. After the PC wakes, a timer visit records `lease.ended` when the service confirms the machine was deleted or its grant ended. Lost contact, recovery, disk above 90% and high memory use require two observations. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
+The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. After the PC wakes, a timer visit records `lease.ended` when the service confirms the machine was deleted or its grant ended. Lost contact, recovery, disk above 90% and high memory use require two observations. The three model endpoints record a limit and the first successful model completion after it for the affected profile. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
 
 Follow new changes across all configured profiles. Press Ctrl-C to finish.
 
@@ -696,7 +697,18 @@ Wait for a machine to answer again. Replace `NAME` with its lease alias or, for 
 dot_bridge events --until machine.back=NAME
 ```
 
-Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation. An expired cursor exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
+| Wait for | Event kinds for `--until` |
+| --- | --- |
+| Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced` |
+| Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending` |
+| Disk | `disk.high` |
+| Memory | `memory.high` |
+| Worker | `worker.finished`, `worker.failed`, `worker.question` |
+| Quota | `quota.estimate80`, `quota.estimate95` |
+| Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |
+| Signin | `signin.ending`, `signin.ended` |
+
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation. An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
 ## Gateway
 
@@ -4363,7 +4375,7 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 
@@ -5964,7 +5976,7 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 `dot_bridge gateway start`. Use `dot_bridge gateway status` for member limits, resets and recent requests
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
-For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --pool-slots 4 --token-file TOKEN_FILE`.
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 Set `--pool-slots` to bound concurrent requests per member.
@@ -5985,7 +5997,7 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`serve --pool-slots N`) and
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`--pool-slots N`) and
 one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
@@ -6744,7 +6756,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
 Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
-It selects the saved snapshot even after a later save. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
+It selects the saved snapshot even after a later save. Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
 lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`

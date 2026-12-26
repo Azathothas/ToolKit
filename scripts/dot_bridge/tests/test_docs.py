@@ -347,6 +347,13 @@ def test_copy_guide_covers_all_three_routes(spec):
     assert examples(guide, spec, set()) == 5  # Three routes, and the two halves of a copy by way of the PC.
 
 
+    table, fallback = guide.split("A PC copy uses", 1)
+    assert examples(table, spec, set()) == 3
+    for operands in ("dev:/workspace/data ./staged-data", "./staged-data other:/workspace/data"):
+        assert f"`dot_bridge compute copy {operands}`" in fallback
+    assert examples(fallback, spec, set()) == 2
+
+
 def test_machine_quickstarts_cover_a_new_profile():
     manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
     quick = manual.split("### Run workers on your Linux machine\n", 1)[1].split("\n### ", 1)[0]
@@ -427,3 +434,12 @@ def test_guide_examples_use_runnable_copy_and_save_operands():
             assert any(endpoint(value).kind == "lease" for value in args[2:])
         if args[1] == "save" or "--save" in args:
             assert "[DIR]" not in args
+
+
+def test_feed_guide_names_every_wait_condition():
+    from dot_bridge.events import MESSAGES
+
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    section = manual.split("## Follow changes\n", 1)[1].split("\n## ", 1)[0]
+    for kind in MESSAGES:
+        assert f"`{kind}`" in section

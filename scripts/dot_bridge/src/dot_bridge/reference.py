@@ -213,7 +213,7 @@ A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge dot-worker probe` in that profile.
-The probe can spend Dot credits. An unknown state means there is no current evidence.
+The worker probe records its status, error code and usage in the profile ledger. It can spend Dot credits. An unknown state means there is no current evidence.
 
 If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
 Local checks do not guarantee recovery.
@@ -1778,7 +1778,7 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 `dot_bridge gateway start`. Use `dot_bridge gateway status` for member limits, resets and recent requests
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
-For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --pool-slots 4 --token-file TOKEN_FILE`.
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 Set `--pool-slots` to bound concurrent requests per member.
@@ -1799,7 +1799,7 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`serve --pool-slots N`) and
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`--pool-slots N`) and
 one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
@@ -2562,7 +2562,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
 Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
-It selects the saved snapshot even after a later save. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
+It selects the saved snapshot even after a later save. Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
 lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
