@@ -626,3 +626,66 @@ def test_the_installer_starts_restarts_and_stops_a_machine(swept):
     finally:
         code, said = call(SETUP, "down")
     assert code == 0 and not home.exists(), said
+
+
+# `systemctl` of a guest: the limits that its slices have, and a reload that brings the files into the cgroups.
+SYSTEMCTL = """#!/bin/bash
+cd "${0%/*}"
+case $1 in
+  show) s=${!#}; for n in MemoryHigh MemoryMax; do cat "own/$s.$n" 2>/dev/null || echo infinity; done ;;
+  daemon-reload) echo reload >> calls; [ -e deaf ] || for f in units/*/*.conf; do
+    s=${f#units/}; mkdir -p "groups/${s%%.d/*}"; sed -n 's/^MemoryHigh=//p' "$f" > "groups/${s%%.d/*}/memory.high"; done ;;
+esac
+"""
+
+
+def limit(vm):
+    """Run the line of `up` that puts a memory limit above the programs of a guest. Return what it said."""
+    guest = vm / "guest"
+    guest.mkdir(exist_ok=True)
+    (guest / "systemctl").write_text(SYSTEMCTL)
+    (guest / "systemctl").chmod(0o755)
+    for name in ("system", "user"):
+        group = guest / "groups" / f"{name}.slice"
+        if not group.exists():
+            group.mkdir(parents=True)
+            for file in ("memory.high", "memory.max"):
+                (group / file).write_text("max\n")
+    lines = SETUP.read_text(encoding="utf8").partition("\nup() {")[2].splitlines()
+    (line,) = [line for line in lines if 'gssh bash -s <<< "$OWN_PAGES"' in line]
+    remote = '\ngssh() { shift 2; PATH="$W/guest:$PATH" command bash -s "$W/guest/units" "$W/guest/groups"; }\n'
+    code, said = bash(vm, remote + line + "\n")
+    assert code == 0, said
+    return said
+
+
+def test_every_program_of_a_guest_runs_below_a_memory_limit(vm):
+    """PodUtils/podos#84: without one, a program with very many mappings can read old memory in place of a file."""
+    guest = vm / "guest"
+    assert limit(vm) == ""
+    for name in ("system", "user", "machine"):  # Services and Docker's containers, logins, other containers.
+        (file,) = (guest / "units" / f"{name}.slice.d").iterdir()
+        assert re.findall(r"(?m)^[^#].*", file.read_text()) == ["[Slice]", "MemoryHigh=1T"]
+    assert (guest / "groups/system.slice/memory.high").read_text() == "1T\n"
+    assert (guest / "calls").read_text() == "reload\n" and (vm / "own-pages").exists()
+    # It is done once: what the owner takes out later stays out.
+    shutil.rmtree(guest / "units")
+    assert limit(vm) == "" and not (guest / "units").exists()
+
+
+def test_a_limit_of_the_owner_stays(vm):
+    guest = vm / "guest"
+    (guest / "own").mkdir(parents=True)
+    (guest / "own/user.slice.MemoryMax").write_text("4294967296\n")
+    (guest / "groups/user.slice").mkdir(parents=True)
+    (guest / "groups/user.slice/memory.max").write_text("4294967296\n")
+    assert limit(vm) == ""
+    assert not (guest / "units/user.slice.d").exists() and (guest / "units/system.slice.d").exists()
+
+
+def test_a_guest_that_does_not_take_the_limit_is_named_and_asked_again(vm):
+    (vm / "guest").mkdir()
+    (vm / "guest/deaf").touch()
+    assert "PodUtils/podos/issues/84" in limit(vm) and not (vm / "own-pages").exists()
+    (vm / "guest/deaf").unlink()
+    assert limit(vm) == "" and (vm / "own-pages").exists()

@@ -555,6 +555,21 @@ stop() {                                                            # as the pow
   say stopped
 }
 
+# Runs in the guest, as root: DIRECTORY OF THE UNITS, DIRECTORY OF THE CGROUPS. Below a memory limit a program gets pages of the machine, else memory
+# of the host. That memory can stay in place after munmap() when the host's process has as many mappings as it may have (vm.max_map_count, 65530). The
+# program reads it then instead of a file that it maps there, with no error (PodUtils/podos#84). 1T limits nobody; it only chooses the pages. Logins,
+# services and containers are below these three. A limit of the owner does the same and stays.
+# shellcheck disable=SC2016  # The guest's shell expands it.
+OWN_PAGES='units=${1:-/etc/systemd/system} groups=${2:-/sys/fs/cgroup}
+for s in system user machine; do
+  f=$units/$s.slice.d/10-dot-bridge-guest.conf
+  if [ -e "$f" ] || [ "$(systemctl show -p MemoryHigh -p MemoryMax --value $s.slice | tr -d "\n")" != infinityinfinity ]; then continue; fi
+  mkdir -p "${f%/*}" && printf "%s\n" "# Not a limit: with one, whatever its size, programs get pages of the machine for their memory. Without it a program" \
+    "# with very many mappings can read old memory in place of a file: https://github.com/PodUtils/podos/issues/84" "[Slice]" "MemoryHigh=1T" > "$f" || exit 1
+done
+systemctl daemon-reload || exit 1
+for s in system user; do [ "$(cat "$groups/$s.slice/memory.high" "$groups/$s.slice/memory.max" 2>/dev/null | tr -d "\n")" != maxmax ] || exit 1; done'
+
 mirror() { echo "${DOT_BRIDGE_GUEST_MIRROR:-http://archive.ubuntu.com/ubuntu/}"; }
 
 CHANGED=0
@@ -681,7 +696,7 @@ up() {
     disk=${disk:-${n}G}; i=$(( ($(stat -c %s "$W"/root.new) + 1073741823) >> 30 )); [ "${disk%G}" -ge $i ] 2>/dev/null || die "the machine's disk needs $i GB at least, not $disk ($free GB are free)"
     truncate -s "$disk" "$W"/root.new      # an image with version 2 of the seed lets / grow by itself
     [ -z "$(image_prefix "$W"/root.new)" ] || { e2fsck -fp "$W"/root.new >/dev/null 2>&1 || true; resize2fs "$W"/root.new >/dev/null 2>&1 || die "resize2fs"; }
-    own "$W"/root.new; touch "$W"/fresh; mv "$W"/root.new "$W"/root.ext4; CHANGED=1 fresh=1; say "the disk is there"
+    own "$W"/root.new; touch "$W"/fresh; rm -f "$W"/own-pages; mv "$W"/root.new "$W"/root.ext4; CHANGED=1 fresh=1; say "the disk is there"
     n=${url%/}; [ "$sums" = "$W"/sums ] && [ ! -d "$W"/kit/image ] && [ -n "$n" ] || n="/made from files on $(date -u +%F)"; echo "$(want "$sums" root.ext4.zst) ${n##*/}" > "$W"/image
   fi
   [ -s "$W"/key ] || { ssh-keygen -q -t ed25519 -N '' -C dot-bridge-guest -f "$W"/key; CHANGED=1; }
@@ -740,6 +755,7 @@ up() {
     if [ "$(cat $m 2>/dev/null)" = 2 ]; then exit 0; elif [ -e $m ]; then [ "$(grep -v "^#" $f 2>/dev/null | paste -sd,)" = "[Service],OOMScoreAdjust=0" ]; else ! grep -qs OOMScoreAdjust $d/*.conf; fi && {
       mkdir -p $d && printf "[Unit]\nStartLimitIntervalSec=0\n[Service]\n# so that a build that fills the memory is ended, and not the programs beside it\nOOMScoreAdjust=-10\n" > $f && systemctl daemon-reload || exit 1
       p=$(systemctl show -p MainPID --value docker); test "${p:-0}" = 0 || echo -10 > /proc/$p/oom_score_adj; }; echo 2 > $m' || touch "$W"/docker-score2
+  [ -e "$W"/own-pages ] || { gssh bash -s <<< "$OWN_PAGES" && touch "$W"/own-pages; } || say "no memory limit stands above the programs of the machine: https://github.com/PodUtils/podos/issues/84"
   t=$(tasks); [ -z "$t" ] || gssh "test -e /run/.threads-max || grep -q sysctl.kernel.threads-max= /proc/cmdline || grep -qsE '^[[:space:]]*-?kernel[./]threads-max' /etc/sysctl.conf /etc/sysctl.d/*.conf || test \$(cat /proc/sys/kernel/threads-max) -le $t || echo $t > /proc/sys/kernel/threads-max; touch /run/.threads-max" || true
   [ "$fresh" = 0 ] || timeout 60 bash -c "$(declare -f gssh guest_ssh_args conf); loopback=$(printf %q "$loopback"); W=$(printf %q "$W"); gssh apt-get update -qq" >/dev/null 2>&1 & f=$!
   if [ -n "$ts_token" ]; then
