@@ -932,3 +932,46 @@ def test_save_keeps_user_files_older_than_the_lease_key(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "home/draft").read_bytes() == note.read_bytes()
+
+
+@pytest.mark.parametrize("extra_files", [0, 180])
+def test_changes_during_final_output_copy_cancel_retirement(machine, live, monkeypatch, capsys, extra_files):  # noqa: F811
+    from dot_bridge import compute_draft
+    from test_compute_draft import HANDLE
+
+    first, second = (machine.work / name for name in ("first", "second"))
+    first.write_bytes(b"saved")
+    second.write_bytes(b"saved too")
+    added = machine.work / "new\nfile"
+    extra = [machine.work / ("x" * 100 + str(number)) for number in range(extra_files)]
+    manager = live.m
+    row = manager.record(HANDLE)
+    row["compute"]["checkpoint_required"] = True
+    manager._store(HANDLE, row)
+    monkeypatch.setattr(compute_draft, "retirement_proof", lambda *a: (1, {"phase": "running"}))
+    monkeypatch.setattr(compute_draft, "has_ended", lambda *a, **kw: False)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.time_for_repair", lambda: True)
+
+    def copy_outputs(*args, **kwargs):
+        first.write_bytes(b"edited")
+        second.unlink()
+        added.write_bytes(b"new")
+        for path in extra:
+            path.touch()
+        return {"files": []}
+
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy_outputs)
+    monkeypatch.setattr(live.service, "_call", lambda *a: pytest.fail("reached discard"))
+    code = cli.main(
+        ["--codex-home", str(manager.home), "compute", "down", "work", "--save", str(machine.dest), "--yes"]
+    )
+    receipt = json.loads(capsys.readouterr().out)
+    assert code == 1 and receipt["reason"] == "saved_source_changed", receipt
+    assert {str(first), str(second), str(added), *map(str, extra)} <= set(receipt["changed_paths"])
+    assert manager.record(HANDLE)["state"] == "running"
+    assert not manager.record(HANDLE)["compute"].get("final_copy")
+    restored = machine.work.parent / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored, receipt["save"]["restore_argv"][2]], check=True)
+    assert (restored / "workspace/first").read_bytes() == b"saved"
+    assert (restored / "workspace/second").read_bytes() == b"saved too"

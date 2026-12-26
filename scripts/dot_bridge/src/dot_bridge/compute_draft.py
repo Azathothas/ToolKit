@@ -746,7 +746,7 @@ def stop(manager, worker, row):
             )
         if terminal_loss:
             lost = "guest_deleted" if guest and observed["phase"] == "deleted" else "environment_" + observed["phase"]
-        if terminal_loss and row["compute"].get("guest_node"):
+        if terminal_loss and row["compute"].get("guest_node") and "saved_source" not in row["compute"]:
             from .compute_guest_tailnet import retire
 
             with authority_check(manager, worker, row):
@@ -796,11 +796,20 @@ def stop(manager, worker, row):
 
     step("ending the machine")
     rev, status = retirement_proof(manager, worker, row)
-    if not terminal_loss and row["compute"].get("guest_node"):
+    guarded = "saved_source" in row["compute"]
+    if (
+        guarded
+        and not row.get("discard_ack")
+        and (row["compute"].get("guest_node") or status["phase"] in PHASE_STOPPED)
+    ):
+        from .compute_save import check_before_discard
+
+        check_before_discard(manager, worker, row)
+    if (not terminal_loss or guarded) and row["compute"].get("guest_node"):
         from .compute_guest_tailnet import retire
 
         with authority_check(manager, worker, row):
-            retire(manager, worker, row)
+            retire(manager, worker, row, **({"terminal": True} if terminal_loss else {}))
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
     # Without a draft nothing can be discarded, and a stopped machine can come back until its grant is over.
@@ -831,6 +840,10 @@ def stop(manager, worker, row):
             from .cloud_worker_env import ConfigService
 
             confirm(manager, worker, row)
+            if guarded:
+                from .compute_save import check_before_discard
+
+                check_before_discard(manager, worker, row)
             # A retry reads the original draft again before accepting a fresh revision.
             row["discard_revision"] = rev
             manager._store(worker, row)

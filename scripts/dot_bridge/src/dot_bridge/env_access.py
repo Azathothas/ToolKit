@@ -1594,7 +1594,7 @@ class Environments:
         """Who holds the operation lock of a compute lease, what it does and since when."""
         return holder(self.path.parent / (worker + ".lock"))
 
-    def _store(self, worker, row):
+    def _store(self, worker, row, *, cancel_saved_retirement=None):
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
         from .worker_plane import _check_fork_publication, registry_publication
 
@@ -1629,7 +1629,19 @@ class Environments:
                 rows.pop(worker, None)
             else:
                 before = rows.get(worker, {}).get("state")
-                if before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
+                if cancel_saved_retirement is not None:
+                    # Only the final save check can retract its own intent, before a discard was dispatched.
+                    stored = rows.get(worker, {})
+                    if not (
+                        before == "cleanup_pending"
+                        and row.get("state") == "running"
+                        and stored.get("compute", {}).get("saved_source") == cancel_saved_retirement
+                        and "saved_source" not in row.get("compute", {})
+                        and "discard_revision" not in stored
+                        and not stored.get("discard_ack")
+                    ):
+                        raise BridgeError("The retirement decision has changed.", code="environment_unverified")
+                elif before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
                     row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row
             changes = []

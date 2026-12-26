@@ -620,9 +620,10 @@ def test_a_repository_that_git_cannot_read_is_not_called_clean(work):
 
 @pytest.mark.parametrize("save_code", [0, 1, 2])
 def test_down_only_retires_after_a_complete_requested_save(box, tmp_path, monkeypatch, save_code):
-    save = Mock(return_value=({"handle": HANDLE, "path": str(tmp_path)}, save_code))
+    guard = {"token": "a" * 32, "sha256": "b" * 64}
+    save = Mock(return_value=({"handle": HANDLE, "path": str(tmp_path), "saved_source": guard}, save_code))
     monkeypatch.setattr("dot_bridge.compute_save.save", save)
     assert box.main("--save", str(tmp_path), "--yes") == save_code
-    save.assert_called_once_with(box.m, "dev", str(tmp_path), credentials=False)
-    assert box.stopped == ([] if save_code else [(HANDLE, {})])
+    save.assert_called_once_with(box.m, "dev", str(tmp_path), credentials=False, for_retirement=True)
+    assert box.stopped == ([] if save_code else [(HANDLE, {"saved_source": guard})])
     assert not box.asked

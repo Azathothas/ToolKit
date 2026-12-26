@@ -178,7 +178,7 @@ def verify_repos(manifest, objects, deadline):
                     git("cat-file", "-e", tip)
 
 
-def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
+def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False):
     from .errors import BridgeError
 
     try:
@@ -215,7 +215,9 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             objects = dest / "objects"
             objects.mkdir(mode=0o700, exist_ok=True)
             require(not objects.is_symlink(), "Invalid object directory.")
-            remote = "/tmp/dot-bridge-save-" + secrets.token_hex(16)
+            token = secrets.token_hex(16)
+            remote = "/tmp/dot-bridge-save-" + token
+            retirement = {}
             outputs = [] if skip_copy else row["compute"].get("outputs", ["outputs"])
             program = Path(save_collect.__file__).read_text(encoding="utf-8")
             program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
@@ -265,10 +267,18 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 seconds(deadline)
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
                 seconds(deadline)
+                keep_check = for_retirement and not partial
                 unchanged = run_in_target(
                     manager,
                     row,
-                    ["python3", "-IB", "-c", save_collect.RECHECK, remote + "/observed"],
+                    [
+                        "python3",
+                        "-IB",
+                        "-c",
+                        save_collect.RECHECK,
+                        remote + "/observed",
+                        *(["keep"] if keep_check else []),
+                    ],
                     deadline=deadline,
                     timeout_ms=int(seconds(deadline) * 1000),
                 )
@@ -277,15 +287,32 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                     "Source changed after collection or could not be rechecked. Repeat the save. "
                     + unchanged.get("stdout", "").strip(),
                 )
+                if keep_check:
+                    digest = unchanged.get("stdout", "").strip()
+                    require(DIGEST.fullmatch(digest), "Cannot retain the final source check.")
                 sync_directory(objects)
                 sync_directory(dest)
                 sync_directory(dest.parent)
                 atomic(dest / "manifest.json", data)
                 sync_directory(dest)
+                if keep_check:
+                    retirement["saved_source"] = {"token": token, "sha256": digest}
             finally:
                 with suppress(Exception):
-                    run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=5000)
+                    run_in_target(
+                        manager,
+                        row,
+                        [
+                            "rm",
+                            "-rf",
+                            "--",
+                            remote,
+                            *([remote + ".check"] if for_retirement and not retirement else []),
+                        ],
+                        timeout_ms=5000,
+                    )
         return dict(
+            **retirement,
             state="partial" if partial else "saved_with_exclusions" if omissions else "saved",
             omissions=omissions,
             excluded=manifest["skipped"],
@@ -299,3 +326,72 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
         ), 2 if partial else 0
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         return dict(state="failed", detail=str(exc), handle=lease), 1
+
+
+def check_before_discard(manager, worker, row):
+    """Recheck the original inventory after the final output copy, including on a later reap."""
+    from .errors import BridgeError
+
+    member = row["compute"]
+    source = member["saved_source"]
+    paths = []
+    path = None
+    require(isinstance(source, dict), "Invalid saved source reference.")
+    try:
+        token, digest = source["token"], source["sha256"]
+        require(re.fullmatch(r"[0-9a-f]{32}", token) and DIGEST.fullmatch(digest), "Invalid saved source reference.")
+        path = "/tmp/dot-bridge-save-" + token + ".check/observed"
+        deadline = time.monotonic() + SECONDS
+        reply = run_in_target(
+            manager,
+            row,
+            ["python3", "-IB", "-c", save_collect.RECHECK, path, digest],
+            deadline=deadline,
+            timeout_ms=SECONDS * 1000,
+        )
+        if reply.get("exit_code") == 0:
+            require(reply.get("stdout", "").strip() == digest, "Missing final source confirmation.")
+            return
+        if reply.get("exit_code") == 1:
+            result = json.loads(reply["stdout"])
+            if isinstance(result, dict):
+                size = result["bytes"]
+                require(
+                    type(size) is int and 0 < size <= save_collect.FILE_LIMIT, "Change list exceeds the read limit."
+                )
+                data = read_part(manager, worker, row, path + ".changes", size, deadline=deadline)
+                result = json.loads(checked(data, size, result["sha256"]))
+            require(
+                isinstance(result, list) and result and all(isinstance(p, str) for p in result), "Invalid change list."
+            )
+            paths = result
+        raise ValueError("Source changed or could not be verified.")
+    except (BridgeError, TransportError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if "discard_revision" in row:
+            raise BridgeError(
+                "An earlier discard was dispatched. Its outcome is uncertain. No further discard was sent.",
+                code="saved_discard_unconfirmed",
+                details={"changed_paths": paths},
+            ) from exc
+        # Cancel the durable intent as well. A later reap must not discard this lease from a stale final copy.
+        row["state"] = "running"
+        for key in (
+            "saved_source",
+            "final_copy",
+            "skip_final_copy",
+            "incomplete_copy",
+            "final_copy_failures",
+            "final_copy_first_failure",
+        ):
+            member.pop(key, None)
+        manager._store(worker, row, cancel_saved_retirement=source)
+        if path is not None:
+            with suppress(Exception):
+                run_in_target(manager, row, ["rm", "-rf", "--", path.rsplit("/", 1)[0]], timeout_ms=5000)
+        raise BridgeError(
+            "Files changed since the save. Retirement cancelled. Repeat the save."
+            if paths
+            else "Could not verify the saved files. Retirement cancelled. Repeat the save.",
+            code="saved_source_changed" if paths else "saved_source_unverified",
+            details={"changed_paths": paths},
+        ) from exc

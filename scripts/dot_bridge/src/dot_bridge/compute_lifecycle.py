@@ -1124,7 +1124,7 @@ def retired_report(manager, worker, retired):
     return out
 
 
-def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False):
+def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=False, saved_source=None):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
@@ -1190,7 +1190,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
         if action in ("checkpoint", "down"):
             if action == "down":
                 # Said first: a repair or copy that runs now sees it at its next step and gives the lease free.
-                request_retirement(manager, worker, skip_copy)
+                request_retirement(manager, worker, skip_copy, saved_source=saved_source)
             with warn_during_command(manager, worker), operation(manager, worker, action=ACTION_WORK[action]):
                 row = manager.record(worker)
                 if row is None:
@@ -1308,6 +1308,13 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             error_class=classify_failure(exc).value,
             cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
+        if out["reason"] == "saved_discard_unconfirmed":
+            out.update(state="pending", changed_paths=exc.details["changed_paths"])
+            return out, 1
+        if out["reason"] in ("saved_source_changed", "saved_source_unverified"):
+            out.update(state="refused", changed_paths=exc.details["changed_paths"])
+            out["next_argv"] = out["next_argv"][:-2] + ["save", worker]
+            return out, 1
         if out["reason"] == "lease_restarted":
             out["next_argv"] = out["next_argv"][:-2] + ["up", "--resume", worker]
         if (
@@ -1322,7 +1329,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
         return out, 1
 
 
-def request_retirement(manager, worker, skip_copy):
+def request_retirement(manager, worker, skip_copy, *, saved_source=None):
     from .compute_draft import state
 
     with state(manager, worker):
@@ -1330,6 +1337,12 @@ def request_retirement(manager, worker, skip_copy):
         if row is None:
             return
         check_row(manager, worker, row)
+        if saved_source is not None:
+            require(
+                row.get("state") == "running" or row["compute"].get("saved_source") == saved_source,
+                "Another retirement is in progress.",
+            )
+            row["compute"]["saved_source"] = saved_source
         if row.get("state") == "running":
             local(manager, worker, row)
             if "admission" not in row["compute"]:
@@ -1379,11 +1392,13 @@ def repair_report(manager, worker, out, cause):
     return out
 
 
-def down(manager, worker, progress, *, skip_copy=False):
+def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
     """Wait only for confirmed deletion to propagate. Revalidate ownership on every poll."""
     deadline = time.monotonic() + 360
     progress("Checkpointing and retiring the compute lease.")
     options = {"skip_copy": True} if skip_copy else {}
+    if saved_source is not None:
+        options["saved_source"] = saved_source
     report, code = command(manager, "down", worker, **options)
     action = "down"
     while code and report.get("cleanup_wait") and time.monotonic() < deadline:

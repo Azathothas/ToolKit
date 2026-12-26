@@ -502,9 +502,15 @@ class Collection:
 
 
 RECHECK = """
-import json, os, sys
-with open(sys.argv[1]) as source:
-    observed, directories = json.load(source)
+import hashlib, json, os, sys
+path = sys.argv[1]
+with open(path, "rb") as source:
+    raw = source.read()
+digest = hashlib.sha256(raw).hexdigest()
+action = sys.argv[2] if len(sys.argv) == 3 else None
+if action not in (None, "keep", digest):
+    sys.exit(2)
+observed, directories = json.loads(raw)
 changed = set()
 for name, old in observed.items():
     try:
@@ -520,8 +526,20 @@ for name, old in observed.items():
         pass
     changed.add(name)
 if changed:
-    print(json.dumps(sorted(changed)))
+    data = json.dumps(sorted(changed)).encode("ascii")
+    if action == digest and len(data) > 16384:
+        with open(path + ".changes", "wb") as out:
+            out.write(data)
+        print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
+    else:
+        print(data.decode("ascii"))
     sys.exit(1)
+if action == "keep":
+    directory = os.path.dirname(path) + ".check"
+    os.mkdir(directory, mode=0o700)
+    os.rename(path, os.path.join(directory, "observed"))
+if action is not None:
+    print(digest)
 """
 
 

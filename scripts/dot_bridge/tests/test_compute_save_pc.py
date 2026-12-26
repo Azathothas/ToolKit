@@ -51,7 +51,7 @@ def pc(request, live, tmp_path, monkeypatch, capsys):  # noqa: F811
         script = argv[3]
         if script == compute_save.save_collect.RECHECK:
             state.rechecks.append(argv[4:])
-            return {"exit_code": 0, "stdout": ""}
+            return {"exit_code": 0, "stdout": "a" * 64 if argv[-1] == "keep" else ""}
         if script == compute_checkpoint.READ_RANGE:
             value = state.read(argv[4])
             offset, size, total = map(int, argv[5:])
@@ -233,3 +233,67 @@ def test_credentials_refused_if_reused_folder_cannot_be_protected(pc, monkeypatc
     assert code == 1 and "protect" in receipt["detail"]
     assert not pc.reads and not (pc.dest / ".includes-credentials").exists()
     assert (pc.dest / "manifest.json").read_bytes() == previous
+
+
+@pytest.mark.parametrize("outcome", ["matched", "changed", "unreadable", "missing_confirmation", "prior_discard"])
+def test_deferred_retirement_rechecks_the_original_save(pc, live, monkeypatch, outcome):  # noqa: F811
+    from dot_bridge import compute_draft, compute_lifecycle
+
+    # A different invocation reaps a saved retirement after the PC process that requested it is gone.
+    saved, code = compute_save.save(pc.manager, HANDLE, pc.dest, for_retirement=True)
+    assert code == 0, saved
+    guard = saved["saved_source"]
+    compute_lifecycle.request_retirement(pc.manager, HANDLE, skip_copy=True, saved_source=guard)
+    assert pc.manager.record(HANDLE)["compute"]["saved_source"] == guard
+    if outcome == "prior_discard":
+        row = pc.manager.record(HANDLE)
+        row["discard_revision"] = 1
+        pc.manager._store(HANDLE, row)
+    events = []
+    changed = ["/workspace/one", "/home/two\nlines"]
+    digest = guard["sha256"]
+
+    def verify(manager, row, argv, **kwargs):
+        if argv[0] == "rm":
+            return {"exit_code": 0}
+        assert argv[3:] == [
+            compute_save.save_collect.RECHECK,
+            "/tmp/dot-bridge-save-" + guard["token"] + ".check/observed",
+            digest,
+        ]
+        events.append("recheck")
+        if outcome == "unreadable":
+            return {"exit_code": 2, "stdout": ""}
+        if outcome == "missing_confirmation":
+            return {"exit_code": 0, "stdout": ""}
+        if outcome in ("changed", "prior_discard"):
+            return {"exit_code": 1, "stdout": json.dumps(changed)}
+        return {"exit_code": 0, "stdout": digest}
+
+    def discard(method, request):
+        assert method == "DISCARD_ONBOARDING"
+        events.append("discard")
+        return {}
+
+    def proof(*args):
+        return (None, {"phase": "deleted"}) if "discard" in events else (1, {"phase": "running"})
+
+    monkeypatch.setattr(compute_save, "run_in_target", verify)
+    monkeypatch.setattr(compute_draft, "retirement_proof", proof)
+    monkeypatch.setattr(compute_draft, "has_ended", lambda *a, **kw: False)
+    monkeypatch.setattr(live.service, "_call", discard)
+    monkeypatch.setattr(pc.manager, "_wait", lambda *a, **kw: {"phase": "deleted"})
+    receipt, code = compute_lifecycle.command(pc.manager, "reap", HANDLE)
+    if outcome == "matched":
+        assert events == ["recheck", "discard"] and code == 0, receipt
+        assert pc.manager.record(HANDLE) is None
+    elif outcome == "prior_discard":
+        assert events == ["recheck"] and code == 1, receipt
+        assert receipt["reason"] == "saved_discard_unconfirmed" and receipt["changed_paths"] == changed
+        assert pc.manager.record(HANDLE)["compute"]["saved_source"] == guard
+    else:
+        assert events == ["recheck"] and code == 1, receipt
+        assert receipt["changed_paths"] == (changed if outcome == "changed" else [])
+        assert pc.manager.record(HANDLE)["state"] == "running"
+        assert not pc.manager.record(HANDLE)["compute"].get("skip_final_copy")
+        assert pc.manager.gc(recheck=HANDLE, compute_only=True) == {"active": [HANDLE]}

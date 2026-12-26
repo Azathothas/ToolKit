@@ -3887,11 +3887,18 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_save import save
 
                         report, code = save(
-                            manager, args.handle, args.save, credentials=args.include_credentials, **options
+                            manager,
+                            args.handle,
+                            args.save,
+                            credentials=args.include_credentials,
+                            for_retirement=True,
+                            **options,
                         )
                         if not code:
                             receipt = report
-                            report, code = down(manager, receipt["handle"], say, **options)
+                            report, code = down(
+                                manager, receipt["handle"], say, saved_source=receipt.pop("saved_source"), **options
+                            )
                             report["save"] = receipt
                     else:
                         if args.include_credentials:
