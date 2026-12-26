@@ -253,3 +253,16 @@ def test_switch_from_managed_history_after_failures(worker):
     next_turn.handle.wait(2)
     next_turn.close()
     assert next_turn.handle.status == "completed"
+
+
+def test_unconfirmed_pause_does_not_trigger_thread_replacement(worker):
+    start, _, _ = worker
+    ex = start()
+    ex.handle.wait(2)
+    ex.close()
+    ex.binding.failed = 2
+    ex.binding.paused = {"turn_id": ex.handle.turn_id, "calls": {"call": "request"}}
+    following = start(("first", "next"))
+    following.handle.wait(2)
+    following.close()
+    assert following.session.thread_id == ex.session.thread_id

@@ -3611,6 +3611,7 @@ class WorkerBridge:
         if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
             text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
+        had_open_turn = live is not None or bool(binding.paused or binding.calls)
         if live is not None:
             # The client moved on (new message, rewind, lost outputs): the paused turn is abandoned.
             live.interrupt()
@@ -3620,6 +3621,7 @@ class WorkerBridge:
 
         if (
             state == "matched"
+            and not had_open_turn
             and binding.failed >= BROKEN_THREAD_TURNS
             and binding.restarted != full_hashes
             and binding.environment == "none"
