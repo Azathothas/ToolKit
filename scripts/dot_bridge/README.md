@@ -5963,8 +5963,8 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-After a login over the portal a small helper of the bridge opens one connection to that machine ahead, so the next
-login saves about 2 seconds. It ends 10 minutes after the last login. `open_ahead = false` under
+After a login over the portal a small helper of the bridge opens one connection to that machine ahead, which makes the
+next login about 1.5 seconds shorter. It ends 10 minutes after the last login. `open_ahead = false` under
 `[dot_bridge.compute]` in config.toml turns it off.
 
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
