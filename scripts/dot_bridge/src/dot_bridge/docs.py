@@ -590,10 +590,10 @@ def worker_help(name):
         )
     if name == "worker_adopt":
         return (
-            "Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, "
-            "call `worker_adopt` to continue using it or `worker_close` to close it directly. "
+            "Over HTTP, reconnect to the same gateway with the same bearer. Wait until the worker is finished and idle. "
+            "Then `worker_adopt` continues with it, and `worker_close` closes it directly. "
             "Use the parent name for a batch.\n\n"
-            "For stdio, while the owner lock remains held, recheck `worker_list` after one second. "
+            "Over stdio, another process can still hold the owner lock. Check `worker_list` again after one second. "
             "Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted "
             "turn and assignment. Use `worker_wait` while recovery follows active work.\n\n"
             "Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and "
@@ -879,7 +879,7 @@ def mcp_text(spec, owner=None):
     if owner in (None, "dot-bridge"):
         out.append(
             "Text clients get the refusal code, stage and correlation. "
-            "A service policy refusal ends the turn with `cyber_policy`, including during fork checks or batch work. "
+            "A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. "
             "Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. "
             "For worker calls, `isError=true` means the call failed without a usable result. "
             "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), "

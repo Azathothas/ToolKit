@@ -367,8 +367,8 @@ BATCH_INPUT = "assignments"
 SPAWN_RULE = (
     f"Supply `{SOLO_INPUTS[0]}` and `{SOLO_INPUTS[1]}` for one worker or `{BATCH_INPUT}` for a batch. "
     "Each assignment needs its own name and prompt. A batch can include a shared prompt. "
-    "Machine assignments start independent workers by name. Other batches default to the first 58 characters "
-    "of the first assignment name plus `-batch`."
+    "Machine assignments start independent workers by name. Other batches take the first assignment name. "
+    "The bridge keeps its first 58 characters and adds `-batch`."
 )
 
 

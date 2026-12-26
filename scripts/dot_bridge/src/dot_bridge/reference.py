@@ -1709,7 +1709,7 @@ Without a retry identity, repeated requests normally run independently.
 
 With --hedge-first-output, matching worker streams can share a live response in the same explicit conversation.
 This exception requires a conversation header, no tools and environment mode none.
-A service policy refusal on either attempt cancels its peer. A reader may already have received text.
+A service policy refusal on either worker cancels the other. A reader may already have received text.
 A saved refusal suppresses later races for matching input or conversation across restarts.
 
 Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
@@ -2691,7 +2691,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 If a concurrent start reserves the configuration, `compute_slot_held` means to wait or choose another configuration.
-Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user observed seven drafts and a fork running together on one account.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user saw seven drafts and a fork together on one account.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
