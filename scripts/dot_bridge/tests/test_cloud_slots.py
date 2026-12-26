@@ -521,6 +521,27 @@ def test_a_name_alone_is_no_proof_that_it_is_ours(pool):
     assert code == 0 and report["deleted"] == 1 and f"The setup of '{POOL} 5' is unknown" in asked[0]
 
 
+@pytest.mark.parametrize("yes", [True, False])
+@pytest.mark.parametrize("ident, before", [("two", "a known setup"), ("five", "an unknown one")])
+def test_a_setup_that_somebody_edits_after_the_decision_stays(pool, monkeypatch, yes, ident, before):
+    """Another person or computer works on it at the service, under the same name."""
+    home, asb = pool
+    if yes and before == "an unknown one":
+        return  # Refused before, see above.
+    mutex = slots.draft_mutex
+
+    def edited(root):
+        work = {"start_skill": "the work of today"}
+        asb.configs = [cfg | work if cfg["id"] == f"asenvcfg_{ident}" else cfg for cfg in asb.configs]
+        return mutex(root)
+
+    monkeypatch.setattr(slots, "draft_mutex", edited)
+    name = f"{POOL} {2 if ident == 'two' else 5}"
+    report, code = slots.delete(asb, home, [name], yes=yes, ask=None if yes else lambda text: True)
+    assert code == 1 and report["status"] == "stopped" and not asb.deleted and report["deleted"] == 0
+    assert "changed after the decision" in report["configurations"][0]["reason"]
+
+
 @pytest.mark.parametrize("runs_on, code", [("asenvcfg_two", 1), (None, 1), ("asenvcfg_main", 0)])
 def test_a_managed_container_keeps_the_configuration_that_it_runs_on(pool, runs_on, code):
     home, asb = pool
