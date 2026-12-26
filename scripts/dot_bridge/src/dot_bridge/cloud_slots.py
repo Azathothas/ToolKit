@@ -60,6 +60,8 @@ UNSEEN = "The service does not say whether another computer runs a machine there
 UPDATE = "dot_bridge configuration pool update"
 DELETE = "dot_bridge configuration delete"
 NEEDS_CONFIRMATION = 11
+# They need --default-configuration in `delete`. The next worker or machine makes them again.
+DEFAULTS = {CONFIG_NAME: "worker", OFFLINE_CONFIG_NAME: "offline worker", COMPUTE_CONFIG_NAME: "compute"}
 
 
 def _owned(service):
@@ -307,9 +309,7 @@ def _in_use(manager, root, home, cfg, not_in_use=False):
     if read_selection(home) in (name, ident):
         return "this profile selected it. Run dot_bridge configuration select default first"
     uses = configured_uses()
-    # The defaults need --default-configuration in `delete`. The next worker or machine makes them again.
-    defaults = (CONFIG_NAME, OFFLINE_CONFIG_NAME, COMPUTE_CONFIG_NAME)
-    if name not in defaults and (use := uses.get(name) or uses.get(ident)):
+    if name not in DEFAULTS and (use := uses.get(name) or uses.get(ident)):
         return use.rstrip(".")
     # Last, because the advice to say --not-in-use helps only if nothing else speaks against it.
     if not made_here(manager.asb, home, ident).exists():
@@ -327,12 +327,11 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
 
     names = list(dict.fromkeys(names))
     for name in names:
-        if name in (CONFIG_NAME, COMPUTE_CONFIG_NAME) and not default:
-            kind = "worker" if name == CONFIG_NAME else "compute"
+        if name in DEFAULTS and not default:
             raise ValidationError(
-                f"{name!r} is the default {kind} configuration. Add --default-configuration to delete it."
+                f"{name!r} is the default {DEFAULTS[name]} configuration. Add --default-configuration to delete it."
             )
-        if not (name in (CONFIG_NAME, OFFLINE_CONFIG_NAME) or numbered_config_name(name) or compute_config_name(name)):
+        if not (name in DEFAULTS or numbered_config_name(name) or compute_config_name(name)):
             raise ValidationError(f"{name!r} is no configuration of this program. Nothing was deleted.")
     service = ConfigService(asb)
     root = compute_root(home, asb)
@@ -354,7 +353,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             targets += same
         rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
     report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
-    extra = ["--default-configuration"] if {CONFIG_NAME, COMPUTE_CONFIG_NAME} & set(names) else []
+    extra = ["--default-configuration"] if DEFAULTS.keys() & set(names) else []
     if helps := _without_record(DELETE, rows, *extra):
         report["suggested_action"] = helps
     if any(row["action"] == "keep" for row in rows):
@@ -378,7 +377,8 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             return {**report, "status": "needs_confirmation", "next_call": call}, NEEDS_CONFIRMATION
         if not ask(question):
             return {**report, "status": "declined", "detail": "Nothing was deleted."}, 1
-    # The mutex keeps drafts of this computer away. The service refuses nothing, so look once more right before.
+    # The mutex keeps drafts of this computer away. The service refuses nothing, so look at all of them once more right
+    # before. Only a fault of the service can still leave some of them.
     with draft_mutex(root):
         for row, cfg in zip(rows, targets, strict=True):
             fresh = service.read(cfg["id"])
@@ -390,7 +390,8 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
                     reason = "its setup changed after the decision, so it can hold work of somebody"
             if reason:
                 row.update(action="keep", reason=reason)
-                return {**report, "status": "stopped"}, 1
+                return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
+        for row, cfg in zip(rows, targets, strict=True):
             try:
                 _delete(asb, service, cfg["id"])
             except (BridgeError, httpx.HTTPError, OSError) as exc:

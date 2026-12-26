@@ -541,6 +541,19 @@ def test_delete_asks_and_then_deletes(pool):
     assert asb.deleted == [("DELETE", f"/v1/environment-configs/asenvcfg_{one}") for one in ("two", "six")]
 
 
+def test_one_that_is_taken_during_the_question_keeps_all(pool):
+    home, asb = pool
+
+    def ask(text):
+        next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_six")["draft"] = {"id": "new"}
+        return True
+
+    report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], ask=ask)
+    assert code == 1 and not asb.deleted and report["deleted"] == 0 and report["detail"] == "Nothing was deleted."
+    assert report["configurations"][1] == {"name": f"{POOL} 6", "action": "keep", "reason": "has a draft"}
+    assert cloud.made_here(asb, home, "asenvcfg_two").exists()
+
+
 @pytest.mark.parametrize("options", [{"dry_run": True}, {}])
 def test_nothing_is_deleted_without_a_yes(pool, options):
     home, asb = pool
@@ -613,6 +626,16 @@ def test_the_default_of_compute_can_go_with_the_same_word(make, releases):
     assert slots.delete(asb, home, [name], default=True, yes=True)[0]["deleted"] == 1
 
 
+def test_the_offline_default_needs_the_same_word(make):
+    name = cloud.OFFLINE_CONFIG_NAME
+    home, asb = make(config(name, "offline", network_policy={"disabled": {}}))
+    with pytest.raises(ValidationError, match="default offline worker configuration. Add --default-configuration"):
+        slots.delete(asb, home, [name], yes=True)
+    report, code = slots.delete(asb, home, [name], default=True)
+    assert code == 11 and "--default-configuration" in report["next_call"] and not asb.deleted
+    assert slots.delete(asb, home, [name], default=True, yes=True)[0]["deleted"] == 1
+
+
 def test_a_name_alone_is_no_proof_that_it_is_ours(pool):
     """vm-pool 5 has a setup that no release made. Only a person who reads that can delete it."""
     home, asb = pool
@@ -641,7 +664,7 @@ def test_a_setup_that_somebody_edits_after_the_decision_stays(pool, monkeypatch,
     monkeypatch.setattr(slots, "draft_mutex", edited)
     name = f"{POOL} {2 if ident == 'two' else 5}"
     report, code = slots.delete(asb, home, [name], yes=yes, ask=None if yes else lambda text: True)
-    assert code == 1 and report["status"] == "stopped" and not asb.deleted and report["deleted"] == 0
+    assert code == 1 and report["status"] == "refused" and not asb.deleted and report["deleted"] == 0
     assert "changed after the decision" in report["configurations"][0]["reason"]
 
 
