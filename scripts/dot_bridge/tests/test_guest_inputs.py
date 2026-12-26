@@ -96,6 +96,7 @@ def no_processes_to_read_on_windows(monkeypatch):
     """The guest's own program looks through /proc. The lifecycle tests run on Windows, too."""
     if os.name == "nt":
         monkeypatch.setattr(guest_up, "retire_legacy_forward", lambda: False)
+        monkeypatch.setattr(guest_up, "reap_namespaces", lambda *_, **__: None)
 
 
 @pytest.mark.parametrize("first_boot", [False, True])
