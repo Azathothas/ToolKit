@@ -585,14 +585,14 @@ Look for `completed`, `verified=true`, `marker=true`, a fork strategy and `billi
 
 ### Run workers on your Linux machine
 
-From a signed-in profile, register a Linux SSH host with Python 3.10 or newer and start a worker:
+Create `prompt.md` on the PC with the instructions for the worker. From the signed-in profile, replace `HOST` with the SSH alias of a Linux machine running Python 3.10 or newer and `NAME` with a new worker name. Run the second command once the first reports ready.
 
 ```sh
 dot_bridge machine add HOST --install-client
 dot_bridge machine run HOST NAME prompt.md --workdir '~/project'
 ```
 
-The first command installs Codex and its code-mode companion and checks the tunnel and gateway. Add `--ssh-program PROGRAM` or `--ssh-config FILE` if another OpenSSH installation knows the host. Workers share one gateway per profile and run on the machine with the SSH user's permissions. A running loopback `serve` with a single local principal and a raw `--token-file` can supply the worker gateway. Otherwise the profile can start its own managed worker gateway. The local client can keep its current provider.
+The first command installs Codex and its code-mode companion and checks the tunnel and gateway. Use `--ssh-program PROGRAM` to select an OpenSSH-compatible executable and `--ssh-config FILE` to select its host configuration. Workers share one gateway per profile and run on the machine with the SSH user's permissions. A running loopback `serve` with a single local principal and a raw `--token-file` can supply the worker gateway. Otherwise the profile can start its own managed worker gateway. The local client can keep its current provider.
 
 Use `dot_bridge machine status HOST` to see progress, `machine answer HOST NAME` to read the answer, `machine send HOST NAME next.md` to continue and `machine kill HOST NAME` to stop the current work. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
 
@@ -611,7 +611,7 @@ dot_bridge remote-mcp TARGET --profile NAME
 3. Use only the new plan. Each plan has its own transfer directory.
 4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
 5. In the second terminal, run the transfer and the TLS relay command. The transfer stages the public `ca.pem`, token, skill and setup script. Leave the relay and its SSH reverse forward running.
-6. Source the printed setup path in the remote login shell. Then run `codex exec` there.
+6. From the SSH user’s home directory, source the printed setup file in the remote shell. On a Windows host, start PowerShell if SSH opened Command Prompt. After the verification receipt appears, run `codex` in that shell.
 
 SSH checks every 15 seconds and exits after three missed checks or a forwarding failure. Retries back off to 30 seconds. A tailnet SSH name also works with the same loopback forward. Remote setup and the MCP header helper retry briefly. Reconnect MCP after a longer outage.
 
@@ -1052,9 +1052,9 @@ Choose where to run your commands.
 
 ### Parallel workers on a leased machine
 
-1. Use one signed-in profile throughout. Run `dot_bridge use dots` to configure its Dot gateway. The PC needs OpenSSH. For the first lease, prepare the private image as described in [Standalone compute and checkpoints](#standalone-compute-and-checkpoints).
+1. Use one signed-in profile throughout. The machine uses its worker gateway and the local client can keep its selected provider. The PC needs OpenSSH. For the first lease, prepare the private image as described in [Standalone compute and checkpoints](#standalone-compute-and-checkpoints).
 2. Run `dot_bridge compute up dev --ephemeral-tailnet --json`. This makes guest tailnet enrollment optional. For persistent enrollment, supply the profile's tailnet credential instead. Save the handle. Wait for `state=ready`. If admission is incomplete, follow `next_argv` on the same lease.
-3. Run `dot_bridge machine add dev --lease dev`. This registers the lease and checks SSH, the reverse tunnel and the remote client. If it reports a missing client or companion, run `dot_bridge machine check dev --install-client` and check for `ready=true`.
+3. Run `dot_bridge machine add dev --lease dev --install-client --json` to install the pinned client and companion and check the tunnel. Omit `--install-client` when both programs are already installed. If the reply has `registered=true` and `ready=false`, follow its repair and repeat `dot_bridge machine check dev --json`. Continue when `ready=true`.
 4. Use the workers or full MCP tool set. One call starts up to four independently named workers in their own default folders on the registered machine.
 
    `worker_spawn(environment="machine", machine="dev", request_key="run-1", assignments=[{"name":"build","prompt":"Build the project"},{"name":"review","prompt":"Review the design"},{"name":"test","prompt":"Run the tests"},{"name":"docs","prompt":"Check the documentation"}])`

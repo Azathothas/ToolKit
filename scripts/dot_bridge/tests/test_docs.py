@@ -345,3 +345,12 @@ def test_copy_guide_covers_all_three_routes(spec):
     for destination in ("./data", "other:/workspace/data", "ssh://host/data"):
         assert f"`dot_bridge compute copy dev:/workspace/data {destination}`" in guide
     assert examples(guide, spec, set()) == 3
+
+
+def test_machine_quickstarts_cover_a_new_profile():
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    quick = manual.split("### Run workers on your Linux machine\n", 1)[1].split("\n### ", 1)[0]
+    assert quick.index("Create `prompt.md`") < quick.index("dot_bridge machine run")
+    lease = manual.split("### Parallel workers on a leased machine\n", 1)[1].split("\n5. ", 1)[0]
+    assert "dot_bridge use dots" not in lease
+    assert "machine add dev --lease dev --install-client --json" in lease
