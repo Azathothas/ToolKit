@@ -367,7 +367,8 @@ class TurnLost(BridgeError):
     code = "conversation_conflict"
     reason = "turn_lost"
 
-    def __init__(self, *, over: bool = True) -> None:
+    def __init__(self, *, over: bool = True, failures: int = 0) -> None:
+        self.failures = failures
         super().__init__("The earlier worker turn is lost.")
         # False: nobody proved that the old turn ended. Interrupt it.
         self.over = over
@@ -2873,6 +2874,10 @@ class WorkerBridge:
                 except TurnLost as lost:
                     self._rebuild(st, binding, req, environment, hashes, lost)
                     exchange = admit(True)
+                    if lost.failures:
+                        log.warning(
+                            "thread_restarted: %d turns in a row failed, new thread from the history", lost.failures
+                        )
                 except BridgeError as exc:
                     if (
                         not receipt
@@ -3683,9 +3688,8 @@ class WorkerBridge:
             and binding.can_replay_answers(req.items)
         ):
             # Only the thread stands in the way: the same history works on a new one. Each request gets one.
-            log.warning("thread_restarted: %d turns in a row failed, new thread from the history", binding.failed)
             binding.restarted = full_hashes
-            raise TurnLost()
+            raise TurnLost(failures=binding.failed)
 
         fresh = state in ("new", "mismatch")
         lost = 0

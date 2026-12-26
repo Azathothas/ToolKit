@@ -337,3 +337,19 @@ def test_active_receipt_on_replacement_cannot_buy_another_thread(place):
     assert len(set(h.service.threads())) == 2
     assert client.post() == "asb_rpc_error"
     assert len(set(h.service.threads())) == 2
+
+
+def test_failed_replacement_acquisition_does_not_log_a_restart(worker, monkeypatch, caplog):
+    start, _, _ = worker
+    ex = start()
+    ex.handle.wait(2)
+    ex.close()
+    ex.binding.failed = 2
+
+    def unavailable(*_, **__):
+        raise bridge.BridgeError("capacity", code="busy")
+
+    monkeypatch.setattr(ex.state.pool, "acquire", unavailable)
+    with pytest.raises(bridge.BridgeError, match="capacity"):
+        start(("first", "next"))
+    assert not any(record.getMessage().startswith("thread_restarted") for record in caplog.records)
