@@ -268,18 +268,18 @@ def test_a_timer_that_does_not_know_the_machine_is_named(desk, timer, capsys, fa
 @pytest.mark.parametrize(
     "facts, changes",
     [
-        ({"schema": 2}, {}),  # Our own, for example in a long repair or right after the sleep of the PC.
-        ({}, {"timer": {"last_tick": time.time()}}),
-        ({}, {"timer": {"last_tick": 1.0, "noted_at": time.time()}}),
-        ({}, {"checks_completed_at": time.time()}),
-        (None, {}),
+        ({"schema": 2}, lambda now: {}),  # Our own, for example in a long repair or right after the sleep of the PC.
+        ({}, lambda now: {"timer": {"last_tick": now}}),
+        ({}, lambda now: {"timer": {"last_tick": 1.0, "noted_at": now}}),
+        ({}, lambda now: {"checks_completed_at": now}),
+        (None, lambda now: {}),
     ],
     ids=["ours", "visited", "it said why", "just checked", "none runs"],
 )
 def test_nobody_is_told_to_end_a_timer_that_does_its_work(desk, timer, facts, changes):
     if facts is not None:
         timer(**facts)
-    assert maintenance.held(desk.home, unvisited(**changes), "box") is None
+    assert maintenance.held(desk.home, unvisited(**changes(time.time())), "box") is None
 
 
 def test_a_note_of_the_next_timer_stays_when_the_last_one_ends(tmp_path):
