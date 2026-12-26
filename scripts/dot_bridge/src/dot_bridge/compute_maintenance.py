@@ -342,11 +342,21 @@ def hand_over(home, lock, visits):
         leaving.clear()
 
 
+def look_again(home):
+    """A start that stored its lease while the last timer ended found the lock taken, and so it started no timer."""
+    try:
+        left = Visits(lambda: Environments(home, None, None)).leases()
+    except BridgeError:
+        left = True  # Nobody knows. A new timer looks for itself.
+    if left:
+        spawn(home)
+
+
 def run(home):
     global _in_timer
     if not (home / ".dot_bridge/env").is_dir():
         return  # Taking the lock would create the folder of a deleted home again.
-    lock = timer_lock(home)
+    lock, idle = timer_lock(home), False
     try:
         lock.acquire()
     except Timeout:
@@ -371,6 +381,7 @@ def run(home):
                     if empty >= EMPTY_LOOKS:
                         from .compute_autostart import settle_quietly
 
+                        idle = True
                         settle_quietly(home)
                         return
                     readable = time.monotonic()
@@ -382,6 +393,8 @@ def run(home):
     finally:
         _in_timer = compute_record.in_timer = False
         lock.release()
+        if idle:
+            look_again(home)
 
 
 if __name__ == "__main__":
