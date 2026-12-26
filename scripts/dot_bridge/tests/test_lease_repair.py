@@ -123,6 +123,9 @@ def test_a_failing_lease_is_visited_less_often_and_says_why(live, monkeypatch): 
     for _ in range(4):
         visit_one(visits, HANDLE, m.record(HANDLE))
         waits.append(visits.due[HANDLE] - time.time())
+    from dot_bridge.events import read
+
+    assert [r["kind"] for r in read(m.home, None)].count("machine.lost") == 1
     assert waits == sorted(waits) and waits[0] <= 10 < 60 < waits[-1] <= maintenance.BACKOFF_S
     failed = m.record(HANDLE)["compute"]["timer"]["failed"]
     assert failed["reason"] == "asb_rpc_error" and failed["detail"] == "The service is down."
