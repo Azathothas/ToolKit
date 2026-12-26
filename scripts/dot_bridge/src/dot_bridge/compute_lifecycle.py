@@ -32,7 +32,7 @@ from .compute_draft import (
     unseen_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
-from .compute_record import clock_text, describe, holder, step
+from .compute_record import clock_text, describe, holder, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .runtime_env import server_clock_offset
@@ -215,15 +215,22 @@ def is_kept(row, now):
     return until is not None and until > now
 
 
+RENEWED = "renewed by itself until "
+
+
 def lifetime_text(row, grant, now):
-    """`kept until TIME` or `expires in 2 h 5 min`, for people."""
+    """`kept until TIME` or `expires in 2 h 5 min`, for people. A grant that is shorter than the request is renewed."""
+    from .compute_admission import was_admitted
+
     until = kept_until(row)
     if until == FOREVER:
         return "kept until you turn it off"
     if until is not None and until > max(now, grant):
         return "kept until " + clock_text(until)
     left = max(0, int(grant - now) // 60)
-    return f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
+    text = f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
+    requested = (row.get("create_at") or 0) + (row["compute"].get("ttl_seconds") or 0)
+    return f"{text}, {RENEWED}{soon_text(requested)}" if requested > max(now, grant) and was_admitted(row) else text
 
 
 def renewal_due(row, grant, now, ahead=0):

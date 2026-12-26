@@ -2410,7 +2410,9 @@ def ready_line(out):
     kind = out.get("class") or "dot_draft"
     fallback = out.get("engine_fallback")
     engine = f" | kernel fallback {fallback['preferred']} to {fallback['selected']}" if fallback else ""
-    line = f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}{engine}"
+    _, renewed, until = (out.get("lifetime") or "").partition(compute_lifecycle.RENEWED)
+    end = f"expires {out['expires_at']}" + (f", {renewed}{until}" if renewed else "")
+    line = f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | {end}{engine}"
     notes = list(out.get("advice") or ())
     if (plan := out.get("allocation")) and not fallback and "disk_bytes" in plan:
         disk, most = plan["disk_bytes"], (out.get("machine") or {}).get("disk_can_grow_to_bytes") or 0
@@ -2462,4 +2464,11 @@ def attach_or_run(manager, worker, member, grant, route, args):
             if guest and proc.returncode == 127 and command and command[0] in GUEST_TOOL_INSTALL:
                 name = command[0]
                 print(f"{name} is not in the guest. Install it there: {GUEST_TOOL_INSTALL[name]}", file=sys.stderr)
+            elif proc.returncode == 127 and command and len(command) == 1 and " " in command[0].strip():
+                call = f"dot_bridge compute ssh {args.handle} --"
+                print(
+                    "The machine took all the text after -- as the name of one program. Give separate words "
+                    f"({call} ls -l /workspace) or a shell ({call} sh -c 'cd /workspace && ls').",
+                    file=sys.stderr,
+                )
     return None, proc.returncode

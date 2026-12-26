@@ -253,6 +253,23 @@ def test_what_the_user_knows_deletes_a_configuration_without_a_record(left_by_0_
     assert code == 11 and report["next_call"].endswith("--default-configuration --not-in-use --yes")
 
 
+def test_the_advice_comes_only_if_the_word_of_the_user_would_help(left_by_0_1_19, monkeypatch):
+    """Seen live: a lease of this computer used the configuration, and --not-in-use was advised."""
+    home, asb = left_by_0_1_19
+    name, handle = f"{POOL} 2", "env-" + "a" * 32
+    ident = next(cfg["id"] for cfg in asb.configs if cfg["name"] == name)
+    row = {"mode": "draft", "state": "running", "environment_config_id": ident}
+    monkeypatch.setattr(env.Environments, "records", lambda self, **options: {handle: row})
+    ContainerLock.compute(compute_root(home, asb), ident).acquire(client="env", session=handle, worker=handle)
+    for call in (slots.delete, slots.update):
+        report, code = call(asb, home, [name], yes=True)
+        assert code == 1 and handle in report["configurations"][0]["reason"], report
+        assert "suggested_action" not in report
+    # The setup of this one is unknown, so the option would change nothing either.
+    report, _ = slots.update(asb, home, [f"{POOL} 5"], yes=True)
+    assert "unknown" in report["configurations"][0]["reason"] and "suggested_action" not in report
+
+
 @pytest.mark.parametrize("why", ["shown", "lease", "held", "build", "unknown setup"])
 def test_the_word_of_the_user_never_beats_what_this_computer_sees(left_by_0_1_19, monkeypatch, why):
     home, asb = left_by_0_1_19
@@ -374,7 +391,7 @@ def test_a_build_that_this_computer_began_is_finished_without_a_record(pool, ste
     cloud.made_here(asb, home, "asenvcfg_two").unlink()
     if step == "CreateOnboardingDraft":
         row = slots.update(asb, home, [name], yes=True)[0]["configurations"][0]
-        assert row["action"] == "skip" and row["reason"].startswith("a lease on this computer holds it")
+        assert row["action"] == "skip" and "on this computer holds it" in row["reason"]
         forget_start(home, asb)
     report, code = slots.update(asb, home, [name], yes=True)
     assert code == 0 and report["updated"] == 1 and setups(asb)[name], report
@@ -410,10 +427,8 @@ def test_the_journal_of_an_earlier_configuration_says_nothing_about_the_next(poo
         row = slots.update(asb, home, [name], **options)[0]["configurations"][0]
         if setup == "present":
             assert row["action"] == "current"
-        elif recorded:
+        else:  # Also without a record: the file stands in the way first, whatever the user says.
             assert row["action"] == "skip" and row["reason"].endswith(f"delete the file {journal}")
-        else:
-            assert (row["action"], row["reason"]) == ("skip", slots.NO_RECORD)
     assert set(asb.names()[before:]) <= {"ListConfigs", "ReadConfig", "ReadEnvironmentStatuses"}
     if recorded:
         assert slots.delete(asb, home, [name], dry_run=True)[1] == 0
