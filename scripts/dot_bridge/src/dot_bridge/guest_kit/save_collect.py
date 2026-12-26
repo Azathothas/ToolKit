@@ -285,8 +285,13 @@ class Collection:
                     continue
                 observed.setdefault(str(path), signature(info))
                 if stat.S_ISDIR(info.st_mode):
+                    directories = self.scan["directory_entries"]
+                    directories.setdefault(str(path), os.listdir(path))
                     for child in path.rglob("*"):
-                        observed.setdefault(str(child), signature(child.lstat()))
+                        child_info = child.lstat()
+                        observed.setdefault(str(child), signature(child_info))
+                        if stat.S_ISDIR(child_info.st_mode):
+                            directories.setdefault(str(child), os.listdir(child))
         if private != common:
             self.omit(repo / ".git", "linked worktree restored independently", True)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
@@ -497,20 +502,25 @@ class Collection:
 
 
 RECHECK = """
-import os, sys, json
+import json, os, sys
 with open(sys.argv[1]) as source:
-    observed = json.load(source)
-for path, old in observed.items():
+    observed, directories = json.load(source)
+changed = set()
+for name, old in observed.items():
     try:
-        st = os.lstat(path)
+        st = os.lstat(name)
         if old == [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]:
             continue
+        if name in directories and os.path.isdir(name) and not os.path.islink(name):
+            changed.update(os.path.join(name, child) for child in set(directories[name]) ^ set(os.listdir(name)))
     except FileNotFoundError:
         if old is None:
             continue
     except OSError:
         pass
-    print(json.dumps(path))
+    changed.add(name)
+if changed:
+    print(json.dumps(sorted(changed)))
     sys.exit(1)
 """
 
@@ -548,10 +558,10 @@ def prepare(directory, scanner, credentials):
         GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1"
     )
     until = time.monotonic() + 290
-    scope = dict(saving=True, credentials=credentials, observations={}, signature=signature)
+    scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
     exec(scanner, scope)
     manifest = Collection(directory, scope, until).collect()
-    (directory / "observed").write_text(json.dumps(scope["observations"]))
+    (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"]]))
     for i, group in enumerate(small_groups(manifest)):
         with (directory / ("pack-" + str(i))).open("wb") as pack:
             for digest, _, _ in group:

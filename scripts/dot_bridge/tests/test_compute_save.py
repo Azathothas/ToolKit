@@ -742,12 +742,14 @@ def test_change_during_download_blocks_retirement(machine, live, monkeypatch, ca
         data = read(*args, **kwargs)
         if not args[3].endswith("/manifest"):
             note.write_text("snapshot plus more work")
+            (machine.work / "new draft").touch()
         return data
 
     monkeypatch.setattr(compute_save, "read_part", grow)
     monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
     assert cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]) == 1
-    assert "changed after collection" in json.loads(capsys.readouterr().out)["detail"]
+    detail = json.loads(capsys.readouterr().out)["detail"]
+    assert "changed after collection" in detail and str(note) in detail and str(machine.work / "new draft") in detail
     assert (machine.dest / "manifest.json").read_bytes() == previous
 
 

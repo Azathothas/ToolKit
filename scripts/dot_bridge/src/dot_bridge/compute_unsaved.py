@@ -140,6 +140,7 @@ def walk(root,omit):
             if count: empty_dirs.append(folder)
             else: skip(folder,"empty directory inside repository")
         names={entry.name for entry in entries}
+        if saving: directory_entries[str(folder)]=sorted(names)
         if {"HEAD","objects","refs"} <= names:
             check(folder,bare=True); continue
         if any(entry.name==".git" for entry in entries): check(folder); count=False
