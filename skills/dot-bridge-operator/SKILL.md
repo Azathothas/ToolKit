@@ -2,11 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<<<<<<< HEAD
-<!-- bridge-sha256: PinnedSha256=a909817bddb60d8e98cc84f58851d63f9826d7e92751fc597bf64201f14ebc6d -->
-=======
-<!-- bridge-sha256: PinnedSha256=c056193cd02277830520e60e7e70de77f59ce0bf3d6458b0bea412ff0ad44b64 -->
->>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
+<!-- bridge-sha256: PinnedSha256=a2df521d0a9911a753ba3f83669ae9a7826292cf59c8f50e8def2420f199643b -->
 
 # dot-bridge-operator
 
@@ -27,11 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-<<<<<<< HEAD
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Stop the timer of that home before the installation. Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
-=======
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check the timer for that home and retry before installing. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
->>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check that timer and retry. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -268,7 +260,7 @@ A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge dot-worker probe` in that profile.
-The probe can spend Dot credits. An unknown state means there is no current evidence.
+The worker probe records its status, error code and usage in the profile ledger. It can spend Dot credits. An unknown state means there is no current evidence.
 
 If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
 Local checks do not guarantee recovery.
@@ -828,7 +820,7 @@ dot_bridge renew-sign-in --profile demo
 `Read changes already recorded by this profile.`
 
 ```sh
-dot_bridge events --since 30m
+dot_bridge events --all-profiles --follow
 ```
 
 | Usage | Requirement and default | Purpose |

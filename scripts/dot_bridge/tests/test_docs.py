@@ -346,7 +346,6 @@ def test_copy_guide_covers_all_three_routes(spec):
         assert f"`dot_bridge compute copy dev:/workspace/data {destination}`" in guide
     assert examples(guide, spec, set()) == 5  # Three routes, and the two halves of a copy by way of the PC.
 
-
     table, fallback = guide.split("A PC copy uses", 1)
     assert examples(table, spec, set()) == 3
     for operands in ("dev:/workspace/data ./staged-data", "./staged-data other:/workspace/data"):

@@ -2,11 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<<<<<<< HEAD
-<!-- bridge-sha256: PinnedSha256=649baf00241a3ee42afd5c7361f1958bcd498dee5ea13dc21a6f33c577fef608 -->
-=======
-<!-- bridge-sha256: PinnedSha256=4b70273242eb68c5a202968434a6aac97715527e4ce02f9fc1ddc0485061cbdb -->
->>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
+<!-- bridge-sha256: PinnedSha256=c48e86508ac0fccc520077fca1fff03f76655baeaf7bf10285ad5a36eca3d2b6 -->
 
 # dot-bridge-compute
 
@@ -27,11 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-<<<<<<< HEAD
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Stop the timer of that home before the installation. Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
-=======
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check the timer for that home and retry before installing. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
->>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check that timer and retry. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -797,7 +789,7 @@ dot_bridge compute reap LEASE --json
 `Save unsaved lease work to this PC.`
 
 ```sh
-dot_bridge compute save LEASE --json
+dot_bridge compute save dev
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -824,7 +816,7 @@ dot_bridge compute checkpoint LEASE --json
 `Checkpoint and retire one owned compute draft.`
 
 ```sh
-dot_bridge compute down LEASE --json
+dot_bridge compute down dev --save
 ```
 
 | Usage | Requirement and default | Purpose |
