@@ -225,5 +225,5 @@ def test_the_checks_end_within_the_bound(first, monkeypatch):
     monkeypatch.setattr(session, "setup", setup)
     out, code = first.up()
     assert code == 1 and setup.call_count == 3 and out["detail"].startswith("offline. Tried 3 times. The machine "), out
-    assert out["detail"].endswith(f"To end it: dot_bridge compute down {HANDLE}.")
+    assert out["detail"].endswith(f"To end it now: dot_bridge compute down {HANDLE}.")
     assert out["next_argv"][-2:] == ["status", HANDLE]

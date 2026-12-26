@@ -223,7 +223,11 @@ def lifetime_text(row, grant, now):
 
 
 def renewal_due(row, grant, now):
+    from .compute_admission import was_admitted
+
     member = row["compute"]
+    if "admission" in member and not was_admitted(row):
+        return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
