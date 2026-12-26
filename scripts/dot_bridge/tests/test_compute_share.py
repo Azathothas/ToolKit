@@ -44,6 +44,7 @@ class Machine:
 
     def __init__(self):
         self.doors, self.revision, self.away, self.calls = {}, 0, False, 0
+        self.sessions, self.logins = 1, 3
 
     def __call__(self, manager, row, argv, timeout=90):
         self.calls += 1
@@ -55,7 +56,7 @@ class Machine:
         self.revision, before = spec["revision"], self.doors
         self.doors = {i: {**before.get(i, {"host_key": host_key(i)}), **s} for i, s in spec["shares"].items()}
         said = {
-            i: dict(host_key=d["host_key"], sessions=1, logins=3, last_login=int(time.time()))
+            i: dict(host_key=d["host_key"], sessions=self.sessions, logins=self.logins, last_login=int(time.time()))
             for i, d in self.doors.items()
         }
         return json.dumps({"ended": 0, "failed": {}, "shares": said})
@@ -466,6 +467,22 @@ def test_the_listing_for_a_person(owner, monkeypatch, capsys):
     assert re.fullmatch(r"dev: Shared with bob until 20\S+Z: 1 session now, last login 0m ago\.\n", said), said
     cli.main(["--codex-home", str(owner.m.home), "compute", "ls", "--offline"])
     assert "dev: Shared with bob until" in capsys.readouterr().out
+
+
+def test_the_list_asks_the_machine_who_is_there_now(owner):
+    """The lease timer asks each four minutes. A login of now would not be in the list until then."""
+    owner.run("dev", "--to", "bob")
+    asked = owner.machine.calls
+    owner.machine.sessions, owner.machine.logins = 3, 7
+    for words in ([], ["dev"]):
+        out, code = owner.run(*words)
+        assert code == 0 and [(s["sessions"], s["logins"]) for s in out["shares"]] == [(3, 7)], out
+    assert owner.machine.calls == asked + 2
+    owner.machine.away = True  # It keeps the last answer.
+    assert owner.run("dev")[0]["shares"][0]["logins"] == 7
+    owner.run("dev", "--off")
+    asked = owner.machine.calls
+    assert owner.run()[1] == 0 and owner.machine.calls == asked
 
 
 def test_the_end_of_a_lease_names_who_else_uses_it(owner):
