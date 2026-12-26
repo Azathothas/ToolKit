@@ -115,6 +115,18 @@ def _profile_arg(profile: str | None) -> str:
     return f" --profile {profile}" if profile and profile != "explicit-home" else ""
 
 
+def _cold_catalog_repair(home, state):
+    import re
+
+    from .post_install import _shell_path
+
+    base = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1/?", state.get("base_url") or "")
+    if not base:
+        return "Restore this provider's model list and set model_catalog_json to its file."
+    command = f"dot_bridge --codex-home {_shell_path(home)}"
+    return f"Run {command} gateway start --port {base[1]}, then {command} use dots."
+
+
 def catalog_report(
     home: Path, config: dict[str, Any], state: dict[str, Any], *, profile: str | None = None, now: float | None = None
 ) -> tuple[dict[str, Any], list[str], list[str]]:
@@ -131,13 +143,17 @@ def catalog_report(
         if state["local_catalog"] == "managed":
             advisories.append(f"The bridge's model_catalog_json is still set while the backend is {state['backend']}.")
         return out, issues, advisories
+    rows = read_local_catalog(Path(configured)) if configured else []
+    if not rows and state["local_catalog"] == "user":
+        fix = "Restore the catalog at the configured path or select a readable model_catalog_json file."
+    elif not rows and not cached_models(home) and not read_local_catalog(local_catalog_path(home)):
+        fix = _cold_catalog_repair(home, state)
     if not configured:
         issues.append(
             "The bridge is the default provider but model_catalog_json is not set: the Desktop model picker is empty "
             f'("Custom", no models). Fix: {fix}'
         )
         return out, issues, advisories
-    rows = read_local_catalog(Path(configured))
     if not rows:
         issues.append(
             f"The catalog file {configured} is missing, unreadable or empty: the Desktop picker is wrong. Fix: {fix}"
@@ -489,6 +505,10 @@ def _switch_backend(
                 res["local_catalog"]["note"] = _account_setup(
                     home, endpoint.port, advertise_options(home)["max_aliases"], background=False, catalog_pending=True
                 )
+            res.update(
+                status="partial",
+                warning="The model catalog is still unavailable. " + _cold_catalog_repair(home, backend_state(home)),
+            )
         changes = [res]
     after = backend_state(home, planned) if dry_run else backend_state(home)
     changed = any(c.get("changed") for c in changes)

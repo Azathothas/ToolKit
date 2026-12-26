@@ -525,3 +525,15 @@ def test_agent_status_finds_the_named_agent_anywhere():
     payload = {"agents": [{"name": "other", "status": "running"}, {"name": "me", "status": "completed"}]}
     assert acceptance.agent_status(payload, "me") == "completed"
     assert acceptance.agent_status({"x": 1}, "me") is None
+
+
+def test_cold_catalog_repair_names_the_gateway_and_exits_partial(tmp_path, capsys):
+    from dot_bridge.cli import main
+
+    home = _home(tmp_path)
+    update_codex_provider_config(home, set_default=True, local_catalog=False)
+    _, issues, _ = desktop.doctor_section(home, None, profile="explicit-home")
+    assert any("gateway start" in issue and str(home) in issue for issue in issues)
+    assert main(["--codex-home", str(home), "use", "dots", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "partial" and "catalog" in result["warning"]
