@@ -245,6 +245,12 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                     )
                 partial = any(item["partial"] for item in manifest["skipped"])
                 omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
+                credential_policy = (
+                    "Credential-like files included. File contents and Git history may contain secrets."
+                    if credentials
+                    else "Credential screening uses filename patterns. File contents and Git history may contain secrets."
+                )
+                manifest["credential_policy"] = credential_policy
                 manifest["omissions"] = omissions
                 data = json.dumps(manifest, sort_keys=True).encode()
                 download(manifest, objects, fetch, deadline)
@@ -277,6 +283,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             state="partial" if partial else "saved_with_exclusions" if omissions else "saved",
             omissions=omissions,
             excluded=manifest["skipped"],
+            credential_policy=credential_policy,
             handle=worker,
             path=str(dest),
             manifest=str(dest / "manifest.json"),

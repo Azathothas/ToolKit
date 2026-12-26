@@ -2547,7 +2547,12 @@ the outputs count as unsaved too.
 Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
 `dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
 Run `DIR/restore.sh EMPTY_DIRECTORY` on a machine with Git, tar, a POSIX shell and sha256sum or shasum to recover the files.
-The manifest names excluded files and folders. Use `--include-credentials` to include credential-like files.
+The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
+lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
+`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `compute save LEASE --include-outputs`
+to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
+secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+to a credential-excluding save. Stop writers before saving a lease that holds the only copy.
 
 If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
 the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that

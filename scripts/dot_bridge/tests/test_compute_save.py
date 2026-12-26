@@ -799,3 +799,14 @@ def test_withheld_history_keeps_safe_working_files(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/project/a").read_bytes() == (repo / "a").read_bytes()
     assert not (restored / "workspace/project/.env").exists()
+
+
+def test_receipt_explains_screening_scope(machine):
+    (machine.work / "notes").write_text("synthetic private value")
+    for args in ([], ["--include-credentials"]):
+        code, receipt = machine.save(*args)
+        assert code == 0
+        manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+        assert manifest["credential_policy"] == receipt["credential_policy"]
+        assert ("included" if args else "filename") in receipt["credential_policy"]
+        assert "contents" in receipt["credential_policy"]
