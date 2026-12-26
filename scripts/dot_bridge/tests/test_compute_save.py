@@ -538,3 +538,18 @@ def test_gitconfig_requires_credential_choice(machine, tmp_path):
     assert not (restored / "home/.gitconfig").exists()
     assert all(b"private-value-fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
     assert machine.save("--include-credentials")[0] == 0
+
+
+def test_sparse_and_oversized_files(machine, tmp_path):
+    for name, size in (("sparse", 1 << 20), ("huge", 1 << 30)):
+        with (machine.work / name).open("wb") as stream:
+            stream.seek(size)
+            stream.write(b"end")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["sparse file restored densely"] == 1
+    assert receipt["omissions"]["one-file size limit"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/sparse").read_bytes() == (machine.work / "sparse").read_bytes()
+    assert not (restored / "workspace/huge").exists()

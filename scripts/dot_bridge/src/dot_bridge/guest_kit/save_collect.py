@@ -123,6 +123,8 @@ class Collection:
                     value = source.read(before.st_size + 1)
                     if len(value) != before.st_size or signature(before) != signature(path.lstat()):
                         raise ValueError("changed during read")
+            if before.st_blocks * 512 < before.st_size:
+                self.omit(path, "sparse file restored densely", True)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
             self.manifest["files"].append(row)
             if before.st_nlink > 1:
