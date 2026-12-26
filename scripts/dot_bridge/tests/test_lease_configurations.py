@@ -611,3 +611,10 @@ def test_refusal_includes_the_local_observation_for_each_configuration(account):
     assert out["configurations"][BASE] == f"held by {HANDLES[0]}"
     assert out["configurations"][f"{BASE} 2"] == f"held by {HANDLES[1]}"
     assert out["configurations"][f"{BASE} 3"].startswith("local cooldown, ")
+
+
+def test_configuration_guide_includes_numbered_names():
+    from dot_bridge import reference
+
+    paragraph = reference.COMPUTE.split("Create and publish it once with", 1)[1].split("\n\n", 1)[0]
+    assert "dot-bridge compute 2" in paragraph

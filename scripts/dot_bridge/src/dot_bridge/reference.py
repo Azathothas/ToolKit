@@ -2003,8 +2003,8 @@ COMPUTE = (
 
 compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
 workers and released bridges share. Create and publish it once with
-`dot_bridge configuration create --compute-configuration "dot-bridge compute"`. Named configuration paths accept only
-this name.
+`dot_bridge configuration create --compute-configuration "dot-bridge compute"`. Numbered compute configurations such as
+`dot-bridge compute 2` work with create, update, verify and compute up.
 
 Start a UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
 allocates a draft on that configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs
