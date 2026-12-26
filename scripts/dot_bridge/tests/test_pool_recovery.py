@@ -546,6 +546,94 @@ def test_older_output_is_no_proof_of_a_delivery(h, shows, restart):
     assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(3)]
 
 
+def test_result_during_a_refused_sign_in_reaches_the_model_after_the_next_one(h):
+    """The sign-in ends while a result is on its way. The client hears it each time. Then somebody signs in again."""
+    h.service.steps = 3
+    client, refused = Client(h, stream=False).say(), []
+
+    def guarded(real):
+        def call(*args, **kwargs):
+            if refused:
+                raise AuthError("signed out")
+            return real(*args, **kwargs)
+
+        return call
+
+    for name in ("attach", "list_turns", "respond_server_request"):
+        setattr(h.asb, name, guarded(getattr(h.asb, name)))
+    client.take(client.send())
+    client.take(client.send())
+    refused.append(True)
+    for _ in range(3):
+        assert client.post() is None and client.failures[-1][:2] == (401, "auth_error")
+    refused.clear()
+    assert client.work(20) == "finished after 3"
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)] and len(h.asb.added) == 1
+    assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(3)]
+
+
+@pytest.mark.parametrize("always", [False, True], ids=["once", "always"])
+def test_thread_that_nobody_may_read_goes_on_from_the_history(h, always):
+    """The result was not taken. The history says that the turn runs, but the service refuses a reader."""
+    h.service.steps = 3
+    client, attach, refused = Client(h, stream=False).say(), h.asb.attach, []
+    client.take(client.send())
+    client.take(client.send())
+
+    def refusing(thread, **kw):
+        if refused and thread == h.asb.added[0]["thread"]:
+            if not always:
+                refused.clear()
+            raise ThreadNotFoundError("gone", method=RPC_METHODS["ATTACH"], rpc_code="NOT_FOUND", status_code=404)
+        yield from attach(thread, **kw)
+
+    h.asb.attach = refusing
+    h.service.down = True
+    assert client.post() is None
+    refused.append(True)
+    h.service.down = False
+    assert client.work(40) == "finished after 3"
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)] and len(h.asb.added) == 2
+
+
+@pytest.mark.parametrize("model", ["writes", "is silent", "wrote before"])
+def test_only_a_turn_that_still_writes_goes_on_at_the_limit(h, monkeypatch, model):
+    """The service took the result, but its reply got lost. No call follows until the limit."""
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 3.0)
+    monkeypatch.setattr(provider_bridge, "DELIVERY_WAIT_S", 2)
+    monkeypatch.setattr(provider_bridge, "REPLAY_S", 0.5)
+    client, attach, finish = Client(h).say(), h.asb.attach, h.service.finish
+    client.take(client.send())
+
+    def slowly(turn, text):
+        def write():
+            end = time.monotonic() + 9
+            while time.monotonic() < end and turn["row"]["status"] == RUNNING:
+                h.asb.feed(turn["thread"]).put(h.service.text(turn, "word "))
+                time.sleep(0.1)
+            if turn["row"]["status"] == RUNNING:
+                finish(turn, text)
+
+        if model == "writes":
+            threading.Thread(target=write, daemon=True).start()
+
+    def repeating(thread, *, on_connected=None, **kw):
+        if model == "wrote before":
+            on_connected and on_connected()
+            on_connected = None
+            yield h.service.text(next(iter(h.service.turns.values())), "I look.")
+        yield from attach(thread, on_connected=on_connected, **kw)
+
+    h.service.finish, h.asb.attach = slowly, repeating
+    h.service.lose["RESPOND_SERVER_REQUEST"] = 1
+    if model == "writes":
+        client.patience = 30.0
+        assert client.work(60).endswith("finished after 1") and not h.asb.interrupts and len(h.asb.added) == 1
+    else:
+        until(lambda: client.post() or h.asb.interrupts[:1] == ["turn-1"], 60)
+    assert client.ran == ["task-1-1 step 0"]
+
+
 def test_failed_turn_and_then_a_short_fault(h):
     """The failure of the turn is reported. The repeat then meets a service that does not answer."""
     client = Client(h).say()

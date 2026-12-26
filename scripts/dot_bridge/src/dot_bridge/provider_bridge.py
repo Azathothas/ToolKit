@@ -128,6 +128,10 @@ BINDING_LOCK_TIMEOUT_S = 30.0
 PAUSE_WAIT_S = 5.0
 # An unproven outcome of a tool result may block its conversation this long. Then the gateway rebuilds it.
 UNCERTAIN_S = replay.MAX_UNCERTAIN_S
+# One request waits so long for the open call of a known turn whose result may not have arrived.
+DELIVERY_WAIT_S = 45
+# A new reader repeats older output at its start. What comes later is new.
+REPLAY_S = 10
 # New threads that one request may use, each after its own lost submission.
 MAX_REBUILDS = 3
 # A new Attach shows the open tool calls of a turn within this time.
@@ -3139,7 +3143,7 @@ class WorkerBridge:
             # reader and check history periodically, reserving a second for the last read.
             started = time.monotonic()
             deadline = current_deadline()
-            end = started + (45 if keep_turn else 2)
+            end = started + (DELIVERY_WAIT_S if keep_turn else 2)
             if deadline is not None:
                 end = min(end, deadline)
             last_check = end - 1 if keep_turn else end
@@ -3174,7 +3178,6 @@ class WorkerBridge:
                 raise TurnLost()
             if status != "completed":
                 calls = still_open()
-
                 originals = binding.paused.get("upstream", {})
                 by_call = {cid: rid for rid, cid in originals.items()}
                 # A fresh Attach advertising exactly the original request proves
@@ -3209,19 +3212,24 @@ class WorkerBridge:
                     st.store.save(binding, required=True)
                     receipt.recovery = "tool_redelivery"
                     return True
-                if not calls and live.status not in TERMINAL_TURN_STATES:
-                    if keep_turn:
-                        # A confirmed running turn may stay silent for long. Without that confirmation,
-                        # a few checks end the wait.
-                        limit = replay.MAX_OUTAGE_S if status == "in_progress" else UNCERTAIN_S
-                        checks = receipt.data.get("checks", 0) + (status != "in_progress")
-                        receipt.save(**(receipt.data | {"checks": checks}))
-                        if receipt.uncertain_age() >= limit and (
-                            status == "in_progress" or checks >= replay.MAX_CHECKS
-                        ):
-                            raise TurnLost(over=False)
+                # Of a reader that ended, only the end of the turn counts. A refused reader says nothing about it.
+                if not calls and live.status != "completed":
+                    if isinstance(live.upstream_error, AuthError):
+                        raise live.upstream_error
+                    if not keep_turn:
+                        raise receipt.unresolved()
+                    # A confirmed running turn may stay silent for long. Without that confirmation or without a
+                    # reader, a few checks end the wait.
+                    runs = status == "in_progress" and live.status not in TERMINAL_TURN_STATES
+                    checks = receipt.data.get("checks", 0) + (not runs)
+                    receipt.save(**(receipt.data | {"checks": checks}))
+                    if receipt.uncertain_age() < (replay.MAX_OUTAGE_S if runs else UNCERTAIN_S) or (
+                        not runs and checks < replay.MAX_CHECKS
+                    ):
                         raise receipt.unresolved(schedule=False)
-                    raise receipt.unresolved()
+                    # A turn that waits for a result is silent. One that still writes after all this time has it.
+                    if not runs or not live.wrote_since(started + REPLAY_S):
+                        raise TurnLost(over=False)
         elif result.outcome != "admitted":
             raise receipt.unresolved()
         if submitted:
