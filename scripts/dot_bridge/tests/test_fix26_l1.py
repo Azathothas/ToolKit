@@ -499,6 +499,9 @@ def test_queue_becomes_visible_after_first_lookup(tmp_path):
         )
         for turn in ("prior", "mine"):
             a.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta=turn))
+            a.feed(thread).put(
+                notif("itemCompleted", threadId=thread, turnId=turn, item={"agentMessage": {"text": turn}})
+            )
             a.feed(thread).put(done(thread, turn))
         return dict(admissionOutcome=QUEUED, queuedSubmission={"clientUserMessageId": kw["client_user_message_id"]})
 

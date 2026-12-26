@@ -2814,7 +2814,7 @@
     },
     {
       "name": "worker_result",
-      "description": "Read a turn, batch or member answer. Page to eof or save files.",
+      "description": "Read turn, batch or member pages to eof. Save files.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2926,7 +2926,7 @@
     },
     {
       "name": "worker_adopt",
-      "description": "Take over an ended session's worker or a finished worker on your HTTP bearer",
+      "description": "Take over a worker whose session ended, or a finished worker on your HTTP bearer",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2992,7 +2992,7 @@
     },
     {
       "name": "bridge_capabilities",
-      "description": "List models, limits and file roots. Use refresh for live data",
+      "description": "List models, limits and file roots. Set refresh=true for live data",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -549,3 +549,12 @@ def test_exec_kill_counts_a_match_that_ended_with_an_earlier_one(monkeypatch):
             assert [row["reason"] for row in again["skipped"]] == ["already_gone", "already_gone"]
         finally:
             root.kill()
+
+
+def test_machine_run_keeps_host_workdir_and_converts_local_prompt():
+    parser = _build_parser()
+    for workdir in (["--dir", "/c/work"], ["--workdir=/c/work"]):
+        argv = ["machine", "run", "host", "review", "/c/work", *workdir]
+        args = parser.parse_args(msys_paths.convert_argv(argv, parser))
+        assert args.workdir == "/c/work"
+        assert str(args.prompt_file) == r"C:\work"

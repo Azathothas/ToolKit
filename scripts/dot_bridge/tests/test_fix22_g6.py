@@ -313,6 +313,7 @@ def test_backup_rotation(tmp_path):
 
 
 def test_backup_policy(tmp_path, capsys):
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [{"slug": "demo", "visibility": "list"}]}))
     config = tmp_path / "config.toml"
     config.write_text('model="demo"')
     args = ["--codex-home", str(tmp_path), "--json"]

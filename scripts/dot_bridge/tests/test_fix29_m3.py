@@ -79,6 +79,7 @@ def test_lost_start(dispatcher, history):
         assert step["tool"] == "worker_spawn" and step["required"] == ["files"]
         assert set(args) <= step["arguments"].keys() | set(step["required"])
         rpc.add_user_message = add
+        rpc.list_items = lambda *a, **kw: {"items": []}
         call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"
         assert len(rpc.added) == 1

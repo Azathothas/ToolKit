@@ -548,7 +548,7 @@ def test_another_start_says_that_the_first_one_is_still_open(lost, monkeypatch):
     from dot_bridge import compute_configurations as configurations
 
     said = []
-    monkeypatch.setattr(configurations, "candidates", lambda manager, name: (["dot-bridge compute 2"], 2))
+    monkeypatch.setattr(configurations, "candidates", lambda manager, name, blocked: (["dot-bridge compute 2"], 2))
     configurations.allocate(lost.m, lambda name: name, name=NAME, named=False, adding=False, say=said.append)
     assert "did not confirm an earlier start" in said[0] and HANDLE not in said[0]
 
@@ -561,7 +561,7 @@ def test_a_start_that_still_waits_for_its_reply_is_not_called_lost(lost, monkeyp
     row.pop("create_ended_at")
     lost.m._store(HANDLE, row)
     said = []
-    monkeypatch.setattr(configurations, "candidates", lambda manager, name: (["dot-bridge compute 2"], 2))
+    monkeypatch.setattr(configurations, "candidates", lambda manager, name, blocked: (["dot-bridge compute 2"], 2))
     configurations.allocate(lost.m, lambda name: name, name=NAME, named=False, adding=False, say=said.append)
     assert not said and lifecycle.projection(lost.m.home, HANDLE, row)["condition"] != "unconfirmed"
     assert "did not confirm" not in lost.up()[0]["detail"]

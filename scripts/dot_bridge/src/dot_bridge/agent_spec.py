@@ -539,12 +539,12 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read a turn, batch or member answer. Page to eof or save files."
+_RESULT_OPTIONS = "Read turn, batch or member pages to eof. Save files."
 RESULT_DESCRIPTION = _RESULT_OPTIONS
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + " file_output_disabled? Use extract_files for content"
-ADOPT_DESCRIPTION = "Take over an ended session's worker or a finished worker on your HTTP bearer"
+ADOPT_DESCRIPTION = "Take over a worker whose session ended, or a finished worker on your HTTP bearer"
 CLOSE_DESCRIPTION = "Archive a worker to free its name"
-CAPABILITIES_DESCRIPTION = "List models, limits and file roots. Use refresh for live data"
+CAPABILITIES_DESCRIPTION = "List models, limits and file roots. Set refresh=true for live data"
 
 
 def fork_observations(ledger):

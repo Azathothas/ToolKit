@@ -4320,7 +4320,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### bridge_capabilities
 
-`List models, limits and file roots. Use refresh for live data`
+`List models, limits and file roots. Set refresh=true for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -4349,7 +4349,7 @@ Required inputs are `none`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Use refresh for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
 ```
 
 ### compute_checkpoint
@@ -5240,7 +5240,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### worker_adopt
 
-`Take over an ended session's worker or a finished worker on your HTTP bearer`
+`Take over a worker whose session ended, or a finished worker on your HTTP bearer`
 
 Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
 
@@ -5273,7 +5273,7 @@ Required inputs are `name`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over an ended session's worker or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 ### worker_close
@@ -5344,7 +5344,7 @@ Available with `http/full` (any options), `http/workers` (any options), `stdio/f
 
 ### worker_result
 
-Read a turn, batch or member answer. Page to eof or save files.
+Read turn, batch or member pages to eof. Save files.
 
     === FILE: hello.py ===
     print(1)
@@ -5439,13 +5439,13 @@ Required inputs are `name`.
 Available with `http/full, http/full +credits, http/full +credits +root, http/full +root`, `http/workers, http/workers +credits, http/workers +credits +root, http/workers +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read a turn, batch or member answer. Page to eof or save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read a turn, batch or member answer. Page to eof or save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 ### worker_send

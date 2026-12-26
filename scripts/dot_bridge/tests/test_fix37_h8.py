@@ -147,12 +147,14 @@ def test_automatic_gc_honors_cleared_fork_lookup(fakes):
 
 
 @pytest.mark.parametrize("populated", [False, True])
-def test_cli_gc_preview_preserves_profile(tmp_path, capsys, populated):
-    from dot_bridge import cli
+def test_cli_gc_preview_preserves_profile(tmp_path, capsys, monkeypatch, populated):
+    from dot_bridge import cli, runtime_env
     from dot_bridge.worker_plane import WorkerRegistry
 
-    write_auth_json(tmp_path)
-    workers = tmp_path / ".dot_bridge" / "workers"
+    monkeypatch.setattr(runtime_env, "codex_candidates", lambda *args, **kwargs: [])
+    profile = tmp_path / "profile"
+    write_auth_json(profile)
+    workers = profile / ".dot_bridge" / "workers"
     if populated:
         workers.mkdir(parents=True)
         registry = WorkerRegistry(workers)
@@ -167,12 +169,10 @@ def test_cli_gc_preview_preserves_profile(tmp_path, capsys, populated):
             )
 
     def snapshot():
-        # The first call of a process looks for the desktop app, and PowerShell then makes AppData for a new home.
-        found = [p for p in tmp_path.rglob("*") if p.relative_to(tmp_path).parts[0] != "AppData"]
-        return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in found}
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in profile.rglob("*")}
 
     before = snapshot()
-    assert cli.main(["--codex-home", str(tmp_path), "dot-worker", "gc", "--dry-run", "--json"]) == 0
+    assert cli.main(["--codex-home", str(profile), "dot-worker", "gc", "--dry-run", "--json"]) == 0
     plan = json.loads(capsys.readouterr().out)
     assert snapshot() == before
     assert plan["registry_reconciliation"] == dict(pruned=int(populated), orphaned=int(populated))

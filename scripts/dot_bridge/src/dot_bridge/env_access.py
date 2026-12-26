@@ -1006,7 +1006,7 @@ def _computer_inventory(backend):
                 f"The computer inventory service is temporarily unavailable{detail}. Retry shortly.",
                 reason="computer_inventory_unavailable",
             ) from exc
-        if isinstance(exc, BridgeError):
+        if isinstance(exc, BridgeError) and exc.code != "backend_error":
             raise
         raise InventoryReadError(
             f"The computer inventory request failed{detail}. Retry or run dot_bridge doctor --live.",

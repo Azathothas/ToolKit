@@ -105,6 +105,10 @@ def rest(thread, turn):
 
 def test_healthy_turn_makes_no_additional_read(tmp_path):
     service = Service()
+    service.script = lambda thread, turn, text: [
+        notif("itemCompleted", threadId=thread, turnId=turn, item=message("echo:" + text, FINAL)),
+        done(thread, turn),
+    ]
     driver = started(service, tmp_path)
     assert driver.wait(5) == "completed" and driver.text == "echo:work"
     assert service.reads == [] and service.attach_count == len(service.added) == 1

@@ -70,6 +70,9 @@ class FakeAsb(AsbClient):
         self.messages.append(text)
         return {"turnId": f"turn-{len(self.messages)}"}
 
+    def list_items(self, thread_id, **options):
+        return {"items": []}
+
     def interrupt_turn(self, thread_id, *, turn_id=None):
         self.interrupts.append(turn_id)
         return {}

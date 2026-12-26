@@ -271,6 +271,7 @@ def test_legacy_run_turn_does_not_count_a_status_less_completion_as_success():
         c.add_user_message = Mock(return_value={"turnId": "turn-1"})
         c.interrupt_turn = Mock()
         c.archive_thread = Mock()
+        c.list_items = Mock(return_value={"items": []})
         c.list_turns = Mock(return_value={"data": {"values": listed}})
         return c
 

@@ -111,6 +111,10 @@ def write_auth_json(
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail loudly if any test attempts a real DNS lookup, a non-loopback connection or a real lease timer."""
+    # A developer's proxy can divert even a synthetic endpoint. Proxy tests set their own routes.
+    for name in list(os.environ):
+        if name.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
+            monkeypatch.delenv(name)
     for (owner, name), fn in db_offline_guard.replacements().items():
         monkeypatch.setattr(owner, name, fn)
 

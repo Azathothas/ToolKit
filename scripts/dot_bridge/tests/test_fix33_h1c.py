@@ -82,6 +82,7 @@ def test_unversioned_fingerprint_still_replays(dispatcher, legacy_default_insert
 
 @pytest.mark.parametrize("second", ["wait", "result"])
 def test_overlapping_delivery_is_response_local(dispatcher, second):
+    dispatcher[1].asb.list_items = lambda *a, **kw: {"items": []}
     d = start(dispatcher, "")
     with d.team.lock:
         first_turn = d.team._load(d.team._path("one"))["turns"][0]

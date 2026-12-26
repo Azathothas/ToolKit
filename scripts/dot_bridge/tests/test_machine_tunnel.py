@@ -207,8 +207,20 @@ def test_git_bash_paths_of_the_machine_commands():
         return "C:/Program Files/Git/" if value == "/" else None
 
     for form in (["--dir", "C:/Program Files/Git/workspace/x"], ["--dir=C:/Program Files/Git/workspace/x"]):
-        argv = ["machine", "add", "a", *form, "--ssh-config", "/c/x/config", "--client", "/opt/client"]
+        argv = [
+            "machine",
+            "add",
+            "a",
+            *form,
+            "--ssh-config",
+            "/c/x/config",
+            "--client",
+            "/opt/client",
+            "--ssh-program",
+            "/c/bin/ssh",
+        ]
         parsed = cli._build_parser().parse_args(msys_paths.convert_argv(argv, cli._build_parser(), cygpath=cygpath))
+        assert parsed.ssh_program == r"C:\bin\ssh"
         assert parsed.machine_folder == "/workspace/x" and parsed.machine_client == "/opt/client"
         assert str(parsed.ssh_config).replace("/", "\\") == "C:\\x\\config"
 

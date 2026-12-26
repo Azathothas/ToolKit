@@ -53,6 +53,7 @@ def test_ephemeral_terminal_order(monkeypatch, during_get, during_archive, event
             yield {"type": kind, "threadId": thread_id, "turnId": "turn-1", **status}
 
     client = object.__new__(asb.AsbClient)
+    client.list_items = Mock(return_value={"items": []})
     client.prewarm = Mock(return_value={"threadId": "worker-1"})
     client.attach = attach
     client.add_user_message = Mock(return_value={"turnId": "turn-1"})

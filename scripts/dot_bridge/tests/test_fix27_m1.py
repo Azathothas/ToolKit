@@ -270,6 +270,7 @@ def test_marker_wait_tracks_staging_budget(monkeypatch):
 def test_explicit_running_survives_empty_lookup(tmp_path):
     rpc = object.__new__(AsbClient)
     rpc.list_turns = lambda *a, **kw: {"turns": []}
+    rpc.list_items = lambda *a, **kw: {"items": []}
     driver = AsbTurnDriver(rpc, THREAD, drift_home=tmp_path)
     driver.turn_id = TURN
     driver._on_turn_completed({"status": "in_progress"})
@@ -512,7 +513,10 @@ def test_terminal_evidence(tmp_path, lost, items):
         rpc.list_items.assert_called_once()
     else:
         assert driver.status == "completed" and driver.text == ("alphabet" if items else "alpha")
-        rpc.list_items.assert_not_called()
+        if items:
+            rpc.list_items.assert_not_called()
+        else:
+            rpc.list_items.assert_called_once_with(THREAD, turn_id=TURN, limit=200)
 
 
 def test_completion_during_marker_ack_is_not_early(client, managed):

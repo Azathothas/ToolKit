@@ -70,9 +70,9 @@ def account(tmp_path, monkeypatch):
     state.records = lambda **options: state.rows
     state.publish, state.lease, state.start, state.root = publish, lease, start, root
 
-    def up(*argv):
+    def up(*argv, progress=None):
         args = cli._build_parser().parse_args(["compute", "up", "--plain", *argv])
-        args.progress = state.said.append
+        args.progress = progress or state.said.append
         return admission.launch(state, args)
 
     state.up = up
@@ -463,13 +463,18 @@ def test_the_line_names_the_other_build_and_changes_to_the_image(tmp_path, monke
     assert len(set(said)) == 3 and not note.exists()
 
 
-def test_a_start_says_that_it_waits_for_another_one_that_adds_a_configuration(account, monkeypatch):
+def test_a_start_says_that_it_waits_for_another_one_that_adds_a_configuration(account):
     account.publish(BASE)
     account.lease(BASE)
     account.refuse[BASE] = held(BASE)
     with taken(account.home / ".dot_bridge/env/compute-configuration.lock") as free:
-        threading.Timer(0.3, free.set).start()
-        account.up("--add-configuration")
+
+        def progress(text):
+            account.said.append(text)
+            if text.startswith("Another command of this profile"):
+                free.set()
+
+        account.up("--add-configuration", progress=progress)
     line = account.said.index("Another command of this profile is running; this one starts after it")
     assert "Adding" in account.said[line + 1] and account.created
 

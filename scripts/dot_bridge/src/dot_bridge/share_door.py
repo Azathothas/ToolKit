@@ -425,8 +425,10 @@ def state(folder):
 
 def source():
     """This program, also when Python got it as an argument."""
+    if "__file__" in globals():
+        return Path(__file__).read_text(encoding="utf-8")
     given = sys.orig_argv
-    return given[given.index("-c") + 1] if "-c" in given else Path(__file__).read_text()
+    return given[given.index("-c") + 1]
 
 
 def apply(spec):

@@ -48,7 +48,9 @@ LOCAL_PATH_DESTS = frozenset(
         "dest",
         "from_file",
         "guest_inbox",
+        "prompt_file",
         "ssh_config",
+        "ssh_program",
         "fleet_file",
         "log_dir",
         "log_file",
@@ -66,7 +68,7 @@ LOCAL_PATH_DESTS = frozenset(
     }
 )
 # Options that name a path on a registered Linux machine.
-REMOTE_PATH_DESTS = ("machine_folder", "machine_client")
+REMOTE_PATH_OPTIONS = {"--client": "machine_client", "--dir": "machine_folder", "--workdir": "workdir"}
 # Positional local paths, by command.
 LOCAL_PATH_POSITIONALS = {"dot upload": ("path",), "dot download": ("dest",), "compute copy": ("source", "destination")}
 
@@ -152,12 +154,19 @@ def convert_argv(
                 return normalized[len(root) :]
         return value
 
-    for name in REMOTE_PATH_DESTS:
-        if value := getattr(ns, name, None):
-            mapping[str(value)] = original(str(value))
+    remote_options = {flag for flag, dest in REMOTE_PATH_OPTIONS.items() if getattr(ns, dest, None)}
+    if getattr(ns, "machine_action", None) == "run":
+        remote_options.add("--dir")  # Alias for --workdir on this command.
     out: list[str] = []
     transfer = ns.command == "env" and hasattr(ns, "local")
-    for token in indexed:
+    for index, token in enumerate(indexed):
+        if index and indexed[index - 1] in remote_options:
+            out.append(original(token))
+            continue
+        opt, eq, value = token.partition("=")
+        if eq and opt in remote_options:
+            out.append(f"{opt}={original(value)}")
+            continue
         if transfer and token is ns.local:
             out.append(to_windows_path(token, cygpath=cygpath))
             continue
@@ -167,7 +176,6 @@ def convert_argv(
         if token in mapping:
             out.append(mapping[token])
             continue
-        opt, eq, value = token.partition("=")
         out.append(f"{opt}={mapping[value]}" if eq and opt.startswith("--") and value in mapping else token)
     return out
 

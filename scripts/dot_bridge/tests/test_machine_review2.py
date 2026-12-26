@@ -307,9 +307,9 @@ def test_a_start_waits_through_a_short_cut_of_the_tunnel(farm, quick):
 def test_a_tunnel_that_never_worked_is_refused_soon(farm, quick, monkeypatch):
     monkeypatch.setattr(machine_workers, "SUBMIT_S", 100)
     host = farm.folder / "hosts" / "m1"
+    host.mkdir(parents=True)
+    (host / "no-forward").touch()
     farm.add("m1")
-    farm.without_tunnel()
-    farm.supervisor.value.states["m1"].pop("up_at", None)
     begun = time.monotonic()
     refused = farm.tool("spawn", environment="machine", machine="m1", name="w", prompt="hello")
     assert refused["code"] == "machine_tunnel_down" and time.monotonic() - begun < 24
