@@ -35,61 +35,33 @@ FILES = (
 )
 
 
-# Supervisors staged by earlier builds of this release line; they differ only in diagnostics and waits.
-PREVIOUS_SUPERVISORS = (
-    "485cb69a5fbeb726ea71a9c117af64171c073d1098053390170e1ef1239ce249",  # PinnedSha256
-    "7d5994d42ce2182d786eb1b0e9016c561dec8ed49576c7eba3c48e810c3fb523",  # PinnedSha256
-    "e6a625709502cab9dc939b34354d74d363e936cee92a59dfe06b3601a3fe5369",  # PinnedSha256
-    "698f2021a17a7cda5dc7715055e9fca8c4d04603db756233e2a2ec69a9b94cfd",  # PinnedSha256
-    "e15f9d73be92ea69a70feef56e3a4b44a6e1e17ad7da9f10e13be551d6207bfc",  # PinnedSha256
+# One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
+# After a change of a file here put the old value into PREVIOUS_KITS. test_guest_ownership.py names the new one.
+KIT_DIGEST = "3057a15127a353f310ec6ec61f7a19d9bb272c0d202f73ee5f46a3af922aaed7"  # PinnedSha256
+STAGE_DIGEST = "300bb96618baff647686bce28987bf5598fc041c2a53be69883c535fd382e042"  # PinnedSha256
+# Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
+PREVIOUS_KITS = (
+    "dbdfe108ed4bc90c39e21446ddf313c6e76898f2ceb5f79fc605122f7b426309",  # PinnedSha256, 78087452
+    "7d8ea24dbbc3ca424259b7bd3179c49d7da41e87cbb88f6d1acdb2ec45f4f95e",  # PinnedSha256, 53fb3c36
+    "e0b7900e6d370a150a24fc9536f14c7fd3a7b35f963b79b8508b60efeb7fadc5",  # PinnedSha256, 85112e00
+    "71be01ca0933a66ca0aadc4434f7622f6a5af8fe9888383e31c3839cd4ac118c",  # PinnedSha256, 81fa07a4
+    "7aa610bd5f0eb12de3fd6c59ce52ec592b94cadc0f01a10b179b269370cd0652",  # PinnedSha256, 44fab400
+    "74c2b10417b7c08671459377eeb9d6fd182f723ca66311a393e8bfd4060c1fc7",  # PinnedSha256, 5b773586
+    "6c4937998e7e964f3469c3057037d34717e2032161832283def9390f87257621",  # PinnedSha256, a0a64210
+    "b3da3b3f49987b261c2258c0fd627153f61ffbc47780981987e93283f4fb86e7",  # PinnedSha256, ac16c41d
+    # The same with only the router pin moved by hand to v0.4.0-beta.29.
+    "d30d89e531d55028c86c158e58639ad01078d722e77d371681b691d4eb8ae63a",  # PinnedSha256, 53fb3c36
+    "0b4ff54ca4ca43475bacb3ac61591e48a1354d3eb69b506acb14518c3cd5739e",  # PinnedSha256, 85112e00
+    "3ddf773a3a1466dc7d7ab3bd0f2875359ad475b7a4e405ac7d25f1c07be818ad",  # PinnedSha256, 81fa07a4
+    "238fc49f0514c4aa0f6398834bda85b6e28bd55a0a36a8e6b827012b35327f0f",  # PinnedSha256, 44fab400
+    "72849fc99d7640dde9075f421b436a728c44e3eb406b7316669918b88e0bd8f9",  # PinnedSha256, 5b773586
+    "8a8053cba4cd9ad847b2df1fbdeca472a4c6d7a2c354f19343e94411b76bdd47",  # PinnedSha256, a0a64210
+    "79e5d694c7d5dc40b5898e94d18e413ed2943d738e5e90e7221daf2adf1fba28",  # PinnedSha256, ac16c41d
 )
-
-# The kit of the machines that run the previous router pin. Such a guest keeps it until its next start (stage.py).
-PREVIOUS_KIT = {
-    "endpoint.py": (
-        "0273c235c37af4fbd69b2bb304dbcbb45b2bede33e8ac506f2d2f53594d25c5d",  # PinnedSha256
-        "9cb754fc00db3a1b73a51d8605aeb8ad3c2f617acbb614affe01d69ee9167943",  # PinnedSha256
-    ),
-    "guest_up.py": (
-        "a5025b53410e2c6a2fa17d08d0b993ee62863292646af8d34b975a03894cfc3e",  # PinnedSha256
-        "6a109f131b6b1c904562a1ebe642a21e36158874de7bf27f378f355f911f3554",  # PinnedSha256
-        "f0d1442572acdce2ead937f402633ff52307414281ff4e9198c3ebd50924762b",  # PinnedSha256
-        *PREVIOUS_SUPERVISORS,
-    ),
-    "portal.py": (
-        "21eb3fb4ff51f7efab7e74e542bc4754abe7269e79b8a4820be355d55b4d1827",  # PinnedSha256
-        "6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",  # PinnedSha256
-    ),
-    "ssh_client.py": ("859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",),  # PinnedSha256
-    "trust.py": (
-        "e0e95fdb1862870d14c3540779627266c3116a6e467e0186206cbb45c6ce80aa",  # PinnedSha256
-        "c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",  # PinnedSha256
-    ),
-    "verify.py": (
-        "30cbc6e38d16e3e98c9759304edab0009cc9c9b160abe45932a48b836549cb75",  # PinnedSha256
-        "29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",  # PinnedSha256
-    ),
-    "podnet.py": (
-        "5f836d429fead32e3b2079fa989058e949b6ecb571688a72075182e584a6c1d2",  # PinnedSha256
-        "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",  # PinnedSha256
-        "5c44db60e58cfc3789460c015c7e43c9e70b204076b01fd3251a4ec3f375f43a",  # PinnedSha256
-    ),
-    "pins.env": (
-        "0044953d871621e11a44fe6ae33da5879582b97008988ba34dfa698d58f4564b",  # PinnedSha256
-        "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",  # PinnedSha256
-        # The same file with only the router pin set to v0.4.0-beta.29, on machines that were moved by hand.
-        "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781",  # PinnedSha256
-    ),
-    "release_cache.py": (
-        "7fee275c510e7a3942b70e5cc9f31fbb140408a568ac4a1f361089cf705de8e9",  # PinnedSha256
-        "2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",  # PinnedSha256
-    ),
-    "tls_drill.sh": (
-        "2c26853628127b82353ab9312592e1f079f3e1a065b5f31d3e3606486e730212",  # PinnedSha256
-        "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",  # PinnedSha256
-        "d43dbef10cd5fe1cb5987842572a58f5bb55b3dfb597c693cf1ff9fde8dd0ee5",  # PinnedSha256
-    ),
-}
+# Only for a lease of an earlier recipe (compute_draft.prior_recipe).
+PRIOR_RECIPE_KITS = (
+    "ea2f1c8b09fe80d8867f60e52c114d9c1be38a20d9bb0378e7ea61975572b2a9",  # PinnedSha256, 2fd57546
+)
 
 # The kit's exit status when a guest step timed out while the guest was saturated (EX_TEMPFAIL, CMP-40).
 GUEST_BUSY_EXIT = 75
@@ -116,39 +88,43 @@ def payload():
 KIT_ARGUMENT_BYTES = 100_000
 
 
-def packed_kit(manager, row):
+def packed_kit(manager, row, kit):
     """The argument that stage.py unpacks."""
-    files = json.dumps({name: body.decode("latin-1") for name, body in payload().items()})
-    kit = base64.b64encode(zlib.compress(files.encode(), 9))
-    if len(kit) <= KIT_ARGUMENT_BYTES:
-        return kit.decode("ascii")
+    files = json.dumps({name: body.decode("latin-1") for name, body in kit.items()})
+    packed = base64.b64encode(zlib.compress(files.encode(), 9))
+    if len(packed) <= KIT_ARGUMENT_BYTES:
+        return packed.decode("ascii")
     path = "/tmp/.dot-bridge-kit-" + secrets.token_hex(16)
-    manager.service.write_file(row["environment_id"], path, kit)
-    return f"file:{path}:{hashlib.sha256(kit).hexdigest()}"
+    manager.service.write_file(row["environment_id"], path, packed)
+    return f"file:{path}:{hashlib.sha256(packed).hexdigest()}"
 
 
-def known_digests(member):
-    """The digests that the bridge accepts for each staged kit file of this lease."""
-    from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
+def kit_digest(digests):
+    """One value for a whole kit, from the digest of each file. stage.py and VERIFY do the same on the machine."""
+    return hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
 
-    known = {name: [hashlib.sha256(data).hexdigest(), *PREVIOUS_KIT.get(name, ())] for name, data in payload().items()}
-    older = {}
-    if prior_recipe(member):
-        # Existing published leases can still carry the preceding staged kit.
-        # Fresh bakes and the TLS admission command use the current release pins.
-        older = {
-            "guest_up.py": "30732bed0808fe632a2fe6bbe4c822b6894dba6810a4420d78243659af6f5c93",  # PinnedSha256
-            "pins.env": "bbea52de7e3002a88ae86f444ffad4f1c249022b56e9d56d770389116ede1506",  # PinnedSha256
-            "release_cache.py": "9a5b7217b763d035da1fedf5582b766f75b61ccc1676bf2e11d7373ea16e43d8",  # PinnedSha256
-            "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",  # PinnedSha256
-            "verify.py": "383045d7f4b53790dc0d65852d618b1ad88d2d455826ea85e02b2ec97522be9d",  # PinnedSha256
-        }
-    for name, digest in older.items():
-        known[name].append(digest)
-    if (member.get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
-        known["portal.py"].append("4eb1bc2e99eb4eb8a604db95db36a4c47432b8cee1d595ea57e1063db2b354c9")  # PinnedSha256
-        known["guest_up.py"].append("d51aa911eb96c9df262400016f23ac30b380e4c00dbd7b11d0db9591f29c067e")  # PinnedSha256
-    return known
+
+def read_kit():
+    """(the files, stage.py) as this program was built with them. An installation can replace its files in place while
+    a process runs. Then its old code would send new files, or half of each."""
+    from .distribution import CHECKOUT
+
+    files, stage = payload(), (KIT / "stage.py").read_bytes().replace(b"\r\n", b"\n")
+    whole = kit_digest({name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
+    require(
+        CHECKOUT or (whole, hashlib.sha256(stage).hexdigest()) == (KIT_DIGEST, STAGE_DIGEST),
+        "The files of dot_bridge changed while this program ran, for example by an update. Nothing was sent to the "
+        "machine. Run the command again, or start the app again that runs dot_bridge.",
+        "program_replaced",
+    )
+    return files, stage.decode("utf8")
+
+
+def known_kits(member):
+    """The whole kits that the bridge accepts on this lease, the present one first."""
+    from .compute_draft import prior_recipe
+
+    return [KIT_DIGEST, *PREVIOUS_KITS, *(PRIOR_RECIPE_KITS if prior_recipe(member) else ())]
 
 
 def execute(manager, row, argv, timeout, **kwargs):
@@ -181,6 +157,7 @@ def execute(manager, row, argv, timeout, **kwargs):
 
 def prepare(manager, worker, row, net):
     local(manager, worker, row)
+    files, stage = read_kit()
     spec = row["compute"]["publication"]["manifest"]
     manifest_check = """
 import hashlib,json,sys
@@ -205,12 +182,12 @@ print(pin.decode("ascii").strip())
             "python3",
             "-IB",
             "-c",
-            (KIT / "stage.py").read_text(encoding="utf8"),
+            stage,
             worker,
             public,
-            packed_kit(manager, row),
+            packed_kit(manager, row, files),
             net,
-            json.dumps(known_digests(row["compute"])),
+            json.dumps(known_kits(row["compute"])),
         ],
         180,
     )
@@ -285,12 +262,16 @@ def refuse(why):
     print(why,file=sys.stderr); sys.exit(76)
 try:
     if root != root.resolve(strict=True): refuse("unexpected kit directory")
-    for name,digest in json.loads(sys.argv[2]).items():
+    asked=json.loads(sys.argv[2]); found={}
+    for name in asked["files"]:
         path=root/name
         info=path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
             refuse("invalid guest kit file")
-        if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: refuse("guest kit changed")
+        found[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+    if hashlib.sha256(json.dumps(found,sort_keys=True).encode()).hexdigest() not in asked["kits"]:
+        refuse("This version of dot_bridge does not know the kit of the guest: another version started it, or a file "
+            "changed. Use that version. After a shutdown of the guest compute up --resume gives it this version's kit")
 except FileNotFoundError: refuse("FileNotFoundError: guest kit file missing")
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
@@ -308,7 +289,8 @@ def control(manager, worker, row, action, *options, **environment):
         from .direct_tailnet import heal
 
         heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
-    argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
+    kits = {"files": FILES, "kits": known_kits(row["compute"])}
+    argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(kits), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))

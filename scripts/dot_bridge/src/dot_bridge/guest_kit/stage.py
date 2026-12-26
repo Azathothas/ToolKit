@@ -25,6 +25,10 @@ def received(text):
     return {name: body.encode("latin-1") for name, body in files.items()}
 
 
+class UnknownKit(Exception):
+    pass
+
+
 def directory(parent, name, create=False):
     if create:
         try:
@@ -98,8 +102,8 @@ def supervised(lease):
         return True
 
 
-def stage(handle, public, payload, net, known=None):
-    """`known`: the digests that the bridge accepts for each kit file of a running guest."""
+def stage(handle, public, payload, net, known):
+    """`known`: the whole kits that the bridge accepts under a guest that runs (compute_guest.kit_digest)."""
     import io
     from contextlib import ExitStack, closing
 
@@ -128,9 +132,17 @@ def stage(handle, public, payload, net, known=None):
                 raise ValueError("invalid baked artifact")
             return closing(f)
 
-        # A running guest keeps the kit and the inputs it started with, if the bridge still knows them: its supervisor
-        # reads both again at each check, and a newer half would fail it. The next start takes the new ones.
-        running = known is not None and all(held(kit, n) in known[n] for n in payload) and supervised(lease)
+        # A running guest keeps the kit and the inputs it started with: its supervisor reads both again at each check,
+        # and a newer half would fail it. The next start takes the new ones. Nothing is written under a guest whose kit
+        # this bridge does not know: a later version can have started it.
+        running = supervised(lease)
+        if running:
+            whole = json.dumps({name: held(kit, name) for name in payload}, sort_keys=True)
+            if hashlib.sha256(whole.encode()).hexdigest() not in known:
+                raise UnknownKit(
+                    "This version of dot_bridge does not know the kit of the running guest: another version started "
+                    "it, or a file changed. Nothing was changed. Use that version, or shut the guest down first"
+                )
         pins = {}
         for name, data in () if running else payload.items():
             if not re.fullmatch("[a-z][a-z0-9_.-]{0,40}", name):
@@ -184,4 +196,8 @@ def stage(handle, public, payload, net, known=None):
 
 
 if __name__ == "__main__":
-    print(stage(sys.argv[1], sys.argv[2], received(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))
+    try:
+        print(stage(sys.argv[1], sys.argv[2], received(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))
+    except UnknownKit as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(76)  # compute_guest.KIT_CHANGED_EXIT
