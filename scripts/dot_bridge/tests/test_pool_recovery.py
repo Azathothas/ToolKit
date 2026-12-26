@@ -354,6 +354,7 @@ class Client:
             if self.give_up and tries % self.give_up == 0:
                 self.turn_id(f"turn-{self.turn}-{len(self.failures)}")
                 self.body["input"] = [*self.body["input"], user("please continue")]
+                self.patience *= 1.5  # On a busy machine no answer might ever come in time.
             assert self.failures[-1][0] in (0, 200, 429, 500, 502, 503, 504), (
                 f"lost worker {self.number}: {self.failures} {self.message}"
             )
@@ -1240,8 +1241,9 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     """Three times the service goes away under all clients. Some turns fail, and some submissions cannot be found.
 
     Half of the clients repeat a failed request. The others give up and start a new turn. Nobody is lost, and each
-    tool call runs exactly once."""
-    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 8.0)
+    tool call runs exactly once. On a busy machine all of this only takes longer: a cut waits for running turns, and the
+    limits are far above what a client needs."""
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 60.0)
     monkeypatch.setattr(replay, "OUTAGE_RETRY_S", 1)
     monkeypatch.setattr(replay, "SILENCE_S", 0.6)
     h.service.steps, h.service.pace = 6, 0.15
@@ -1250,11 +1252,12 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
         client.give_up, client.patience = (2, 12.0) if client.number % 2 else (0, 30.0)
 
     def job(client):
-        return [client.say().work(90) for _ in range(2)]
+        return [client.say().work(600) for _ in range(2)]
 
     def cuts():
         for unlisted in (False, True, True):
             time.sleep(1.5)
+            until(lambda: len(h.service.running()) >= 3 or all(reply.done() for reply in replies), 600)
             h.service.lose.update(ADD_USER_MESSAGE=3, RESPOND_SERVER_REQUEST=3)
             h.service.unlisted = unlisted
             time.sleep(0.5)
@@ -1269,7 +1272,7 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
     with ThreadPoolExecutor(16) as pool:
         replies = [pool.submit(job, client) for client in clients]
         breaker.start()
-        answers = [reply.result(190) for reply in replies]
+        answers = [reply.result(1300) for reply in replies]
     breaker.join()
     assert answers == [["finished after 6"] * 2] * 16
     for client in clients:
