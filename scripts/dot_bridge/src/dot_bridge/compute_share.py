@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -35,6 +36,8 @@ LONGEST_S = 30 * 86_400
 RECEIVER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 PORTS = range(20_000, 30_000)
 WATCH_S = 2  # How soon a running connection of a receiver ends after the owner's word.
+UNREAD_S = 15  # So long it goes on while nobody can read what the owner says.
+OVER = "lease_share_ended"
 PROGRAM = Path(__file__).with_name("share_door.py")
 SERVE = 'exec /usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-shares/door.py" serve "$1"'
 PC, TAILNET = "this PC", "tailnet"
@@ -159,6 +162,10 @@ def checked(said):
     return key, {**seen, "last_login": max(0, min(int(last), int(service_time()))) if last else None}
 
 
+class Outdated(Exception):
+    """The owner changed the list while the machine answered to the one of before."""
+
+
 def sync(manager, worker):
     """Bring the doors of the machine in line with the record, and store what the machine says about them."""
     for _ in range(3):
@@ -199,7 +206,13 @@ def sync(manager, worker):
                     entry.update(ended=entry.get("ended") or entry["until"], cleared=True)
             return False  # The list that the machine has did not change.
 
-        return change(manager, worker, store)
+        def same(member, revision=revision):
+            """The answer says nothing about a door that was opened or taken back since. Its end was never sent."""
+            if member.get("shares_revision", 0) != revision:
+                raise Outdated
+
+        with suppress(Outdated):
+            return change(manager, worker, store, same)
     raise BridgeError("The shares changed while they were stored. Try again.", code="lease_busy")
 
 
@@ -433,8 +446,9 @@ def take_back(manager, lease, to=None):
         out = projection(manager.home, worker, row)
         out.update(
             reason="lease_share_ended",
-            detail=f"{names}: the key opens nothing any more. The connections and all programs that were started over "
-            "them have ended. Files, containers and services that were made on the machine stay.",
+            detail=f"{names}: the door is closed, and the key opens nothing any more. The machine confirmed that the "
+            "connections have ended and that it finds no program of them any more. Files, containers and services that "
+            "were made on it stay.",
         )
         return out, 0
     except Exception as exc:
@@ -528,9 +542,7 @@ def command(manager, args):
 
 
 def over(to):
-    return ConfirmedRefusal(
-        f"This machine is not shared with {to}, or not any more. Ask its owner.", code="lease_share_ended"
-    )
+    return ConfirmedRefusal(f"This machine is not shared with {to}, or not any more. Ask its owner.", code=OVER)
 
 
 def permission(manager, worker, to):
@@ -564,21 +576,37 @@ def carry(manager, host, to):
         worker = resolve_handle(manager, host)
     except BridgeError as exc:
         raise over(to) if exc.code == NO_ACTIVE_RECORD else exc from exc
-    entry = permission(manager, worker, to)
+    entry, read = permission(manager, worker, to), 0
     authorize(manager, worker, purpose="proxy")  # Its refusals have their codes, and connect then goes on this proof.
 
+    def ended():
+        """Why this connection must end, or None. It is the question of each new login, also about the way."""
+        nonlocal read
+        try:
+            if permission(manager, worker, to)["id"] != entry["id"]:
+                return "The owner ended this share."
+            read = time.monotonic()
+        except (BridgeError, OSError, ValueError) as exc:
+            if getattr(exc, "code", None) == OVER:
+                return "The owner ended this share."
+            if time.monotonic() - read >= UNREAD_S:  # A writer replaces the file, and that takes a moment.
+                return "The record of this share cannot be read any more."
+        return None
+
     def run(argv, env):
-        process = subprocess.Popen(argv, env=env)
+        nonlocal read
+        read = time.monotonic()
+        process, told = subprocess.Popen(argv, env=env), False
         while True:
             try:
                 return subprocess.CompletedProcess(argv, process.wait(WATCH_S))
             except subprocess.TimeoutExpired:
-                with suppress(BridgeError, OSError, ValueError):
-                    row = manager.record(worker)
-                    now = shares((row or {}).get("compute") or {}).get(to) or {}
-                    if now.get("id") != entry["id"] or not is_open(now):
-                        print("The owner ended this share.", file=sys.stderr)
-                        process.terminate()
+                if told:
+                    process.kill()
+                elif why := ended():
+                    print(why, file=sys.stderr)
+                    process.terminate()
+                    told = True
 
     command = ["sh", "-c", SERVE, "_", entry["id"]]
     args = SimpleNamespace(handle=worker, compute_action="ssh", route="auto", as_json=False, remote_command=command)

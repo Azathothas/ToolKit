@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -325,6 +326,37 @@ def test_an_older_list_never_opens_a_door_again(owner, monkeypatch):
     assert not owner.machine.doors and owner.entry()["cleared"]
 
 
+@pytest.mark.parametrize("reached", [False, True])
+def test_an_answer_of_before_does_not_close_a_door_in_the_record(owner, monkeypatch, reached):
+    """The timer waits for its answer. Meanwhile the owner lets eve in and takes it back, and that never arrives."""
+    owner.run("dev", "--to", "bob")
+
+    def slow(manager, row, argv, timeout=90):
+        answer = owner.machine(manager, row, argv)
+        monkeypatch.setattr(compute_share, "on_machine", owner.machine)
+        assert owner.run("dev", "--to", "eve")[1] == 0 and len(owner.machine.doors) == 2
+        owner.machine.away = True
+        assert compute_share.take_back(owner.m, "dev", "eve")[1] == 1
+        owner.machine.away = not reached
+        return answer
+
+    monkeypatch.setattr(compute_share, "on_machine", slow)
+    compute_share.tend(owner.m, HANDLE, dict(owner.m.record(HANDLE), compute=later(owner)))
+    row = owner.m.record(HANDLE)
+    assert bool(owner.entry("eve").get("cleared")) == reached and len(owner.machine.doors) == 2 - reached
+    owner.machine.away = False
+    assert reached or compute_share.due(row["compute"], time.time())  # So the next visit of the timer sends it.
+    compute_share.sync(owner.m, HANDLE)
+    assert owner.entry("eve")["cleared"] and [d["key"] for d in owner.machine.doors.values()] == [owner.entry()["key"]]
+
+
+def later(owner):
+    """The record as the timer sees it some minutes after the last look."""
+    member = owner.m.record(HANDLE)["compute"]
+    member["shares"]["bob"]["seen"]["at"] -= 600
+    return member
+
+
 @pytest.mark.parametrize("fault", ["machine", "folder"])
 def test_half_a_share_is_none(owner, monkeypatch, fault):
     if fault == "machine":
@@ -485,6 +517,42 @@ def test_a_running_connection_ends_when_the_owner_says_so(owner, monkeypatch, ca
     started = time.monotonic()
     assert compute_share.run_carry(owner.m, "dev", "bob") == session.REFUSED
     assert time.monotonic() - started < 20 and "The owner ended this share" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["tailnet", "another share", "unreadable", "unreadable for a moment"])
+def test_a_running_connection_asks_what_a_new_one_asks(owner, monkeypatch, capsys, change):
+    owner.run("dev", "--to", "bob")
+    monkeypatch.setattr(compute_share, "WATCH_S", 0.2)
+    monkeypatch.setattr(compute_share, "UNREAD_S", 1.5)
+    monkeypatch.setattr(compute_admission, "authorize", lambda *a, **k: None)
+    real, moment = owner.m.record, "moment" in change
+    seconds = 3 if moment else 60
+
+    def unreadable(worker):
+        raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    def happen():
+        if "unreadable" in change:
+            monkeypatch.setattr(owner.m, "record", unreadable)
+            if moment:
+                time.sleep(0.8)
+                monkeypatch.setattr(owner.m, "record", real)
+            return
+        row = real(HANDLE)
+        new = {"way": compute_share.TAILNET} if change == "tailnet" else {"id": "f" * 16}
+        row["compute"]["shares"]["bob"].update(new)
+        owner.m._store(HANDLE, row)
+
+    def connect(manager, args):
+        threading.Timer(0.5, happen).start()
+        return None, args.capture([sys.executable, "-c", f"import time; time.sleep({seconds})"], None).returncode
+
+    monkeypatch.setattr(compute_admission, "connect", connect)
+    started = time.monotonic()
+    code, said = compute_share.run_carry(owner.m, "dev", "bob"), capsys.readouterr().err
+    assert (code == 0) == moment and time.monotonic() - started < 20
+    words = {"unreadable": "cannot be read any more", "unreadable for a moment": ""}.get(change, "ended this share")
+    assert words in said and (not moment or said == "")
 
 
 def test_openssh_starts_the_short_way(owner, monkeypatch):

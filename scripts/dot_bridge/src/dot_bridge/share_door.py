@@ -272,7 +272,10 @@ def keep(ident, folder, tell):
     A job whose parent has ended goes to the first process of the machine, and sudo takes the mark out of its
     environment. Then nothing says any more who started it. As a subreaper this process gets such jobs instead."""
     os.setsid()
-    ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+    if ctypes.CDLL(None, use_errno=True).prctl(SUBREAPER, 1, 0, 0, 0):
+        why = os.strerror(ctypes.get_errno())  # Then the end of the share would not find every program.
+        print(f"This machine cannot keep account of the programs of a share ({why}).", file=sys.stderr, flush=True)
+        return
     pid = os.getpid()
     log = folder / "run" / f"{int(time.time())}-{pid}-{birth(pid)}.log"
     argv = [SSHD, "-i", "-f", str(folder / "sshd_config"), "-E", str(log), "-o", "SetEnv=" + environment(ident)]

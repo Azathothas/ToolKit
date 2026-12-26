@@ -256,6 +256,18 @@ def test_the_door_ends_such_a_job_by_itself_as_soon_as_it_can(machine):
     assert until(lambda: not running(job), 8) and until(lambda: not list((machine.top / A / "run").glob("*.jobs")), 5)
 
 
+def test_a_machine_that_cannot_keep_account_starts_no_login(machine, monkeypatch, tmp_path):
+    """Else a job could stay after the end, and nobody would say so."""
+    program = tmp_path / "door.py"
+    program.write_text(compute_share.PROGRAM.read_text().replace("SUBREAPER = 36", "SUBREAPER = 9999"))
+    monkeypatch.setattr(compute_share, "PROGRAM", program)
+    machine.apply({A: machine.door("bob")})
+    done = machine.ssh(A, "bob", "echo in")
+    assert done.returncode == 255 and done.stdout == "", done
+    assert "cannot keep account of the programs of a share (Invalid argument)" in done.stderr
+    assert not list((machine.top / A / "run").iterdir())
+
+
 @pytest.mark.parametrize("roots", [False, True])
 def test_a_number_that_went_to_another_process_is_not_hit(monkeypatch, roots):
     """The process of the last look has ended, and the system gave its number to somebody else before the signal."""
