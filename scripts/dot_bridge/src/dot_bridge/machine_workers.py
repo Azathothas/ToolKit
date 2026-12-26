@@ -25,7 +25,7 @@ from . import agent_spec, dot_limits, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
-from .machine_link import ANSWER_CAP, outcome_path, read_json
+from .machine_link import ANSWER_CAP, outcome_path, read_json, refused_turn_marker
 
 # How long one call waits for the machine before it answers "still working on it".
 REPLY_S = 25
@@ -544,7 +544,15 @@ class MachineWorkers:
         turn.update(usage=now.get("usage"), exit_code=now.get("exit_code"), answer_bytes=now.get("answer_bytes", 0))
         ended = now.get("ended_at")
         state = now["state"]
-        seen = read_json(self._note(row, turn))
+        note = self._note(row, turn)
+        seen = read_json(note)
+        if seen.get("code") != "cyber_policy":
+            markers, key = refused_turn_marker(note)
+            try:
+                markers.check(key)
+            except BridgeError as exc:
+                self._finish(turn, "failed", exc.code, str(exc), ended)
+                return
         if seen.get("code") == "cyber_policy":
             self._finish(
                 turn, "failed", "cyber_policy", seen.get("message") or agent_spec.error_text("cyber_policy"), ended

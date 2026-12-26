@@ -34,7 +34,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from .errors import PolicyRefusal, redact_text
+from .errors import BridgeError, PolicyRefusal, redact_text
 from .fileio import atomic_write_text
 from .machine_link import (
     BOOT,
@@ -47,6 +47,7 @@ from .machine_link import (
     message,
     ours,
     outcome_path,
+    refused_turn_marker,
     parse_line,
     program_id,
     read_json,
@@ -474,7 +475,16 @@ class Supervisor:
                 await self.pace(name)
                 self.authorize(name, asked["token"])  # The machine can be removed while its request waits.
                 if asked["turn"] and asked["method"] == "POST":
-                    previous = read_json(outcome_path(self.root, name, asked["turn"]))
+                    note = outcome_path(self.root, name, asked["turn"])
+                    previous = read_json(note)
+                    if previous.get("code") != PolicyRefusal.code:
+                        markers, key = refused_turn_marker(note)
+                        try:
+                            markers.check(key)
+                        except PolicyRefusal:
+                            previous = {"code": PolicyRefusal.code}
+                        except BridgeError as exc:
+                            raise HttpError(409, exc.code, str(exc)) from exc
                     if previous.get("code") == PolicyRefusal.code:
                         answered = True
                         await self.reply(
@@ -619,7 +629,13 @@ class Supervisor:
             notes[path] = True
             notes.move_to_end(path)
             if len(notes) > MAX_NOTES:
-                notes.popitem(last=False)[0].unlink(missing_ok=True)
+                old, _ = notes.popitem(last=False)
+                if read_json(old).get("code") == PolicyRefusal.code:
+                    markers, key = refused_turn_marker(old)
+                    if markers.remember([key]):
+                        old.unlink(missing_ok=True)
+                else:
+                    old.unlink(missing_ok=True)
             row = dict(at=time.time(), status=status, code=code, retry_after=retry_after)
             if message:
                 row["message"] = message

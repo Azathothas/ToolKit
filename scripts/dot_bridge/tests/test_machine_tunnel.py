@@ -750,3 +750,18 @@ def test_ssh_timeout_is_bounded_when_a_helper_inherits_its_pipes(tmp_path):
             with contextlib.suppress(ProcessLookupError):
                 if Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\x004\x00":
                     os.kill(pid, 15)
+
+
+def test_refused_turn_survives_machine_note_pressure(place, monkeypatch):
+    monkeypatch.setattr(machine_supervisor, "MAX_NOTES", 2)
+    register(place, "a", "a" * 64)
+    place.supervisor = LocalSupervisor(place.home)
+    turn = {"x-dot-bridge-machine-turn": "1" * 32}
+    place.gateway.mode = "policy"
+    assert ask(place, "POST", "/v1/responses", "a" * 64, b"first", **turn)[0] == 400
+    place.gateway.mode = "limit"
+    for ident in ("2", "3"):
+        ask(place, "POST", "/v1/responses", "a" * 64, b"other", **{"x-dot-bridge-machine-turn": ident * 32})
+    status, data = ask(place, "POST", "/v1/responses", "a" * 64, b"first", **turn)
+    assert sum(body == b"first" for _, _, body in place.gateway.seen) == 1
+    assert status == 400 and data["error"]["code"] == "cyber_policy"

@@ -218,6 +218,14 @@ def outcome_path(root, name, turn):
     return root / "outcomes" / f"{hashlib.sha256(name.encode()).hexdigest()[:16]}-{turn}.json"
 
 
+def refused_turn_marker(note):
+    """A short-lived supervisor note can be evicted before its machine client stops repeating."""
+    from .refusal_markers import RefusalMarkers
+
+    root = note.parent.parent / "refused-turns" / note.name.split("-", 1)[0]
+    return RefusalMarkers(root, {}), root / hashlib.sha256(note.name.encode()).hexdigest()
+
+
 # --- what a machine says -----------------------------------------------------------------------------------------
 
 

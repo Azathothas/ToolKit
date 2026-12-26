@@ -286,7 +286,7 @@ def test_marker_pressure_and_expiry(tmp_path, monkeypatch):
 
     first = history("first")
     first.remember()
-    monkeypatch.setattr(hedge, "MARKER_LIMIT", 4, raising=False)
+    monkeypatch.setattr("dot_bridge.refusal_markers.MARKER_LIMIT", 4)
     for i in range(10):
         history(str(i)).remember()
     markers = list(first.root.iterdir())
