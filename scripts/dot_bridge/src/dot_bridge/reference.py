@@ -2325,10 +2325,15 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
 The timer does not renew a start that never passed its checks. That machine ends with its first grant, and the report
-of the start says when.
+of the start says when. If only the timer was missing, it finishes the start itself within 10 minutes after the checks.
+Later, `compute status` and `list` say that all checks pass now. Then `compute up --resume NAME` finishes the start.
 
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
+
+Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
+does not, `compute up`, `status`, `list` and `doctor` say so. They name its process if it is known, or a command that
+shows it. End that process, and then run `compute up --resume NAME`.
 
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint LEASE --json`. The guest checks
 available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts. The result

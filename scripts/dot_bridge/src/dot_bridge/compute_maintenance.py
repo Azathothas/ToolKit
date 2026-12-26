@@ -20,7 +20,7 @@ from filelock import FileLock, Timeout
 
 from . import compute_record
 from .auth import AuthManager
-from .compute_record import HandedOver, clock_text, describe, leaving
+from .compute_record import HandedOver, clock_text, describe, holder, leaving, noted
 from .diagnostic_state import auth_stamp, revoked_sign_in
 from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
@@ -57,6 +57,44 @@ def alive(home):
             return False
     except Timeout:
         return True
+
+
+HELD = "Another program holds the lease timer of this profile and does not visit this machine"
+FIND_TIMER = {
+    "win32": "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
+    "Format-List ProcessId, CommandLine",
+    "darwin": "pgrep -fl dot_bridge.compute_maintenance",
+}
+
+
+def held(home, row, name):
+    """Why nobody looks after this machine although a timer runs, and what helps. Or None.
+
+    The timer notes beside its lock which records it reads. One that reads ours has its own words for what keeps it
+    from a visit, and nobody may be told to end it. A timer of an early test build leaves no note."""
+    from .compute_admission import R8_WAIT_S
+    from .compute_draft import SCHEMA
+
+    member = row["compute"]
+    timer = member.get("timer") or {}
+    marks = (timer.get("last_tick"), timer.get("noted_at"), member.get("checks_completed_at"), row.get("create_at"))
+    last = max(mark or 0 for mark in marks)
+    if row.get("state") != "running" or not last or time.time() - last < R8_WAIT_S or not alive(home):
+        return None
+    note = holder(timer_lock(home).lock_file)
+    if note and note.get("schema") == SCHEMA:
+        return None
+    find = FIND_TIMER.get(sys.platform, "pgrep -af dot_bridge.compute_maintenance")
+    who = (
+        f"It is process {note['pid']}, since {clock_text(note['since'])}."
+        if note
+        else f"Its process number is unknown. This command shows it: {find}. Take the one whose command line ends with "
+        "the folder of this profile."
+    )
+    return (
+        f"{HELD}, probably the timer of an older or another installation. Nothing renews the machine or copies its "
+        f"outputs. {who} End that process, then run dot_bridge compute up --resume {name}."
+    )
 
 
 def ensure(home):
@@ -367,10 +405,12 @@ def run(home):
     try:
         from .asb import AsbClient
         from .backend import DotsBackendClient
+        from .compute_draft import SCHEMA
 
         _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
-        with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
+        own = noted(lock.lock_file, "lease timer", schema=SCHEMA)
+        with own, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
             readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program()

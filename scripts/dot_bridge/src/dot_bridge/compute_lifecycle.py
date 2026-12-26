@@ -217,11 +217,18 @@ def is_kept(row, now):
 RENEWED = "renewed by itself until "
 
 
+def promised(row):
+    """`kept_until`, if the timer does it: it renews no start that was never admitted, whatever was asked for."""
+    from .compute_admission import was_admitted
+
+    return kept_until(row) if "admission" not in row["compute"] or was_admitted(row) else None
+
+
 def lifetime_text(row, grant, now):
     """`kept until TIME` or `expires in 2 h 5 min`, for people. A grant that is shorter than the request is renewed."""
     from .compute_admission import was_admitted
 
-    until = kept_until(row)
+    until = promised(row)
     if until == FOREVER:
         return "kept until you turn it off"
     if until is not None and until > max(now, grant):
@@ -857,18 +864,18 @@ KEEP_PASS_S = 600
 
 def commit_recovery(manager, worker, row):
     """Admit a restarted machine after a pass that is complete. A fault of the service or of the network keeps the pass
-    for the next visit: it took minutes."""
-    from .compute_admission import FAILURES, commit, unavailable
+    for the next visit: it took minutes. The same for a first start that only this visit was missing for."""
+    from .compute_admission import FAILURES, commit, unavailable, unfinished
     from .compute_errors import reason_of
     from .compute_session import Restarted
 
     member = row["compute"]
-    if not member.get("recovery_certifying"):
+    if not member.get("recovery_certifying") and not unfinished(row, worker):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
-        member.pop("recovery_certifying")
-        manager._store(worker, row)
+        if member.pop("recovery_certifying", None):
+            manager._store(worker, row)
         return
     try:
         commit(manager, worker, row)
@@ -937,6 +944,8 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_admission import unfinished
+    from .compute_maintenance import held
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
     from .compute_session import alias_of
@@ -967,7 +976,7 @@ def projection(home, worker, row):
         now = time.time()
         out.update(lifetime(row["create_at"], member["ttl_seconds"], member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
-        if (until := kept_until(row)) is not None and until > now:
+        if (until := promised(row)) is not None and until > now:
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now):
             out["warning"] = warning
@@ -994,6 +1003,8 @@ def projection(home, worker, row):
     out["routes"] = shown_routes(member)
     if compute_switch.is_off(home):
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
+    if text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

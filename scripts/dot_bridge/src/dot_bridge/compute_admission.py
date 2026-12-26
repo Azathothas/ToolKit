@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from filelock import Timeout
 
 from . import (
+    compute_draft,
     compute_keys,
     compute_lifecycle,
     compute_machine,
@@ -550,10 +551,12 @@ def timer_check(member, row, now=None, *, leases=1, work=None):
 def lease_timer_check(manager, worker, row):
     """R8 with what this PC knows about the timer: its other leases and the visit that runs now."""
     r8 = timer_check(row["compute"], row)
-    if r8["reason"] != "timer_stale":
-        return r8
-    work = manager.work_holder(worker)
-    return timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] == "timer_stale":
+        work = manager.work_holder(worker)
+        r8 = timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] in ("timer_unobserved", "timer_stale") and compute_maintenance.held(manager.home, row, worker):
+        r8["detail"] = f"{r8['reason']}: {compute_maintenance.HELD}"  # What helps is the warning of the report.
+    return r8
 
 
 def guest_checks_pass(member, checks):
@@ -588,6 +591,27 @@ def session_admitted(member):
 TIMER_DOWN = (
     "the lease timer is not running, so nothing renews this lease or copies its outputs. compute up --resume starts it"
 )
+
+
+UNFINISHED = "All checks pass now, but the start was never finished"
+
+
+def unfinished(row, name):
+    """A start that ended only because no visit of the lease timer came: what to say about it, or None. Nobody can log
+    in to that machine, and the timer renews no start that was never admitted."""
+    member = row["compute"]
+    # Its checks are those of the machine before a restart.
+    other = any(member.get(key) for key in ("admitted_at", "replaced", "restart"))
+    if member.get("admission") != "incomplete" or other:
+        return None
+    checks = {**member.get("checks", {}), "R8": timer_check(member, row)}
+    if not all(checks.get(key, {}).get("ok") for key in core_names(member)) or not guest_checks_pass(member, checks):
+        return None
+    end = compute_draft.own_end(member.get("grant"))
+    return (
+        f"{UNFINISHED}. Nobody can log in, and nothing renews the machine: it ends {end}. Run dot_bridge compute up "
+        f"--resume {name}."
+    )
 
 
 def derive(manager, worker, row):
@@ -700,6 +724,8 @@ def derive(manager, worker, row):
                 error_class=causes[0]["error_class"],
                 detail=", ".join(f"{cause['check']} ({cause['detail']})" for cause in causes),
             )
+        elif unfinished(row, worker):
+            out["detail"] = f"{UNFINISHED}."
     return out
 
 

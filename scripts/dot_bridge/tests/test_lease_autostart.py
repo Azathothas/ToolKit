@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from dot_bridge import autostart, cli, compute_autostart, env_access, user_scheduler
+from dot_bridge import autostart, cli, compute_autostart, compute_machine, compute_record, env_access, user_scheduler
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
@@ -219,6 +219,76 @@ def test_doctor_names_a_missing_timer_only_if_a_lease_needs_one(desk, monkeypatc
     assert bool(named) is not runs and (runs or "compute autostart check" in named[0])
     desk.store({})
     assert not report()[1]
+
+
+@pytest.fixture
+def timer(desk):
+    """Somebody else holds the lock of the lease timer, with this note or without one."""
+    stop, threads = threading.Event(), []
+
+    def hold(**facts):
+        ready = threading.Event()
+
+        def run():
+            lock = maintenance.timer_lock(desk.home)
+            with lock, compute_record.noted(lock.lock_file, "lease timer", **facts) if facts else nullcontext():
+                ready.set()
+                stop.wait(30)
+
+        threads.append(threading.Thread(target=run))
+        threads[0].start()
+        assert ready.wait(10)
+
+    yield hold
+    stop.set()
+    for thread in threads:
+        thread.join(10)
+
+
+def unvisited(**changes):
+    member = {**LEASE["compute"], "alias": "box", **changes}
+    return {**LEASE, "create_at": time.time() - 600, "compute": member}
+
+
+@pytest.mark.parametrize("facts", [{}, {"schema": 3}], ids=["test build", "newer format"])
+def test_a_timer_that_does_not_know_the_machine_is_named(desk, timer, capsys, facts):
+    timer(**facts)
+    text = maintenance.held(desk.home, unvisited(), "box")
+    assert text.startswith(maintenance.HELD) and text.endswith("then run dot_bridge compute up --resume box.")
+    assert (f"It is process {os.getpid()}, since 20" in text) is bool(facts)
+    assert ("process number is unknown" in text and "dot_bridge" in text.split("shows it: ")[1]) is not facts or facts
+    desk.store({HANDLE: unvisited()})
+    cli.main(["--codex-home", str(desk.home), "doctor", "--local-only", "--json"])
+    assert text in json.loads(capsys.readouterr().out)["issues"]
+    lease = lifecycle.projection(desk.home, HANDLE, unvisited(timer={"last_tick": time.time() - 5000}))
+    listed = compute_machine.table({"resources": [{"kind": "lease", "name": HANDLE, "compute": lease}], "errors": {}})
+    assert maintenance.HELD in listed and "starts the timer" not in listed  # No command can, while it is held.
+
+
+@pytest.mark.parametrize(
+    "facts, changes",
+    [
+        ({"schema": 2}, {}),  # Our own, for example in a long repair or right after the sleep of the PC.
+        ({}, {"timer": {"last_tick": time.time()}}),
+        ({}, {"timer": {"last_tick": 1.0, "noted_at": time.time()}}),
+        ({}, {"checks_completed_at": time.time()}),
+        (None, {}),
+    ],
+    ids=["ours", "visited", "it said why", "just checked", "none runs"],
+)
+def test_nobody_is_told_to_end_a_timer_that_does_its_work(desk, timer, facts, changes):
+    if facts is not None:
+        timer(**facts)
+    assert maintenance.held(desk.home, unvisited(**changes), "box") is None
+
+
+def test_a_note_of_the_next_timer_stays_when_the_last_one_ends(tmp_path):
+    path = tmp_path / "compute-timer.lock"
+    note = compute_record.note_path(path)
+    with compute_record.noted(path, "lease timer", schema=2):
+        assert json.loads(note.read_text())["schema"] == 2
+        note.write_text(json.dumps({"pid": os.getpid() + 1}))
+    assert note.exists()
 
 
 def test_the_timer_removes_the_entry_as_it_ends_with_the_last_lease(desk, monkeypatch):

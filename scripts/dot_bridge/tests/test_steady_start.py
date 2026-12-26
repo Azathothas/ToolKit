@@ -1,7 +1,8 @@
 """A fault of the moment does not cost a new machine: `compute up` repeats a step on the same one, within a bound."""
 
 import errno
-from contextlib import nullcontext
+import time
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,9 +11,10 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 
-from dot_bridge import cloud_worker_env, compute_repeat, env_access, worker_plane
+from dot_bridge import cloud_worker_env, compute_machine, compute_repeat, env_access, worker_plane
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
+from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError
 
@@ -218,6 +220,126 @@ def test_a_check_that_fails_for_good_is_not_repeated(first):
     first.failing = ("R6",)
     out, code = first.up()
     assert code == 1 and out["reason"] == "admission_incomplete" and first.passes == 1, out
+
+
+def test_a_start_names_the_foreign_timer_and_goes_on_after_its_end(first, monkeypatch):
+    """Seen live: the timer of an old build held the lock. The start said only `timer_unobserved`."""
+    ticks = admission.wait_for_timer
+    monkeypatch.setattr(admission, "wait_for_timer", lambda manager, worker, timer: manager.record(worker))
+    monkeypatch.setattr(admission, "R8_WAIT_S", 0)
+    row = first.m.record(HANDLE)
+    del row["compute"]["timer"]
+    first.m._store(HANDLE, row)
+    out, code = first.up()
+    assert code == 1 and out["reason"] == "admission_incomplete", out
+    assert "timer_unobserved: Another program holds the lease timer" in out["detail"]
+    assert "Its process number is unknown. This command shows it: " in out["warning"]
+    assert out["warning"].endswith(f"End that process, then run dot_bridge compute up --resume {HANDLE}.")
+    # That process has ended, and the user runs the command. No timer of this build has come yet.
+    monkeypatch.setattr(admission, "R8_WAIT_S", 75)
+    monkeypatch.setattr(admission, "wait_for_timer", ticks)
+    out, code = first.up()
+    assert code == 0 and out["state"] == "ready" and "warning" not in out, out
+
+
+def given_up(first, monkeypatch, minutes):
+    """`compute up --keep` ended without a visit of the timer. So long ago its checks passed, and the timer is back."""
+    with monkeypatch.context() as patch:
+        patch.setattr(admission, "wait_for_timer", lambda manager, worker, timer: manager.record(worker))
+        row = first.m.record(HANDLE)
+        del row["compute"]["timer"]
+        row["compute"]["keep"] = {"set_at": 1.0}
+        first.m._store(HANDLE, row)
+        assert first.up()[1] == 1
+    row = first.m.record(HANDLE)
+    row["compute"]["checks_completed_at"] -= 60 * minutes
+    first.m._store(HANDLE, row)
+    first.visit()
+    return lifecycle.command(first.m, "status", HANDLE)
+
+
+def test_a_start_that_was_never_finished_says_so_and_promises_nothing(first, monkeypatch):
+    """Seen live: every check was good, no cause was named, and the end said `kept until you turn it off`."""
+    out, code = given_up(first, monkeypatch, 11)
+    assert code == 1 and out["reason"] == "admission_incomplete" and out["checks"]["R8"]["ok"], out
+    assert out["detail"] == "All checks pass now, but the start was never finished."
+    assert f"nothing renews the machine: it ends at {out['expires_at'][:19]}Z. Run dot_bridge" in out["warning"]
+    assert out["warning"].endswith(f"compute up --resume {HANDLE}.")
+    assert out["lifetime"].startswith("expires in 2 h") and out["kept_until"] is None
+    assert not lifecycle.renewal_due(first.m.record(HANDLE), first.grant, first.grant - 60)
+    shown = lifecycle.projection(first.m.home, HANDLE, first.m.record(HANDLE))
+    listed = compute_machine.table({"resources": [{"kind": "lease", "name": HANDLE, "compute": shown}], "errors": {}})
+    assert "All checks pass now, but the start was never finished" in listed and "kept until" not in listed
+    out, code = first.up()
+    assert code == 0 and out["state"] == "ready" and out["lifetime"] == "kept until you turn it off", out
+    assert "warning" not in out
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"checks": {"R2": {"ok": False}}},
+        {"checks": {"R6": {"ok": False}}},
+        {"admission": "certifying"},
+        {"timer": {}},
+        {"replaced": {"at": 1}},
+        {"restart": {"at": 1}},
+    ],
+    ids=["a route", "a new machine", "still checked", "no visit", "replaced", "restarted"],
+)
+def test_only_a_start_without_any_other_fault_is_called_unfinished(first, monkeypatch, change):
+    given_up(first, monkeypatch, 11)
+    row = first.m.record(HANDLE)
+    assert admission.unfinished(row, "box")
+    checks = {**row["compute"]["checks"], **change.get("checks", {})}
+    row["compute"].update({**change, "checks": checks})
+    assert admission.unfinished(row, "box") is None
+
+
+def test_the_timer_finishes_a_start_that_only_its_visit_was_missing_for(first, monkeypatch):
+    """The scheduler brings a timer back within five minutes. Nobody has to run a command then."""
+    out, code = given_up(first, monkeypatch, 5)
+    assert code == 0 and out["state"] == "ready" and first.passes == 1, out  # Not one check was made again.
+    assert out["lifetime"] == "kept until you turn it off" and "warning" not in out
+    row = first.m.record(HANDLE)
+    assert row["compute"]["admitted_at"] and lifecycle.renewal_due(row, first.grant, first.grant - 60)
+
+
+@pytest.mark.parametrize("change", ["restarted", "another machine", "another check failed", "up works on it"])
+def test_the_timer_admits_no_start_too_early(first, monkeypatch, change):
+    given_up(first, monkeypatch, 11)
+    row = first.m.record(HANDLE)
+    row["compute"]["checks_completed_at"] = time.time() - 100
+    if change == "another check failed":
+        row["compute"]["checks"]["R7"]["ok"] = False
+    elif change == "up works on it":
+        row["compute"]["admission"] = "certifying"
+    first.m._store(HANDLE, row)
+    if change == "restarted":
+        first.restart("boot-2")
+    elif change == "another machine":
+        first.seen.update(boot_id="boot-2", workspace="cd" * 16)
+    for _ in range(2):
+        with suppress(BridgeError):
+            first.visit()
+    member = first.m.record(HANDLE)["compute"]
+    assert member["admission"] != "admitted" and "admitted_at" not in member
+    assert admission.unfinished(first.m.record(HANDLE), "box") is None
+
+
+def test_a_service_that_is_silent_at_the_last_step_is_asked_again(first, monkeypatch):
+    given_up(first, monkeypatch, 11)
+    row = first.m.record(HANDLE)
+    row["compute"]["checks_completed_at"] = time.time() - 100
+    first.m._store(HANDLE, row)
+    real = admission.live_proof
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=unreachable()))
+    with pytest.raises(AsbRpcError):
+        first.visit()
+    assert first.m.record(HANDLE)["compute"]["admission"] == "incomplete"
+    monkeypatch.setattr(admission, "live_proof", real)
+    first.visit()
+    assert first.m.record(HANDLE)["compute"]["admission"] == "admitted"
 
 
 def test_the_checks_end_within_the_bound(first, monkeypatch):

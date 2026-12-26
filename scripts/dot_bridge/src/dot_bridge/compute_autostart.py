@@ -208,10 +208,14 @@ def check(home, dry_run=False):
 
 def timer_health(home):
     """For doctor: whether the leases of this home have the timer that renews them."""
-    from .compute_maintenance import alive
+    from .compute_maintenance import alive, held
+    from .compute_session import alias_of
 
     try:
-        return {"leases": len(leases(home)), "running": alive(home), "autostart": state(home)}
+        rows = leases(home)
+        texts = (held(home, row, alias_of(row["compute"]) or worker) for worker, row in rows.items())
+        found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
+        return {**found, **({"held": text} if (text := next(filter(None, texts), None)) else {})}
     except FAILURES as exc:  # An unreadable lease map is named by the check of the environments.
         return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}
 

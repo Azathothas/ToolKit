@@ -456,14 +456,15 @@ def silent_timer(lease):
     """A lease that nobody looks after: its facts are old and nothing renews it."""
     timer = lease.get("timer") or {}
     tick = timer.get("last_tick", 0)
-    from .compute_maintenance import problem_text
+    from .compute_maintenance import HELD, problem_text
 
     if (timer.get("failed") or {}).get("since") and (problem := problem_text(timer)):
         return f"The lease timer is {problem}"
     if lease.get("condition") not in ("running", "expired", "repairing") or time.time() - tick <= STALE_S:
         return None
     since = f"for {span(time.time() - tick)}" if tick else "yet"
-    return f"The lease timer has not looked at it {since}. Any compute up, keep or extend command starts the timer."
+    starts = "" if HELD in (lease.get("warning") or "") else " Any compute up, keep or extend command starts the timer."
+    return f"The lease timer has not looked at it {since}.{starts}"
 
 
 def shared(lease):
