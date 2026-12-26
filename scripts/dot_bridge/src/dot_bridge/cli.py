@@ -89,6 +89,9 @@ from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
 
+SAVE_WRITER_WARNING = "Stop writers before saving because work written after the final check can still be lost."
+
+
 def _make_global_parent(*, suppress_defaults: bool, diagnostic_file=True) -> argparse.ArgumentParser:
     parent = argparse.ArgumentParser(add_help=False)
     d_bool = argparse.SUPPRESS if suppress_defaults else False
@@ -836,7 +839,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.description = CLOCK_CHECK_SCOPE
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "down":
-            action.add_argument("--save", nargs="?", const="", metavar="DIR", help="Save unsaved work before retiring.")
+            action.add_argument(
+                "--save",
+                nargs="?",
+                const="",
+                metavar="DIR",
+                help="Save work and recheck it before retiring. " + SAVE_WRITER_WARNING,
+            )
             action.description = (
                 "It first looks in the lease for uncommitted files, commits that no remote has, stashes and files "
                 "outside the declared outputs. Bridge limit (fixed): 45 seconds. It lists what would be lost and asks "
@@ -3885,6 +3894,8 @@ def main(argv: list[str] | None = None) -> int:
                     options = {"skip_copy": True} if args.skip_copy else {}
                     if args.save is not None:
                         from .compute_save import save
+
+                        say(SAVE_WRITER_WARNING)
 
                         report, code = save(
                             manager,

@@ -3,6 +3,7 @@
 import io
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -627,3 +628,14 @@ def test_down_only_retires_after_a_complete_requested_save(box, tmp_path, monkey
     save.assert_called_once_with(box.m, "dev", str(tmp_path), credentials=False, for_retirement=True)
     assert box.stopped == ([] if save_code else [(HANDLE, {"saved_source": guard})])
     assert not box.asked
+
+
+def test_down_save_warns_about_writers_in_help_guide_and_command(box, capsys, tmp_path, monkeypatch):
+    warning = "Stop writers before saving because work written after the final check can still be lost."
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["compute", "down", "--help"])
+    assert help_exit.value.code == 0 and warning in " ".join(capsys.readouterr().out.split())
+    assert warning in " ".join((Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8").split())
+    monkeypatch.setattr("dot_bridge.compute_save.save", lambda *a, **kw: ({"state": "partial"}, 2))
+    assert box.main("--save", str(tmp_path)) == 2
+    assert warning in capsys.readouterr().err
