@@ -2797,7 +2797,9 @@ class WorkerBridge:
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
                     raise _conflict("Submission history changed.", "receipt_history_changed")
                 try:
-                    resume_delivery = self._reconcile(st, binding, req, plane, environment)
+                    while (resume_delivery := self._reconcile(st, binding, req, plane, environment)) == "partial":
+                        # Each pass sent at least one previously unattempted result. Read new evidence for the rest.
+                        pass
                 except TurnLost as lost:
                     self._rebuild(st, binding, req, environment, hashes, lost)
                     resume_delivery = rebuild = True
@@ -3327,7 +3329,36 @@ class WorkerBridge:
                     waiting = {rid for cid, rid in original_calls.items() if cid not in acknowledged}
                     # A pool retry stays on the pinned member. Only a new reader proving
                     # the entire pending batch can authorize redelivery there.
-                    if live is prior_reader or set(remap) != waiting or set(original_calls.values()) != set(submitted):
+                    if live is prior_reader or set(original_calls.values()) != set(submitted):
+                        raise receipt.unresolved()
+                    if set(remap) < waiting:
+                        # A fresh reader can prove a call is open. Its silence about a sibling proves nothing.
+                        attempted = set(saved.get("attempted", submitted))
+                        targets = {
+                            cid: remap[rid]
+                            for cid, rid in original_calls.items()
+                            if rid in remap and rid not in attempted
+                        }
+                        if not targets:
+                            raise receipt.unresolved()
+                        previous = saved["previous_prefix"]
+                        suffix = req.items if req.previous_response_id else req.items[len(previous) :]
+                        history = None if req.previous_response_id else req.items[: len(previous)]
+                        suffix, _ = self._pause_results(binding, suffix, history)
+                        delta = [item for item in suffix if not self._is_echo(binding, item)]
+                        try:
+                            self._continue(
+                                binding,
+                                live,
+                                delta,
+                                receipt=receipt,
+                                update=_instruction_update(binding, req.leading_text),
+                                targets=targets,
+                            )
+                        except AsbRpcError as exc:
+                            raise receipt.unresolved(schedule=False) from exc
+                        return "partial"
+                    if set(remap) != waiting:
                         raise receipt.unresolved()
                     if saved.get("redelivered"):
                         raise receipt.blocked()
@@ -3335,6 +3366,17 @@ class WorkerBridge:
                     binding.paused["calls"] = dict(binding.calls)
                     binding.paused["upstream"] = {remap.get(rid, rid): cid for rid, cid in originals.items()}
                     st.store.save(binding, required=True)
+                    # Keep attempt evidence when Attach assigns new transport request IDs.
+                    attempted = saved.get("attempted", submitted)
+                    receipt.save(
+                        **(
+                            receipt.data
+                            | {
+                                "submitted": list(binding.calls.values()),
+                                "attempted": sorted(remap.get(rid, rid) for rid in attempted),
+                            }
+                        )
+                    )
                     receipt.recovery = "tool_redelivery"
                     return True
                 # Of a reader that ended, only the end of the turn counts. A refused reader says nothing about it.
@@ -3358,6 +3400,11 @@ class WorkerBridge:
         elif result.outcome != "admitted":
             raise receipt.unresolved()
         if submitted:
+            if set(submitted).difference(saved.get("attempted", submitted)):
+                if status == "completed" or live.status == "completed":
+                    # This turn cannot have received the unsent results. Continue with them in history.
+                    raise TurnLost()
+                raise receipt.unresolved()
             calls = binding.paused.get("calls", {})
             previous = saved.get("previous_prefix")
             size = len(saved["prefix"]) - len(previous) if isinstance(previous, list) else 0
@@ -3553,6 +3600,9 @@ class WorkerBridge:
                         previous_prefix=binding.prefix,
                         prefix=full_hashes,
                         submitted=list(binding.calls.values()),
+                        attempted=req.receipt.data.get("attempted", [])
+                        if req.receipt.recovery == "tool_redelivery"
+                        else [],
                         acknowledged=req.receipt.data.get("acknowledged", []),
                         response_id=req.receipt.response_id,
                     )
@@ -4011,10 +4061,18 @@ class WorkerBridge:
 
     @staticmethod
     def _continue(
-        binding: Binding, live: Any, delta: list[dict[str, Any]], *, receipt=None, update="", prepared=None
+        binding: Binding,
+        live: Any,
+        delta: list[dict[str, Any]],
+        *,
+        receipt=None,
+        update="",
+        prepared=None,
+        targets=None,
     ) -> None:
+        calls = binding.paused["calls"] if targets is not None else binding.calls
         if prepared is None:
-            prepared = WorkerBridge._prepare_replies(binding.calls, delta, update)
+            prepared = WorkerBridge._prepare_replies(calls, delta, update)
         # Without a receipt the binding itself remembers the calls that the service confirmed.
         paused = binding.paused
         answered = set(receipt.data.get("acknowledged", []) if receipt else paused.get("acknowledged", []))
@@ -4022,14 +4080,18 @@ class WorkerBridge:
         refused = dict(paused.get("refused", {}))
 
         def deliver(call_id, output, success):
+            if receipt:
+                attempted = set(receipt.data.get("attempted", receipt.data.get("submitted", ())))
+                if calls[call_id] not in attempted:
+                    receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
             try:
-                live.submit_tool_output(binding.calls[call_id], output, success=success)
+                live.submit_tool_output((targets or calls)[call_id], output, success=success)
             except AsbRpcError as exc:
                 exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
                 raise
 
         def submit(call_id, blocks, output, success, at=0):
-            if call_id in answered:
+            if call_id in answered or targets is not None and call_id not in targets:
                 return
             if call_id not in refused:
                 try:
@@ -4045,7 +4107,7 @@ class WorkerBridge:
                 # What the client added beside the result still arrives.
                 deliver(call_id, _join([*blocks[:at], refused[call_id], *blocks[at + 1 :]]), False)
             answered.add(call_id)
-            if len(answered) < len(binding.calls):
+            if targets is not None or len(answered) < len(calls):
                 if receipt:
                     receipt.save(**(receipt.data | {"acknowledged": sorted(answered)}))
                 elif paused:
@@ -4053,9 +4115,11 @@ class WorkerBridge:
 
         for out, blocks, at, output in prepared:
             submit(out["call_id"], blocks, output, not out.get("is_error", False), at)
-        for call_id in binding.calls:
+        for call_id in calls:
             note = "The client returned no result for this call."
             submit(call_id, [note], note, False)
+        if targets is not None:
+            return
         binding.answered.extend(binding.calls.values())
         binding.leading_text = None
         binding.calls = {}

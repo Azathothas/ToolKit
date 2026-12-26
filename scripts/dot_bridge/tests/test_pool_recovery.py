@@ -1642,3 +1642,32 @@ def test_unkeyed_delivery_outage_expires(tmp_path):
     error = bridge._delivery_unknown(SimpleNamespace(store=store), binding, "unreachable")
     assert error.code == "conversation_conflict"
     assert binding.paused["calls"] == {"a": "1"}
+
+
+def test_first_repeat_delivers_unattempted_parallel_result(h, monkeypatch):
+    without_pool(h, "dot")
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 20)
+    service = h.service
+
+    def parallel(turn):
+        if turn["seen"] == 0:
+            turn["open"] = "a"
+            feed = h.asb.feed(turn["thread"])
+            feed.put(service.call(turn))
+            feed.put(service.call(turn | {"open": "b", "seen": 1}))
+        elif turn["seen"] == 1:
+            # Already advertised in the same batch. A fresh attachment sees only B.
+            turn["open"] = "b"
+        else:
+            service.finish(turn, "both arrived")
+
+    service.step = parallel
+    client = Client(h).say()
+    client.take(client.send())
+    assert len(client.ran) == 2
+    service.lose["RESPOND_SERVER_REQUEST"] = 1
+    assert client.post() is None and [rid for rid, _ in service.taken] == ["a"]
+    reply = client.post()
+    assert [rid for rid, _ in service.taken] == ["a", "b"]
+    assert reply and reply["output_text"] == "both arrived"
+    assert len(h.asb.added) == 1
