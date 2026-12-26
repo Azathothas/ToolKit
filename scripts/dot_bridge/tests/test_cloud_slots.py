@@ -214,6 +214,25 @@ def test_each_build_of_an_update_has_its_own_minutes(pool, monkeypatch):
     assert set(said[first + 1 : second]) == set(said[second + 1 :]) == {waited}
 
 
+def test_an_update_ends_its_machine_in_spite_of_one_failed_lookup(pool, monkeypatch):
+    home, asb = pool
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0, 0))
+    answer, failed = asb.unary, []
+
+    def unary(name, *args, **kw):
+        if name.endswith("ReadEnvironmentStatuses") and "ReadEnvironmentOperation" in asb.names() and not failed:
+            failed.append(name)
+            asb.gone.add("env1")
+            raise TimeoutError
+        return answer(name, *args, **kw)
+
+    asb.unary = unary
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
+    assert code == 0 and report["updated"] == 1 and failed
+    assert report["configurations"][0]["cleanup"] == "released", report
+    assert not env.Environments(home, FakeBackend(), asb).records()
+
+
 def test_an_addition_says_which_configuration_it_waits_for(tmp_path, monkeypatch):
     asb, said = Listed(), []
     asb.auth = SimpleNamespace(codex_home=tmp_path, read=lambda **kw: SimpleNamespace(account_id="fixture"))

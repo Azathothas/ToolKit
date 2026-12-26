@@ -60,6 +60,8 @@ from .wire import CONFIG_ID as _CONFIG_ID
 
 IMAGE_MINUTES = "2 to 4"
 COMPUTE_IMAGE_MINUTES = "4 to 6"  # 264, 300 and 343 s measured.
+CLEANUP_LOOKS_S = (3, 6, 12, 24)  # Pauses before the looks at the helper machine of a finished build.
+CLEANUP_BUDGET_S = 60
 CREATE_ATTEMPTS = 20  # Deleted configurations of one name and setup that the service still remembers.
 CONFIG_NAME = "dot-bridge cloud worker"
 # The setup of each release in release order: build_spec().fingerprint of its tag. test_setup_recipe.py checks the tags.
@@ -1900,6 +1902,7 @@ def ensure_config(
                         suggested_action="Worker config is invalid. Run dot_bridge configuration verify.",
                     )
                 elif not out.get("status"):
+                    _end_helpers(asb, home, config_id)
                     _show_cleanup(out, asb, home, config_id)
             if offline and (network_of(cfg) != "disabled" or not _empty_requirements(cfg)):
                 raise BridgeError(
@@ -2003,8 +2006,66 @@ def _pending_record(path):
     raise CloudEnvConfigError("Cannot read the pending snapshot. Restore the last valid snapshot journal from backup.")
 
 
+def finished_helpers(manager, config_id):
+    """The machines of finished builds of this profile that hold `config_id` until the service confirms their end.
+    Nobody works on them. Every other lease, and one whose receipts do not match, is left out."""
+    from .container_lock import compute_root
+
+    unclear = ("identity_conflict", "approval_conflict", "account_changed")
+    found = {
+        handle: row.get("account")
+        for handle, row in manager.records(errors={}).items()
+        if row.get("snapshot")
+        and row.get("published")
+        and row.get("state") == "cleanup_pending"
+        and "compute" not in row
+        and row.get("environment_config_id") == config_id
+        and not any(row.get(key) for key in unclear)
+    }
+    account = compute_root(manager.home, manager.asb).name if found else None
+    return [handle for handle in found if found[handle] == account]
+
+
+def look_again(manager, config_id, pauses):
+    """One failed lookup must not leave the helper machine of a finished build in the way: a user of compute has no
+    gateway that looks again later. The same check as `env gc --recheck HANDLE`, after each of these pauses."""
+    from .compute_repeat import meanwhile
+
+    end = time.monotonic() + CLEANUP_BUDGET_S
+    with meanwhile("waiting for the end of the build's helper machine"), request_deadline(end):
+        for pause in pauses:
+            try:
+                helpers = finished_helpers(manager, config_id)
+            except (BridgeError, OSError):  # The look never fails a finished build or a start. They say what is left.
+                return
+            if not helpers or time.monotonic() + pause >= end:
+                return
+            time.sleep(pause)
+            for handle in helpers:
+                try:
+                    manager.gc(recheck=handle)
+                except (BridgeError, Timeout, OSError):  # Somebody else has just ended it, or it stays pending.
+                    continue
+
+
+def _end_helpers(asb, home, config_id):
+    """Before a command reports a pending cleanup. A worker that waits for its start has a gateway that looks again."""
+    from .env_access import Environments
+
+    if _preparing.get() is None and hasattr(asb, "auth"):
+        look_again(Environments(home, None, asb), config_id, CLEANUP_LOOKS_S)
+
+
 def _report_publication(result, asb, config_id, cleanup=None, *, current=None):
     """A verified new deletion must not hide a predecessor that is still outstanding."""
+    from .env_access import Environments, cleanup_report
+
+    home = asb.auth.codex_home
+    _end_helpers(asb, home, config_id)
+    if cleanup and current:
+        rows = Environments(home, None, asb).records()
+        worker = next((worker for worker, row in rows.items() if row.get("environment_id") == current), None)
+        cleanup = cleanup_report(rows[worker], worker, home=home) if worker else None
     if cleanup:
         result.update(
             status="published_cleanup_pending",
@@ -2576,6 +2637,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     manager = Environments(pending.parent.parent, None, asb)
     if content_matches and current["checks"]["ready"] and not pending.exists() and not rebake:
         result = {"updated": False, "reason": "content already current", "verify": current}
+        _end_helpers(asb, pending.parent.parent, config_id)
         _show_cleanup(result, asb, pending.parent.parent, config_id)
         return result
     from .container_lock import ContainerLock, compute_root, draft_mutex

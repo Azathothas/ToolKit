@@ -18,8 +18,8 @@ from test_w3_c import Compute, FakeBackend
 from dot_bridge import capability_cache, mcp_stdio, wire
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
-from dot_bridge.container_lock import ContainerLock
-from dot_bridge.errors import AsbRpcError, BridgeError
+from dot_bridge.container_lock import ContainerLock, compute_root
+from dot_bridge.errors import AsbRpcError, AuthError, BridgeError
 from dot_bridge.profiles import resolve_profile
 from dot_bridge.worker_plane import WorkerPool
 
@@ -239,6 +239,7 @@ class Snapshot(FakeAsb):
 def snapshot(tmp_path, monkeypatch):
     asb = Snapshot(tmp_path)
     monkeypatch.setattr(env, "ONBOARDING_DELETE_WAIT_S", 0, raising=False)
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", ())
     backend = FakeBackend()
     monkeypatch.setattr("dot_bridge.backend.DotsBackendClient", lambda *a, **kw: nullcontext(backend))
     monkeypatch.setattr(
@@ -276,6 +277,116 @@ def test_publish_then_pending_then_deleted(snapshot, changed):
     asb.phase = "deleted"
     assert manager.gc()["released"] == [worker]
     assert not manager.gc()["released"]
+
+
+def lookups_fail(asb, monkeypatch, times):
+    """The machine of a build ends, and this many of the lookups after the publication fail. Returns the lookups."""
+    looks, answer = [], asb.unary
+
+    def unary(method, request=None, **kw):
+        if method.endswith("ReadEnvironmentStatuses") and "ReadEnvironmentOperation" in asb.names():
+            asb.phase = "deleted"
+            looks.append(request)
+            if len(looks) <= times:
+                raise TimeoutError
+        return answer(method, request, **kw)
+
+    monkeypatch.setattr(asb, "unary", unary)
+    return looks
+
+
+@pytest.mark.parametrize("verb", ["create", "update"])
+def test_one_failed_lookup_leaves_no_cleanup_behind(snapshot, monkeypatch, verb):
+    """Seen live: the next `compute up` was refused, because one lookup had failed after a good build."""
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0, 0, 0))
+    lookups_fail(snapshot.asb, monkeypatch, 1)
+    out, code = cloud.cloudenv_command(snapshot.asb, snapshot.home, verb)
+    assert code == 0 and out["status"] == "published" and out["cleanup"] == {"state": "released", "phase": "deleted"}
+    assert not {"next_call", "suggested_action"} & {*out, *out["build"]} and not snapshot.records()
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+def test_a_lookup_that_fails_for_good_names_the_command(snapshot, monkeypatch, gateway):
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0, 0, 0))
+    looks = lookups_fail(snapshot.asb, monkeypatch, 99)
+    with FileLock(str(snapshot.home / ".dot_bridge/gateway.owner")) if gateway else nullcontext():
+        out, code = cloud.cloudenv_command(snapshot.asb, snapshot.home, "update")
+    (helper,) = snapshot.records()
+    assert code == 0 and out["status"] == "published_cleanup_pending" and len(looks) == 4
+    assert out["next_call"] == f"dot_bridge env gc --recheck {helper}"
+    assert f"run {out['next_call']}." in out["suggested_action"]
+    assert ("gateway" in out["suggested_action"]) is gateway
+
+
+def test_a_look_that_cannot_begin_leaves_the_build_published(snapshot, monkeypatch):
+    lookups_fail(snapshot.asb, monkeypatch, 1)
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0,))
+    monkeypatch.setattr(cloud, "finished_helpers", Mock(side_effect=AuthError("The login file is busy.")))
+    out, code = cloud.cloudenv_command(snapshot.asb, snapshot.home, "update")
+    assert code == 0 and out["published"] and out["status"] == "published_cleanup_pending"
+
+
+def test_the_looks_end_within_their_bound(snapshot, monkeypatch):
+    assert sum((3, 6, 12, 24)) < cloud.CLEANUP_BUDGET_S == 60
+    looks = lookups_fail(snapshot.asb, monkeypatch, 99)
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0, 61, 0))
+    cloud.cloudenv_command(snapshot.asb, snapshot.home, "update")
+    assert len(looks) == 2
+
+
+@pytest.fixture
+def leftover(snapshot, monkeypatch):
+    """A finished build whose machine still holds the configuration, and a start of compute on it."""
+    looks = lookups_fail(snapshot.asb, monkeypatch, 1)
+    cloud.cloudenv_command(snapshot.asb, snapshot.home, "update")
+    (helper,) = snapshot.records()
+    assert len(looks) == 1
+    root, worker = compute_root(snapshot.home, snapshot.asb), "env-" + "e" * 32
+    publication = {"config": SCOPED, "name": "dot-bridge compute"}
+    row = dict(mode="draft", worker=worker, account=root.name, state="starting", create_intent=False)
+    row.update(created=time.time(), compute={"publication": publication})
+    monkeypatch.setattr("dot_bridge.compute_admission.authority_check", lambda *a: nullcontext())
+    monkeypatch.setattr(snapshot, "_create", lambda *a: "started")
+    return SimpleNamespace(
+        m=snapshot, helper=helper, looks=looks, start=lambda: snapshot._launch(None, worker, row, root, None)
+    )
+
+
+def test_a_start_ends_the_helper_of_a_finished_build_itself(leftover):
+    slot, started = leftover.start()
+    assert started == "started" and slot.holder()["worker"] == "env-" + "e" * 32
+    assert leftover.helper not in leftover.m.records()
+
+
+def test_a_start_looks_once_and_then_names_the_command(leftover, monkeypatch):
+    looks = lookups_fail(leftover.m.asb, monkeypatch, 99)
+    with pytest.raises(BridgeError) as refused:
+        leftover.start()
+    assert refused.value.code == "compute_slot_held" and len(looks) == 1
+    assert f"Free it with dot_bridge env gc --recheck {leftover.helper}" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"snapshot": False},
+        {"published": False},
+        {"state": "running"},
+        {"environment_config_id": OTHER},
+        {"account": "another"},
+        {"compute": {"schema": 7}},
+        {"identity_conflict": True},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_no_other_lease_is_looked_at(leftover, change):
+    manager = leftover.m
+    assert cloud.finished_helpers(manager, SCOPED) == [leftover.helper]
+    rows = json.loads(manager.path.read_text())
+    rows[leftover.helper].update(change)
+    manager.path.write_text(json.dumps(rows))
+    cloud.look_again(manager, SCOPED, (0,))
+    assert len(leftover.looks) == 1 and leftover.helper in json.loads(manager.path.read_text())
 
 
 def test_next_update_retains_old_receipt(snapshot):
@@ -706,7 +817,7 @@ def test_doctor_backoff_and_explicit_refresh(snapshot, monkeypatch):
         assert manager.pending_status(worker)["observation"] == "stale"
     manager.asb.phase = "deleted"
     result = manager.pending_status(worker)
-    assert result["observation"] == "current" and result["next_call"] == "dot_bridge env gc"
+    assert result["observation"] == "current" and result["next_call"] == f"dot_bridge env gc --recheck {worker}"
     assert manager.gc()["released"] == [worker]
 
 
@@ -804,7 +915,8 @@ def test_refused_completion_keeps_phase_and_archives_thread(snapshot):
     asb.complete = False
     out, _ = cloud.cloudenv_command(asb, snapshot.home, "update")
     assert out["status"] == "published_cleanup_pending" and out["cleanup"]["completion_error"]
-    assert out["next_call"] == "dot_bridge env gc" and out["cleanup"]["phase"] == "running"
+    (worker,) = snapshot.records()
+    assert out["next_call"] == f"dot_bridge env gc --recheck {worker}" and out["cleanup"]["phase"] == "running"
     assert snapshot.gc()["pending"] and asb.archived == ["thread1"]
     assert asb.names().count("CompleteOnboardingDraftApproval") == 1
     asb.phase = "deleted"
@@ -893,7 +1005,8 @@ def test_legacy_gc_requires_original_bound_thread(snapshot, monkeypatch, binding
 def test_threaded_deletion_requires_terminal_proof(snapshot):
     asb = snapshot.asb
     result, _ = cloud.cloudenv_command(asb, snapshot.home, "update")
-    assert result["next_call"] == "dot_bridge env gc"
+    (worker,) = snapshot.records()
+    assert result["next_call"] == f"dot_bridge env gc --recheck {worker}"
     asb.phase = "snapshotted"
     gc = snapshot.gc()
     assert gc["pending"] and "support" in gc["recovery"]

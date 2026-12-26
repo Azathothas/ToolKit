@@ -1196,6 +1196,19 @@ def _unknown_create_action(row, worker):
 OTHER_RELEASES = "a leased machine of 0.2.0 or later"
 
 
+def _next_look(worker, home):
+    """(who looks again, the command that does it now). A gateway is named only if one runs for this home."""
+    from .status import gateway_lease_active
+
+    call = "dot_bridge env gc" + (f" --recheck {worker}" if worker else "")
+    try:
+        gateway = home is not None and gateway_lease_active(Path(home) / ".dot_bridge")
+    except OSError:
+        gateway = False
+    again = f"The running gateway checks again every {RECHECK_S} s. To check now" if gateway else "To check again"
+    return f"{again}, run {call}.", call
+
+
 def cleanup_report(row, worker=None, *, home=None):
     phase = row.get("last_phase") or "unknown"
     if row.get("reservation_released"):
@@ -1233,8 +1246,8 @@ def cleanup_report(row, worker=None, *, home=None):
         action = "The approval receipt does not match. Ask cloud support to check the original approval."
         next_call = None
     elif row.get("observation_failed"):
-        action = f"The status lookup failed. The running gateway checks again every {RECHECK_S} s."
-        next_call = "dot_bridge env gc"
+        look, next_call = _next_look(worker, home)
+        action = f"The status lookup failed. {look}"
     elif row.get("approval") and not row.get("published") and not row.get("approval_failed"):
         from .cloud_worker_env import name_update_calls
 
@@ -1253,16 +1266,13 @@ def cleanup_report(row, worker=None, *, home=None):
         reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
         and phase != "deleted"
     ):
-        action = f"The running gateway or worker checks again every {RECHECK_S} s. No support request is needed."
+        look, call = _next_look(worker, home)
+        action = f"No support request is needed. {look}"
         next_call = None
         if worker and row.get("closed") and not row.get("onboarding_thread") and row.get("discard_revision") is None:
-            next_call = f"dot_bridge env gc --recheck {worker}"
-            action += f" To check now, run {next_call}."
-        elif worker:
-            action += f" To check now, run dot_bridge env gc --recheck {worker}."
+            next_call = call
     else:
-        action = f"The running gateway checks again every {RECHECK_S} s. To check now, run dot_bridge env gc."
-        next_call = "dot_bridge env gc"
+        action, next_call = _next_look(worker, home)
     return {
         "state": "cleanup_pending",
         "phase": phase,
@@ -1984,12 +1994,13 @@ class Environments:
 
     def _launch(self, pool, worker, row, root, cancel, config_name=None):
         from .asb import rejected_before_commit
-        from .cloud_worker_env import ConfigService
+        from .cloud_worker_env import ConfigService, look_again
 
         draft = row["mode"] == "draft"
         rejected = set()
         if "compute" in row:
             free_ended(self, row["compute"]["publication"]["config"])
+            look_again(self, row["compute"]["publication"]["config"], pauses=(0,))
         while True:
             with draft_mutex(root) if draft else nullcontext():
                 configs, candidates = [], [None]
