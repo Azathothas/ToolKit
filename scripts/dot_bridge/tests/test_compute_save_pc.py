@@ -1,0 +1,179 @@
+"""Run the PC implementation against recorded Linux answers, without a shell or a Linux filesystem."""
+
+import base64
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import tarfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_lease_locks import live  # noqa: F401
+
+from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save, owner_only
+
+RECORD = Path(__file__).with_name("fixtures") / "compute-save.json"
+
+
+@pytest.fixture(params=["plain", "guest"])
+def pc(request, live, tmp_path, monkeypatch, capsys):  # noqa: F811
+    manager = live.m
+    row = manager.record(HANDLE)
+    row["compute"]["alias"] = "work"
+    if request.param == "guest":
+        row["compute"]["guest_options"] = {}
+    else:
+        row["compute"].pop("guest_options", None)
+    manager._store(HANDLE, row)
+    fixture = json.loads(RECORD.read_bytes())
+    dest = tmp_path / "OneDrive - Work" / "Lease save"
+    state = SimpleNamespace(dest=dest, manager=manager, reads=[], rechecks=[])
+    objects = {name: base64.b64decode(data) for name, data in fixture["objects"].items()}
+
+    def read(path):
+        name = path.rsplit("/", 1)[1]
+        state.reads.append(name)
+        return objects[name]
+
+    state.read = read
+
+    def execute(argv):
+        if argv[:3] == ["rm", "-rf", "--"]:
+            return {"exit_code": 0}
+        assert argv[:3] == ["python3", "-IB", "-c"]
+        script = argv[3]
+        if script == compute_save.save_collect.RECHECK:
+            state.rechecks.append(argv[4:])
+            return {"exit_code": 0, "stdout": ""}
+        if script == compute_checkpoint.READ_RANGE:
+            value = state.read(argv[4])
+            offset, size, total = map(int, argv[5:])
+            assert len(value) == total
+            return {"exit_code": 0, "stdout": base64.b64encode(value[offset : offset + size]).decode("ascii")}
+        assert "\nprepare(Path(" in script
+        answer = fixture["answers"]["credentials" if script.endswith(", True)") else "default"]
+        raw = json.dumps(answer, sort_keys=True).encode()
+        objects["manifest"] = raw
+        return {"exit_code": 0, "stdout": json.dumps({"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})}
+
+    monkeypatch.setattr(manager.service, "execute", lambda env, argv, **kw: execute(argv))
+    monkeypatch.setattr(manager.service, "read_file", lambda env, path, **kw: state.read(path))
+    monkeypatch.setattr(compute_guest, "direct", lambda manager, row, argv, **kw: execute(argv))
+    monkeypatch.setattr(compute_checkpoint, "machine_proof", lambda *a: None)
+    monkeypatch.setattr(compute_save, "check_machine", lambda *a: None)
+    monkeypatch.setattr("dot_bridge.env_access.Environments", lambda *a: manager)
+
+    def command(action="save", *args):
+        argv = [action, "work", *(["--save"] if action == "down" else []), str(dest), *args]
+        code = cli.main(["--codex-home", str(manager.home), "compute", *argv])
+        return code, json.loads(capsys.readouterr().out)
+
+    state.command = command
+    return state
+
+
+def test_recorded_linux_names_stay_inside_the_archive(pc):
+    code, receipt = pc.command()
+    assert code == 0, receipt
+    pinned = Path(receipt["snapshot_manifest"])
+    manifest = json.loads(pinned.read_bytes())
+    assert manifest == json.loads((pc.dest / "manifest.json").read_bytes())
+    (repo,) = manifest["repositories"]
+    assert repo["path"] == "workspace/project"
+    assert repo["bundles"] and repo["staged"]["bytes"] and repo["unstaged"]["bytes"]
+    for item in compute_save.artifacts(manifest):
+        value = (pc.dest / "objects" / item["sha256"]).read_bytes()
+        assert hashlib.sha256(value).hexdigest() == item["sha256"]
+    # The complete PC-side tree is independent of the lease's path syntax.
+    assert {p.name for p in pc.dest.iterdir()} - {".save.lock"} == {
+        ".lease-" + HANDLE,
+        "objects",
+        "recipes",
+        "manifest.json",
+        "restore.sh",
+    }
+    assert not list((pc.dest / (".lease-" + HANDLE)).iterdir())
+    assert all(p.is_file() and compute_save.DIGEST.fullmatch(p.name) for p in (pc.dest / "objects").iterdir())
+    assert list((pc.dest / "recipes").iterdir()) == [pinned.parent]
+    assert {p.name for p in pinned.parent.iterdir()} == {"steps", "manifest.json", "files.tar"}
+    with tarfile.open(pinned.parent / "files.tar", encoding="utf-8", errors="surrogateescape") as archive:
+        paths = set(archive.getnames())
+        expected = {
+            "home/" + name for name in ("note", "two\nlines", "a:b", "final.", "CON", "case", "CASE", "raw-\udcff")
+        }
+        assert paths == expected | {"home/shortcut", "workspace/" + "long-" * 30 + "/" + "deep-" * 30 + "/leaf"}
+        for path in expected:
+            assert archive.extractfile(path).read() == path[5:].encode("utf-8", "surrogateescape")
+        assert archive.getmember("home/shortcut").issym()
+        assert archive.getmember("home/shortcut").linkname == "raw-\udcff"
+        assert b"home/raw-\xff" in (pinned.parent / "steps").read_bytes()
+
+
+def test_retry_refetches_only_the_damaged_object(pc):
+    assert pc.command()[0] == 0
+    pc.reads.clear()
+    assert pc.command()[0] == 0
+    assert pc.reads == ["manifest"]
+    digest = hashlib.sha256(b"note").hexdigest()
+    obj = pc.dest / "objects" / digest
+    obj.write_bytes(b"oops")
+    pc.reads.clear()
+    assert pc.command()[0] == 0
+    assert pc.reads == ["manifest", digest]
+    assert obj.read_bytes() == b"note"
+
+
+def test_two_saves_to_one_folder(pc):
+    entered, release = threading.Event(), threading.Event()
+    original = pc.read
+
+    def hold(path):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(20)
+        return original(path)
+
+    pc.read = hold
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(compute_save.save, pc.manager, HANDLE, pc.dest)
+        try:
+            assert entered.wait(20)
+            code, receipt = pc.command()
+            assert code == 1 and receipt["state"] == "failed"
+        finally:
+            release.set()
+        winner, code = first.result(timeout=20)
+    assert code == 0 and Path(winner["snapshot_manifest"]).is_file()
+
+
+def test_full_destination_preserves_previous_receipt(pc, monkeypatch):
+    code, receipt = pc.command()
+    assert code == 0
+    previous = Path(receipt["manifest"]).read_bytes()
+    original = os.replace
+
+    def full(src, dst):
+        if Path(dst) == pc.dest / "manifest.json":
+            raise OSError(errno.ENOSPC, "destination full")
+        return original(src, dst)
+
+    monkeypatch.setattr(os, "replace", full)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    code, failure = pc.command("down", "--include-credentials")
+    assert code == 1 and "destination full" in failure["detail"]
+    assert (pc.dest / "manifest.json").read_bytes() == Path(receipt["snapshot_manifest"]).read_bytes() == previous
+
+
+def test_credential_save_sets_private_directory_and_files(pc):
+    code, receipt = pc.command("save", "--include-credentials")
+    assert code == 0, receipt
+    obj = pc.dest / "objects" / hashlib.sha256(b"fixture private bytes").hexdigest()
+    assert obj.read_bytes() == b"fixture private bytes"
+    assert all(
+        not owner_only.shared(p) for p in (pc.dest, pc.dest / "objects", obj, Path(receipt["snapshot_manifest"]))
+    )

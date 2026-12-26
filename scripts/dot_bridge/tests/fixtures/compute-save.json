@@ -1,0 +1,330 @@
+{
+  "answers": {
+    "credentials": {
+      "directories": [],
+      "files": [
+        {
+          "blocks": [
+            "90895f9db6c63ff8c6e108706d3e09a457756866453615c90e0e659124ede114"
+          ],
+          "bytes": 21,
+          "mode": 384,
+          "path": "home/.env",
+          "sha256": "90895f9db6c63ff8c6e108706d3e09a457756866453615c90e0e659124ede114"
+        },
+        {
+          "blocks": [
+            "d35114736c127b0a4f015cdeba5f9fb667982e398391d51ae1e16d1c499bfef2"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/CASE",
+          "sha256": "d35114736c127b0a4f015cdeba5f9fb667982e398391d51ae1e16d1c499bfef2"
+        },
+        {
+          "blocks": [
+            "a3dbc4b644a9a2c51e74509ded5c46ccf31d84c65ca417fe0126af1555c66ceb"
+          ],
+          "bytes": 3,
+          "mode": 384,
+          "path": "home/CON",
+          "sha256": "a3dbc4b644a9a2c51e74509ded5c46ccf31d84c65ca417fe0126af1555c66ceb"
+        },
+        {
+          "blocks": [
+            "6783a31eabf68ccc0660f935c0826282bdd2241f3a80a9f2d10d59aea9ebb5d8"
+          ],
+          "bytes": 3,
+          "mode": 384,
+          "path": "home/a:b",
+          "sha256": "6783a31eabf68ccc0660f935c0826282bdd2241f3a80a9f2d10d59aea9ebb5d8"
+        },
+        {
+          "blocks": [
+            "bbfcd4160a1e8674dac62292ae48be4785262ad7078f9ec11b74a254ce70fa06"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/case",
+          "sha256": "bbfcd4160a1e8674dac62292ae48be4785262ad7078f9ec11b74a254ce70fa06"
+        },
+        {
+          "blocks": [
+            "e56f53b9ed25141a30dde219d8f80478c8db407b98ab456420f87cd8731c84bb"
+          ],
+          "bytes": 6,
+          "mode": 384,
+          "path": "home/final.",
+          "sha256": "e56f53b9ed25141a30dde219d8f80478c8db407b98ab456420f87cd8731c84bb"
+        },
+        {
+          "blocks": [
+            "edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/note",
+          "sha256": "edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8"
+        },
+        {
+          "blocks": [
+            "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+          ],
+          "bytes": 5,
+          "mode": 384,
+          "path": "home/raw-\udcff",
+          "sha256": "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+        },
+        {
+          "blocks": [
+            "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+          ],
+          "bytes": 5,
+          "mode": 511,
+          "path": "home/shortcut",
+          "sha256": "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d",
+          "type": "symlink"
+        },
+        {
+          "blocks": [
+            "edc8c1284585d703bec48f34f842bd911200142ddd602264c77df65168abae1d"
+          ],
+          "bytes": 9,
+          "mode": 384,
+          "path": "home/two\nlines",
+          "sha256": "edc8c1284585d703bec48f34f842bd911200142ddd602264c77df65168abae1d"
+        },
+        {
+          "blocks": [
+            "a626bf0d5b57865ee8e1c91b944c82564496d67523639027676d0f7f90373825"
+          ],
+          "bytes": 9,
+          "mode": 384,
+          "path": "workspace/long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-/deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-/leaf",
+          "sha256": "a626bf0d5b57865ee8e1c91b944c82564496d67523639027676d0f7f90373825"
+        }
+      ],
+      "repositories": [
+        {
+          "bare": false,
+          "branch": "refs/heads/main",
+          "bundles": [
+            {
+              "blocks": [
+                "e95e0d5d58061094c5b1d65e4c46dcbdc1ab5a94654a0e3c558a6971d26fe53c"
+              ],
+              "bytes": 320,
+              "kind": "local",
+              "sha256": "e95e0d5d58061094c5b1d65e4c46dcbdc1ab5a94654a0e3c558a6971d26fe53c"
+            }
+          ],
+          "format": "sha1",
+          "head": "1751bcd7f4dfbdab2507420b6143d30ff424735e",
+          "modes": {
+            "tracked": 384
+          },
+          "path": "workspace/project",
+          "refs": {
+            "refs/heads/main": "1751bcd7f4dfbdab2507420b6143d30ff424735e"
+          },
+          "shallow": [],
+          "staged": {
+            "blocks": [
+              "3dbe8d0ad5a74f7abd5859eae15592c00a5da0337937c03db5a00202e6c9093a"
+            ],
+            "bytes": 181,
+            "sha256": "3dbe8d0ad5a74f7abd5859eae15592c00a5da0337937c03db5a00202e6c9093a"
+          },
+          "stash_messages": [],
+          "stashes": [],
+          "unstaged": {
+            "blocks": [
+              "4321a8be64f504d31a34903e0d202ff613a22c1a6b736617ac21f6f904027e85"
+            ],
+            "bytes": 184,
+            "sha256": "4321a8be64f504d31a34903e0d202ff613a22c1a6b736617ac21f6f904027e85"
+          }
+        }
+      ],
+      "roots": [
+        "/workspace",
+        "/home",
+        "/shm"
+      ],
+      "skipped": [
+        {
+          "partial": false,
+          "path": "/workspace/project/.git",
+          "reason": "Git metadata"
+        }
+      ],
+      "version": 1
+    },
+    "default": {
+      "directories": [],
+      "files": [
+        {
+          "blocks": [
+            "d35114736c127b0a4f015cdeba5f9fb667982e398391d51ae1e16d1c499bfef2"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/CASE",
+          "sha256": "d35114736c127b0a4f015cdeba5f9fb667982e398391d51ae1e16d1c499bfef2"
+        },
+        {
+          "blocks": [
+            "a3dbc4b644a9a2c51e74509ded5c46ccf31d84c65ca417fe0126af1555c66ceb"
+          ],
+          "bytes": 3,
+          "mode": 384,
+          "path": "home/CON",
+          "sha256": "a3dbc4b644a9a2c51e74509ded5c46ccf31d84c65ca417fe0126af1555c66ceb"
+        },
+        {
+          "blocks": [
+            "6783a31eabf68ccc0660f935c0826282bdd2241f3a80a9f2d10d59aea9ebb5d8"
+          ],
+          "bytes": 3,
+          "mode": 384,
+          "path": "home/a:b",
+          "sha256": "6783a31eabf68ccc0660f935c0826282bdd2241f3a80a9f2d10d59aea9ebb5d8"
+        },
+        {
+          "blocks": [
+            "bbfcd4160a1e8674dac62292ae48be4785262ad7078f9ec11b74a254ce70fa06"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/case",
+          "sha256": "bbfcd4160a1e8674dac62292ae48be4785262ad7078f9ec11b74a254ce70fa06"
+        },
+        {
+          "blocks": [
+            "e56f53b9ed25141a30dde219d8f80478c8db407b98ab456420f87cd8731c84bb"
+          ],
+          "bytes": 6,
+          "mode": 384,
+          "path": "home/final.",
+          "sha256": "e56f53b9ed25141a30dde219d8f80478c8db407b98ab456420f87cd8731c84bb"
+        },
+        {
+          "blocks": [
+            "edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8"
+          ],
+          "bytes": 4,
+          "mode": 384,
+          "path": "home/note",
+          "sha256": "edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8"
+        },
+        {
+          "blocks": [
+            "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+          ],
+          "bytes": 5,
+          "mode": 384,
+          "path": "home/raw-\udcff",
+          "sha256": "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+        },
+        {
+          "blocks": [
+            "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d"
+          ],
+          "bytes": 5,
+          "mode": 511,
+          "path": "home/shortcut",
+          "sha256": "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d",
+          "type": "symlink"
+        },
+        {
+          "blocks": [
+            "edc8c1284585d703bec48f34f842bd911200142ddd602264c77df65168abae1d"
+          ],
+          "bytes": 9,
+          "mode": 384,
+          "path": "home/two\nlines",
+          "sha256": "edc8c1284585d703bec48f34f842bd911200142ddd602264c77df65168abae1d"
+        },
+        {
+          "blocks": [
+            "a626bf0d5b57865ee8e1c91b944c82564496d67523639027676d0f7f90373825"
+          ],
+          "bytes": 9,
+          "mode": 384,
+          "path": "workspace/long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-/deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-deep-/leaf",
+          "sha256": "a626bf0d5b57865ee8e1c91b944c82564496d67523639027676d0f7f90373825"
+        }
+      ],
+      "repositories": [
+        {
+          "bare": false,
+          "branch": "refs/heads/main",
+          "bundles": [
+            {
+              "blocks": [
+                "e95e0d5d58061094c5b1d65e4c46dcbdc1ab5a94654a0e3c558a6971d26fe53c"
+              ],
+              "bytes": 320,
+              "kind": "local",
+              "sha256": "e95e0d5d58061094c5b1d65e4c46dcbdc1ab5a94654a0e3c558a6971d26fe53c"
+            }
+          ],
+          "format": "sha1",
+          "head": "1751bcd7f4dfbdab2507420b6143d30ff424735e",
+          "modes": {
+            "tracked": 384
+          },
+          "path": "workspace/project",
+          "refs": {
+            "refs/heads/main": "1751bcd7f4dfbdab2507420b6143d30ff424735e"
+          },
+          "shallow": [],
+          "staged": {
+            "blocks": [
+              "3dbe8d0ad5a74f7abd5859eae15592c00a5da0337937c03db5a00202e6c9093a"
+            ],
+            "bytes": 181,
+            "sha256": "3dbe8d0ad5a74f7abd5859eae15592c00a5da0337937c03db5a00202e6c9093a"
+          },
+          "stash_messages": [],
+          "stashes": [],
+          "unstaged": {
+            "blocks": [
+              "4321a8be64f504d31a34903e0d202ff613a22c1a6b736617ac21f6f904027e85"
+            ],
+            "bytes": 184,
+            "sha256": "4321a8be64f504d31a34903e0d202ff613a22c1a6b736617ac21f6f904027e85"
+          }
+        }
+      ],
+      "roots": [
+        "/workspace",
+        "/home",
+        "/shm"
+      ],
+      "skipped": [
+        {
+          "partial": false,
+          "path": "/workspace/project/.git",
+          "reason": "Git metadata"
+        }
+      ],
+      "version": 1
+    }
+  },
+  "objects": {
+    "18484ee588ef5fc2f72000f606920136f45ab8a8abc7b80e05762e2f43e6840d": "cmF3Lf8=",
+    "3dbe8d0ad5a74f7abd5859eae15592c00a5da0337937c03db5a00202e6c9093a": "ZGlmZiAtLWdpdCBhL3RyYWNrZWQgYi90cmFja2VkCmluZGV4IGRmOTY3Yjk2YTU3OWU0NWExOGI4MjUxNzMyZDE2ODA0YjJlNTZhNTUuLjE5ZDljYzg1ODRhYzJjN2RjZjU3ZDI2ODAzNzVlODBmMDk5ZGM0ODEgMTAwNjQ0Ci0tLSBhL3RyYWNrZWQKKysrIGIvdHJhY2tlZApAQCAtMSArMSBAQAotYmFzZQorc3RhZ2VkCg==",
+    "4321a8be64f504d31a34903e0d202ff613a22c1a6b736617ac21f6f904027e85": "ZGlmZiAtLWdpdCBhL3RyYWNrZWQgYi90cmFja2VkCmluZGV4IDE5ZDljYzg1ODRhYzJjN2RjZjU3ZDI2ODAzNzVlODBmMDk5ZGM0ODEuLmQyNmIzM2RhZWExZWQ5ODIzYTE4OTk5MmJiYTM4ZmJjOTEzNDgzYzEgMTAwNjQ0Ci0tLSBhL3RyYWNrZWQKKysrIGIvdHJhY2tlZApAQCAtMSArMSBAQAotc3RhZ2VkCit3b3JraW5nCg==",
+    "6783a31eabf68ccc0660f935c0826282bdd2241f3a80a9f2d10d59aea9ebb5d8": "YTpi",
+    "90895f9db6c63ff8c6e108706d3e09a457756866453615c90e0e659124ede114": "Zml4dHVyZSBwcml2YXRlIGJ5dGVz",
+    "a3dbc4b644a9a2c51e74509ded5c46ccf31d84c65ca417fe0126af1555c66ceb": "Q09O",
+    "a626bf0d5b57865ee8e1c91b944c82564496d67523639027676d0f7f90373825": "bG9uZyBwYXRo",
+    "bbfcd4160a1e8674dac62292ae48be4785262ad7078f9ec11b74a254ce70fa06": "Y2FzZQ==",
+    "d35114736c127b0a4f015cdeba5f9fb667982e398391d51ae1e16d1c499bfef2": "Q0FTRQ==",
+    "e56f53b9ed25141a30dde219d8f80478c8db407b98ab456420f87cd8731c84bb": "ZmluYWwu",
+    "e95e0d5d58061094c5b1d65e4c46dcbdc1ab5a94654a0e3c558a6971d26fe53c": "IyB2MiBnaXQgYnVuZGxlCjE3NTFiY2Q3ZjRkZmJkYWIyNTA3NDIwYjYxNDNkMzBmZjQyNDczNWUgcmVmcy9yZXNjdWUvbG9jYWwvMTc1MWJjZDdmNGRmYmRhYjI1MDc0MjBiNjE0M2QzMGZmNDI0NzM1ZQoKUEFDSwAAAAIAAAADmQl4nJXLPQ7CMAxA4T2n8M5iYtLEEkK9SpLaIlJ/pOCiHp8OvQBv+pZnXQQk4YNrDqmE5EmVlQKqJ8R7GYgJQ9EaeXJ5t/fWQdthexd4Xhjb+s1zm17AMRFGjwg3PHN1W5ZmJv88ruSPuB8dBy56owJ4nDM0MDAzMVEoKUpMzk5NYbg/rXra0sonURI7VMWNLmawbHqaFQoA32cN4TV4nEtKLE7lAgAFoAGmGHxeqOuMlU+/E3CNwRF1emyeSgg=",
+    "edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8": "bm90ZQ==",
+    "edc8c1284585d703bec48f34f842bd911200142ddd602264c77df65168abae1d": "dHdvCmxpbmVz"
+  }
+}

@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import posixpath
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from shlex import quote
 import tarfile
 import tempfile
@@ -102,7 +102,7 @@ def commands(manifest):
             # The checkout may put a symlink at this leaf. Unlink it without following it.
             yield "safe_path " + quote(posixpath.dirname(file["path"]))
             base = file["replace_tracked"]
-            name = Path(file["path"]).relative_to(base).as_posix()
+            name = PurePosixPath(file["path"]).relative_to(base).as_posix()
             yield "repo=" + quote(base)
             # Clear cached checkout size before replacing a normalized file with its physical bytes.
             yield "g --literal-pathspecs ls-files --stage -z -- " + quote(name) + " | g update-index -z --index-info"
@@ -133,7 +133,7 @@ def prepare_restore(dest, manifest, data, atomic):
         # The complete directory is published before the manifest can refer to it.
         directory = Path(staging) / "recipe"
         directory.mkdir(mode=0o700)
-        with tarfile.open(directory / "files.tar", "w") as archive:
+        with tarfile.open(directory / "files.tar", "w", encoding="utf-8", errors="surrogateescape") as archive:
             for folder in manifest.get("directories", []):
                 item = tarfile.TarInfo(folder["path"])
                 item.mode, item.type = folder["mode"], tarfile.DIRTYPE
@@ -149,7 +149,7 @@ def prepare_restore(dest, manifest, data, atomic):
                         item.type, item.linkname, item.size = tarfile.LNKTYPE, target, 0
                         archive.addfile(item)
                     elif file.get("type") == "symlink":
-                        target = os.fsdecode(stream.read())
+                        target = stream.read().decode("utf-8", "surrogateescape")
                         resolved = posixpath.normpath(posixpath.join(posixpath.dirname(item.name), target))
                         if resolved.split("/")[0] != item.name.split("/")[0]:
                             raise ValueError("Link target outside recovery tree.")
@@ -157,7 +157,7 @@ def prepare_restore(dest, manifest, data, atomic):
                         archive.addfile(item)
                     else:
                         archive.addfile(item, stream)
-        (directory / "steps").write_bytes(os.fsencode("\n".join(commands(manifest)) + "\n"))
+        (directory / "steps").write_bytes(("\n".join(commands(manifest)) + "\n").encode("utf-8", "surrogateescape"))
         hashes = {}
         for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
             with (directory / name).open("r+b") as stream:
