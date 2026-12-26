@@ -190,6 +190,14 @@ def test_installer_names_a_program_that_runs_the_previous_version(installed, cap
     assert not capsys.readouterr().out
 
 
+def test_installer_does_not_name_the_helper_that_ends_by_itself(installed, monkeypatch, capsys):
+    root, home, _ = installed
+    words = ["python", "-I", "-m", "dot_bridge.compute_spare", str(home), "env-" + "a" * 32]
+    monkeypatch.setattr(updater, "older_processes", lambda _: {7: SimpleNamespace(info={"cmdline": words})})
+    updater.leftovers(str(root.parent), "dot_bridge")
+    assert not capsys.readouterr().out
+
+
 def test_installer_names_a_gateway_that_runs_the_previous_version(installed, monkeypatch, capsys):
     root, home, program = installed
     monkeypatch.setattr(updater, "older_processes", lambda _: {})

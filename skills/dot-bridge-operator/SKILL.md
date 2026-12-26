@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=f00ad856393e7d85d8aeea10c7033135f677493b7f5f7d39fd869f34c550891e -->
+<!-- bridge-sha256: PinnedSha256=acdf38ac31845f8b22577cb3b1fd8db19735101ed17e6b81f5188b3b78abfbde -->
 
 # dot-bridge-operator
 
@@ -2671,7 +2671,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
-| `D/env/compute-spare.{door\|lock\|sock}` | `Workers and cloud` | `compute_spare` | `Door and lock of the helper that opens connections ahead` |
+| `D/env/compute-spare.{door\|lock\|sock\|start}` | `Workers and cloud` | `compute_spare` | `Door and locks of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |

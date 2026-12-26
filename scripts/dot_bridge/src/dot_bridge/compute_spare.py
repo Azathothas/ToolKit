@@ -42,14 +42,20 @@ PROVE_S = 120  # A standing proof counts for 180 s, and a new one takes about 4 
 QUIET_S = 45  # podportal pings each 20 s. After this long without one the connection can be dead.
 AGAIN_S = 60  # After a fault.
 SETUP_S = 120
+START_S = 3  # Until a new helper has its lock.
 
 
 def door(home):
     return home / ".dot_bridge/env/compute-spare.door"
 
 
-def lock(home):
-    return FileLock(str(door(home).with_suffix(".lock")), timeout=0)
+def lock(home, name="lock"):
+    return FileLock(str(door(home).with_suffix("." + name)), timeout=0)
+
+
+def without(home):
+    """The machines whose portal cannot do it, each with the boot in which that was seen."""
+    return json.loads(door(home).read_text(encoding="ascii"))["none"]
 
 
 def wanted(home):
@@ -67,15 +73,18 @@ def wanted(home):
 def start(home, worker, boot):
     """After a login over the portal, beside it: start the helper if none runs. A running one was asked before."""
     with suppress(Exception):
-        with suppress(OSError, ValueError):
-            if json.loads(door(home).read_text(encoding="ascii")).get("none", {}).get(worker) == boot:
+        with suppress(OSError, ValueError, LookupError, TypeError):
+            if without(home).get(worker) == boot:
                 return  # The portal of this machine cannot do it.
-        with lock(home):
-            pass
-        if wanted(home):
+        with lock(home, "start"):  # Of many logins at the same moment one starts it. The others go on.
+            with lock(home):
+                pass
+            if not wanted(home):
+                return
             argv = [sys.executable, "-I", "-m", "dot_bridge.compute_spare", str(home.resolve()), worker]
             env = {name: value for name, value in registry.process.copy().items() if name != compute_ask.TICKET}
             compute_maintenance.detached(argv, env=env)
+            time.sleep(START_S)
 
 
 class Wire:
@@ -117,7 +126,7 @@ class Helper:
     def answer(self, sock):
         with sock, suppress(OSError, ValueError, TypeError):
             sock.settimeout(compute_ask.WAIT_S)
-            once, verb, host, token, build = unpack(self.secret, read_frame(sock)[1])
+            once, verb, host, token, build = unpack(self.secret, read_frame(sock, compute_ask.MOST)[1])
             yes, text, login = False, "", None
             if build != compute_ask.BUILD:
                 self.ending = True  # The next login of the other version starts its own helper.
@@ -192,14 +201,15 @@ class Helper:
 
     @staticmethod
     def identity(manager, row):
-        """What a connection was opened for: the login of the account, and the machine."""
+        """What a connection was opened for: the login of the account, and the machine. While a machine is set up again
+        its record has no portal for some seconds."""
         from .compute_portal import KeptSession
 
         login, member = None, row["compute"]
-        info = member["ssh"]
+        info = member.get("ssh") or {}
         with suppress(Exception):  # Expired: the next connection renews it. Or nobody is signed in.
             login = KeptSession._login(manager.asb)
-        return login, info["origin"], info["host_key"], info["boot_id"], member.get("admission_revision", 0)
+        return login, *map(info.get, ("origin", "host_key", "boot_id")), member.get("admission_revision", 0)
 
     @staticmethod
     def close(ws):
@@ -221,13 +231,17 @@ class Helper:
         rows = {}
         if not (self.ending or compute_switch.is_off(self.home)) and wanted(self.home):
             rows = {w: row for w, row in manager.records(errors={}).items() if now - self.used.get(w, 0) < KEEP_S}
-            rows = {w: row for w, row in rows.items() if row.get("state") == "running" and w not in self.none}
+            rows = {w: row for w, row in rows.items() if row.get("state") == "running" and not self.old(w, row)}
         self.drop(keep=rows)
         for worker, row in rows.items():
             if worker not in self.busy and now >= self.later.get(worker, 0) and not self.good(manager, worker, row):
                 self.busy.add(worker)
                 threading.Thread(target=self.prepare, args=(worker,), daemon=True).start()
         return bool(rows or self.carried or self.busy)
+
+    def old(self, worker, row):
+        """The portal of this machine said since its last boot that it cannot do it."""
+        return worker in self.none and self.none[worker] == (row["compute"].get("ssh") or {}).get("boot_id")
 
     def good(self, manager, worker, row):
         from .compute_admission import proof_age
@@ -294,9 +308,12 @@ class Helper:
                 looked = now
                 if gone():
                     return
-                with suppress(OSError, ValueError):  # Unreadable records say nothing.
-                    if not self.look():
-                        return
+                try:
+                    more = self.look()
+                except Exception:  # noqa: BLE001 - whatever is wrong with one machine, the logins of the others go on
+                    more = self.carried or now - max(self.used.values()) < KEEP_S
+                if not more:
+                    return
 
 
 def listen(home):
@@ -332,6 +349,8 @@ def run(home, worker):
             server.settimeout(1)
             port = server.getsockname()[1] if os.name == "nt" else 0
             helper.used[worker] = time.time()
+            with suppress(OSError, ValueError, LookupError, TypeError):
+                helper.none.update(without(home))
             helper.wake.set()
             atomic_write_text(door(home), f"{port} {helper.secret}", private=True)
             helper.serve(server, compute_maintenance.Home(held).gone)

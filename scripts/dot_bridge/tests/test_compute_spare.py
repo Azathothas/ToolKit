@@ -183,6 +183,35 @@ def test_an_older_portal_means_no_helper(held, peer):  # noqa: F811
     assert held.portal.ahead == 1
 
 
+def test_the_repair_of_one_machine_ends_no_login(held, peer):  # noqa: F811
+    """While the timer sets up its SSH server again, the record of a machine has no portal. That ended the helper, and
+    with it the logins to every machine of the profile."""
+    process = held.start(lazy(peer))
+    argv = helper_argv(held.home, held.portal, "compute", "proxy", held.handle)
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        client.stdin.write(b"hello\n")
+        client.stdin.flush()
+        assert client.stdout.readline() == b"SSH-2.0-x\r\n" and client.stdout.readline() == b"hello\n"
+        wait_for(lambda: held.portal.ahead == 2)
+        time.sleep(1)  # Until the next one waits.
+        path = held.home / ".dot_bridge/env/leases.json"
+        rows = json.loads(path.read_text())
+        rows[held.handle]["compute"]["ssh"].pop("origin")
+        path.write_text(json.dumps(rows))
+        time.sleep(2 * spare.LOOK_S)
+        client.stdin.write(b"still here\n")
+        client.stdin.flush()
+        assert client.stdout.readline() == b"still here\n" and process.poll() is None
+        client.stdin.close()
+
+
+def test_a_machine_without_it_is_remembered_beside_the_others(held, peer):  # noqa: F811
+    """Else two machines with an older portal took turns, and nearly every login started a helper for nothing."""
+    spare.door(held.home).write_text(json.dumps({"none": {"env-" + "e" * 32: "boot-9", held.handle: "boot-0"}}))
+    assert held.start(peer(echo)).wait(20) == 0 and held.portal.ahead == 1
+    assert spare.without(held.home) == {"env-" + "e" * 32: "boot-9", held.handle: "boot-1"}
+
+
 def test_one_helper_for_each_profile(held, peer):  # noqa: F811
     first = held.start(lazy(peer))
     second = held.start(held.portal, ready=0)
@@ -411,6 +440,35 @@ def test_only_who_knows_the_secret_gets_an_answer(desk, who):
     assert desk.look() is (who == "this version")
 
 
+def test_a_stranger_cannot_fill_the_memory_of_the_helper(desk):
+    """On Windows another user of the PC can reach the port. The logins of all machines live in this process."""
+    ends = socket.socketpair()
+    ends[0].sendall(bytes([ask.TALK]) + b"\xff\xff\xff\xff" + b"x")
+    reader = threading.Thread(target=desk.helper.answer, args=(ends[1],))
+    begun = time.monotonic()
+    reader.start()
+    reader.join(5)
+    with ends[0]:
+        assert not reader.is_alive() and time.monotonic() - begun < ask.WAIT_S / 2
+
+
+def test_a_fault_of_the_records_ends_no_login(desk, monkeypatch):
+    monkeypatch.setattr(desk.helper, "look", Mock(side_effect=KeyError("a machine without a portal")))
+    now = [time.time()]
+    monkeypatch.setattr(spare.time, "time", lambda: now[0])
+
+    class Server:
+        def accept(self):
+            now[0] += 1
+            if now[0] > desk.helper.used[HANDLE] + spare.KEEP_S + 60:
+                desk.helper.carried = 0  # The last one is over, and nobody came since.
+            raise TimeoutError
+
+    desk.helper.carried = 1
+    desk.helper.serve(Server(), lambda: False)
+    assert now[0] > desk.helper.used[HANDLE] + spare.KEEP_S + 60 and desk.helper.look.call_count > 100
+
+
 def test_a_door_of_somebody_else_is_no_helper(desk, monkeypatch):
     """After a restart of the PC another program can listen on that port. It cannot know the secret."""
     home = desk.m.home
@@ -451,6 +509,7 @@ def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
     monkeypatch.undo()
     home, started = desk.m.home, Mock()
     monkeypatch.setattr(maintenance, "detached", started)
+    monkeypatch.setattr(spare, "START_S", 0)
     monkeypatch.setenv(ask.TICKET, "secret")
     if why and why.startswith("older portal"):
         spare.door(home).write_text(json.dumps({"none": {HANDLE: "boot-1"}}))
@@ -462,6 +521,20 @@ def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
     if started.called:
         assert started.call_args.args[0][1:4] == ["-I", "-m", "dot_bridge.compute_spare"]
         assert ask.TICKET not in started.call_args.kwargs["env"]
+
+
+def test_of_many_logins_at_the_same_moment_one_starts_it(desk, monkeypatch):
+    """Of 40 logins 33 had started a process of 45 MB each, at the moment when the PC has the most to do."""
+    monkeypatch.undo()
+    started = Mock()
+    monkeypatch.setattr(maintenance, "detached", started)
+    monkeypatch.setattr(spare, "START_S", 1)
+    logins = [threading.Thread(target=spare.start, args=(desk.m.home, HANDLE, "boot-1")) for _ in range(40)]
+    for one in logins:
+        one.start()
+    for one in logins:
+        one.join()
+    assert started.call_count == 1
 
 
 # --- the short start ------------------------------------------------------------------------------------------------

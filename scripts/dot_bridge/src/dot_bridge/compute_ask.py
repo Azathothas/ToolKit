@@ -20,6 +20,7 @@ WAIT_S = 0.5  # For the answer of the helper, which asks nobody.
 FIRST_S = 3  # For the first byte of the machine, which is one round trip away.
 CHUNK = 65536
 TALK, DATA, SAY, END = range(4)
+MOST = 8192  # Until the other side has proven itself. On Windows every program of this PC can reach the port.
 BUILD = f"{__version__} {os.path.dirname(os.path.abspath(__file__))}"
 TICKET = "DOT_BRIDGE_COMPUTE_TICKET"
 RETRY = 75  # As in compute_session.
@@ -59,7 +60,7 @@ def frame(kind, data):
     return bytes([kind]) + len(data).to_bytes(4, "big") + data
 
 
-def read_frame(sock):
+def read_frame(sock, most=None):
     def exactly(count):
         data = bytearray()
         while len(data) < count:
@@ -73,6 +74,8 @@ def read_frame(sock):
         return bytes(data)
 
     head = exactly(5)
+    if most is not None and int.from_bytes(head[1:], "big") > most:
+        raise ConnectionError("this is no helper and no login")
     return head[0], exactly(int.from_bytes(head[1:], "big"))
 
 
@@ -152,7 +155,7 @@ def ask(home, verb, host):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         once = os.urandom(16).hex()
         sock.sendall(frame(TALK, pack(secret, once, verb, host, bridge_env.get(TICKET) or "", BUILD)))
-        same, answer, text = unpack(secret, read_frame(sock)[1])
+        same, answer, text = unpack(secret, read_frame(sock, MOST)[1])
         if (same, answer) != (once, "yes"):
             raise ValueError
         return sock, text
