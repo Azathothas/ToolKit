@@ -256,6 +256,59 @@ def test_create_request_is_private_unrestricted_and_secret_free():
 # --- the service ---
 
 
+class Memory:
+    """The service remembers each key, also when the configuration that it made is deleted."""
+
+    def __init__(self, monkeypatch):
+        self.made, self.deleted, self.lose = {}, set(), 0
+        monkeypatch.setattr(cwe.ConfigService, "find_named", lambda *a: [])
+        monkeypatch.setattr(cwe.ConfigService, "_call", lambda _, method, body, **kw: self.call(method, body))
+        self.service = cwe.ConfigService(FakeAsb([]))
+
+    def call(self, method, body):
+        assert method == "CREATE"
+        cfg = self.made.setdefault(body["idempotency_key"], {"id": f"asenvcfg_{len(self.made)}", "name": body["name"]})
+        if cfg["id"] in self.deleted:
+            raise AsbRpcError("environment resource was not found", rpc_code="NOT_FOUND", status_code=404)
+        if self.lose:
+            self.lose -= 1
+            raise AsbRpcError("lost", status_code=503)
+        return {"config": cfg}
+
+
+def test_a_deleted_configuration_can_be_made_again(monkeypatch):
+    """`configuration pool add` takes the lowest free number, so it met the deleted one each time."""
+    memory, spec = Memory(monkeypatch), cwe.build_spec()
+    first = memory.service.create(spec)["id"]
+    assert memory.service.create(spec)["id"] == first  # A repeat makes no second one.
+    seen = {first}
+    for _ in range(3):
+        memory.deleted |= seen
+        again = memory.service.create(spec)["id"]
+        assert again not in seen and memory.service.create(spec)["id"] == again
+        seen.add(again)
+
+
+def test_a_lost_reply_after_a_delete_makes_no_second_configuration(monkeypatch):
+    memory, spec = Memory(monkeypatch), cwe.build_spec()
+    memory.deleted.add(memory.service.create(spec)["id"])
+    memory.lose = 1
+    with pytest.raises(AsbRpcError, match="lost"):
+        memory.service.create(spec)
+    made = len(memory.made)
+    assert memory.service.create(spec)["id"] not in memory.deleted and len(memory.made) == made
+
+
+def test_the_first_key_is_the_one_of_all_releases_and_the_attempts_have_an_end(monkeypatch):
+    spec = cwe.build_spec()
+    assert spec.create_request()["idempotency_key"] == spec.create_request(0)["idempotency_key"]
+    memory = Memory(monkeypatch)
+    memory.deleted = {f"asenvcfg_{n}" for n in range(100)}
+    with pytest.raises(AsbRpcError, match="not found"):
+        memory.service.create(spec)
+    assert len(memory.made) == cwe.CREATE_ATTEMPTS
+
+
 def test_create_refuses_a_second_config_with_the_name():
     asb = FakeAsb([ready_config()])
     with pytest.raises(cwe.CloudEnvConfigError, match="already exists"):

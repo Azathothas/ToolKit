@@ -58,6 +58,7 @@ from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
+CREATE_ATTEMPTS = 20  # Deleted configurations of one name and setup that the service still remembers.
 CONFIG_NAME = "dot-bridge cloud worker"
 # The setup of each release in release order: build_spec().fingerprint of its tag. test_setup_recipe.py checks the tags.
 # A configuration with one of them is usable. Never remove an entry, because existing configurations keep their setup.
@@ -425,7 +426,9 @@ class ConfigSpec:
     def fingerprint(self) -> str:
         return content_fingerprint(self.install_script, self.start_skill, self.cwd)
 
-    def create_request(self) -> dict[str, Any]:
+    def create_request(self, attempt: int = 0) -> dict[str, Any]:
+        # Attempt 0 has the key of all releases. The next ones are as fixed as the first.
+        key = self._key_prefix() + self.fingerprint + (f":{attempt}" if attempt else "")
         return {
             "name": self.name,
             "description": self.description,
@@ -439,7 +442,7 @@ class ConfigSpec:
             "repositories": {"values": []},
             "share_settings": SHARE_PRIVATE,
             # A fixed key per content: a retried create cannot make a second config.
-            "idempotency_key": str(uuid.uuid5(uuid.NAMESPACE_URL, self._key_prefix() + self.fingerprint)),
+            "idempotency_key": str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
         }
 
     def portal_fields(self):
@@ -896,6 +899,19 @@ class ConfigService:
             raise CloudEnvConfigError("ReadConfig returned no config.")
         return cfg
 
+    def _create(self, spec):
+        """The service answers a known key from its memory, also after somebody deleted that configuration. Then it says
+        that nothing is there and makes nothing (measured 2026-12-26, 8 hours after the delete). The next fixed key makes
+        a new one. A repeat after a lost reply takes the same way and finds the same configuration."""
+        from .compute_draft import absent
+
+        for attempt in range(CREATE_ATTEMPTS):
+            try:
+                return self._call("CREATE", spec.create_request(attempt), timeout=120.0)
+            except AsbRpcError as exc:
+                if attempt + 1 == CREATE_ATTEMPTS or not absent(exc):
+                    raise
+
     def create(self, spec: ConfigSpec) -> dict[str, Any]:
         existing = self.find_named(spec.name)
         if existing:
@@ -903,7 +919,7 @@ class ConfigService:
                 f"A config named {spec.name!r} already exists; use `configuration update`.",
                 details={"count": len(existing)},
             )
-        res = self._call("CREATE", spec.create_request(), timeout=120.0)
+        res = self._create(spec)
         cfg = _field(res, "config")
         if not isinstance(cfg, dict) or not cfg.get("id"):
             raise CloudEnvConfigError("CreateConfig returned no config id.")
