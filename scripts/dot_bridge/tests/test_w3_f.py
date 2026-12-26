@@ -628,3 +628,33 @@ def test_foreground_pool_preserves_invalid_saved_configuration(base):
     with pytest.raises(ValidationError, match="Invalid Dot pool fields"):
         foreground_pool(base, ["one", "two"], "bearer")
     assert path.read_text() == "[null]\n"
+
+
+def test_standalone_pool_recipe_starts_a_listener(base, monkeypatch, tmp_path):
+    import shlex
+    from pathlib import Path
+    from dot_bridge import cli
+
+    manual = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
+    command = manual.split("For a standalone listener use `", 1)[1].split("`", 1)[0]
+    program, *args = shlex.split(command)
+    assert program == "dot_bridge"
+    token_path = tmp_path / "test bearer"
+    token_path.write_text("synthetic")
+    token_path.chmod(0o600)
+    args[args.index("p1,p2")] = "one,two"
+    args[args.index("TOKEN_FILE")] = str(token_path)
+    monkeypatch.setattr(cli, "resolve_profile", lambda **_: base)
+    create = cli.create_http_server
+
+    class Listening(BaseException):
+        pass
+
+    def listen(dispatcher, config):
+        with create(dispatcher, config) as server:
+            assert server.state.dot_pool.config.labels == ("one", "two")
+        raise Listening
+
+    monkeypatch.setattr(cli, "create_http_server", listen)
+    with pytest.raises(Listening):
+        cli.main([*args, "--port", "0"])

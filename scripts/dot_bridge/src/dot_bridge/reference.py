@@ -1772,10 +1772,12 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 `dot_bridge gateway start`. Use `dot_bridge gateway status` for member limits, resets and recent requests
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
-For a standalone listener use `serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
-One unbound bearer authorizes the named profiles. The gateway saves its pool for restart and replay inspection.
+For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
-Existing standalone grants still work with `serve --dot-pool dev`.
+Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
+Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
+For an immediate limit refusal on a streaming request, send the HTTP header `X-Dot-Bridge-Limit-Wait: 0`.
 
 For users of one workspace, set `member_key` to `workspace_user` in the standalone pool entry.
 
