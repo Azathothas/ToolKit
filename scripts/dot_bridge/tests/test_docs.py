@@ -337,3 +337,11 @@ def test_env_decision_table():
     table = guide.partition("| I want to… | Use this |")[2].split("\n\n", 1)[0]
     for issue, command in rows.items():
         assert any(f"#{issue}" in line and command in line for line in table.splitlines())
+
+
+def test_copy_guide_covers_all_three_routes(spec):
+    manual = dict(docs.outputs(spec))[docs.BRIDGE / "README.md"]
+    guide = manual.split("### Copy a file or directory\n", 1)[1].split("For a bulk transfer", 1)[0]
+    for destination in ("./data", "other:/workspace/data", "ssh://host/data"):
+        assert f"`dot_bridge compute copy dev:/workspace/data {destination}`" in guide
+    assert examples(guide, spec, set()) == 3

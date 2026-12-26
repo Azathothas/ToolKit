@@ -6133,6 +6133,34 @@ A restart keeps /workspace, the SSH key and the lease. It ends running programs,
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
+### Copy a file or directory
+
+Give the source first and the destination second. Reverse the operands to copy the other way.
+
+| From and to | Command |
+| --- | --- |
+| Lease to PC | `dot_bridge compute copy dev:/workspace/data ./data` |
+| Lease to lease | `dot_bridge compute copy dev:/workspace/data other:/workspace/data` |
+| Lease to outside Linux | `dot_bridge compute copy dev:/workspace/data ssh://host/data` |
+
+A PC copy uses the profile's pinned SSH route. Between remote endpoints, SSH carries setup and progress through
+the PC and the file travels through the existing rendezvous Worker. Keep the command running on the PC. This route
+needs the configured rendezvous operator store, outbound WebSocket access from both ends and OpenSSL on the lease.
+For an outside host, use an SSH alias with a known host key and noninteractive login, or `ssh://user@host:port/path`.
+SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper and its WebSocket
+library and releases the pairing at the end.
+
+A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
+the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
+It publishes each file with private permissions after checking its pieces and the source identity. Quote paths
+with spaces in the shell. In an SSH URL, use `%0A` for a newline.
+
+The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
+and the payload rate. A stream interruption can reconnect twice automatically. Repeat the same command to resume
+from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece and
+removes partial state after publication. Exit 0 confirms completion, 75 means a retryable stream cut exhausted
+its retries, and 130 means interruption at the keyboard. Other failures return a nonzero status.
+
 For a bulk transfer, select the resumable Worker with `dot_bridge compute ssh LEASE --route rendezvous`. For stock
 SSH, scp or rsync, save the output of `dot_bridge compute ssh-config --route rendezvous` and pass that file to
 OpenSSH with -F. To select rendezvous for auto sessions and generated stanzas in one profile, set
