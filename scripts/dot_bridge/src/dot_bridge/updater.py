@@ -515,7 +515,18 @@ def left_behind(tag, homes, launcher):
         return []
     found = []
     for home in homes:
-        for handle, row in Environments(home, None, None).records(errors={}).items():
+        errors, rows = {}, {}
+        try:
+            rows = Environments(home, None, None).records(errors=errors)
+        except BridgeError as exc:
+            errors["the list of all leases"] = exc.code
+        if errors:  # Each of them can be a machine that this step would leave alone.
+            look = command_line([launcher, "--codex-home", home, "compute", "ls"])
+            raise ValueError(
+                f"{tag} does not know leased machines, and records of this computer cannot be read: "
+                f"{', '.join(sorted(errors))}. Nothing was changed. Look at them first: {look}"
+            )
+        for handle, row in rows.items():
             if isinstance(row.get("compute"), dict) and not row.get("reservation_released"):
                 name = row["compute"].get("alias") or handle
                 end = command_line([launcher, "--codex-home", home, "compute", "down", name])

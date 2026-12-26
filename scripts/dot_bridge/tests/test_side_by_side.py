@@ -6,6 +6,7 @@ in a process of its own."""
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -426,6 +427,21 @@ def test_the_way_back_names_the_machines_that_nobody_would_look_after(update, mo
         assert "Nothing was changed" in report["error"] and str(launcher) in report["error"]
         assert "compute" in report["error"] and "down" in report["error"] and "box" in report["error"]
     assert all("nobody renews box" in text and "6 hours" in text for text in asked)
+
+
+@pytest.mark.parametrize("broken", ["one record", "the file"])
+def test_a_record_that_cannot_be_read_stops_the_way_back(update, monkeypatch, broken):
+    """It can be a machine with files, and nobody would hear that it is left alone."""
+    args, root, home, launcher = update
+    monkeypatch.setattr(updater, "release", lambda _: TAG + "0.1.19")
+    monkeypatch.setattr(env_access, "REGISTRY_READ_WAIT_S", 0)
+    text = json.dumps({HANDLE: {"mode": "of a later release", "compute": {"alias": "box"}}})
+    leases(home).write_text(text if broken == "one record" else text[:-9])
+    report = updater.update_release(args, ask=lambda text: True)
+    assert "cannot be read" in report["error"] and "Nothing was changed" in report["error"]
+    assert (HANDLE if broken == "one record" else "the list of all leases") in report["error"]
+    assert re.search(r"compute\W+ls", report["error"]) and str(launcher) in report["error"]
+    assert not (root / VERSIONS).exists()
 
 
 @pytest.mark.parametrize("tag, dry_run", [("0.1.19", True), ("0.2.0", False), ("2.0.0", False)])

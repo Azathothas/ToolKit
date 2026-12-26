@@ -35,6 +35,7 @@ from .cloud_worker_env import (
     build_spec,
     clear_resolution_cache,
     compute_config_name,
+    config_view,
     configured_uses,
     made_here,
     name_update_error,
@@ -264,6 +265,10 @@ def _container_on(manager, root, home, ident):
     return used == short_hash(ident)
 
 
+def _setup(cfg):
+    return config_view(cfg)["fingerprint"]
+
+
 def _foreign_setup(cfg):
     """A name alone does not prove that this program made it: the setup can hold changes, or be from a later version."""
     return cfg["name"] != OFFLINE_CONFIG_NAME and not verify(cfg, build_spec())["checks"]["content_known"]
@@ -365,6 +370,8 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
                 reason = "the configuration changed"
             else:
                 reason = _in_use(manager, root, home, fresh, not_in_use)
+                if not reason and _foreign_setup(fresh) and _setup(fresh) != _setup(cfg):
+                    reason = "its setup changed after the decision, so it can hold work of somebody"
             if reason:
                 row.update(action="keep", reason=reason)
                 return {**report, "status": "stopped"}, 1

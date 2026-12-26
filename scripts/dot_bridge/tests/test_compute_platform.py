@@ -1118,6 +1118,20 @@ def test_no_guest_is_reached_past_the_service_that_ended_its_lease(race, home, c
     assert race.run(Way("tunnel"), Way("portal")) == 77 and race.pumped == [] and race.portal.calls == 0
 
 
+def test_a_lease_that_ends_during_the_login_ends_every_way(race, home, capsys):
+    """`compute down` runs beside a login whose ways are all slow. The way over the tailnet hears of it first."""
+    enrolled(race.m)
+
+    def down():
+        row = race.m.record(HANDLE)
+        row["state"] = "cleanup_pending"
+        race.m._store(HANDLE, row)
+
+    threading.Timer(0.5, down).start()
+    assert race.run(Way("tunnel", 3.5), Way("portal", 3.5)) == 77
+    assert race.pumped == [] and home.calls == 0 and race.took < 3.4 and "lease_ended" in capsys.readouterr().err
+
+
 def test_a_service_that_is_away_does_not_close_the_tailnet(race, home):
     """That is what this way is for: the proof of the last minutes counts, as for every login."""
     enrolled(race.m)
