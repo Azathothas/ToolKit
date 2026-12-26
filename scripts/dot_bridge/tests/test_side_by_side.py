@@ -265,6 +265,7 @@ def read():
 print("ready", flush=True)
 sys.stdin.readline()
 for n in range(count):
+    time.sleep(rnd.random() / 25)  # A waiting process looks for the lock every 50 ms. Without a pause one keeps it.
     rows = read()
     out["broken"] += [h for h, row in mine.items() if plain(rows.get(h)) != row]
     others = plain({h: row for h, row in rows.items() if h not in mine})
@@ -322,6 +323,7 @@ def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_pat
         out, mine = answer(proc)
         print(name, json.dumps(out))
         assert not out["refused"] and not out["broken"] and out["add"] + out["extend"] + out["remove"] == WRITES
+        assert out["others_wrote"] > WRITES // 4  # They really took turns.
         expected |= mine
     assert json.loads(leases(home).read_text(encoding="utf8")) == expected
     # The checks of this release refuse no row that an old one wrote.
