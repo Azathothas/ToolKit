@@ -320,3 +320,20 @@ def test_unregistered_emission_or_path(monkeypatch, spec, change):
     monkeypatch.setattr(Path, "read_text", mutated)
     with pytest.raises(ValueError, match="profiles.py"):
         audit(spec)
+
+
+def test_env_decision_table():
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    guide = manual.split("### Direct `env` commands\n", 1)[1].split("\n### ", 1)[0]
+    rows = {
+        "117": 'environment="machine"',
+        "116": "--size",
+        "118": "compute checkpoint",
+        "120": "compute attach",
+        "121": "rsync",
+        "122": "compute ssh",
+        "126": "env info --worker HANDLE --docker",
+    }
+    table = guide.partition("| I want to… | Use this |")[2].split("\n\n", 1)[0]
+    for issue, command in rows.items():
+        assert any(f"#{issue}" in line and command in line for line in table.splitlines())

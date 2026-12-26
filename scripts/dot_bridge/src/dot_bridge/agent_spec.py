@@ -363,7 +363,8 @@ BATCH_INPUT = "assignments"
 SPAWN_RULE = (
     f"Supply `{SOLO_INPUTS[0]}` and `{SOLO_INPUTS[1]}` for one worker or `{BATCH_INPUT}` for a batch. "
     "Each assignment needs its own name and prompt. A batch can include a shared prompt. "
-    "Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`."
+    "Machine assignments start independent workers by name. Other batches default to the first 58 characters "
+    "of the first assignment name plus `-batch`."
 )
 
 
@@ -371,8 +372,8 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"Start a worker ({'+'.join(SOLO_INPUTS)}) or a batch ({BATCH_INPUT}, named <first assignment>-batch). "
-        f"Spends Dot credits. Limits: {MAX_ASSIGNMENTS} per spawn, {MAX_RUNNING_WORKERS} running per session, "
+        f"{'+'.join(SOLO_INPUTS)} or {BATCH_INPUT}. Separate machine workers. "
+        f"Batch default <first assignment>-batch. Dot credits. {MAX_ASSIGNMENTS} per spawn, {MAX_RUNNING_WORKERS} running per session, "
         f"{fork_concurrency()} starting per profile"
     )
 

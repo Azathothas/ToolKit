@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=e29c65052f2498d8a4cf6b54a3a77a0ff9ad92b149c8708d3410a79839f6c33f -->
+<!-- bridge-sha256: PinnedSha256=bb45df2a44aaedf806278d07ffae60e2fd7577a66970609f689aa771f1a18efe -->
 
 # dot-bridge
 
@@ -91,7 +91,7 @@ Spawn rejects unknown models and efforts. Dot workers do not support `ultra` or 
 The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. A window of exactly 90% passes. An unconfirmed window remains unknown.
 Receipts, wait pages, results and roster entries show mismatches by assignment name.
 
-Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
+Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches default to the first 58 characters of the first assignment name plus `-batch`.
 
 The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.2-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `bridge_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
 
@@ -525,7 +525,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `ee21292d43b4`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `82066180af49`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -855,7 +855,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### worker_spawn
 
-`Start a worker (name+prompt) or a batch (assignments, named <first assignment>-batch). Spends Dot credits. Limits: 4 per spawn, 8 running per session, 2 starting per profile`
+`name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -887,7 +887,7 @@ Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`.
 
 `worker_spawn({"context_window": 56000, "name": "review", "prompt": "Review the parser"})`
 
-Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
+Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches default to the first 58 characters of the first assignment name plus `-batch`.
 
 Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, machine, model, name, network, outputs, prompt, queue_timeout_s, request_key, require_fresh, root_index, service_tier, tailnet, timeout_s, workdir, workspace, workspace_root`.
 
