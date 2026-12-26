@@ -41,7 +41,7 @@ def exclusion(name):
     name=name.lower()
     if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
     if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
-    if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
+    if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".gitconfig",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
 def path_exclusion(path):
     return next((reason for part in path.parts if (reason:=exclusion(part))),None)
 declared={work/name for name in outputs}

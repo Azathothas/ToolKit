@@ -525,3 +525,16 @@ def test_local_home_files_and_private_platform_state(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "home/.local/share/notes").read_bytes() == data.read_bytes()
     assert not (restored / "home/.local/state/dot-bridge-cloud-worker").exists()
+
+
+def test_gitconfig_requires_credential_choice(machine, tmp_path):
+    setting = machine.home / ".gitconfig"
+    setting.write_text("[example]\n  value = private-value-fixture\n")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["credential"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert not (restored / "home/.gitconfig").exists()
+    assert all(b"private-value-fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
+    assert machine.save("--include-credentials")[0] == 0
