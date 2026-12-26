@@ -83,3 +83,8 @@ def test_new_configuration_checks_inventory_before_creating(tmp_path, monkeypatc
             60,
             False,
         )
+
+
+def test_invalid_cloud_row_names_the_field_and_the_kind():
+    with pytest.raises(BridgeError, match="openai_cloud.*environment_id"):
+        env_access._verified_computers(_backend([_unprovisioned()], cloud_environment_id="env-existing"))

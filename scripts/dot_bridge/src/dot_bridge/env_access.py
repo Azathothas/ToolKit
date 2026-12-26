@@ -427,7 +427,12 @@ def _environment_id(row: Any) -> str:
         ids = [row[k] for k in ("environmentId", "environment_id") if k in row]
         if ids and all(isinstance(v, str) and v and v.strip() == v == ids[0] for v in ids):
             return ids[0]
-    raise BridgeError("Invalid environment identity.", code="environment_unverified")
+    kind = row.get("kind") if isinstance(row, dict) else None
+    label = kind if kind in ("openai_cloud", "user") else "unknown"
+    raise BridgeError(
+        f"The {label} row has a missing, invalid or conflicting environment_id.",
+        code="environment_unverified",
+    )
 
 
 def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment=None) -> str | None:
