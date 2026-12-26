@@ -58,6 +58,7 @@ from .errors import (
     classify_upstream,
     redact_text,
 )
+from .fileio import READ_ATTEMPTS, retry_sharing_violation
 from .registry import process as bridge_env
 from .room_outcome import TurnEvidence
 from .room_protocol import RoomUploads, correction_candidate, verify_correction
@@ -1115,11 +1116,18 @@ class DelegationManager:
     def _saved(self, worker_id):
         if not self.results_root or not re.fullmatch("dlg_[a-f0-9]{16}", worker_id):
             return {}
-        try:
-            path = self.results_root / (worker_id + ".json")
+        path = self.results_root / (worker_id + ".json")
+
+        def read():
+            nonlocal item, age
             with path.open(encoding="utf8") as stream:
                 item = json.load(stream)
                 age = time.time() - os.fstat(stream.fileno()).st_mtime
+
+        item, age = {}, 0.0
+        try:
+            # Its owner may replace the file at this moment, and Windows then refuses to open it.
+            retry_sharing_violation(read, attempts=READ_ATTEMPTS)
             if item["version"] == 1 and item["result"]["id"] == worker_id:
                 result = item["result"]
                 if not result.get("finished_at") and not 0 <= age < OWNER_GRACE_SECONDS:

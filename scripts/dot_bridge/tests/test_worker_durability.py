@@ -1057,3 +1057,31 @@ def test_pending_member_close_of_an_exited_owner_finishes(workers, quick, monkey
         assert row["owner"] == first.team.session
     finally:
         second.close()
+
+
+def test_a_result_is_read_again_while_its_file_is_replaced(wire_client, durable, monkeypatch):
+    from pathlib import Path
+
+    from dot_bridge import fileio
+
+    client, _ = wire_client
+    manager, _ = durable
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", ())
+    result = unarchived(manager, client)
+    path = manager.results_root / (result["id"] + ".json")
+    busy, opened = [PermissionError(13, "in use")] * 2, Path.open
+
+    def in_use(self, *args, **kwargs):
+        if self == path and busy:
+            raise busy.pop()
+        return opened(self, *args, **kwargs)
+
+    monkeypatch.setattr(fileio, "_transient", lambda exc: isinstance(exc, PermissionError))
+    monkeypatch.setattr(Path, "open", in_use)
+    assert manager._saved(result["id"])["text"] == "answer" and not busy
+    # A file that stays closed is still an error, and the file stays.
+    busy.extend([PermissionError(13, "in use")] * 50)
+    with pytest.raises(delegate.DelegationError, match="Unreadable delegation result"):
+        manager._saved(result["id"])
+    busy.clear()
+    assert path.exists()
