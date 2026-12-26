@@ -180,6 +180,40 @@ def test_the_option_reaches_the_server(tmp_path, monkeypatch):
     assert seen == [ALT, SAME_CLASS]
 
 
+@pytest.mark.parametrize(("backend", "effort"), [("dots", "high"), ("codex", "high"), ("codex", "ultra")])
+def test_serve_defaults_reach_http_spawn(tmp_path, monkeypatch, backend, effort):
+    from test_fix_f import codex_bundle
+    from test_r17_p3 import remote
+
+    class Checked(BaseException):
+        pass
+
+    def check(dispatcher, config):
+        bundle = codex_bundle()
+        dispatcher._client_factory = lambda _: bundle
+        account(dispatcher, bundle, tmp_path)
+        page = remote(dispatcher, "principal", "spawn", backend=backend, name="work", prompt="hello")
+        assert (page.get("model"), page.get("effort")) == (ALT, effort), page
+        raise Checked
+
+    monkeypatch.setattr(cli, "create_http_server", check)
+    with pytest.raises(Checked):
+        main(
+            [
+                "--codex-home",
+                str(tmp_path),
+                "serve",
+                "--default-model",
+                ALT,
+                "--default-effort",
+                effort,
+                "--allow-codex-credits",
+                "--mcp-tool-set",
+                "workers",
+            ]
+        )
+
+
 def test_order_stays_in_the_class_of_the_default(tmp_path):
     write_auth_json(tmp_path)
     key = dot_limits.scope(tmp_path)

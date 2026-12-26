@@ -1332,6 +1332,7 @@ class AgentTeam:
         result_root=None,
         default_effort=None,
         default_model=None,
+        codex_default_effort=None,
         fork_seed=None,
         gateway_activity=None,
     ):
@@ -1340,6 +1341,7 @@ class AgentTeam:
 
         effort = default_effort or bridge_env.get("DOT_BRIDGE_DEFAULT_EFFORT", "").strip()
         self.default_effort = validate_worker_effort(effort) if effort else None
+        self.codex_default_effort = codex_default_effort
         self.effort_source = "server --default-effort" if default_effort else "server DOT_BRIDGE_DEFAULT_EFFORT"
         # An operator's choice counts as a named model: a refusal is reported, never replaced.
         model = default_model or bridge_env.get("DOT_BRIDGE_DEFAULT_MODEL", "").strip()
@@ -4218,6 +4220,9 @@ class AgentTeam:
                 )
         return identity
 
+    def _spawn_effort(self, backend):
+        return (self.codex_default_effort if backend == "codex" else None) or self.default_effort
+
     def _request_hash(self, action, args, files, current):
         """Hash caller intent and the same bytes we will deliver. Never persist the file bodies."""
         payload = dict(args)
@@ -4240,7 +4245,7 @@ class AgentTeam:
             # Some unversioned development records already preserved the omission.
             if legacy and payload["backend"] == "dots" and (not previous or "model" in previous):
                 payload.setdefault("model", spec_mod.FORMER_DEFAULT_MODEL)
-            default = (current or {}).get("spawn_defaults", {}).get("effort", self.default_effort)
+            default = (current or {}).get("spawn_defaults", {}).get("effort", self._spawn_effort(payload["backend"]))
             if default:
                 payload.setdefault("effort", default)
             if payload["environment"] == "managed":
@@ -10476,14 +10481,15 @@ class AgentTeam:
                 substitution = {}
                 per_helper = {}
                 effort_source = "requested" if args.get("effort") else None
-                if self.default_effort and "effort" not in args:
-                    args = {**args, "effort": self.default_effort}
+                default_effort = self._spawn_effort(backend)
+                if default_effort and "effort" not in args:
+                    args = {**args, "effort": default_effort}
                     effort_source = "server default"
                 if backend == "dots" and any(a.get("ephemeral") is False for a in (args, *tasks)):
                     raise ValidationError(EPHEMERAL_REFUSAL)
+                if self.default_model and "model" not in args:
+                    args = {**args, "model": self.default_model}
                 if backend == "dots":
-                    if self.default_model and "model" not in args:
-                        args = {**args, "model": self.default_model}
                     home = self.root.parent.parent
 
                     rows = self._catalog(bundle)
@@ -10884,7 +10890,7 @@ class AgentTeam:
                     request_fields={replay_key: fields},
                     original_calls={"1": original_call},
                     request_origins={key: dict(action="spawn", turn=1, name=name)} if key else {},
-                    spawn_defaults={"effort": self.default_effort},
+                    spawn_defaults={"effort": default_effort},
                     model=model,
                     effort=effort,
                     context_window=window if backend == "dots" else window or "default",

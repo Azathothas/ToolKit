@@ -3508,6 +3508,8 @@ def main(argv: list[str] | None = None) -> int:
                 tool_set=args.mcp_tool_set,
                 result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
                 default_effort=worker_default,
+                codex_default_effort=args.default_effort.strip().lower() if args.default_effort else None,
+                default_model=args.default_model,
                 fork_seed=getattr(args, "fork_seed", None),
             )
             force_plane = "room" if args.dots_only else args.force_plane
