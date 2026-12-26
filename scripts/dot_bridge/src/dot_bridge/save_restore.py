@@ -58,8 +58,9 @@ def commands(manifest):
             yield f'g bundle unbundle "$objects/{bundle["sha256"]}" >/dev/null'
         for ref, oid in row["refs"].items():
             yield "g update-ref " + quote(ref) + " " + oid
-        for oid in reversed(row["stashes"]):
-            yield "g update-ref --create-reflog -m 'recovered stash' refs/stash " + oid
+        messages = row.get("stash_messages", ["recovered stash"] * len(row["stashes"]))
+        for oid, message in reversed(list(zip(row["stashes"], messages, strict=True))):
+            yield "g update-ref --create-reflog -m " + quote(message) + " refs/stash " + oid
         if row["branch"]:
             yield "g symbolic-ref HEAD " + quote(row["branch"])
         elif row["head"]:

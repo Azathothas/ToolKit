@@ -375,3 +375,17 @@ def test_local_repository_state_is_named(machine, tmp_path):
     for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
         assert git_bytes(after, *args) == git_bytes(project, *args)
     assert not (after / ".git/hooks/pre-commit").exists()
+
+
+def test_stash_list_matches_source(machine, tmp_path):
+    project = repository(machine.work / "project")
+    for subject in ("first saved change", "second user's change"):
+        (project / "a").write_text(subject)
+        git(project, "stash", "push", "-qm", subject)
+    assert machine.save()[0] == 0
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    for args in (("fsck", "--full"), ("stash", "list"), ("status", "--porcelain"), ("log", "--all")):
+        assert git_bytes(after, *args) == git_bytes(project, *args)

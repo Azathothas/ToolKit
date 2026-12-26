@@ -183,8 +183,15 @@ class Collection:
             if git("for-each-ref", "refs/stash")
             else []
         )
+        row["stash_messages"] = (
+            [os.fsdecode(msg) for msg in git("reflog", "show", "--format=%gs", "refs/stash").split(b"\n")[:-1]]
+            if row["stashes"]
+            else []
+        )
         extra = (
-            git("rev-list", "--reflog", "--not", "--all", *([row["head"]] if row["head"] else [])).decode().splitlines()
+            git("rev-list", "--reflog", "--not", "--all", *row["stashes"], *([row["head"]] if row["head"] else []))
+            .decode()
+            .splitlines()
         )
         row["refs"].update({"refs/rescue/" + oid: oid for oid in extra})
         for ref, oid in list(row["refs"].items()):
