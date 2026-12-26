@@ -2013,11 +2013,6 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-`open_ahead = true` under `[dot_bridge.compute]` in config.toml makes the next login about 1.5 seconds shorter. It is
-off without this line. After a login over the portal a small helper of the bridge then opens one connection to that
-machine ahead. It ends 10 minutes after the last login. There is no helper where the end of the app that starts it would
-end it too, in a profile folder that other users of the computer can write to, and on macOS.
-
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the

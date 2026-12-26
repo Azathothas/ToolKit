@@ -96,7 +96,8 @@ def read_frame(sock):
 def main():
     """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS...
 
-    With PEER_PROOF_S the service proves the lease in so many seconds. Else no proof can be made. The arguments
+    With PEER_HOLDS the helper that holds connections ahead is part of the program. With PEER_PROOF_S the service
+    proves the lease in so many seconds. Else no proof can be made. The arguments
     `--helper HOME HANDLE` are the helper that holds connections ahead. It writes one letter into HOME/placed for each
     one that waits."""
     import os
@@ -106,11 +107,12 @@ def main():
     import db_offline_guard
     import httpx
 
-    from dot_bridge import compute_admission, compute_socket, compute_spare
+    from dot_bridge import compute_admission, compute_ask, compute_socket, compute_spare
     from dot_bridge.__main__ import run
 
     db_offline_guard.install()  # Nothing here leaves the loopback.
     port = int(sys.argv.pop(1))
+    compute_ask.HELPER = "PEER_HOLDS" in os.environ  # It is not part of this release.
     if os.environ.get("PEER_HELPER"):  # The real start, of a helper whose portal is this stand-in too.
         here = [sys.executable, os.path.abspath(__file__), str(port), "--helper"]
         compute_spare.command = lambda home, worker: [*here, str(home), worker]

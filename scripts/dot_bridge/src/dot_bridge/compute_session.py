@@ -1143,16 +1143,14 @@ def proxy(manager, host, route="auto", *, host_plane=False):
                 with suppress(LeaseRowChanged):  # Somebody else saw something newer. This refusal still says why.
                     evidence.commit_read(manager, worker, row)
         raise
-    if route == "auto" and not scoped and hasattr(ws, "wait_ahead"):  # Over the portal.
-        from .compute_ask import opens_ahead
+    portal = route == "auto" and not scoped and hasattr(ws, "wait_ahead")
+    if compute_ask.HELPER and portal and compute_ask.opens_ahead(manager.home):
+        import threading
 
-        if opens_ahead(manager.home):
-            import threading
+        from . import compute_spare
 
-            from . import compute_spare
-
-            spare = (manager.home, worker, info.get("boot_id"))
-            threading.Thread(target=compute_spare.start, args=spare, daemon=True).start()
+        spare = (manager.home, worker, info.get("boot_id"))
+        threading.Thread(target=compute_spare.start, args=spare, daemon=True).start()
     with warnings, nullcontext() if scoped else compute_switch.Watch(manager.home, ws) as watch:
         lost = compute_transport.pump(ws, *compute_transport.stdio())
     lost = getattr(watch, "lost", None) or lost

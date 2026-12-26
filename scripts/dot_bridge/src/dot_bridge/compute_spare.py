@@ -11,7 +11,8 @@ All logins of a profile live in this one process. So it runs only where the end 
 it cannot end it (`start`). Else there is no helper, and each login dials for itself.
 
 It ends KEEP_S after the last login, with the last one that it carries, with its home and with its program.
-Only `open_ahead = true` under [dot_bridge.compute] in config.toml turns it on.
+Only `open_ahead = true` under [dot_bridge.compute] in config.toml turns it on. compute_ask.HELPER is False: it is not
+part of this release.
 """
 
 import contextvars
@@ -108,6 +109,8 @@ def command(home, worker):
 
 def start(home, worker, boot):
     """After a login over the portal, beside it: start the helper if none runs. A running one was asked before."""
+    if not compute_ask.HELPER:
+        return
     with suppress(Exception):
         with suppress(OSError, ValueError, LookupError, TypeError):
             if without(home).get(worker) == boot:
@@ -424,6 +427,8 @@ def listen(home):
 
 
 def run(home, worker):
+    if not compute_ask.HELPER:
+        return
     from .asb import AsbClient
     from .auth import AuthManager
     from .backend import DotsBackendClient
@@ -462,7 +467,7 @@ def run(home, worker):
 
 
 def main(argv):
-    if "--by-windows" in argv:
+    if compute_ask.HELPER and "--by-windows" in argv:
         renewal.runs_by_windows()
     run(Path(argv[0]), argv[1])
 

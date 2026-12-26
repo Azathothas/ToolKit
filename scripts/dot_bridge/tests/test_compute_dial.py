@@ -13,7 +13,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_routes import admitted_row
 
 from dot_bridge import compute_admission as admission
-from dot_bridge import compute_checkpoint, compute_portal
+from dot_bridge import compute_checkpoint, compute_dial, compute_portal
 from dot_bridge import compute_guest as guest
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_lifecycle as lifecycle
@@ -21,11 +21,22 @@ from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
 from dot_bridge.compute_socket import Unreachable
 from dot_bridge.errors import AuthError, BridgeError, ValidationError
+from dot_bridge.msys_paths import MARKER_ENV
 
 ORIGIN = "https://lease.chatgpt.site"
 
 
 # --- what a login costs, and what it never saves ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("verb", ["proxy", "known-host"])
+def test_a_run_of_git_bash_takes_the_complete_command_line(tmp_path, monkeypatch, verb):
+    """That one converts the paths and takes the mark away. Else every program that a login starts inherits it."""
+    monkeypatch.delenv(MARKER_ENV, raising=False)
+    argv = ["--codex-home", str(tmp_path), "compute", verb, "dev.dbr"]
+    assert compute_dial.recognize(argv).handle == "dev.dbr"
+    monkeypatch.setenv(MARKER_ENV, "1")
+    assert compute_dial.recognize(argv) is None
 
 
 def proven(lease, age, **changes):  # noqa: F811

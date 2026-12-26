@@ -5969,11 +5969,6 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-`open_ahead = true` under `[dot_bridge.compute]` in config.toml makes the next login about 1.5 seconds shorter. It is
-off without this line. After a login over the portal a small helper of the bridge then opens one connection to that
-machine ahead. It ends 10 minutes after the last login. There is no helper where the end of the app that starts it would
-end it too, in a profile folder that other users of the computer can write to, and on macOS.
-
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
@@ -7126,7 +7121,6 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
-| `D/env/compute-spare.{door\|lock\|sock\|start}` | `Workers and cloud` | `compute_spare` | `Door and locks of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
