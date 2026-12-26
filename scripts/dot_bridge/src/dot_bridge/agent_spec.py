@@ -151,7 +151,8 @@ MACHINE_RULE = (
 # --- error codes: one message each, shown in results and in the skill ---
 
 MACHINE_HINT = (
-    "For parallel workers, run dot_bridge compute up NAME and dot_bridge machine add NAME --lease NAME, "
+    "For parallel workers, run dot_bridge compute up NAME --add-configuration --ephemeral-tailnet "
+    "and dot_bridge machine add NAME --lease NAME, "
     'then use worker_spawn with environment="machine", machine="NAME" and named assignments.'
 )
 DRAFT_HINT = "Check bridge_capabilities(slot_only=true) before retrying. " + MACHINE_HINT
