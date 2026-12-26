@@ -519,6 +519,7 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+For a Windows PC and Windows SSH host, add `--windows-host`. Use PowerShell 7 locally and Python 3 on the host.
 Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
 `--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 

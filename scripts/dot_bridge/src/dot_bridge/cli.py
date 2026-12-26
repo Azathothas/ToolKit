@@ -406,6 +406,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     remote.add_argument(
         "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host[:port] (default tailnet-host)."
     )
+    remote.add_argument(
+        "--windows-host",
+        action="store_true",
+        help="Generate PowerShell steps for a Windows PC and a Windows SSH host with Python.",
+    )
     remote.add_argument("--ssh-config", metavar="FILE", help="OpenSSH client configuration file for this host.")
     remote.add_argument("--ssh-port", type=int, help="SSH port of the host.")
     remote.add_argument(
@@ -3331,6 +3336,7 @@ def main(argv: list[str] | None = None) -> int:
                 ssh_options=args.ssh_option,
                 connect_timeout=args.connect_timeout,
                 script_files=not args.as_json,
+                windows_host=args.windows_host,
             )
             _emit(data if args.as_json else instructions(data), as_json=args.as_json)
             return 0

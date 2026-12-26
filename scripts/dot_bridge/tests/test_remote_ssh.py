@@ -179,3 +179,39 @@ def test_terminal_plan_keeps_setup_in_a_file(tmp_path, capsys, prepare):
     script = next(tmp_path.rglob("setup.sh"))
     assert str(script) in out and "_install_remote(" in script.read_text()
     assert list(tmp_path.rglob("*.token")) or not prepare
+
+
+def test_windows_host_generates_powershell_and_preserves_local_paths(tmp_path, monkeypatch, capsys):
+    import base64
+
+    home = tmp_path / "a b'$d"
+    home.mkdir()
+    config = home / "ssh config"
+    config.touch()
+    args = ["--codex-home", str(home), "remote-mcp", "box:2222", "--windows-host", "--ssh-config", str(config)]
+    assert main(args) == 0
+    assert "--windows-host" in capsys.readouterr().out
+    connect = next(home.rglob("connect.ps1")).read_text()
+    assert "a b''$d" in connect and "Port=2222" in connect
+    command = re.search(r"-EncodedCommand ([A-Za-z0-9+/=]+)", connect)[1]
+    decoded = base64.b64decode(command).decode("utf-16le")
+    assert "Set-Acl" in decoded and "ReparsePoint" in decoded
+    setup = next(home.rglob("setup.ps1")).read_text()
+    assert "$env:CODEX_HOME" in setup and "$env:DOT_BRIDGE_HTTP_TOKEN" in setup
+    shell = shutil.which("pwsh")
+    if shell:
+        # Parse each script and capture the arguments passed to SSH by the generated connect script.
+        for path in home.rglob("*.ps1"):
+            check = "$e=$null; [void][Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$null,[ref]$e); if($e){exit 1}"
+            subprocess.run(
+                [shell, "-NoProfile", "-Command", "& { " + check + " } " + remote_mcp._ps_quote(str(path))], check=True
+            )
+        capture = (
+            "function ssh { [Console]::Write((ConvertTo-Json -Compress -InputObject $args)); throw 'captured' }; "
+            "try { & "
+            + remote_mcp._ps_quote(str(next(home.rglob("connect.ps1"))))
+            + " } catch { if ($_.Exception.Message -ne 'captured') { throw } }; exit 0"
+        )
+        native = json.loads(subprocess.check_output([shell, "-NoProfile", "-Command", capture]))
+        assert native[:5] == ["-F", str(config), "-o", "Port=2222", "box"]
+        assert native[-2:] == ["-EncodedCommand", command]

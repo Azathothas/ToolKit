@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Print a loopback-only SSH reverse-forward plan for a separate remote Codex home."""
 
+import base64
 import hashlib
 import inspect
 import os
@@ -30,11 +31,39 @@ from .install_mcp import (
 )
 
 
+def _ps_quote(value: str) -> str:
+    # PowerShell also accepts typographic single quotes as delimiters.
+    return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", value) + "'"
+
+
 def _quote(value: str) -> str:
-    if os.name == "nt":
-        # PowerShell treats all five characters as single-quote delimiters.
-        return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", value) + "'"
-    return shlex.quote(value)
+    return _ps_quote(value) if os.name == "nt" else shlex.quote(value)
+
+
+def _windows_stage(remote, stage):
+    # Restrict the home before scp creates any credential. Refuse redirected directories.
+    script = f"""$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $HOME
+$d = [IO.Directory]::CreateDirectory((Join-Path $HOME '{remote}'))
+if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) {{ throw 'Linked remote home' }}
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {{
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+}}
+Set-Acl -LiteralPath $d.FullName -AclObject $acl
+$incoming = [IO.Directory]::CreateDirectory((Join-Path $d.FullName '{stage}'))
+if ($incoming.Attributes -band [IO.FileAttributes]::ReparsePoint) {{ throw 'Linked transfer directory' }}
+foreach ($item in $incoming.EnumerateFileSystemInfos()) {{
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($item.Attributes -band [IO.FileAttributes]::Directory) -or
+        ($item.Name -notin @('token','ca.pem','SKILL.md'))) {{ throw 'Unexpected entry in transfer directory' }}
+}}
+"""
+    return (
+        "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+        + base64.b64encode(script.encode("utf-16le")).decode()
+    )
 
 
 _HOST = r"[a-zA-Z0-9][a-zA-Z0-9.-]*"
@@ -503,7 +532,8 @@ def _install_remote(
         install(home / "catalog.json", catalog)
         install(home / "ca.pem", ca)
         install(token_path, token)
-        install(helper, script.encode(), mode=0o700)
+        if "http_headers_helper" in config:
+            install(helper, script.encode(), mode=0o700)
         install(home / "config.toml", config.replace("$HOME", parent).encode())
     finally:
         if directory is not None:
@@ -547,7 +577,10 @@ def plan(
     ssh_options=(),
     connect_timeout: int | None = None,
     script_files: bool = False,
+    windows_host: bool = False,
 ) -> dict:
+    powershell = windows_host or os.name == "nt"
+    quote = _ps_quote if powershell else shlex.quote
     match = re.fullmatch(rf"((?:{_USER}@)?{_HOST})(?::({_PORT}))?", target)
     if not match:
         raise ValidationError("Use an SSH host alias or [user@]hostname[:port].")
@@ -561,7 +594,7 @@ def plan(
     machine = _ssh_arguments(ssh_config, ssh_port, ssh_options)
     timeout = [] if connect_timeout is None else ["-o", f"ConnectTimeout={connect_timeout}"]
     # Other SSH arguments can reach another machine under the same name. It gets its own token and remote home.
-    identity = "\0".join([target, *machine])
+    identity = "\0".join([target, *machine] + (["windows"] if windows_host else []))
     if port is None:
         port = next((p for p in range(18441, 18541) if _port_free(p)), None)
     if port is None or not 1024 <= port <= 65535 or not _port_free(port):
@@ -585,6 +618,9 @@ def plan(
     # Replace the local provider's env_key with command authentication, retaining usage_url.
     del provider["env_key"]
     provider["auth"] = {"command": "cat", "args": [f"$HOME/{remote}/token"], "timeout_ms": 5000}
+    if windows_host:
+        del provider["auth"]
+        provider["env_key"] = "DOT_BRIDGE_HTTP_TOKEN"
     from .model_health import selected_default
 
     model = selected_default(home, DEFAULT_MODEL)
@@ -600,7 +636,11 @@ def plan(
             "mcp_servers": {
                 "dot_bridge": {
                     "url": base + "/mcp",
-                    "http_headers_helper": f"$HOME/{remote}/mcp-headers.sh",
+                    **(
+                        {"bearer_token_env_var": "DOT_BRIDGE_HTTP_TOKEN"}
+                        if windows_host
+                        else {"http_headers_helper": f"$HOME/{remote}/mcp-headers.sh"}
+                    ),
                     "required": True,
                     "startup_timeout_sec": DEFAULT_STARTUP_TIMEOUT_SEC,
                     "tool_timeout_sec": DEFAULT_TOOL_TIMEOUT_SEC,
@@ -608,20 +648,20 @@ def plan(
             },
         }
     )
-    invoke = "& " if os.name == "nt" else ""
-    bridge = f"{invoke}{_quote(launcher_command())} --codex-home {_quote(str(home))}"
+    invoke = "& " if powershell else ""
+    bridge = f"{invoke}{quote(launcher_command())} --codex-home {quote(str(home))}"
     clear = (
         "Remove-Item Env:DOT_BRIDGE_HTTP_TOKEN -ErrorAction SilentlyContinue"
-        if os.name == "nt"
+        if powershell
         else "unset DOT_BRIDGE_HTTP_TOKEN"
     )
     serve = (
-        f"{bridge} serve --host 127.0.0.1 --port {port} --token-file {_quote(str(token))} "
+        f"{bridge} serve --host 127.0.0.1 --port {port} --token-file {quote(str(token))} "
         f"--default-plane worker --fallback-plane none --mcp-tool-set workers --default-model {model} "
-        f"--default-effort xhigh --log-file {_quote(str(root / 'gateway-access.jsonl'))}"
+        f"--default-effort xhigh --log-file {quote(str(root / 'gateway-access.jsonl'))}"
     )
     options = "".join(
-        " " + (word if re.fullmatch(r"[\w=.:/-]+", word, re.ASCII) else _quote(word)) for word in [*timeout, *machine]
+        " " + (word if re.fullmatch(r"[\w=.:/-]+", word, re.ASCII) else quote(word)) for word in [*timeout, *machine]
     )
     transfer = (
         # The first connection to a machine that just started can fail. ssh accepts options after the host.
@@ -630,24 +670,49 @@ def plan(
         f"&& chmod 700 {remote} && test ! -L {remote}/{stage} && mkdir -p {remote}/{stage} "
         f"&& test ! -L {remote}/{stage}/ca.pem && test ! -L {remote}/{stage}/token "
         f"&& test ! -L {remote}/{stage}/SKILL.md' &&\n"
-        f"scp{options} {_quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
-        f"scp{options} {_quote(str(token))} {target}:{remote}/{stage}/token &&\n"
-        f"scp{options} {_quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
+        f"scp{options} {quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
+        f"scp{options} {quote(str(token))} {target}:{remote}/{stage}/token &&\n"
+        f"scp{options} {quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
     )
-    tunnel = f"{invoke}{_quote(sys.executable)} -I -B {_quote(str(tls / 'relay.py'))} {target} {port}{options}"
+    tunnel = f"{invoke}{quote(sys.executable)} -I -B {quote(str(tls / 'relay.py'))} {target} {port}{options}"
     again = f"{target}{'' if ssh_port is None else f':{ssh_port}'} --port {port}"
     if ssh_config is not None:
-        again += f" --ssh-config {_quote(machine[1])}"
-    again += "".join(f" --ssh-option {_quote(option)}" for option in ssh_options)
+        again += f" --ssh-config {quote(machine[1])}"
+    again += "".join(f" --ssh-option {quote(option)}" for option in ssh_options)
     if connect_timeout is not None:
         again += f" --connect-timeout {connect_timeout}"
+    if windows_host:
+        again += " --windows-host"
+        transfer = " &&\n".join(
+            [
+                f"ssh{options} {target} {_windows_stage(remote, stage)}",
+                *(
+                    f"scp{options} {quote(str(path))} {target}:{remote}/{stage}/{name}"
+                    for path, name in [(tls / "ca.pem", "ca.pem"), (SKILL_PATH, "SKILL.md"), (token, "token")]
+                ),
+            ]
+        )
     payload, bundle_hash, legacy, old_hint = documentation_payload()
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
-    remote_setup = f"""set +x
-python3 - <<'BRIDGE_SETUP' &&
-{inspect.getsource(reconcile)}
+    program = f"""{inspect.getsource(reconcile)}
 {inspect.getsource(_install_remote)}
 _install_remote({", ".join(map(repr, args))}, model={model!r}, effort={effort!r})
+"""
+    if windows_host:
+        # Send ASCII through PowerShell's native pipeline even on a non-UTF-8 Windows console.
+        encoded = base64.b64encode(program.encode()).decode()
+        remote_setup = f"""$ErrorActionPreference = 'Stop'
+"import base64; exec(base64.b64decode('{encoded}'))" | python -I -
+if ($LASTEXITCODE -ne 0) {{ throw 'Remote setup failed' }}
+$env:CODEX_HOME = Join-Path $HOME '{remote}'
+$env:CODEX_CA_CERTIFICATE = Join-Path $env:CODEX_HOME 'ca.pem'
+$env:SSL_CERT_FILE = $env:CODEX_CA_CERTIFICATE
+$env:DOT_BRIDGE_HTTP_TOKEN = [IO.File]::ReadAllText((Join-Path $env:CODEX_HOME 'token')).Trim()
+"""
+    else:
+        remote_setup = f"""set +x
+python3 - <<'BRIDGE_SETUP' &&
+{program.rstrip()}
 BRIDGE_SETUP
 export CODEX_HOME="$HOME/{remote}" &&
 export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.pem"
@@ -665,22 +730,22 @@ export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.p
     if script_files:
         _ensure_private_dir(root)
         directory = Path(tempfile.mkdtemp(prefix="remote-plan-", dir=root))
-        setup = directory / "setup.sh"
+        setup = directory / ("setup.ps1" if windows_host else "setup.sh")
         _atomic_write_text(setup, remote_setup)
-        remote_script = f"{remote}/setup-{stage.removeprefix('.incoming-')}.sh"
-        local_shell = "pwsh -NoProfile -File" if os.name == "nt" else "sh"
-        suffix = ".ps1" if os.name == "nt" else ".sh"
+        remote_script = f"{remote}/setup-{stage.removeprefix('.incoming-')}{setup.suffix}"
+        local_shell = "pwsh -NoProfile -File" if powershell else "sh"
+        suffix = ".ps1" if powershell else ".sh"
         serve_script = directory / ("serve" + suffix)
         connect_script = directory / ("connect" + suffix)
         _atomic_write_text(serve_script, data["serve"] + "\n")
         _atomic_write_text(
             connect_script,
-            transfer + " &&\n" + f"scp{options} {_quote(str(setup))} {target}:{remote_script} &&\n" + tunnel + "\n",
+            transfer + " &&\n" + f"scp{options} {quote(str(setup))} {target}:{remote_script} &&\n" + tunnel + "\n",
         )
         data.update(
             setup_file=str(setup),
-            serve_command=f"{local_shell} {_quote(str(serve_script))}",
-            connect_command=f"{local_shell} {_quote(str(connect_script))}",
+            serve_command=f"{local_shell} {quote(str(serve_script))}",
+            connect_command=f"{local_shell} {quote(str(connect_script))}",
             activate=f". ./{remote_script}",
         )
     return data
@@ -689,7 +754,10 @@ export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.p
 def instructions(data: dict) -> str:
     lines = ["Remote setup script: " + data["setup_file"]]
     if data["token_status"] == "preview":
-        lines += ["Prepare the local token and TLS certificate, then follow the printed commands.\n" + data["prepare"]]
+        lines += [
+            "Prepare a local token and certificate. The next plan starts a loopback gateway, stages the files and opens the SSH tunnel.\n"
+            + data["prepare"]
+        ]
     else:
         lines += [
             "Start the loopback gateway in one local terminal.\n" + data["serve_command"],
