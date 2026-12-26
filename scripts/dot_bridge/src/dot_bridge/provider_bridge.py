@@ -535,7 +535,7 @@ def _render_items(items: list[Any]):
         yield item, _render_prepared(item)
 
 
-def render_turn(items: list[Any]) -> WorkerInput:
+def render_turn(items: list[Any], *, prune_history=False) -> WorkerInput:
     """User content verbatim, other items labelled."""
     blocks = []
     plain = all(as_item(i).get("type") == "message" and as_item(i).get("role") == "user" for i in items)
@@ -544,7 +544,12 @@ def render_turn(items: list[Any]) -> WorkerInput:
             continue
         blocks.append(text if plain else _join([f"[{label}]\n", text]))
     text = _join(blocks, "\n\n")
-    return text if isinstance(text, str) else newest_media(text)
+    if isinstance(text, str):
+        return text
+    if prune_history:
+        return newest_media(text)
+    checked_input(text)
+    return text
 
 
 def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT_TRANSCRIPT_WINDOW_SHARE) -> int:
@@ -3541,25 +3546,6 @@ class WorkerBridge:
                 requested_effort=requested_effort,
             )
 
-        if live is not None:
-            # The client moved on (new message, rewind, lost outputs): the paused turn is abandoned.
-            live.interrupt()
-            live.wait(15)
-            binding.calls = {}
-            binding.handle = None
-
-        if (
-            state == "matched"
-            and binding.failed >= BROKEN_THREAD_TURNS
-            and binding.restarted != full_hashes
-            and environment.mode == "none"
-            and _whole_history(req)
-        ):
-            # Only the thread stands in the way: the same history works on a new one. Each request gets one.
-            log.warning("thread_restarted: %d turns in a row failed, new thread from the history", binding.failed)
-            binding.restarted = full_hashes
-            raise TurnLost()
-
         instructions = developer_instructions(req, environment)
 
         def bootstrap_chars(window):
@@ -3588,12 +3574,12 @@ class WorkerBridge:
             trailing = self._trailing_user(turn_items)
             mode = "replay"
             text = (
-                render_turn(trailing)
+                render_turn(trailing, prune_history=True)
                 if trailing
                 else "The client re-sent the conversation with nothing new; finish your last answer."
             )
         elif state == "new" and all(i.get("type") == "message" and i.get("role") == "user" for i in turn_items):
-            mode, text = "new_turn", render_turn(turn_items)
+            mode, text = "new_turn", render_turn(turn_items, prune_history=True)
         else:
             mode = "bootstrap"
             text = bootstrap("new_generation" if state == "mismatch" else "history", req.context_window)
@@ -3601,6 +3587,25 @@ class WorkerBridge:
         if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
             text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
+        if live is not None:
+            # The client moved on (new message, rewind, lost outputs): the paused turn is abandoned.
+            live.interrupt()
+            live.wait(15)
+            binding.calls = {}
+            binding.handle = None
+
+        if (
+            state == "matched"
+            and binding.failed >= BROKEN_THREAD_TURNS
+            and binding.restarted != full_hashes
+            and environment.mode == "none"
+            and _whole_history(req)
+        ):
+            # Only the thread stands in the way: the same history works on a new one. Each request gets one.
+            log.warning("thread_restarted: %d turns in a row failed, new thread from the history", binding.failed)
+            binding.restarted = full_hashes
+            raise TurnLost()
+
         fresh = state in ("new", "mismatch")
         lost = 0
         if binding.unanswered and not req.receipt:

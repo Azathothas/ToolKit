@@ -600,7 +600,7 @@ def test_budget_of_each_message_and_of_what_goes_out_together(monkeypatch):
     with pytest.raises(media.MediaError) as error:
         parse([msg("one"), result("x", picture(), picture())])
     assert error.value.status_code == 413
-    parts = bridge.render_turn(parse([msg(picture("red")), result("x", picture("blue"))]).items)
+    parts = bridge.render_turn(parse([msg(picture("red")), result("x", picture("blue"))]).items, prune_history=True)
     assert [p.data for p in parts if p.kind == "image"] == [png("blue")] and "[An older attachment" in flat(parts)
 
 
@@ -703,3 +703,21 @@ def test_validate_joined_tool_batch_before_first_submission(monkeypatch):
     with pytest.raises(media.MediaError) as error:
         bridge.WorkerBridge._continue(binding, live, delta)
     assert error.value.status_code == 413 and sent == []
+
+
+def test_live_delta_keeps_all_new_images_or_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "MAX_PARTS", 1)
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    try:
+        items = ["first"]
+
+        def post():
+            return h.post("/v1/responses", {"model": MODEL, "input": items}, {"thread-id": "delta"})
+
+        assert post().status_code == 200
+        items.extend([msg(picture()), msg(picture("red"))])
+        assert post().status_code == 413
+        assert len(h.asb.added) == 1
+    finally:
+        h.stop()
