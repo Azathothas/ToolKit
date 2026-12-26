@@ -644,3 +644,28 @@ def test_worktree_line_endings_survive_git_normalization(machine, tmp_path):
     assert (after / "a").read_bytes() == (repo / "a").read_bytes()
     for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
         assert git_bytes(after, *args) == git_bytes(repo, *args)
+
+
+def test_conflict_preserves_manual_resolution(machine, tmp_path):
+    repo = repository(machine.work / "project")
+    git(repo, "checkout", "-qb", "feature")
+    (repo / "a").write_text("feature")
+    git(repo, "commit", "-qam", "feature")
+    git(repo, "checkout", "main")
+    (repo / "a").write_text("main")
+    git(repo, "commit", "-qam", "main")
+    assert (
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t", "merge", "feature"]).returncode
+        == 1
+    )
+    (repo / "a").write_text("manual resolution in progress")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["worktree: unmerged index"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    assert (after / "a").read_bytes() == (repo / "a").read_bytes()
+    for args in (("log", "--all"), ("stash", "list")):
+        assert git_bytes(after, *args) == git_bytes(repo, *args)
+    git(after, "fsck")

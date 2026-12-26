@@ -321,6 +321,13 @@ class Collection:
                 self.omit(repo / os.fsdecode(name), "git ignored")
 
         if git("ls-files", "--unmerged", "-z"):
+            # Patches cannot represent a multi-stage index. Keep the user's current working bytes.
+            for raw in filter(None, git("ls-files", "-z", "--deduplicate").split(b"\0")):
+                path = repo / os.fsdecode(raw)
+                if os.path.lexists(path) and not path.is_dir():
+                    self.file(path, replace_tracked=repo)
+                else:
+                    self.omit(path, "unmerged worktree deletion or directory", True)
             raise ValueError("unmerged index")
         flags = git("ls-files", "-vz").split(b"\0")
         for entry in flags:
