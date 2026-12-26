@@ -689,6 +689,13 @@ def derive(manager, worker, row):
     else:
         out.update(state="degraded", reason="no_verified_route", next_argv=pre + ["up", "--resume", worker])
     failing = {k for k, c in core.items() if not c.get("ok") and c.get("reason") != "skipped_unconfigured"}
+    if (
+        out["reason"] == "readiness_stale"
+        and out["ssh_argv"]
+        and failing
+        and all(core[key].get("error_class") == Outcome.TRANSIENT.value for key in failing)
+    ):
+        out["next_argv"] = out["ssh_argv"]
     if out["reason"] == "readiness_stale" and failing == {"R8"} and all(r in available for r in ENABLED):
         # The machine and its routes passed. Only the timer is missing, and logins keep working.
         if compute_maintenance.alive(manager.home):

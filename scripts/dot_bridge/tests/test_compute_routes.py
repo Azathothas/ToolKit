@@ -1801,3 +1801,11 @@ def test_json_output_never_holds_back_an_ssh_stream(lease, monkeypatch, capsys, 
     assert cli.main(["--json", "--codex-home", str(lease.m.home), "compute", action, HANDLE]) == 0
     assert seen == [streams]
     assert ('"state": "ready"' in capsys.readouterr().out) is (action == "status")
+
+
+def test_transient_check_keeps_working_ssh_as_the_next_action(lease):  # noqa: F811
+    row = admitted_row(lease)
+    row["compute"]["checks"]["R1"] = {"ok": False, "reason": "service_unreachable", "error_class": "transient"}
+    out = admission.derive(lease.m, HANDLE, row)
+    assert out["state"] == "degraded" and out["ssh_argv"]
+    assert out["next_argv"] == out["ssh_argv"]
