@@ -11,7 +11,7 @@ All logins of a profile live in this one process. So it runs only where the end 
 it cannot end it (`start`). Else there is no helper, and each login dials for itself.
 
 It ends KEEP_S after the last login, with the last one that it carries, with its home and with its program.
-`open_ahead = false` under [dot_bridge.compute] in config.toml turns it off.
+Only `open_ahead = true` under [dot_bridge.compute] in config.toml turns it on.
 """
 
 import contextvars

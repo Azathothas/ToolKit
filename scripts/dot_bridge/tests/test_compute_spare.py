@@ -846,6 +846,30 @@ def test_a_login_loads_nothing_of_a_helper_that_is_off(standing, setting, loaded
         assert not list(home.glob(".dot_bridge/env/compute-spare*"))
 
 
+@pytest.mark.parametrize("setting", ["", "[dot_bridge.compute]\nbulk_route = 'portal'\n"])
+def test_without_the_setting_nothing_of_the_helper_is_there(standing, peer, setting):  # noqa: F811
+    """Nothing starts, listens or is loaded, and the door of a helper from before is not asked."""
+    test_a_login_loads_nothing_of_a_helper_that_is_off(standing, setting, False)
+    (home, handle), portal = standing, lazy(peer)
+    env = {**os.environ, "PEER_HELPER": "1", "PEER_PROOF_S": "0.1"}  # With the real start of a helper.
+    argv = helper_argv(home, portal, "compute", "proxy", handle)
+    for turn in (1, 2):
+        done = subprocess.run(argv, input=b"hello", capture_output=True, env=env, timeout=60)
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"SSH-2.0-x\r\nhello", b"")
+        time.sleep(1)
+        assert portal.ahead == 0 and len(portal.upgrades) == turn
+        assert not list(home.glob(".dot_bridge/env/compute-spare*"))
+    with spare.listen(home) as server:
+        port = server.getsockname()[1] if os.name == "nt" else 0
+        fileio.atomic_write_bytes(spare.door(home), f"{port} {'11' * 32}".encode(), require_private=True)
+        assert subprocess.run(argv, input=b"hello", capture_output=True, env=env, timeout=60).returncode == 0
+        server.settimeout(0.2)
+        with pytest.raises(TimeoutError):
+            server.accept()
+    (home / "config.toml").unlink()
+    assert not ask.opens_ahead(home) and not spare.wanted(home)
+
+
 def test_a_home_that_is_gone_is_not_made_again(tmp_path):
     spare.run(tmp_path / "gone", HANDLE)
     assert not (tmp_path / "gone").exists()
