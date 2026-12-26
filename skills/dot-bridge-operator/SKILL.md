@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5501adb725702eda82041586f0aea9b66884ae5fd5fada3683525240af6a95e0 -->
+<!-- bridge-sha256: PinnedSha256=607f4e09b934bf046bbb97e4d0e361aebab0c3bdf55c02c6ca8fd4c73804a015 -->
 
 # dot-bridge-operator
 
@@ -2877,6 +2877,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
+| `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
