@@ -115,6 +115,7 @@ def test_a_refusal_says_that_the_holder_runs_another_build(live, monkeypatch, na
         path = live.m.path.with_name(HANDLE + ".work")
         note = json.loads(path.read_text())
         assert note["build"] == distribution.running_build() == live.m.work_holder(HANDLE)["build"]
+        assert "timer" not in note
         if named:
             monkeypatch.setattr(distribution, "running_build", lambda: "after-update")
         else:  # A build from before this rule.

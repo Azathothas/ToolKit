@@ -18,7 +18,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import distribution
+from . import compute_record, distribution
 from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
@@ -347,7 +347,7 @@ def run(home):
     except Timeout:
         return
     try:
-        _in_timer = True
+        _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
@@ -371,7 +371,7 @@ def run(home):
                         return
                 time.sleep(PASS_S)
     finally:
-        _in_timer = False
+        _in_timer = compute_record.in_timer = False
         lock.release()
 
 

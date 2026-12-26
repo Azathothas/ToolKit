@@ -7,7 +7,8 @@
     python tools/kit_pins.py settle
 
 The digests come from the SHA256SUMS of the release. The pin before stays known where a running guest or an older
-snapshot needs it. `settle` only brings pins.env in line after an edit of setup.bash or kit.pin; the others do it too.
+snapshot needs it. `settle` only brings pins.env and compute_guest.py in line after an edit of a kit file; the others
+do it too.
 It writes files of this tree and nothing else. A new disk also needs a new stock-tools.json, and the tests say so."""
 
 import hashlib
@@ -21,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "src/dot_bridge/guest_kit"
 PINS, KIT_PIN, ALT_PIN, TOOLS = KIT / "pins.env", KIT / "vm/kit.pin", KIT / "vm/alt.pin", ROOT / "cloud_worker/pins.tsv"
+GUEST = ROOT / "src/dot_bridge/compute_guest.py"  # It names the whole kit that it was built with.
 GITHUB, MARK, DIGEST = "https://github.com/PodUtils", " PinnedSha256", "=([0-9a-f]{64})"
 DISK = {
     "linux": "uml-inproc-linux",
@@ -86,10 +88,7 @@ def move(name, digest):
 
 def settle():
     """The digests of the installer and of the manifest. What the last commit had stays accepted, once for a commit."""
-    path = PINS.relative_to(ROOT).as_posix()
-    last = subprocess.run(
-        ["git", "show", f"HEAD:./{path}"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout
+    last = committed(PINS)
     text = PINS.read_text(encoding="utf-8")
     for name, file in (("SETUP_SH", KIT / "vm/setup.bash"), ("KIT_PIN", KIT_PIN)):
         digest, before = hashlib.sha256(file.read_bytes().replace(b"\r\n", b"\n")).hexdigest(), pin(last, name)
@@ -99,6 +98,31 @@ def settle():
             line = f"PIN_{name}_PACKAGED_V{max(int(number) for number, _ in known) + 1}={before}{MARK}"
             text = text.replace(f"PIN_{name}={digest}{MARK}\n", f"PIN_{name}={digest}{MARK}\n{line}\n")
     write(PINS, text)
+    settle_kit()
+
+
+def committed(path):
+    name = path.relative_to(ROOT).as_posix()
+    return subprocess.run(["git", "show", f"HEAD:./{name}"], cwd=ROOT, capture_output=True, check=True).stdout.decode()
+
+
+def settle_kit():
+    """compute_guest.py: the present kit, and the one of the last commit among the previous ones, once for a commit."""
+    text = GUEST.read_text(encoding="utf-8")
+    listed = re.findall('"([^"]+)"', re.search(r"(?ms)^FILES = \((.*?)^\)", text)[1])
+    digest = lambda name: hashlib.sha256((KIT / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()  # noqa: E731
+    whole = hashlib.sha256(json.dumps({name: digest(name) for name in listed}, sort_keys=True).encode()).hexdigest()
+    before = re.search('(?m)^KIT_DIGEST = "([0-9a-f]{64})"', committed(GUEST))[1]
+    text = put(text, "KIT_DIGEST = ", f'KIT_DIGEST = "{whole}"  #{MARK}')
+    text = put(text, "STAGE_DIGEST = ", f'STAGE_DIGEST = "{digest("stage.py")}"  #{MARK}')
+    if whole != before and f'    "{before}",' not in text:
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short=8", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        ).stdout
+        text = text.replace(
+            "PREVIOUS_KITS = (\n", f'PREVIOUS_KITS = (\n    "{before}",  #{MARK}, {commit.strip()}\n', 1
+        )
+    write(GUEST, text)
 
 
 def podos(tag):

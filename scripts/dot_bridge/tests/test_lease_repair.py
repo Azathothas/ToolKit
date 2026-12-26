@@ -1170,6 +1170,30 @@ def test_the_requested_lifetime_never_ends_a_granted_machine(running, monkeypatc
     assert out["expires_at"] == lifecycle.utc(15_000) and out["lifetime"] == "expires in 1 h 23 min"
 
 
+def test_the_timer_never_renews_a_start_that_did_not_pass_its_checks(running):
+    """It would go on to the end of --ttl, and with --keep without an end, although nobody can use it."""
+    m = running.m
+    m.asb.unary.side_effect = lambda method, *a, **k: spec(running.row, 31_600) if "Read" in method else {}
+    member = m.record(HANDLE)["compute"]
+    assert lifecycle.keep(m, HANDLE)[1] == 0
+    row = m.record(HANDLE)
+    member = row["compute"]
+    member.pop("admitted_at", None)
+    member["admission"] = "incomplete"
+    m._store(HANDLE, row)
+    m.asb.unary.reset_mock()
+    assert lifecycle.renew(m, HANDLE) is False and not m.asb.unary.called
+    assert (
+        admission.what_stays(m, HANDLE, None)
+        .split(". It ends by itself ")[1]
+        .startswith(f"at {lifecycle.utc(15_000)}, unless it passes its checks before. To end it now: ")
+    )
+    row = m.record(HANDLE)
+    row["compute"]["admission"] = "admitted"
+    m._store(HANDLE, row)
+    assert lifecycle.renew(m, HANDLE)
+
+
 def test_an_unkept_lease_warns_before_its_end(running):
     running.now[0] = 14_000
     warning = lifecycle.projection(running.m.home, HANDLE, running.m.record(HANDLE))["warning"]

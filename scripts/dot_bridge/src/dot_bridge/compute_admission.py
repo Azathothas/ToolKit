@@ -1812,9 +1812,14 @@ def resume(manager, worker, args, kept, say):
         if other_program(work):
             old_until = old_until or time.monotonic() + OTHER_BUILD_S
             if time.monotonic() >= old_until:
+                way_out = (
+                    "A timer from before an update ends by itself within minutes, and this one did not. End process "
+                    f"{work['pid']}, then repeat the command."
+                    if work.get("timer")
+                    else "It is a command or an app, not the lease timer. Let it finish, or end it where it runs."
+                )
                 raise BridgeError(
-                    f"The lease is busy: {describe(work)}. A timer from before an update ends by itself within "
-                    f"minutes, and this one did not. End process {work['pid']}, then repeat the command.",
+                    f"The lease is busy: {describe(work)}. {way_out}",
                     code="lease_busy",
                     details={"reason": "lease_busy", "retry_after_s": 60},
                 )
@@ -1858,6 +1863,18 @@ def unconfirmed_start(manager, worker):
     return unconfirmed_text(row, worker) if row and create_unconfirmed(row) else None
 
 
+def own_end(manager, row):
+    """When the service ends a machine that never passed its checks. The timer does not renew that one."""
+    grant = row["compute"].get("grant")
+    if grant is None:
+        try:
+            with request_deadline(time.monotonic() + 10):
+                grant = compute_lifecycle.grant_deadline(manager, row)
+        except FAILURES:
+            return "at most 6 hours after its start"
+    return "at " + compute_lifecycle.clock_text(grant)
+
+
 def what_stays(manager, worker, added):
     """What a failed start leaves behind and how to end it, for the report."""
     try:
@@ -1869,7 +1886,10 @@ def what_stays(manager, worker, added):
         member = row.get("compute") or {}
         called, config = compute_session.alias_of(member) or worker, (member.get("publication") or {}).get("name")
         place = f" and occupies the configuration {config!r}" if config else ""
-        text = f"The machine {called} exists{place}. To end it: dot_bridge compute down {called}."
+        text = (
+            f"The machine {called} exists{place}. It ends by itself {own_end(manager, row)}, unless it passes its "
+            f"checks before. To end it now: dot_bridge compute down {called}."
+        )
     if added:
         text += f" The new configuration {added!r} stays. To delete it: dot_bridge cloudenv delete {added!r}."
     return text.strip()

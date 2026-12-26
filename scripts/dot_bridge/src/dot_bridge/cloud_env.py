@@ -256,7 +256,8 @@ def _exit_code(value: Any) -> int | None:
 # Linux takes no longer argument and no longer variable. Measured 2026-12-26: 131,071 bytes work. With one more the
 # service answers HTTP 500 "Something went wrong" each time, which looks like a fault of the moment.
 ARGUMENT_BYTES = 131_071
-# All arguments and variables together. Measured: 1,800,000 bytes work and 2,400,000 do not.
+# All arguments and variables together. Measured: 1,800,000 bytes work and 2,400,000 do not. Linux also counts the end
+# and the address of each one, so many short ones can be too much.
 COMMAND_BYTES = 1_800_000
 
 
@@ -267,7 +268,7 @@ def check_command(argv, environment=None) -> None:
     total = 0
     for what, value in parts:
         size = len(str(value).encode("utf-8", "surrogatepass"))
-        total += size
+        total += size + 1 + 8
         if size > ARGUMENT_BYTES:
             raise CommandTooLong(
                 f"{what} has {size:,} bytes. Linux takes at most {ARGUMENT_BYTES:,} in one. Nothing was sent. "
