@@ -16,6 +16,7 @@ import time
 from filelock import FileLock
 from httpx import TransportError
 
+from .owner_only import shared
 from .guest_kit import save_collect
 from .save_restore import prepare_restore, sync_directory
 from .compute_checkpoint import check_machine, read_part, run_in_target
@@ -204,6 +205,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 "This directory may already contain credentials. Choose a new directory for an excluded save.",
             )
             if credentials:
+                require(restrict_to_owner(dest), "Cannot protect credential save directory.")
+                for child in (dest / "objects", dest / "recipes"):
+                    require(
+                        not child.exists() or not shared(child), "Credential save needs private payload directories."
+                    )
                 private_history.touch(mode=0o600, exist_ok=True)
             check_machine(manager, worker, row)
             objects = dest / "objects"

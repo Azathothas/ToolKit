@@ -222,3 +222,14 @@ def test_brief_sharing_violation_on_publication(pc, monkeypatch):
         finally:
             if reader.poll() is None:
                 reader.communicate(b"x", timeout=10)
+
+
+def test_credentials_refused_if_reused_folder_cannot_be_protected(pc, monkeypatch):
+    assert pc.command()[0] == 0
+    previous = (pc.dest / "manifest.json").read_bytes()
+    monkeypatch.setattr(compute_save, "restrict_to_owner", lambda path: False)
+    pc.reads.clear()
+    code, receipt = pc.command("save", "--include-credentials")
+    assert code == 1 and "protect" in receipt["detail"]
+    assert not pc.reads and not (pc.dest / ".includes-credentials").exists()
+    assert (pc.dest / "manifest.json").read_bytes() == previous
