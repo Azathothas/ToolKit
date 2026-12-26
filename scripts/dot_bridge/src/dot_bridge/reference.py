@@ -1844,6 +1844,7 @@ delays.
 Check `reset_at` for a recorded worker clock. Without one, `retry_after` can reflect bridge backoff.
 
 Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
+With the race enabled, a turn can be submitted twice before the first service decision arrives.
 
 A slow first output or overload in the previous 20 minutes can enable one race after eight silent seconds.
 
