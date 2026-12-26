@@ -32,6 +32,7 @@ RENEW_BUDGET_S = 90
 VISIT_BUDGET_S = 300
 # A restarted guest boots and is certified again, and outputs can be large: minutes, not seconds.
 REPAIR_BUDGET_S = 2700
+VISIT_WORK_S = 2 * REPAIR_BUDGET_S  # One visit can repair the machine and copy its outputs.
 BACKOFF_S = 300
 UNREADABLE_S = 600
 GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
@@ -206,7 +207,7 @@ class Visits:
         try:
             try:
                 with request_deadline(time.monotonic() + RENEW_BUDGET_S):
-                    renew(manager, worker)
+                    renew(manager, worker, None, VISIT_WORK_S)
             except Exception as exc:  # noqa: BLE001 - the check below still has to run
                 failed = dict(step="renewal", **self.reason(exc))
             with request_deadline(time.monotonic() + VISIT_BUDGET_S):
