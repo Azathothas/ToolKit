@@ -927,6 +927,10 @@ def helper(verb, manager, host, body):
     except KeyboardInterrupt:
         return INTERRUPTED  # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say.
     except Exception as exc:
+        from .compute_admission import restart_words
+
+        with suppress(BridgeError, OSError, ValueError):
+            exc = restart_words(manager, resolve_handle(manager, host), exc)
         sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
         return failure(exc)[2]
 
