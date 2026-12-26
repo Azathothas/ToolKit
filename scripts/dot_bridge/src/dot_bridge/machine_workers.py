@@ -252,6 +252,10 @@ class MachineWorkers:
         settings = None if self.find(name) else self._settings(args)
         with self.edit(name) as box:
             old = box["row"]
+            if old and old.get("custody") != self._custody():
+                if not old.get("closed_at"):
+                    raise BridgeError(agent_spec.error_text("name_in_use"), code="name_in_use")
+                old = None
             if old and key and key in old["keys"]:
                 if old.get("closed_at"):
                     raise BridgeError(agent_spec.error_text("request_key_retired"), code="request_key_retired")

@@ -311,3 +311,21 @@ def test_status_refreshes_after_the_pc_clock_moves_back(farm):
     )
     until(lambda: farm.good("list", name="w")["agents"][0]["status"] == "completed", 5)
     assert farm.good("list", name="w")["agents"][0]["age_s"] >= 0
+
+
+def test_machine_reservation_receipt_is_scoped_to_its_custody(farm):
+    farm.add("m1")
+    farm.spawn(request_key="daily-run")
+    farm.one()
+    workers = machine_workers.MachineWorkers.of(farm.session.team)
+    with workers.edit("w") as box:
+        original = box["row"]["custody"]
+        box["row"]["custody"] = ["http", "other"]
+    try:
+        result = farm.tool(
+            "spawn", environment="machine", machine="m1", name="w", prompt="hello", request_key="daily-run"
+        )
+        assert result.get("code") == "name_in_use" and "last_line" not in result
+    finally:
+        with workers.edit("w") as box:
+            box["row"]["custody"] = original
