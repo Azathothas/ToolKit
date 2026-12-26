@@ -485,8 +485,8 @@ def over_tailnet(manager, worker, deadline):
 
     with request_deadline(deadline):
         for left in (2, 1, 0):
-            _, row = authorize(manager, worker, purpose="proxy")
             try:
+                _, row = authorize(manager, worker, purpose="proxy")
                 prove(manager, worker, row, renews=False)
                 break
             except LeaseRowChanged:  # Another login stored something meanwhile, maybe a refusal. Look at that.
