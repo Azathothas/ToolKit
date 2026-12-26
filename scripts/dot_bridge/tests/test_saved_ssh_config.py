@@ -133,6 +133,42 @@ def test_a_saved_file_works_with_the_next_build(builds, tmp_path, way):
     assert answered == "7.0.2" and "no_active_record" in said
 
 
+KIT_READER = """
+import sys
+from dot_bridge import compute_guest as guest
+print(len(guest.FILES), flush=True)
+sys.stdin.readline()
+try:
+    guest.read_kit()
+    print("as built")
+except guest.BridgeError as exc:
+    print(exc.details["reason"])
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows replaces no folder with a program that runs.")
+@pytest.mark.parametrize(("way", "said"), [("folder of its own", "as built"), ("in place", "program_replaced")])
+def test_what_an_update_does_to_the_files_of_a_process_that_runs(builds, tmp_path, way, said):
+    """`dot_bridge update` never changes the folder of a release. An installation into the same folder does."""
+    pc = Installation(builds, tmp_path / "pc")
+    kit = builds.sources["7.0.2"] / "src/dot_bridge/guest_kit/verify.py"
+    kit.write_text(kit.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    first = pc.versions / "dot-bridge-v7.0.1" if way == "folder of its own" else pc.folder
+    first.mkdir(parents=True, exist_ok=True)
+    pc.uv("7.0.1", first, "--force")
+    python = first / "tools/dot-bridge/bin/python"
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    with subprocess.Popen([str(python), "-I", "-c", KIT_READER], **pipes) as process:
+        assert process.stdout.readline() == "12\n"
+        if way == "folder of its own":
+            (pc.versions / "dot-bridge-v7.0.2").mkdir()
+            pc.uv("7.0.2", pc.versions / "dot-bridge-v7.0.2")
+            updater.point(pc.versions, "dot-bridge-v7.0.2")
+        else:
+            pc.uv("7.0.2", first, "--force")
+        assert process.communicate("go\n", timeout=60)[0].strip() == said
+
+
 @pytest.fixture
 def switched(tmp_path, monkeypatch):
     """An installation with a selected release, whose Python only says how it was started."""

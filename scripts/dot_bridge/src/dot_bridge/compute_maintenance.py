@@ -18,6 +18,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from . import compute_record
 from .auth import AuthManager
 from .compute_record import HandedOver, clock_text, describe, leaving
 from .diagnostic_state import auth_stamp, revoked_sign_in
@@ -178,7 +179,8 @@ class Visits:
                     note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
                 continue
             planned = (row["compute"].get("timer") or {}).get("next_due", 0)
-            if now < self.due.get(worker, 0) or (
+            # A visit that is planned later than any pause can be: the clock of this PC went back.
+            if now < self.due.get(worker, 0) <= now + BACKOFF_S or (
                 row.get("state") == "running" and not self.failures.get(worker) and now < planned <= now + 30
             ):
                 continue
@@ -351,7 +353,7 @@ def run(home):
         from .asb import AsbClient
         from .backend import DotsBackendClient
 
-        _in_timer = True
+        _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
@@ -375,7 +377,7 @@ def run(home):
                         return
                 time.sleep(PASS_S)
     finally:
-        _in_timer = False
+        _in_timer = compute_record.in_timer = False
         lock.release()
 
 

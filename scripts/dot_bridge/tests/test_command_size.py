@@ -15,7 +15,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from dot_bridge import compute_guest as guest
 from dot_bridge.cloud_env import ARGUMENT_BYTES as LIMIT
 from dot_bridge.cloud_env import COMMAND_BYTES, EnvService, check_command
-from dot_bridge.errors import CommandTooLong
+from dot_bridge.errors import AsbRpcError, CommandTooLong
 from dot_bridge.guest_kit import stage
 
 posix = pytest.mark.skipif(sys.platform != "linux", reason="The limit is one of Linux.")
@@ -82,6 +82,46 @@ def test_a_kit_that_outgrows_one_argument_goes_through_a_file(machine):
 
 
 @posix
+def test_a_start_after_a_lost_answer_brings_a_file_of_its_own(machine, monkeypatch):
+    """The first command took its file and deleted it, and its answer was lost. The next start is a new command."""
+    monkeypatch.setattr(guest, "KIT_ARGUMENT_BYTES", 10)
+    execute, lost = machine.m.service.execute, [True]
+
+    def answer(environment, argv, **kw):
+        reply = execute(environment, argv, **kw)
+        if "UnknownKit" in argv[3] and lost.pop():
+            raise AsbRpcError("The reply was lost.", status_code=504)
+        return reply
+
+    lost.insert(0, False)
+    machine.m.service.execute = answer
+    with pytest.raises(AsbRpcError):
+        guest.prepare(machine.m, HANDLE, machine.row, "podnet")
+    assert guest.prepare(machine.m, HANDLE, machine.row, "podnet") == "c" * 64
+    assert staged(machine) == machine.files and len(set(machine.written)) == 2
+
+
+def test_a_command_with_a_lost_answer_is_never_sent_again():
+    """So nobody asks a second time for the file that the first command has deleted."""
+    from dot_bridge.asb import RPC_METHODS, is_idempotent_method, normalize_rpc_method
+
+    for name in ("EXECUTE_COMMAND", "WRITE_FILE"):
+        assert not is_idempotent_method(normalize_rpc_method(RPC_METHODS[name]))
+
+
+def test_new_files_under_an_old_program_are_never_sent(lease, monkeypatch):  # noqa: F811
+    """An installation in place replaces the files while a process runs. One changed byte is enough."""
+    monkeypatch.setattr("dot_bridge.distribution.CHECKOUT", {})
+    assert guest.read_kit()[0] == guest.payload()
+    files = guest.payload()
+    monkeypatch.setattr(guest, "payload", lambda: {**files, "verify.py": files["verify.py"] + b"\n"})
+    with pytest.raises(guest.BridgeError, match="changed while this program ran") as refused:
+        guest.prepare(lease.m, HANDLE, lease.row, "podnet")
+    assert refused.value.details["reason"] == "program_replaced"
+    lease.m.service.execute.assert_not_called()
+
+
+@posix
 def test_a_kit_file_that_changed_on_its_way_is_refused(machine, monkeypatch):
     monkeypatch.setattr(guest, "KIT_ARGUMENT_BYTES", 10)
     write = machine.m.service.write_file
@@ -103,12 +143,13 @@ class OtherPython:
 
 @pytest.mark.parametrize("level", [0, 1, 6])
 def test_another_compressor_gives_the_same_kit(monkeypatch, level):
-    files, known, usual = guest.payload(), guest.known_digests({}), guest.packed_kit(None, None)
+    files = guest.payload()
+    usual = guest.packed_kit(None, None, files)
     monkeypatch.setattr(guest, "zlib", OtherPython(level))
     written = []
     service = Mock(write_file=lambda environment, path, data: written.append(data))
-    kit = guest.packed_kit(Mock(service=service), {"environment_id": "env"})
-    assert kit != usual and guest.known_digests({}) == known
+    kit = guest.packed_kit(Mock(service=service), {"environment_id": "env"}, files)
+    assert kit != usual
     # Without any compression it is too long for an argument, and goes through the file by itself.
     assert kit.startswith("file:") is bool(written) is (level == 0)
     assert len(kit) <= guest.KIT_ARGUMENT_BYTES
@@ -116,7 +157,7 @@ def test_another_compressor_gives_the_same_kit(monkeypatch, level):
 
 
 def test_the_kit_has_room_to_grow_before_it_needs_a_file():
-    kit = guest.packed_kit(None, None)
+    kit = guest.packed_kit(None, None, guest.payload())
     assert len(kit) < guest.KIT_ARGUMENT_BYTES * 0.8 < LIMIT
 
 
@@ -138,7 +179,8 @@ class Service:
         (["sh", "x" * (LIMIT + 1)], None, "Argument 1 of this command has 131,072 bytes"),
         (["sh", "\u00e4" * (LIMIT // 2 + 1)], None, "Argument 1 of this command has 131,072 bytes"),
         (["sh"], {"KEY": "x" * (LIMIT - 3)}, "The variable KEY has 131,072 bytes"),
-        (["x" * 100_000] * 19, None, "1,900,000 bytes in 19 arguments"),
+        (["x" * 100_000] * 19, None, "1,900,171 bytes in 19 arguments"),
+        ([""] * 300_000, None, "2,700,000 bytes in 300000 arguments"),  # Only ends and addresses.
     ],
 )
 def test_a_command_that_linux_cannot_start_is_never_sent(argv, environment, said):
@@ -151,7 +193,7 @@ def test_a_command_that_linux_cannot_start_is_never_sent(argv, environment, said
 def test_the_longest_possible_command_is_sent():
     asb = Service()
     EnvService(asb).execute("env", ["sh", "x" * LIMIT], environment={"KEY": "x" * (LIMIT - 4)})
-    EnvService(asb).execute("env", ["x" * 100_000] * 18)
+    EnvService(asb).execute("env", ["x" * 100_000] * 17)
     assert len(asb.sent) == 2
 
 
@@ -229,6 +271,8 @@ def test_a_repair_of_every_program_fits(lease, monkeypatch):  # noqa: F811
     ]
     lease.m.service.execute.return_value = {"exit_code": 0, "stdout": "{}"}
     host.restore(lease.m, lease.row, writes, files)
-    argv = lease.m.service.execute.call_args.args[1]
-    check_command(argv)
-    assert max(map(len, argv)) < LIMIT // 2
+    calls = [call.args[1] for call in lease.m.service.execute.call_args_list]
+    assert len(calls) == 1
+    for argv in calls:
+        check_command(argv)
+        assert max(len(part.encode()) for part in argv) < LIMIT // 2

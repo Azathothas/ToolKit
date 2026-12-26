@@ -183,6 +183,7 @@ class LeaseBusy(Timeout):
 _current = ContextVar("lease_work", default=None)
 
 
+in_timer = False  # This process is the lease timer. Its notes say so, and only it may be named as one to end.
 leaving = threading.Event()  # Only in the lease timer, while it hands its work to the program after an update.
 
 
@@ -238,6 +239,8 @@ class WorkLock:
             self.note = dict(
                 action=self.action, pid=pid, birth=_process_start(pid), since=time.time(), build=running_build()
             )
+            if in_timer:
+                self.note["timer"] = True
             self.write()
             self.outer = _current.get()
             _current.set(self)
@@ -281,7 +284,7 @@ def holder(path):
         started = _process_start(note["pid"])
         if started == "" or (started and note.get("birth") and started != note["birth"]):
             return None
-        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing", "build") if k in note}
+        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing", "build", "timer") if k in note}
     except (OSError, ValueError, KeyError, TypeError):
         return None
     try:

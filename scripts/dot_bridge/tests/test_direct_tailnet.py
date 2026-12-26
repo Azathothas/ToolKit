@@ -384,7 +384,7 @@ def test_every_start_of_a_guest_looks_after_the_internet_first(world, monkeypatc
     order = []
     world.row["compute"]["direct_tailnet"] = {"vpn": True, "state": "on"}
     monkeypatch.setattr(compute_guest, "local", lambda *a: None)
-    monkeypatch.setattr(compute_guest, "known_digests", lambda member: {})
+    monkeypatch.setattr(compute_guest, "known_kits", lambda member: [])
     monkeypatch.setattr(road, "heal", lambda *a: order.append("heal"))
     monkeypatch.setattr(compute_guest, "execute", lambda *a, **kw: order.append("guest") or "{}")
     compute_guest.control(world.m, HANDLE, world.row, action)

@@ -2318,6 +2318,9 @@ To renew a lease without further commands, use `compute up --keep 48h` or `compu
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
+The timer does not renew a start that never passed its checks. That machine ends with its first grant, and the report
+of the start says when.
+
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 

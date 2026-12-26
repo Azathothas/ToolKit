@@ -575,10 +575,15 @@ def test_of_many_logins_at_the_same_moment_one_starts_it(desk, monkeypatch):
     started = Mock()
     monkeypatch.setattr(renewal, "start_outside", started)
     monkeypatch.setattr(spare, "UNITS", desk.m.home / "no-systemd")
-    monkeypatch.setattr(spare, "START_S", 1)
     logins = [threading.Thread(target=spare.start, args=(desk.m.home, HANDLE, "boot-1")) for _ in range(40)]
+    others, wait = threading.Event(), time.sleep
+    monkeypatch.setattr(spare.time, "sleep", lambda seconds: others.wait(60))  # Until all the others have gone on.
     for one in logins:
         one.start()
+    until = time.monotonic() + 60
+    while sum(one.is_alive() for one in logins) > 1 and time.monotonic() < until:
+        wait(0.01)
+    others.set()
     for one in logins:
         one.join()
     assert started.call_count == 1

@@ -9,6 +9,7 @@ import ssl
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -357,11 +358,6 @@ def test_every_router_pin_is_accepted_and_nothing_else():
     every = {value for name, value in pins.items() if name.startswith("PIN_PODNET")}
     assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == every == endpoint.router_digests(pins)
     assert every >= {pins["PIN_PODNET"], pins["PIN_PODNET_PREVIOUS"]}
-    known = guest.known_digests({})
-    assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]  # PinnedSha256
-    # The same file with only the router pin moved by hand to beta.29, on machines that run now.
-    assert "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781" in known["pins.env"]  # PinnedSha256
-    assert known.keys() == guest.payload().keys()
 
 
 @pytest.fixture
@@ -382,7 +378,8 @@ def container(tmp_path, monkeypatch):
     monkeypatch.setattr(stage.os, "open", lambda p, *a, **kw: real(workspace if p == "/workspace" else p, *a, **kw))
     text = "".join(f"PIN_{k}={v}\n" for k, v in pins.items()).encode()
     kit = {"pins.env": text, "guest_up.py": b"newer"}
-    known = {"pins.env": [sha(text), sha(b"earlier pins")], "guest_up.py": [sha(b"newer"), sha(b"earlier")]}
+    whole = lambda pins, program: guest.kit_digest({"pins.env": sha(pins), "guest_up.py": sha(program)})  # noqa: E731
+    known = [whole(text, b"newer"), whole(b"earlier pins", b"earlier")]
 
     def run():
         assert stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, kit, "podnet", known) == "c" * 64
@@ -400,14 +397,11 @@ def test_a_snapshot_with_the_previous_router_still_starts_and_a_moved_lease_keep
     assert (root / "in/podnet").read_bytes() == b"new"
 
 
-@posix
-@pytest.mark.parametrize("known", [True, False])
-def test_a_running_guest_keeps_the_kit_that_started_it(container, known):
+@contextmanager
+def guest_that_runs(root):
+    """Its supervisor listens on this socket."""
     import socket
 
-    root = container()
-    (root / "kit/guest_up.py").write_bytes(b"earlier" if known else b"unknown")
-    (root / "kit/pins.env").write_bytes(b"earlier pins")
     cwd = os.getcwd()
     with socket.socket(socket.AF_UNIX) as listener:
         os.chdir(root)
@@ -416,11 +410,68 @@ def test_a_running_guest_keeps_the_kit_that_started_it(container, known):
         finally:
             os.chdir(cwd)
         listener.listen(1)
+        yield
+
+
+def contents(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+@posix
+def test_a_running_guest_keeps_the_kit_that_started_it(container):
+    root = container()
+    (root / "kit/guest_up.py").write_bytes(b"earlier")
+    (root / "kit/pins.env").write_bytes(b"earlier pins")
+    with guest_that_runs(root):
         container()
-        # A kit that this bridge does not know is replaced: its lease could not be used any more otherwise.
-        assert (root / "kit/guest_up.py").read_bytes() == (b"earlier" if known else b"newer")
+        assert (root / "kit/guest_up.py").read_bytes() == b"earlier"
     container()
     assert (root / "kit/guest_up.py").read_bytes() == b"newer"
+
+
+@posix
+@pytest.mark.parametrize("program", [b"of a later version", b"earlier"])
+def test_nothing_is_written_under_a_running_guest_with_another_kit(container, program):
+    """One file that this bridge does not know, or a mix of two kits that it knows: each file alone would pass."""
+    root = container()
+    (root / "kit/guest_up.py").write_bytes(program)
+    before = contents(root)
+    with guest_that_runs(root):
+        with pytest.raises(stage.UnknownKit, match="Nothing was changed"):
+            container()
+        assert contents(root) == before
+    container()  # It was shut down. Now it gets the kit of this version.
+    assert (root / "kit/guest_up.py").read_bytes() == b"newer"
+
+
+@posix
+def test_a_guest_never_starts_with_a_mix_of_two_kits(tmp_path):
+    """A full disk can end the staging between two files. Each of them alone would be known."""
+    root = tmp_path / HANDLE / "kit"
+    root.mkdir(parents=True)
+    (root / "guest_up.py").write_text("def main(receipt): print('started')")
+    (root / "pins.env").write_text("one")
+    digests = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in root.iterdir()}
+    code = guest.VERIFY.replace('Path("/workspace")', f"Path({str(tmp_path)!r})")
+
+    def start(kits):
+        asked = json.dumps({"files": sorted(digests), "kits": kits})
+        argv = [sys.executable, "-IB", "-c", code, HANDLE, asked, "up"]
+        return subprocess.run(argv, capture_output=True, text=True)
+
+    assert start([guest.kit_digest(digests)]).stdout == "started\n"
+    mixed = start(
+        [guest.kit_digest({**digests, "pins.env": "a" * 64}), guest.kit_digest({**digests, "guest_up.py": "b" * 64})]
+    )
+    assert mixed.returncode == guest.KIT_CHANGED_EXIT and not mixed.stdout and "another version" in mixed.stderr
+
+
+def test_the_code_names_the_kit_that_it_was_built_with():
+    """After a change of a kit file: the old KIT_DIGEST goes into PREVIOUS_KITS if machines run with it."""
+    files = {name: hashlib.sha256(body).hexdigest() for name, body in guest.payload().items()}
+    staging = hashlib.sha256((guest.KIT / "stage.py").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    assert (guest.kit_digest(files), staging) == (guest.KIT_DIGEST, guest.STAGE_DIGEST)
+    assert guest.known_kits({})[0] == guest.KIT_DIGEST and len(set(guest.PREVIOUS_KITS)) == len(guest.PREVIOUS_KITS)
 
 
 # The kit of the guests that ran the kernel of 2026-12-18 when the release with Linux 7.4 came.
@@ -440,11 +491,11 @@ KIT_OF_BEFORE = {
 }
 
 
-def test_a_new_release_knows_every_file_of_the_kit_that_runs_today():
-    """One unknown file is enough: then the kit is replaced under a guest that runs, and its supervisor reads halves."""
-    known = guest.known_digests({})
-    assert set(known) == set(KIT_OF_BEFORE)
-    assert [name for name, digest in KIT_OF_BEFORE.items() if digest not in known[name]] == []
+def test_a_new_release_knows_the_kits_that_run_today():
+    moved = "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781"  # PinnedSha256, the router pin by hand
+    assert set(KIT_OF_BEFORE) == set(guest.payload())
+    assert guest.kit_digest(KIT_OF_BEFORE) in guest.known_kits({})
+    assert guest.kit_digest({**KIT_OF_BEFORE, "pins.env": moved}) in guest.known_kits({})
 
 
 def test_the_kit_and_the_snapshots_of_the_first_linux_7_4_build_are_known():
@@ -454,8 +505,8 @@ def test_the_kit_and_the_snapshots_of_the_first_linux_7_4_build_are_known():
         path = f"e14a8a7c:./src/dot_bridge/guest_kit/{name}"
         return hashlib.sha256(subprocess.check_output(["git", "show", path], cwd=package)).hexdigest()
 
-    known, pins = guest.known_digests({}), verify.read_pins()
-    assert [name for name in known if digest(name) not in known[name]] == []
+    pins = verify.read_pins()
+    assert guest.kit_digest({name: digest(name) for name in guest.FILES}) in guest.known_kits({})
     assert digest("vm/setup.sh") in verify.accepted(pins, "SETUP_SH")
     assert digest("vm/kit.pin") in verify.accepted(pins, "KIT_PIN")
 

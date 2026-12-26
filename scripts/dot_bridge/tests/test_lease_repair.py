@@ -31,6 +31,7 @@ from dot_bridge import (
     container_lock,
     env_access,
     owned_compute,
+    runtime_env,
 )
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
@@ -355,7 +356,7 @@ def machine(lease, monkeypatch):  # noqa: F811
     pin = session.compute_keys.fingerprint(host)
     seen = {"boot_id": "boot-1", "host_fingerprint": pin, "workspace": MARK, "pid": 7, "birth": "1"}
     state = SimpleNamespace(
-        m=m, seen=seen, outages=0, passes=0, failing=(), service=lease.service, platform=None, ran=[]
+        m=m, seen=seen, outages=0, passes=0, failing=(), service=lease.service, platform=None, ran=[], grant=grant
     )
     real_proof = admission.proof
 
@@ -397,7 +398,7 @@ def machine(lease, monkeypatch):  # noqa: F811
         (admission, "certify", certify),
         (admission, "guest_checks", guest_checks),
         (admission, "R1_WAIT_S", 0),
-        (lifecycle, "grant_deadline", lambda *a: grant),
+        (lifecycle, "grant_deadline", lambda *a: state.grant),
         (draft, "lease_manifest", lambda *a: None),
         (compute_portal, "host_key_pin", platform_key),
         (session, "shell", shell),
@@ -518,6 +519,30 @@ def test_a_command_beside_the_new_admission_of_a_guest_hears_that_it_comes_back(
     assert code and out["reason"] == "lease_restarted" and "timer admits it again. This takes minutes" in out["detail"]
 
 
+def test_another_setup_in_the_same_boot_goes_on_waiting_for_the_late_key(machine):
+    machine.platform = "platform-key-of-boot-1"
+    machine.restart("boot-2")
+    machine.visit()
+    session.setup(machine.m, HANDLE, machine.m.record(HANDLE))  # compute up --resume, for example
+    machine.platform = None
+    with pytest.raises(session.Restarted, match="wrote its new SSH key"):
+        admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    session.setup(machine.m, HANDLE, machine.m.record(HANDLE))
+    saved = machine.compute()
+    assert saved["portal_host_key"] == "platform-key-of-boot-2" and "platform_key_of_last_boot" not in saved
+
+
+def test_nothing_of_ours_starts_on_an_empty_machine_behind_the_old_platform_key(machine):
+    before = machine.compute()
+    machine.platform = "platform-key-of-boot-1"
+    machine.seen.update(boot_id="boot-2", workspace=None, host_fingerprint=None)
+    machine.ran.clear()
+    with pytest.raises(session.Replaced):
+        session.setup(machine.m, HANDLE, machine.m.record(HANDLE))
+    assert machine.ran and all(session.GUEST_IDENTITY in argv for argv in machine.ran)
+    assert machine.compute() == before
+
+
 def test_another_client_key_does_not_go_with_a_new_boot(machine):
     machine.restart("boot-2")
     row = machine.m.record(HANDLE)
@@ -538,14 +563,29 @@ def test_a_new_platform_key_without_the_boot_beside_it_is_no_refusal(machine, mo
     assert failed.value is away
 
 
-@pytest.mark.parametrize("known", ["its own server", "only its workspace"])
-def test_the_container_of_a_guest_has_a_new_platform_key_too(machine, known):
+@pytest.mark.parametrize("workspace", [MARK, None])
+@pytest.mark.parametrize("boot", ["boot-1", "boot-2"])
+def test_a_container_without_a_record_never_gets_a_new_platform_key_accepted(machine, workspace, boot):
+    """Nothing says what is behind the new key: not the boot, not the host key. The guest is refused, with a way out."""
+    m = machine.m
+    row = m.record(HANDLE)
+    row["compute"].update(guest_options={"net": "podnet"}, uml_identity={"name": "g"}, workspace_id=workspace)
+    m._store(HANDLE, row)
+    machine.restart(boot)
+    machine.platform = "another-platform-key"
+    machine.ran.clear()
+    for admitting in (False, True):
+        with pytest.raises(BridgeError, match="compute down copies the outputs") as refused:
+            draft.access(m, HANDLE, m.record(HANDLE), admitting=admitting)
+        assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    assert not machine.ran and machine.compute()["portal_host_key"] == "platform-key-of-boot-1"
+
+
+def test_the_container_of_a_guest_has_a_new_platform_key_too(machine):
     m = machine.m
     row = m.record(HANDLE)
     member = row["compute"]
-    member.update(guest_options={"net": "podnet"}, uml_identity={"name": "g"})
-    if known == "its own server":
-        member["host_ssh"] = dict(member["ssh"])
+    member.update(guest_options={"net": "podnet"}, uml_identity={"name": "g"}, host_ssh=dict(member["ssh"]))
     m._store(HANDLE, row)
     machine.restart("boot-2")
     with pytest.raises(session.Restarted):  # `compute ssh --host` and `compute guest-up`, until the timer was there.
@@ -555,10 +595,163 @@ def test_the_container_of_a_guest_has_a_new_platform_key_too(machine, known):
     with pytest.raises(session.Replaced):
         draft.access(m, HANDLE, m.record(HANDLE), admitting=True)
     machine.seen.update(workspace=MARK, boot_id="boot-1")
-    if known == "its own server":
-        with pytest.raises(BridgeError, match="without a restart"):
-            machine.platform = "another-platform-key"
-            draft.access(m, HANDLE, m.record(HANDLE), admitting=True)
+    machine.platform = "another-platform-key"
+    with pytest.raises(BridgeError, match="without a restart"):
+        draft.access(m, HANDLE, m.record(HANDLE), admitting=True)
+
+
+@pytest.mark.parametrize(
+    "what", ["another PC extends it", "compute extend", "the clock jumps", "the service is silent"]
+)
+def test_an_end_from_before_a_long_repair_ends_no_lease(machine, monkeypatch, what):
+    m, start, clock, silent = machine.m, time.time(), [0], []
+    monkeypatch.setattr(time, "time", lambda: start + clock[0])
+    m._stop = Mock()
+    row = m.record(HANDLE)
+    row["create_at"] = start - 7200
+    row["compute"]["grant"] = machine.grant = start + 1500
+    m._store(HANDLE, row)
+
+    def grant_deadline(*_):
+        if silent:
+            raise httpx.ConnectError("no route")
+        runtime_env.note_clock_offset(-36_000 if what == "the clock jumps" and clock[0] else 0, "test")
+        return machine.grant
+
+    def certify(*args):
+        monkeypatch.setattr(admission, "certify", whole)
+        if what == "the clock jumps":
+            clock[0] = 36_600  # ten minutes in truth
+        else:
+            clock[0] = 1600
+        if what == "the service is silent":
+            silent.append(True)
+        elif what != "the clock jumps":
+            machine.grant = start + 9000
+        if what == "compute extend":
+            stored = m.record(HANDLE)
+            stored["compute"]["grant"] = machine.grant
+            m._store(HANDLE, stored)
+        return whole(*args)
+
+    whole = admission.certify
+    monkeypatch.setattr(lifecycle, "grant_deadline", grant_deadline)
+    monkeypatch.setattr(admission, "certify", certify)
+    machine.restart("boot-2")
+    if what == "the service is silent":
+        with pytest.raises(httpx.ConnectError):
+            machine.visit()
+        assert m.record(HANDLE)["state"] == "running" and not m._stop.called
+        silent.clear()
+        machine.grant = start + 9000
+    assert not machine.visit()
+    saved = machine.compute()
+    assert m.record(HANDLE)["state"] == "running" and not m._stop.called
+    assert machine.passes == 1 and saved["grant"] == machine.grant
+    if what != "the clock jumps":  # With such a clock nothing is admitted, but nothing ends either.
+        assert saved["admission"] == "admitted" and "restart" not in saved
+    clock[0] += 20_000  # Now it is over at the service, too.
+    assert machine.visit() and m._stop.call_count == 1 and m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+@pytest.mark.parametrize("look", ["a sweep", "the timer before the first admission", "the timer at a stopped machine"])
+def test_a_stored_end_that_is_over_ends_no_lease_that_the_service_extended(lease, look):  # noqa: F811
+    m = lease.m
+    first = look == "the timer before the first admission"
+    row = admitted_row(lease, checkpoint_required=not first, grant=time.time() - 60)
+    if first:
+        row["compute"]["admission"] = "incomplete"
+        m._store(HANDLE, row)
+    m.asb.unary.return_value = spec(row, int(time.time()) + 9000)
+    if look == "a sweep":
+        assert lifecycle.command(m, "reap", HANDLE)[1] == 0
+    else:
+        if not first:
+            m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+        assert not m._check_lease(HANDLE, m.record(HANDLE))
+    assert m.record(HANDLE)["state"] == "running" and not discards(lease)
+    if look != "the timer at a stopped machine":
+        return
+    m.asb.unary.side_effect = httpx.ConnectError("no route")
+    assert not m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE)["state"] == "running"
+    m.asb.unary.side_effect = None
+    m.asb.unary.return_value = spec(row, int(time.time()) - 60)
+    assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
+
+
+def test_a_clock_that_jumps_does_not_end_a_machine_that_is_stopped_for_a_moment(lease, monkeypatch):  # noqa: F811
+    m, real = lease.m, time.time
+    admitted_row(lease, checkpoint_required=True)
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    assert not m._check_lease(HANDLE, m.record(HANDLE))
+    monkeypatch.setattr(time, "time", lambda: real() + 7200)
+    runtime_env.note_clock_offset(-7200, "test")
+    assert not m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE)["state"] == "running"
+
+
+def test_a_clock_that_goes_back_hides_no_restart_and_no_new_file(machine, monkeypatch):
+    real = time.time
+    machine.visit()
+    monkeypatch.setattr(time, "time", lambda: real() - 18_000)
+    machine.restart("boot-2")
+    assert not machine.visit()
+    saved = machine.compute()
+    assert machine.passes == 1 and saved["ssh"]["boot_id"] == "boot-2" and "restart" not in saved
+    assert saved["checkpoint"]["verified_at"] <= time.time()
+
+
+def test_a_pause_of_the_timer_ends_when_the_clock_goes_back(live):  # noqa: F811
+    visits = maintenance.Visits(lambda: live.m)
+    visits.visit = Mock()
+    for pause, visited in ((100, False), (18_000, True)):
+        visits.due[HANDLE] = time.time() + pause
+        assert visits.look()
+        for thread in visits.threads.values():
+            thread.join(30)
+        assert visits.visit.called is visited
+
+
+@pytest.mark.parametrize("by", ["prove", "standing_proof"])
+def test_a_login_that_a_restart_overtakes_gets_no_session(machine, monkeypatch, by):
+    """Somebody sees the restart between the proof of this login and its ticket."""
+    m, real = machine.m, getattr(admission, by)
+    if by == "standing_proof":
+        assert admission.connect(m, args_for()) == (None, 0)
+
+    def then_it_restarts(*args, **options):
+        found = real(*args, **options)
+        monkeypatch.setattr(admission, by, real)
+        machine.restart("boot-2")
+        with pytest.raises(session.Restarted):
+            admission.prove(m, HANDLE, m.record(HANDLE))
+        return found
+
+    monkeypatch.setattr(admission, by, then_it_restarts)
+    session.ssh.reset_mock()
+    out, code = admission.connect(m, args_for())
+    assert not session.ssh.called and code == 1 and out["reason"] == "lease_restarted", out
+    assert not machine.compute().get("tickets")
+
+
+def test_two_restarts_in_a_row_during_a_setup_are_not_lost(machine, monkeypatch):
+    real, boots = session.shell, ["boot-4", "boot-3"]
+
+    def shell(manager, row, argv):
+        reply = real(manager, row, argv)
+        if argv[2:3] == [session.START] and boots:
+            machine.restart(boots.pop())
+        return reply
+
+    monkeypatch.setattr(session, "shell", shell)
+    machine.restart("boot-2")
+    for _ in range(2):
+        with pytest.raises(BridgeError, match="boot identity"):
+            machine.visit()
+        assert machine.compute()["restart"] and machine.passes == 0
+    assert not machine.visit()
+    saved = machine.compute()
+    assert saved["ssh"]["boot_id"] == "boot-4" and saved["portal_host_key"] == "platform-key-of-boot-4"
+    assert machine.passes == 1 and "restart" not in saved and saved["restarted"]["count"] == 1
 
 
 def test_an_interrupted_admission_of_a_restarted_machine_is_repeated(machine):
@@ -1168,6 +1361,30 @@ def test_the_requested_lifetime_never_ends_a_granted_machine(running, monkeypatc
     assert not lifecycle.maintain(m, HANDLE, m.record(HANDLE), now=10_000)
     out = lifecycle.projection(m.home, HANDLE, m.record(HANDLE))
     assert out["expires_at"] == lifecycle.utc(15_000) and out["lifetime"] == "expires in 1 h 23 min"
+
+
+def test_the_timer_never_renews_a_start_that_did_not_pass_its_checks(running):
+    """It would go on to the end of --ttl, and with --keep without an end, although nobody can use it."""
+    m = running.m
+    m.asb.unary.side_effect = lambda method, *a, **k: spec(running.row, 31_600) if "Read" in method else {}
+    member = m.record(HANDLE)["compute"]
+    assert lifecycle.keep(m, HANDLE)[1] == 0
+    row = m.record(HANDLE)
+    member = row["compute"]
+    member.pop("admitted_at", None)
+    member["admission"] = "incomplete"
+    m._store(HANDLE, row)
+    m.asb.unary.reset_mock()
+    assert lifecycle.renew(m, HANDLE) is False and not m.asb.unary.called
+    assert (
+        admission.what_stays(m, HANDLE, None)
+        .split(". It ends by itself ")[1]
+        .startswith(f"at {lifecycle.utc(15_000)}, unless it passes its checks before. To end it now: ")
+    )
+    row = m.record(HANDLE)
+    row["compute"]["admission"] = "admitted"
+    m._store(HANDLE, row)
+    assert lifecycle.renew(m, HANDLE)
 
 
 def test_an_unkept_lease_warns_before_its_end(running):

@@ -226,7 +226,11 @@ def lifetime_text(row, grant, now):
 
 
 def renewal_due(row, grant, now):
+    from .compute_admission import was_admitted
+
     member = row["compute"]
+    if "admission" in member and not was_admitted(row):
+        return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
@@ -666,7 +670,7 @@ def maintain(manager, worker, row, *, now=None):
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
             and (
-                now - proof_wall >= 120
+                not 0 <= now - proof_wall < 120  # A proof of the future: the clock of this PC went back.
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -731,11 +735,23 @@ def maintain(manager, worker, row, *, now=None):
     local(manager, worker, row)
     now = time.time() if clock_override is None else clock_override
     if service_time(now) >= deadline:
+        # That end can be old: a repair takes minutes, and a command or another PC extends the lease meanwhile. The
+        # clock of this PC can have jumped, too. Only the answer of this moment ends the lease, never an outage.
+        from .compute_admission import authority_check
+
+        with authority_check(manager, worker, row):
+            deadline = grant_deadline(manager, row)
+        if "admission" in member:  # The checks that admit a repaired machine read the stored end.
+            AdmissionEvidence.partial(member, deadline).apply(manager, worker, row, renew_grant=True)
+        now = time.time() if clock_override is None else clock_override
+    if service_time(now) >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
         manager._stop(worker, row)
         return True
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
+    if previous > now:
+        previous = 0  # The clock of this PC went back. Else nothing is copied until it is there again.
     due = min(previous + 300, deadline - checkpoint_margin(row))
     if member.get("replaced"):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
@@ -819,15 +835,20 @@ def commit_recovery(manager, worker, row):
     from .compute_errors import reason_of
     from .compute_session import Restarted
 
-    if not row["compute"].get("recovery_certifying"):
+    member = row["compute"]
+    if not member.get("recovery_certifying"):
+        return
+    if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
+        # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
+        member.pop("recovery_certifying")
+        manager._store(worker, row)
         return
     try:
         commit(manager, worker, row)
     except FAILURES as exc:
         # A machine that is down or restarted again needs another pass, and that one starts it.
         down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
-        fresh = 0 <= time.time() - row["compute"].get("checks_completed_at", 0) < KEEP_PASS_S
-        if not (unavailable(exc) and fresh) or down:
+        if not unavailable(exc) or down:
             current = manager.record(worker)
             if current and current["compute"].pop("recovery_certifying", None):
                 manager._store(worker, current)
@@ -878,7 +899,7 @@ def reap_running(manager, worker, *, dry_run):
                 return True
             deadline = grant_deadline(manager, row)
         if "admission" in row["compute"]:
-            deadline = shorten_grant(manager, worker, row, deadline)
+            shorten_grant(manager, worker, row, deadline)  # The stored end can be older than this answer.
         local(manager, worker, row)
         if service_time() < deadline:
             return False

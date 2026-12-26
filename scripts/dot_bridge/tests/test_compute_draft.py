@@ -569,7 +569,7 @@ def test_access_refuses_changed_baked_trust(lease, baked_home, tampered):
 def test_changed_host_key(lease):
     lease.row["compute"]["portal_host_key"] = "SHA256:changed"
     lease.m._store(HANDLE, lease.row)
-    with pytest.raises(BridgeError, match="host key changed"):
+    with pytest.raises(BridgeError, match="SSH key of this machine changed"):
         lease.m.target(HANDLE)
 
 
