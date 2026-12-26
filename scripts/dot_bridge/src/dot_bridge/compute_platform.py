@@ -458,6 +458,29 @@ class Lanes:
             stream.abandon()
 
 
+def over_tailnet(manager, worker, deadline):
+    """The guest itself, past the service. The other ways end where the service ended the lease, but a guest that still
+    runs answers here for as long as it lives. So this way asks the service first. If that does not answer, the proof
+    of the last minutes counts, as for every login."""
+    from .compute_admission import LeaseRowChanged, authorize, prove
+    from .compute_guest_tailnet import Wire, ssh_target
+    from .upstream import request_deadline
+
+    with request_deadline(deadline):
+        for left in (2, 1, 0):
+            _, row = authorize(manager, worker, purpose="proxy")
+            try:
+                prove(manager, worker, row, renews=False)
+                break
+            except LeaseRowChanged:  # Another login stored something meanwhile, maybe a refusal. Look at that.
+                if not left:
+                    raise
+            except Exception as exc:
+                exc.from_the_proof = True
+                raise
+    return Wire(ssh_target(manager, row["compute"]))
+
+
 def race(manager, worker, row, deadline, over_portal):
     """`auto`: an open connection over the portal, this route or the tailnet of the guest, or the fault of the portal.
 
@@ -483,7 +506,7 @@ def race(manager, worker, row, deadline, over_portal):
         openers = {
             PORTAL: lambda: over_portal(lanes.check, lambda exc: lanes.results.put((STUMBLED, exc))),
             ROUTE: lambda: connect(manager, worker, row, deadline, started=lanes.check, renew=False),
-            TAILNET: lambda: compute_guest_tailnet.Wire(compute_guest_tailnet.ssh_target(manager, member)),
+            TAILNET: lambda: over_tailnet(manager, worker, deadline),
         }
         ways, faults, trouble, beside = list(waiting), {}, None, 0
 

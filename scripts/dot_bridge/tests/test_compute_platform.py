@@ -32,6 +32,7 @@ from dot_bridge.runtime_env import CodexCandidate
 AWAY = Unreachable("no answer from the portal (gaierror). Check the network")
 OPENED = SimpleNamespace(name="tunnel")
 UNOPENED = platform.Stream._unopened
+UNOPENED_FAULT = platform.unreachable("No.")
 
 
 @pytest.fixture
@@ -1056,6 +1057,52 @@ def test_when_all_fail_the_portal_has_the_last_word(lease, tunnel, home, monkeyp
     said = capsys.readouterr().err
     assert "the tailnet failed too: " in said and "the platform route failed too: " in said
     assert said.splitlines()[-1].startswith("dot_bridge compute proxy: portal_missing")
+
+
+OVER = BridgeError("The service has ended this lease.", code="environment_unverified", details={"reason": "deleted"})
+
+
+@pytest.mark.parametrize("left_out", [False, True])
+def test_no_guest_is_reached_past_the_service_that_ended_its_lease(race, home, capsys, left_out):
+    """The guest still runs, and the last proof is some seconds old. The portal asks the service again, and so does the
+    way that does not touch it: it must not be open before the answer is there."""
+    enrolled(race.m)
+    if left_out:
+        row = race.m.record(HANDLE)
+        row["compute"]["platform"] = {"ok": False, "at": time.time(), "paused_until": time.time() + 60, "fails": 1}
+        race.m._store(HANDLE, row)
+
+    def refused(*args, **options):
+        time.sleep(1.0)
+        raise session.Replaced("Gone.", code="environment_replaced", details={"reason": "replaced", "changed": []})
+
+    race.live.side_effect = refused
+    assert race.run(Way("tunnel", fault=UNOPENED_FAULT), Way("portal", fault=refusal(403))) == 77
+    assert race.pumped == [] and home.calls == 0 and "proof" not in race.m.record(HANDLE)["compute"]
+    assert "environment_replaced" in capsys.readouterr().err
+    # From now on nobody dials at all.
+    assert race.run(Way("tunnel"), Way("portal")) == 77 and race.pumped == [] and race.portal.calls == 0
+
+
+def test_a_service_that_is_away_does_not_close_the_tailnet(race, home):
+    """That is what this way is for: the proof of the last minutes counts, as for every login."""
+    enrolled(race.m)
+    race.live.side_effect = AWAY
+    assert race.run(Way("tunnel", fault=UNOPENED_FAULT), Way("portal", fault=AWAY)) == 0
+    assert race.pumped == ["tailnet"] and race.live.called
+
+
+@pytest.mark.parametrize("alone", ["named", "the only one"])
+def test_compute_ssh_over_the_tailnet_alone_asks_the_service(client, alone):
+    """No ProxyCommand runs on this way, so nothing behind it would find out that the lease is over."""
+    enrolled(client.m)
+    if alone != "named":
+        row = client.m.record(HANDLE)
+        row["compute"]["routes"]["portal"] = {"ok": False, "reason": "portal_closed"}
+        client.m._store(HANDLE, row)
+    client.live.side_effect = OVER
+    out, code = admission.connect(client.m, arguments("tailnet" if alone == "named" else "auto"))
+    assert code == 1 and out["state"] == "refused" and client.ran == [] and client.live.call_count == 1
 
 
 def test_two_ways_that_hang_get_the_tailnet_beside_them(race, home, capsys):

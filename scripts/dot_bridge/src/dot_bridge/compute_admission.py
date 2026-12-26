@@ -2246,7 +2246,12 @@ def connect(manager, args, *, attempt=0):
         # `standing`: the caller of a capture has just proven the lease (compute_share.carry).
         captured = getattr(args, "capture", None) is not None and not getattr(args, "standing", False)
         program = getattr(args, "as_json", False) or captured
-        standing = not program and standing_proof(member, worker)
+        # The ProxyCommand asks again when its way does not open. The tailnet alone has none, so nobody would ask.
+        ways = member.get("routes") or {}
+        asks = args.route != "tailnet" and any(
+            (ways.get(n) or {}).get("ok") for n in ("portal", compute_platform.ROUTE)
+        )
+        standing = not program and asks and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
         proven = member.get("admission_revision", 0)
         with state(manager, worker):
