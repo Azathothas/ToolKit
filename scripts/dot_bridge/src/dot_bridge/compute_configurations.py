@@ -115,9 +115,14 @@ def next_name(manager, names):
     """An addition that was interrupted is finished first, so that trying again never leaves a second one behind."""
     taken = {number(name) for name in names if compute_config_name(name)}
     here = published(manager)
-    for index in range(1, MAX_NUMBER + 1):
-        name = f"{COMPUTE_CONFIG_NAME} {index}" if index > 1 else COMPUTE_CONFIG_NAME
-        if name not in here and (_snapshot_pending(manager.home, name).exists() or index not in taken):
+    every = [COMPUTE_CONFIG_NAME, *(f"{COMPUTE_CONFIG_NAME} {index}" for index in range(2, MAX_NUMBER + 1))]
+    left = [name for name in every if name not in here]
+    begun = {path.name for path in _snapshot_pending(manager.home, COMPUTE_CONFIG_NAME).parent.glob("*.pending")}
+    for name in left if begun else ():  # Before every free name, because that one can have the lower number.
+        if _snapshot_pending(manager.home, name).name in begun:
+            return name
+    for name in left:
+        if number(name) not in taken:
             return name
     raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
 

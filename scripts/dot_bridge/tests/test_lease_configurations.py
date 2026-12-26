@@ -293,6 +293,14 @@ def test_a_lease_beside_a_deleted_configuration_is_not_called_none(account, monk
     assert "No compute configuration is free." in said
 
 
+@pytest.mark.parametrize("begun", [2, 7])
+def test_an_interrupted_addition_is_finished_before_a_lower_free_number_is_used(account, monkeypatch, begun):
+    service_has(account, monkeypatch)
+    cwe._snapshot_pending(account.home, f"{BASE} {begun}").write_text("{}")
+    account.up("--add-configuration")
+    assert [made[1] for made in account.created] == [f"{BASE} {begun}"]
+
+
 @pytest.mark.parametrize("where", ["image", "start"])
 def test_a_time_limit_of_the_work_is_not_called_another_start(account, monkeypatch, where):
     """The new configuration stays. Without its name in the report the next try adds another one."""
