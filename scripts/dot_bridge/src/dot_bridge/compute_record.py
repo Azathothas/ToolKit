@@ -14,7 +14,7 @@ import json
 import os
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -280,6 +280,23 @@ class WorkLock:
 
 def note_path(path):
     return Path(path).with_suffix(".work")
+
+
+@contextmanager
+def noted(path, action):
+    """Beside a lock that this process holds: who holds it and since when, for `holder`. Never decides anything."""
+    from .fileio import atomic_write_text
+    from .worker_plane import _process_start
+
+    pid = os.getpid()
+    note = dict(action=action, pid=pid, birth=_process_start(pid), since=time.time())
+    with suppress(OSError):
+        atomic_write_text(note_path(path), json.dumps(note), private=True)
+    try:
+        yield
+    finally:
+        with suppress(OSError):
+            note_path(path).unlink(missing_ok=True)
 
 
 def holder(path):

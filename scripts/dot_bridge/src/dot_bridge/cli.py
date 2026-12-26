@@ -3825,7 +3825,11 @@ def main(argv: list[str] | None = None) -> int:
                 from . import cloud_slots
                 from .cloud_worker_env import OTHERS_RUN, cloudenv_command
                 from .compute_guest_bake import requested
+                from .compute_repeat import minutes
                 from .compute_unsaved import terminal_question
+
+                def say(text):
+                    print(text, file=sys.stderr, flush=True)
 
                 if args.configuration_action == "delete":
                     payload, code = cloud_slots.delete(
@@ -3841,24 +3845,25 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(payload, as_json=args.as_json)
                     return code
                 if getattr(args, "slots_action", None) == "update":
-                    payload, code = cloud_slots.update(
-                        asb,
-                        pctx.codex_home,
-                        args.names,
-                        backend=backend,
-                        dry_run=args.dry_run,
-                        yes=args.yes,
-                        ask=None if args.as_json else terminal_question(),
-                        timeout_s=args.timeout,
-                        say=lambda text: print(text, file=sys.stderr, flush=True),
-                        not_in_use=args.not_in_use,
-                    )
+                    with minutes(say):
+                        payload, code = cloud_slots.update(
+                            asb,
+                            pctx.codex_home,
+                            args.names,
+                            backend=backend,
+                            dry_run=args.dry_run,
+                            yes=args.yes,
+                            ask=None if args.as_json else terminal_question(),
+                            timeout_s=args.timeout,
+                            say=say,
+                            not_in_use=args.not_in_use,
+                        )
                     _emit(payload, as_json=args.as_json)
                     return code
 
                 if args.configuration_action == "update" and not args.as_json:
-                    print(OTHERS_RUN, file=sys.stderr, flush=True)
-                with requested(args):
+                    say(OTHERS_RUN)
+                with requested(args), minutes(say):
                     payload, code = cloudenv_command(
                         asb,
                         pctx.codex_home,

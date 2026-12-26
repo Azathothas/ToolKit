@@ -8,10 +8,11 @@ none. Only --add-configuration makes another one, because it stays until somebod
 import re
 from dataclasses import replace
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
+    COMPUTE_IMAGE_MINUTES,
     ConfigService,
     _bind_pending,
     _pending_record,
@@ -22,7 +23,7 @@ from .cloud_worker_env import (
 )
 from .compute_errors import ConfirmedRefusal
 from .compute_record import clock_text
-from .compute_repeat import phase, steady
+from .compute_repeat import phase, steady, take
 from .errors import BridgeError
 
 ADD_WAIT_S = 2700
@@ -130,7 +131,7 @@ def add(manager, count, say):
         f"No compute configuration is free ({count} taken). Adding {name!r} and preparing its image, for at most "
         f"{BAKE_S // 60} minutes. {STAYS}"
     )
-    phase("making the image", "4 to 6")  # 264, 300 and 343 s measured.
+    phase("making the image", COMPUTE_IMAGE_MINUTES)
     try:
         with requested(SimpleNamespace(configuration_action="create", config_name=name)):
             pending = _snapshot_pending(manager.home, name)
@@ -190,9 +191,8 @@ def allocate(manager, start, *, name, named, adding, say):
     if not adding:
         raise none_free(refused, max(count, len(names)))
     (manager.home / ".dot_bridge" / "env").mkdir(parents=True, exist_ok=True)
-    lock = FileLock(str(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock"), timeout=ADD_WAIT_S)
     try:
-        with lock:
+        with take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S):
             # Another start can have added one, or a lease can have ended, while this one waited.
             names, count = candidates(manager, name)
             done, _ = attempt(names)

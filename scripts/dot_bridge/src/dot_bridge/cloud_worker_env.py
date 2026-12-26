@@ -58,6 +58,8 @@ from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
+IMAGE_MINUTES = "2 to 4"
+COMPUTE_IMAGE_MINUTES = "4 to 6"  # 264, 300 and 343 s measured.
 CREATE_ATTEMPTS = 20  # Deleted configurations of one name and setup that the service still remembers.
 CONFIG_NAME = "dot-bridge cloud worker"
 # The setup of each release in release order: build_spec().fingerprint of its tag. test_setup_recipe.py checks the tags.
@@ -763,13 +765,31 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None, closin
 
 
 @contextmanager
-def _setup_lock(path, timeout_s):
+def publication_lock(path, timeout_s, name=CONFIG_NAME, *, image=True):
+    """One build after the other in a profile. A user who waits for this command reads what it does: it waits for
+    another build, or it makes the image of `name`."""
+    from .compute_record import noted
+    from .compute_repeat import phase, take
+
+    with take(path, timeout_s), noted(path, "configuration"):
+        usual = COMPUTE_IMAGE_MINUTES if compute_config_name(name) else IMAGE_MINUTES
+        phase("making the image" if image else None, usual)
+        try:
+            yield
+        finally:
+            phase(None)
+
+
+@contextmanager
+def _setup_lock(path, timeout_s, *, image=True):
+    from .compute_record import noted
+
     stop = _preparing.get()
-    lock = FileLock(str(path))
     if stop is None:
-        with lock.acquire(timeout=timeout_s):
+        with publication_lock(path, timeout_s, image=image):
             yield
         return
+    lock = FileLock(str(path))
     end = time.monotonic() + min(timeout_s, LOOKUP_S)
     while True:
         _check_cancelled()
@@ -780,7 +800,7 @@ def _setup_lock(path, timeout_s):
             if time.monotonic() >= end:
                 raise CloudEnvConfigError("Cloud configuration update in progress. Retry the spawn.") from None
             _preparation_wait(0.1)
-    with guard:
+    with guard, noted(path, "configuration"):
         _check_cancelled()
         yield
 
@@ -1833,7 +1853,7 @@ def ensure_config(
     try:
         with (
             request_deadline(time.monotonic() + _remaining(timeout_s)),
-            _setup_lock(pending.parent / "cloud-config.lock", timeout_s),
+            _setup_lock(pending.parent / "cloud-config.lock", timeout_s, image=wait and not offline),
         ):
             matches = service.find_named(name)
             _check_cancelled()
@@ -2639,7 +2659,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
         request_deadline(time.monotonic() + _remaining(timeout_s)),
-        FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+        publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name),
     ):
         existing = service.find_named(spec.name)
         if len(existing) > 1:
@@ -2894,6 +2914,7 @@ def _cloudenv_command(
             raise ValidationError("--compute-configuration applies to configuration create, update and verify only.")
     service = ConfigService(asb)
     if verb == "pool":
+        from .compute_repeat import phase
         from .container_lock import compute_root, draft_mutex
 
         if type(value) is not int or value < 1:
@@ -2905,14 +2926,16 @@ def _cloudenv_command(
             names = {c.get("name") for c in service.list()}
             spec = build_spec()
             number = 2
-            for _ in range(value):
+            for index in range(1, value + 1):
                 while f"{POOL_PREFIX} {number}" in names:
                     number += 1
                 name = f"{POOL_PREFIX} {number}"
+                phase(f"making configuration {index} of {value}")
                 created.append(_create_here(service, home, replace(spec, name=name)))
                 names.add(name)
         if wait:
-            for cfg in created:
+            for index, cfg in enumerate(created, 1):
+                phase(f"waiting until configuration {index} of {value} is ready")
                 ready = service.wait_ready(cfg["id"], timeout_s=timeout_s)
                 if (
                     ready.get("id") != cfg["id"]
@@ -2990,7 +3013,7 @@ def _cloudenv_command(
                 raise ValidationError("Build requires waiting. Run dot_bridge configuration build without --no-wait.")
             with (
                 request_deadline(time.monotonic() + _remaining(timeout_s)),
-                FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+                publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name, image=wait),
             ):
                 if verb == "build":
                     _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)

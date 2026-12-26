@@ -6,11 +6,14 @@ reply was lost is never sent again: the first one can have made the machine."""
 
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from datetime import UTC, datetime
+
+from filelock import FileLock, Timeout
 
 from .compute_errors import InventoryReadError, Outcome, classify_failure
-from .compute_record import waiting
+from .compute_record import holder, waiting
 from .errors import CloudEnvBusyError
 from .upstream import current_deadline
 
@@ -44,7 +47,7 @@ def minutes(say):
     if say is None:
         yield
         return
-    now, end = {}, threading.Event()
+    now, end = {"say": say}, threading.Event()
 
     def tick():
         while not end.wait(EVERY_S):
@@ -53,8 +56,9 @@ def minutes(say):
                 continue
             step = f": {now['step']}" if now.get("step") not in (None, "starting") else ""
             spent = max(1, round((time.monotonic() - since) / 60))
+            usually = f" (usually {usual})" if usual else ""
             try:
-                say(f"Still {what}{step}, {spent} min so far (usually {usual})")
+                say(f"Still {what}{step}, {spent} min so far{usually}")
             except Exception:  # noqa: BLE001 - a closed terminal never ends the start
                 return
 
@@ -69,10 +73,42 @@ def minutes(say):
         waiting.reset(token)
 
 
-def phase(what, usual):
-    """The long part that begins now. Its steps (compute_record.step) are named with it."""
+def phase(what, usual=None):
+    """The long part that begins now, or None after it. Its steps (compute_record.step) are named with it."""
     if (now := waiting.get()) is not None:
         now.update(phase=(what, time.monotonic(), usual), step=None)
+
+
+@contextmanager
+def meanwhile(what):
+    """A wait inside a long part, or before it. After it the line speaks of that part again."""
+    now = waiting.get()
+    before = (now or {}).get("phase")
+    phase(what)
+    try:
+        yield
+    finally:
+        if now is not None:
+            now.update(phase=before, step=None)
+
+
+def take(path, timeout_s):
+    """The lock at `path`. If another process has it, a user who waits reads that at once, and then each minute.
+
+    Only a build leaves a note (compute_record.noted). Without one it can also be a short look of the lease timer."""
+    lock = FileLock(str(path))
+    try:
+        return lock.acquire(timeout=0)
+    except Timeout:
+        if (now := waiting.get()) is None:
+            return lock.acquire(timeout=timeout_s)
+    held = holder(path)
+    other = "build" if held else "command"
+    who = f" (process {held['pid']}, since {datetime.fromtimestamp(held['since'], UTC):%H:%M} UTC)" if held else ""
+    with meanwhile(f"waiting for another {other} of this profile"):
+        with suppress(OSError, ValueError):  # A closed terminal never ends the command.
+            now["say"](f"Another {other} of this profile is running{who}; this one starts after it")
+        return lock.acquire(timeout=timeout_s)
 
 
 def momentary(exc):
