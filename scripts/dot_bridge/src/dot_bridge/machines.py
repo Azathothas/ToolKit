@@ -4,8 +4,10 @@
 import contextlib
 import hashlib
 import json
+import os
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -258,18 +260,33 @@ def _by_ssh(name, row, request, timeout):
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
     argv = ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes")
     try:
-        child = subprocess.Popen(argv, env=own_pipes(), **pipes, **NO_WINDOW)
+        child = subprocess.Popen(argv, env=own_pipes(), bufsize=0, **pipes, **NO_WINDOW)
     except OSError as exc:
         raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None
 
+    def ready(stream, *, writing=False):
+        # A proxy can inherit the SSH pipes. EOF then depends on the proxy's lifetime.
+        if os.name == "nt":
+            return True
+        poll = select.poll()
+        poll.register(stream, select.POLLOUT if writing else select.POLLIN)
+        while True:
+            if poll.poll(200):
+                return True
+            if child.poll() is not None:
+                return False
+
     def feed():
         with contextlib.suppress(OSError), child.stdin:
-            child.stdin.write(message(request))
+            data = memoryview(message(request))
+            while data and ready(child.stdin, writing=True):
+                count = child.stdin.write(data[: select.PIPE_BUF] if os.name != "nt" else data)
+                data = data[count:]
 
     def take(stream, into, cap):
         # The machine decides how much it sends, this PC how much it keeps.
-        with contextlib.suppress(OSError, ValueError):
-            while data := stream.read1(1 << 16):
+        with contextlib.suppress(OSError, ValueError), stream:
+            while ready(stream) and (data := stream.read(1 << 16)):
                 if len(into) + len(data) > cap:
                     child.kill()
                     return
@@ -290,10 +307,10 @@ def _by_ssh(name, row, request, timeout):
     finally:
         child.kill()
         child.wait()
+        # Each thread owns its pipe. Closing a blocked reader from this thread can wait forever.
+        end = time.monotonic() + 0.5
         for thread in threads:
-            thread.join(5)
-        child.stdout.close()
-        child.stderr.close()
+            thread.join(max(0, end - time.monotonic()))
     answers = [data for line in bytes(out).splitlines() if (data := parse_line(line))]
     if answers and ("result" in answers[-1] or "error" in answers[-1]):
         return answers[-1]

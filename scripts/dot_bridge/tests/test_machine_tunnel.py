@@ -717,3 +717,24 @@ def test_ssh_program_diagnostics_keep_private_output_out_of_logs(place, caplog):
         machines.call(place.home, "m", "check", alone=True)
     assert private not in str(refused.value) and private not in caplog.text
     assert "permission denied" in str(refused.value).lower()
+
+
+@linux
+def test_ssh_timeout_is_bounded_when_a_helper_inherits_its_pipes(tmp_path):
+    from pathlib import Path
+
+    program = tmp_path / "quiet ssh"
+    helper = tmp_path / "helper"
+    program.write_text(f'#!/bin/sh\nsleep 4 &\necho $! > "{helper}"\nwait\n')
+    program.chmod(0o700)
+    started = time.monotonic()
+    try:
+        with pytest.raises(BridgeError, match="no answer in time"):
+            machines._by_ssh("test", dict(host="test", ssh=str(program)), dict(op="check"), 0.5)
+        assert time.monotonic() - started < 2
+    finally:
+        if helper.exists():
+            pid = int(helper.read_text())
+            with contextlib.suppress(ProcessLookupError):
+                if Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\x004\x00":
+                    os.kill(pid, 15)
