@@ -269,11 +269,10 @@ def test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first(pc):
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
     with pytest.raises(AssertionError):
         pc.install("7.0.2")
-    # The command of the guide finds this timer. It is not run here: another test can have a timer, too.
-    listed = docs.END_TIMER.replace("Stop-Process -Id $_.ProcessId -Force", "$_.ProcessId")
-    assert listed != docs.END_TIMER
-    found = subprocess.run(["pwsh.exe", "-NoProfile", "-Command", listed], capture_output=True, text=True, check=True)
-    assert pc.log()[0].split()[1] in found.stdout.split()
+    # The command of the guide finds this timer. It only says so here: another test can have a timer, too.
+    argv = ["pwsh.exe", "-NoProfile", "-Command", docs.END_TIMER + " -WhatIf"]
+    found = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    assert f"({pc.log()[0].split()[1]})" in found, found
     end_timers(pc.home, pc.log())
     first.wait(20)
     (pc.home / "end").unlink()

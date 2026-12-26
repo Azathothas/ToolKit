@@ -1051,8 +1051,8 @@ def network_text(spec, *, manual=False):
 
 
 END_TIMER = (
-    "Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
-    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+    "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
+    "Stop-Process -Id {$_.ProcessId}"
 )
 
 
@@ -1078,9 +1078,10 @@ def release_install(known):
         "Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. "
         "Close clients. Reinstall with "
         f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
-        "`dot_bridge update` and `install.ps1` work while the lease timer runs. "
-        "On Windows, a direct `uv tool install --force` does not, and leaves a broken installation. "
-        f"End the timer first in PowerShell: `{END_TIMER}`. "
+        "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
+        "On Windows, a direct `uv tool install --force` breaks it then. "
+        "First end the timer with this PowerShell command. "
+        f"`{END_TIMER}`. "
         "Start it again with `dot_bridge compute autostart check`."
     )
 
