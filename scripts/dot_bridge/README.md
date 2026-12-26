@@ -840,7 +840,7 @@ The MCP server uses Dot credits by default. `dot_bridge mcp --allow-codex-credit
 | `worker_result` | Read a page of a finished answer (<!--fact:agents.page_chars-->6000<!--/fact--> characters), one assignment's answer (`name` = assignment), or extract files. HTTP without a result root returns files for the client to write. |
 | `worker_send` | Follow up with a worker or a single assignment. <!--fact:agents.turn_rule-->Turn numbers count across the batch.<!--/fact--> Use `interrupt=true` for one member only when the backend supports separate cancellation. |
 | `worker_list` | List the profile roster, owners and unread turns. Use `compact=true` for status without previews. |
-| `worker_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |
+| `worker_adopt` | Adopt after owner exit or, over HTTP with the same bearer, when the worker is finished and idle. Use the batch name for a batch. |
 | `worker_close` | Stop work, archive the remote thread and report `remote_archive`. Adopts a worker whose owner process exited. |
 | `bridge_capabilities` | Check backends, models, efforts, windows, limits and workspace roots. Only Codex reports quota windows. Use `refresh=true` to update them. Inspect fork sources, seed state and `server_version`. Use `refresh=true` for cloud readiness. Use `slot_only=true` to poll `managed_slot.free` alone. A capacity refusal can produce `state: cooldown` and `retry_after_s`. |
 
@@ -1636,7 +1636,7 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `account_restricted` | HTTP 403. Check plan, region and account eligibility. |
 | `reauth_required` | The sign-in was revoked. The message or `dot_bridge doctor` has the command. |
 | `refresh_failed` | The key could not be renewed. Check the network, then sign in again. |
-| `not_owner` | Another session owns this worker. After it exits, call `worker_adopt`. |
+| `not_owner` | After owner exit, call `worker_adopt`. A second HTTP session with the same bearer can also adopt a finished, idle worker. |
 | `unknown_id` | No worker or resource matches. Check `worker_list` or the resource list. |
 | `name_in_use` | A worker already uses that name. Choose another name for `worker_spawn`. |
 | `rpc_unavailable` | The server does not serve this RPC. See the contract canary. |
@@ -5129,7 +5129,9 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 `Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
 
-While the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
+Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
+
+For stdio, while the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
 
 Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and `files_to_rescue`. Adoption verifies stored files against their hashes. It retrieves missing workspace files without a model turn. If the original bytes are missing from the workspace, check `missing_outputs`.
 

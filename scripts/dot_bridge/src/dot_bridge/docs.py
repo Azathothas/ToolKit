@@ -590,7 +590,10 @@ def worker_help(name):
         )
     if name == "worker_adopt":
         return (
-            "While the owner lock remains held, recheck `worker_list` after one second. "
+            "Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, "
+            "call `worker_adopt` to continue using it or `worker_close` to close it directly. "
+            "Use the parent name for a batch.\n\n"
+            "For stdio, while the owner lock remains held, recheck `worker_list` after one second. "
             "Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted "
             "turn and assignment. Use `worker_wait` while recovery follows active work.\n\n"
             "Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and "

@@ -354,3 +354,9 @@ def test_machine_quickstarts_cover_a_new_profile():
     lease = manual.split("### Parallel workers on a leased machine\n", 1)[1].split("\n5. ", 1)[0]
     assert "dot_bridge use dots" not in lease
     assert "machine add dev --lease dev --install-client --json" in lease
+
+
+def test_worker_adoption_guide_covers_a_live_http_owner():
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    guide = manual.split("### worker_adopt\n", 1)[1].split("\n### ", 1)[0]
+    assert "same bearer" in guide and "`worker_close`" in guide

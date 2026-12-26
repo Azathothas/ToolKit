@@ -1212,7 +1212,7 @@ MANUAL_ROWS = (
     ),
     (
         "| `worker_adopt` | Take ownership after the previous owner disconnected",
-        "| `worker_adopt` | Take ownership after the owner process exits. Use the batch name for a batch. |",
+        "| `worker_adopt` | Adopt after owner exit or, over HTTP with the same bearer, when the worker is finished and idle. Use the batch name for a batch. |",
     ),
     (
         "| `worker_send` | Follow up with a worker or a single assignment.",
@@ -1286,7 +1286,7 @@ MANUAL_ROWS = (
     ),
     (
         "| `not_owner`, `unknown_id`, `name_in_use` |",
-        "| `not_owner` | Another session owns this worker. After it exits, call `worker_adopt`. |\n"
+        "| `not_owner` | After owner exit, call `worker_adopt`. A second HTTP session with the same bearer can also adopt a finished, idle worker. |\n"
         "| `unknown_id` | No worker or resource matches. Check `worker_list` or the resource list. |\n"
         "| `name_in_use` | A worker already uses that name. Choose another name for `worker_spawn`. |",
     ),

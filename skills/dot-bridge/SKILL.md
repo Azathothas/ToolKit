@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=bb45df2a44aaedf806278d07ffae60e2fd7577a66970609f689aa771f1a18efe -->
+<!-- bridge-sha256: PinnedSha256=4cd99903fbd0c902425e501a14f80b0e2ddd88ef7697f535e5b7bfb899dcac00 -->
 
 # dot-bridge
 
@@ -642,9 +642,11 @@ Check availability for `ids, include_personal, profile, timeout`.
 
 ### worker_adopt
 
-`Take over a worker whose session ended`
+`Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
 
-While the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
+Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
+
+For stdio, while the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
 
 Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and `files_to_rescue`. Adoption verifies stored files against their hashes. It retrieves missing workspace files without a model turn. If the original bytes are missing from the workspace, check `missing_outputs`.
 
