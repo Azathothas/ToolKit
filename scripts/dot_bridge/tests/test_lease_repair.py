@@ -504,6 +504,9 @@ def test_a_platform_key_that_comes_after_the_admission_is_accepted_once(machine,
     saved = machine.compute()
     assert saved["portal_host_key"] == "platform-key-of-boot-2" and "restart" not in saved, saved.get("restart")
     assert saved["restarted"]["count"] == 1 and "platform_key_of_last_boot" not in saved
+    from dot_bridge.events import read
+
+    assert [r["value"] for r in read(machine.m.home, None) if r["kind"] == "machine.restarted"] == [1]
     admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
     machine.platform = "a-third-key"  # Once, and not again.
     for look in (admission.live_proof, session.setup):

@@ -36,7 +36,7 @@ def lease_changes(worker, old, new, now):
     def restarts(member):
         pending = member.get("restart") or {}
         return (member.get("restarted") or {}).get("count", 0) + bool(
-            pending and pending.get("reason") != LISTENER_ENDED
+            pending and pending.get("reason") != LISTENER_ENDED and pending.get("changed") != ["platform_key"]
         )
 
     if restarts(new) > restarts(old):
