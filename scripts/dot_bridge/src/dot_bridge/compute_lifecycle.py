@@ -1230,8 +1230,10 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                 out["warning"] = warning
             if is_kept(row, time.time()):
                 out["short_grant"] = False
-            if out["short_grant"] or out["remaining_seconds"] <= checkpoint_margin(row):
-                out.update(state="degraded", reason="short_grant" if out["short_grant"] else "checkpoint_due")
+            # The timer renews a lease with an admission. An older one ends with the grant that it has.
+            short = out["short_grant"] and "admission" not in row["compute"]
+            if short or out["remaining_seconds"] <= checkpoint_margin(row):
+                out.update(state="degraded", reason="short_grant" if short else "checkpoint_due")
                 out["next_argv"] = out["next_argv"][:-2] + ["checkpoint", worker]
                 return out, 1
         else:
