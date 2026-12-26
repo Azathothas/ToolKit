@@ -367,6 +367,21 @@ def test_guide_task_table_and_section_openings(spec):
     table = manual.split("| I want to ... | Type this |\n", 1)[1].split("\n\n", 1)[0]
     rows = table.splitlines()[1:]
     assert 1 <= len(rows) <= 25
+    for command in (
+        "events",
+        "compute save",
+        "compute down dev --save",
+        "compute assign",
+        "compute copy",
+        "compute each",
+        "machine add",
+        "machine run",
+        "machine status",
+        "machine answer",
+        "machine send",
+        "machine kill",
+    ):
+        assert f"`dot_bridge {command}" in table
     for row in rows:
         assert examples(row, spec, set()) == 1
     for heading, commands in {

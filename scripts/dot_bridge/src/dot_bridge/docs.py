@@ -1235,18 +1235,25 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
 | See which profiles are available | `dot_bridge profiles` |
-| Check the models for workers | `dot_bridge models --workers` |
 | Connect Claude Code to the worker tools | `dot_bridge install-mcp --target claude-code` |
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
+| [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
 | [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | See lease health and assignments | `dot_bridge compute top` |
+| Label a lease with the job it runs | `dot_bridge compute assign dev "build team"` |
+| Save unfinished work to this PC | `dot_bridge compute save dev` |
+| Save my work and end the lease | `dot_bridge compute down dev --save` |
 | Register a Linux SSH host and install the worker client | `dot_bridge machine add HOST --install-client` |
 | [Start a worker on that host](#run-workers-on-your-linux-machine) | `dot_bridge machine run HOST review prompt.md` |
+| Check my workers on that host | `dot_bridge machine status HOST` |
+| Read a worker’s answer | `dot_bridge machine answer HOST review` |
+| Give the worker a follow-up | `dot_bridge machine send HOST review next.md` |
+| Stop its current turn | `dot_bridge machine kill HOST review` |
 | Compare quota across profiles | `dot_bridge quota --all-profiles` |
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
