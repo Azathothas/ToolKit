@@ -283,3 +283,18 @@ def test_http_diagnostics_use_the_request_principal(remote):
         )
         team = dispatcher._agent_team(ctx, inspect_only=True)
         assert team.http_principal == hashlib.sha256(principal.encode()).hexdigest()
+
+
+def test_capability_refresh_pool_closes_with_dispatcher(remote, monkeypatch):
+    from dot_bridge import model_health, worker_plane
+
+    client, dispatcher, _ = remote
+    pool = Mock()
+    dispatcher.team.pool_factory = lambda _: pool
+    monkeypatch.setattr(model_health, "due_check", lambda _: "model")
+    monkeypatch.setattr(worker_plane, "recheck_model", lambda active: {"outcome": "postponed"})
+    report = call(client, "capabilities", refresh=True)
+    assert "backends" in report
+    assert any(team._pool is pool for team in dispatcher._http_diagnostics.values())
+    dispatcher.close()
+    pool.close.assert_called_once_with(keep_adoptable=True)

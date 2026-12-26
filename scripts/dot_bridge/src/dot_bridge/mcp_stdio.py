@@ -730,7 +730,7 @@ class McpDispatcher:
     def close(self) -> None:
         with self._team_lock:
             self._closed = True
-            teams = list(self._http_teams.values())
+            teams = [*self._http_teams.values(), *self._http_diagnostics.values()]
             self._http_teams.clear()
             self._http_diagnostics.clear()
             leases, self._standalone = self._standalone, {}
