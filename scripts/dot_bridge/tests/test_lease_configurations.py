@@ -641,3 +641,24 @@ def test_stale_reservation_does_not_name_a_lease_on_another_configuration(accoun
     out, code = account.up()
     assert code and HANDLES[0] not in out["configurations"][BASE]
     assert HANDLES[0] in out["configurations"][other]
+
+
+def test_creator_has_first_use_after_publication(account):
+    account.publish(BASE)
+    second = f"{BASE} 2"
+    calls = []
+
+    def say(line):
+        if line.endswith("is ready."):
+            with pytest.raises(BridgeError, match="reserved"):
+                configurations.allocate(
+                    account, calls.append, name=second, named=True, adding=False, say=lambda _: None
+                )
+
+    def start(name):
+        if name == BASE:
+            raise held(name)
+        return {"name": name}
+
+    assert configurations.allocate(account, start, name=BASE, named=False, adding=True, say=say)[0] == second
+    assert not calls

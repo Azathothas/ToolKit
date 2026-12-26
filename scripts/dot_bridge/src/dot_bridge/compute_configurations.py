@@ -5,11 +5,13 @@ Every configuration holds one lease. Without --compute-configuration a start tak
 profile that has
 none. Only --add-configuration makes another one, because it stays until somebody deletes it."""
 
+import hashlib
 import math
 import re
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 
-from filelock import Timeout
+from filelock import FileLock, Timeout
 
 from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
@@ -147,7 +149,28 @@ def next_name(manager, names):
     raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
 
 
-def add(manager, say, *, none=False):
+@contextmanager
+def reservation(manager, name):
+    from .container_lock import compute_root, workspace_root
+
+    from .fileio import _ensure_private_dir
+
+    root = workspace_root(compute_root(manager.home, getattr(manager, "asb", None)))
+    _ensure_private_dir(root)
+    guard = FileLock(str(root / ("start-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")))
+    try:
+        guard.acquire(timeout=0)
+    except Timeout as exc:
+        raise ConfirmedRefusal(
+            f"Configuration {name!r} is reserved for another start.", code="compute_slot_held"
+        ) from exc
+    try:
+        yield
+    finally:
+        guard.release()
+
+
+def add(manager, say, *, none=False, reservations=None):
     """Create and publish one configuration. Returns its name."""
     from types import SimpleNamespace
 
@@ -155,6 +178,8 @@ def add(manager, say, *, none=False):
 
     service = ConfigService(manager.asb)
     name = next_name(manager, {c.get("name") for c in steady("Reading the configurations", service.list)})
+    if reservations is not None:
+        reservations.enter_context(reservation(manager, name))
     why = "This profile has no compute configuration yet." if none else "No compute configuration is free."
     say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
     phase("making the image", COMPUTE_IMAGE_MINUTES)
@@ -202,7 +227,8 @@ def allocate(manager, start, *, name, named, adding, say):
         refused = None
         for candidate in names:
             try:
-                return (candidate, start(candidate)), None
+                with reservation(manager, candidate):
+                    return (candidate, start(candidate)), None
             except BridgeError as exc:
                 exc.compute_config = candidate
                 if named or not (is_taken(exc) or is_gone(exc)):
@@ -227,14 +253,14 @@ def allocate(manager, start, *, name, named, adding, say):
         alone = take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S)
     except Timeout as exc:  # Only of this lock. The image and the start have locks of their own.
         raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
-    with alone:
+    with alone, ExitStack() as reservations:
         # Another start can have added one, or a lease can have ended, while this one waited.
         names, count = candidates(manager, name, blocked)
         done, refused = attempt(names)
         if done:
             return done
         # One with a lease is no candidate, so a missing candidate alone does not say that there is none.
-        added = add(manager, say, none=is_gone(refused) and len(names) >= count)
+        added = add(manager, say, none=is_gone(refused) and len(names) >= count, reservations=reservations)
         try:
             return added, {**start(added), "configuration_added": True}
         except Exception as exc:

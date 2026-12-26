@@ -948,6 +948,12 @@ FILES = {
         "container_lock",
         "Per-account fork and per-configuration draft slots, mutexes and cooldowns",
     ),
+    "~/.dot_bridge/compute/{account}/start-{hash}.lock": FileFamily(
+        "~/.dot_bridge/compute/{account}/start-{hash}.lock",
+        "Workers and cloud",
+        "compute_configurations",
+        "Reserve a configuration by name from publication through the first start",
+    ),
     "~/.dot_bridge/compute/{account}/draft.lock": FileFamily(
         "~/.dot_bridge/compute/{account}/draft.lock",
         "Workers and cloud",
