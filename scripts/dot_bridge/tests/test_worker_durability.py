@@ -23,6 +23,7 @@ from test_zero_setup import managed as managed
 from dot_bridge import agents, asb, delegate, dot_limits, sessions
 from dot_bridge.container_lock import ContainerLock
 from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ThreadNotFoundError
+from dot_bridge.fileio import read_shared
 from dot_bridge.worker_plane import DotWorkerLimitError
 
 clients = bridge_qa.clients
@@ -200,9 +201,7 @@ def test_pending_archive_of_an_exited_owner_is_retried(wire_client, durable, mon
     client.archive_thread.side_effect = [OSError("lost"), None]
     another_manager(manager)
     # Nobody asks for this delegation. Its archive settles by itself.
-    saved = until(
-        lambda: (r := json.loads(path.read_text(encoding="utf8"))["result"])["remote_archive"] == "confirmed" and r
-    )
+    saved = until(lambda: (r := json.loads(read_shared(path))["result"])["remote_archive"] == "confirmed" and r)
     assert saved["text"] == "answer" and "cleanup_retry_at" not in saved
     assert client.archive_thread.call_count == 2
     client.add_user_message.assert_called_once()
