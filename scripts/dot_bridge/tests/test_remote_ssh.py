@@ -225,3 +225,14 @@ def test_prepare_can_repeat_with_its_verified_gateway_on_the_port(tmp_path, monk
     assert remote_mcp.plan(tmp_path, "box", 18444, prepare=True)["serve"] == plan["serve"]
     with pytest.raises(ValidationError):
         remote_mcp.plan(tmp_path, "other", 18444, prepare=True)
+
+
+def test_same_profile_path_on_two_computers_has_separate_remote_homes(tmp_path, monkeypatch):
+    from dot_bridge import machine_link
+
+    destinations = []
+    for computer in ("first", "second"):
+        monkeypatch.setattr(machine_link, "_computer", lambda: computer)
+        plan = remote_mcp.plan(tmp_path, "box", 18444, prepare=False, script_files=True)
+        destinations.append(plan["activate"].split("/")[1])
+    assert destinations[0] != destinations[1]

@@ -625,7 +625,7 @@ It selects `gpt-6.2-astra` at `high` for Codex. Remote setup pins omitted MCP wo
 
 On Windows the setup script loads the token from the ACL-protected directory into the current PowerShell session for both clients. On POSIX the provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
 `mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
-Repeat setup for the same home and port to migrate an older install. In a fresh remote shell, source the setup script again before starting Codex.
+Plans now include the originating PC in the remote home name. When upgrading an older plan, keep its remote home for existing conversations. Use different `--port` values for simultaneous tunnels from two PCs to the same host. In a fresh remote shell, source the setup script again before starting Codex.
 The local `install-mcp` command uses a stdio launcher and needs no HTTP token.
 
 Compare the remote receipt with the plan digest. Repeat the transfer for updates. Setup preserves unknown edits and stops. The server stamp covers wire metadata only.

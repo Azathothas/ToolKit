@@ -23,6 +23,7 @@ from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
 from .errors import ValidationError
 from .fileio import atomic_write_bytes
 from .gateway import _port_free, _probe, _reusable_token
+from .machine_link import owner_mark
 from .install_mcp import (
     DEFAULT_STARTUP_TIMEOUT_SEC,
     DEFAULT_TOOL_TIMEOUT_SEC,
@@ -607,7 +608,7 @@ def plan(
         raise ValidationError(
             "The loopback port is occupied. Choose a free --port or the port of this target's gateway."
         )
-    profile_id = hashlib.sha256(f"{os.path.normcase(str(home.resolve()))}\0{identity}".encode()).hexdigest()[:24]
+    profile_id = hashlib.sha256(f"{owner_mark(home)}\0{identity}".encode()).hexdigest()[:24]
     remote = f".dot-bridge-remote-{port}-{profile_id}"
     stage = ".incoming-" + secrets.token_hex(12)
     stamp = skill_stamp([SKILL_PATH])
