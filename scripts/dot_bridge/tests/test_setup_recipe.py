@@ -377,3 +377,9 @@ def test_a_create_that_another_release_did_not_start(tmp_path, releases, setup, 
     else:
         with pytest.raises(cloud.CloudEnvConfigError):
             cloud._bind_pending(pending, cloud.build_spec(), None)
+
+def test_no_program_of_a_release_has_an_open_pin():
+    """0.2.0 almost went out without its relay: a row of dashes is allowed while a program has no release yet."""
+    rows = cloud.parse_pins((cloud.SOURCE_DIR / "pins.tsv").read_text(encoding="utf-8"))
+    downloads = [row for row in rows if row["kind"] not in ("toolchain", "image")]
+    assert len(downloads) > 10 and [row["name"] for row in downloads if "-" in (row["url"], row["sha256"])] == []
