@@ -4424,6 +4424,8 @@ class AsbTurnDriver:
             return
         try:
             self.asb.interrupt_turn(self.thread_id, turn_id=self.turn_id)
+        except PolicyRefusal as exc:
+            self._finish_refused(exc)
         except Exception as exc:
             self.signals["interrupt_error"] = classify_turn_error(exc)[0]
 

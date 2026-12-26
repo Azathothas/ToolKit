@@ -1656,3 +1656,27 @@ def test_silent_primary_refused_after_spare_is_ready(h, monkeypatch, available_s
         assert future.result(5).status_code == 400
     assert len(h.asb.added) == 1
     _until(lambda: snapshot(h.home)["policy_refusals"]["count"] == 1)
+
+
+def test_policy_on_timeout_interrupt_ends_the_silent_request(h, monkeypatch):
+    from threading import Event
+    from dot_bridge.errors import PolicyRefusal
+    from test_runtime_hardening import _until
+
+    clock, drivers = _clocked_worker(h, monkeypatch, limit=120)
+    interrupted = Event()
+
+    def refuse(*args, **kwargs):
+        interrupted.set()
+        raise PolicyRefusal("service decision")
+
+    h.asb.interrupt_turn = refuse
+    with _clocked_request(h, drivers, RESPONSES, "max") as result:
+        _until(lambda: drivers and drivers[0]._admitted_at)
+        clock.t += 120
+        assert interrupted.wait(3)
+        clock.t += drivers[0].interrupt_grace_s + 1
+        reply = result.result(5)
+    assert "cyber_policy" in reply.text
+    assert "cyber_policy" in _silent_request(h, RESPONSES, "max").text
+    assert len(h.asb.added) == 1
