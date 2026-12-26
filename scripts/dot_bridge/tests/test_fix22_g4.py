@@ -1531,6 +1531,7 @@ def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, availab
     monkeypatch.setattr(worker_plane.WorkerSession, "start_turn", submit)
     monkeypatch.setattr(worker_plane.WorkerPool, "release", broken)
     reply = h.post(RESPONSES, dict(model=MODEL, input="question"), {"thread-id": "original"})
+    assert reply.headers["x-dot-bridge-hedged"] == "1"
     assert reply.status_code == 400 and "spare admission reason" in reply.text
     assert len(submissions) == 2 and rows(h)[0]["error_code"] == "cyber_policy"
 
@@ -1578,3 +1579,45 @@ def test_prior_refusal_during_spare_acquisition_prevents_submission(h, monkeypat
                 h.asb.feed(row["thread"]).put(done(row["thread"], row["turn"]))
         assert primary.result(3).status_code == 200
     assert len(h.asb.added) == 2
+
+
+def test_matching_readers_share_preheader_hedge_refusal(h, monkeypatch, available_spare):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge.dot_limits import snapshot
+    from test_runtime_hardening import _until
+
+    h.config.update(hedge_first_output=0.02, confirm_wait_seconds=5)
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    joined = Event()
+    follow = http_server.replay.LiveStream.follow
+
+    def observe(stream, handler):
+        joined.set()
+        return follow(stream, handler)
+
+    monkeypatch.setattr(http_server.replay.LiveStream, "follow", observe)
+    h.asb.script = lambda *_: []
+    req, headers = dict(model=MODEL, input="same", stream=True), {"thread-id": "shared"}
+    with ThreadPoolExecutor(2) as executor:
+        first = executor.submit(h.post, RESPONSES, req, headers)
+        _until(lambda: len(h.asb.added) == 2)
+        second = executor.submit(h.post, RESPONSES, req, headers)
+        assert joined.wait(2)
+        row = h.asb.added[1]
+        h.asb.feed(row["thread"]).put(
+            notif(
+                "error",
+                threadId=row["thread"],
+                turnId=row["turn"],
+                willRetry=False,
+                error={"code": "cyber_policy", "message": "shared service reason"},
+            )
+        )
+        owner, reader = first.result(5), second.result(5)
+    assert owner.status_code == reader.status_code == 400
+    assert owner.json() == reader.json() and "shared service reason" in reader.text
+    assert reader.headers["x-dot-bridge-replayed"] == "true" and reader.headers["x-dot-bridge-hedged"] == "1"
+    _until(lambda: snapshot(h.home)["policy_refusals"]["count"] > 0)
+    assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1

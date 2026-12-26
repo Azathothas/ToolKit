@@ -1176,6 +1176,7 @@ class LiveStream:
     def __init__(self):
         self.changed = threading.Condition()
         self.headers = None
+        self.refusal = None
         self.frames = []
         self.closed = False
         self.readers = 0
@@ -1198,6 +1199,12 @@ class LiveStream:
             # Final: the producer now stops the turn, so nobody may join it any more.
             self.given_up = now - self.gone_at >= READER_GRACE_S
             return self.given_up
+
+    def refuse(self, error, headers=None):
+        with self.changed:
+            if self.headers is None and self.refusal is None:
+                self.refusal = error, dict(headers or {})
+                self.changed.notify_all()
 
     def start(self, headers):
         with self.changed:
@@ -1223,6 +1230,8 @@ class LiveStream:
         try:
             while not handler._disconnected():
                 with self.changed:
+                    if self.refusal is not None:
+                        break
                     stalled = time.monotonic() - last_progress >= JOIN_IDLE_S
                     # A producer that gave up has nothing for a new reader, who takes over when it has left.
                     nothing = self.headers is None or (self.given_up and not started)
@@ -1278,6 +1287,10 @@ class LiveStream:
                         handler._joined_status = 200
                         handler._joined_outcome = "completed"
                         return True
+            if self.refusal is not None:
+                error, headers = self.refusal
+                handler._send_classified_error(error, headers | {"x-dot-bridge-replayed": "true"})
+                handler._joined_status, handler._joined_outcome = 400, "refused"
         except OSError:
             pass
         finally:
@@ -1306,6 +1319,10 @@ def live_stream(home, key, handler):
             return
     try:
         yield True
+    except BridgeError as exc:
+        if exc.code == PolicyRefusal.code:
+            current.refuse(exc)
+        raise
     finally:
         with _stream_lock:
             _streams.pop(scope, None)

@@ -250,7 +250,9 @@ def queue_headers(timings: dict[str, int]) -> dict[str, str]:
 
 
 def race_headers(ex) -> dict[str, str]:
-    return {"x-dot-bridge-hedged": "1"} if isinstance(ex, _Race) and ex.spare is not None else {}
+    if isinstance(ex, _Race) and (ex.spare is not None or getattr(ex.primary.ex, "spare_submitted", False) is True):
+        return {"x-dot-bridge-hedged": "1"}
+    return {}
 
 
 def prepare(

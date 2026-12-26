@@ -1800,6 +1800,7 @@ class Exchange:
         self._input: WorkerInput | None = None
         self.fresh = False
         self._spare_of: Exchange | None = None
+        self.spare_submitted = False
         self.on_spare_refusal: Callable[[PolicyRefusal], None] | None = None
         self.prior_hedge_refusal: Callable[[], bool] | None = None
         self.timings: dict[str, int] = {}
@@ -1842,6 +1843,7 @@ class Exchange:
                 or session.tool_meta
             ):
                 return None
+            self.spare_submitted = True
             handle = session.start_turn(
                 self._input,
                 model=self.req.model,

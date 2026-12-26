@@ -1655,8 +1655,11 @@ def create_http_server(
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
-            if exc.code == PolicyRefusal.code and self._refusals:
-                self._refusals.remember()
+            if exc.code == PolicyRefusal.code:
+                if self._refusals:
+                    self._refusals.remember()
+                if self._live:
+                    self._live.refuse(exc, headers)
             if self._stream_started and (self._limit or exc.code == PolicyRefusal.code and self._held_writer):
                 self._write_held_error(exc)
                 return
