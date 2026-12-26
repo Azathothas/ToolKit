@@ -303,6 +303,9 @@ def test_other_protocols_wait_too(h, clock, monkeypatch, route):
 
 
 def test_time_over_is_one_final_error(tmp_path, monkeypatch, clock):
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "time", Mock(wraps=time, monotonic=lambda: time.monotonic() + clock() - START))
     h = make(tmp_path, monkeypatch, clock, limit_wait_seconds=900)
     try:
         limit(h)
@@ -800,3 +803,18 @@ def test_limit_probe_verifies_configured_member_before_dispatch(h, clock, monkey
     monkeypatch.setattr(limit_wait, "probe", lambda *_: events.append("probe") or "completed")
     h.server.state.limit_waits._probe(member.profile)
     assert events == [member, "probe"]
+
+
+@pytest.mark.parametrize("jump", [-86400, 86400])
+def test_limit_wait_budget_survives_wall_clock_change(clock, monkeypatch, jump):
+    from dot_bridge import limit_wait
+
+    elapsed = Mock(return_value=10)
+    monkeypatch.setattr(limit_wait, "time", Mock(monotonic=elapsed))
+    wait = limit_wait.Wait([], 120)
+    clock.return_value += jump
+    elapsed.return_value += 119
+    assert not wait.over()
+    elapsed.return_value += 1
+    assert wait.over()
+    assert "2 min" in limit_wait.over_text(wait, "limit")

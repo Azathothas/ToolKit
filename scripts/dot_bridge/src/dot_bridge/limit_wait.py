@@ -37,8 +37,8 @@ class Wait:
     def __init__(self, contexts, seconds):
         self.homes = {ctx.codex_home: ctx for ctx in contexts}
         self.since = dot_limits.time.time()
-        self.end = self.since + seconds
         self.started = time.monotonic()
+        self.end = self.started + seconds
         self.waited = 0.0
         self.order = None
         self.go = threading.Event()
@@ -48,7 +48,7 @@ class Wait:
         self.attempts = 0
 
     def over(self):
-        return dot_limits.time.time() >= self.end
+        return time.monotonic() >= self.end
 
 
 def _seconds(stamp):
@@ -100,7 +100,8 @@ class LimitWaits:
             return False
         if len(self._waiting) >= MAX_WAITING:
             return False
-        return any(usable(s) or not s.get("reset_at") or _seconds(s["reset_at"]) <= wait.end for s in states)
+        latest_reset = dot_limits.time.time() + (wait.end - time.monotonic())
+        return any(usable(s) or not s.get("reset_at") or _seconds(s["reset_at"]) <= latest_reset for s in states)
 
     def join(self, wait):
         # An account that is limited again counts as untried when it returns.
@@ -215,5 +216,5 @@ def probe(pool, model):
 
 
 def over_text(wait, message):
-    minutes = max(1, round((dot_limits.time.time() - wait.since) / 60))
+    minutes = max(1, round((time.monotonic() - wait.started) / 60))
     return f"The gateway held this request for {minutes} min. The limit did not end. {message}"
