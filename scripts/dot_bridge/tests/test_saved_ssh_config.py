@@ -261,9 +261,9 @@ def test_openssh_finds_the_key_in_every_home(tmp_path, monkeypatch, name):
     saved.write_text(session.ssh_config(home), encoding="utf-8")
     ends = "ProxyCommand=" + session.command_text([sys.executable, "-c", "pass"])
     for host in (handle, "box"):
-        argv = [binary("ssh"), "-v", "-F", str(saved), "-o", ends, host + session.SUFFIX, "true"]
-        said = subprocess.run(
-            argv, capture_output=True, encoding="utf-8", errors="replace", timeout=60, input=""
-        ).stderr
+        log = tmp_path / f"{host}.log"  # The ssh of Windows never ends with -v and a pipe.
+        argv = [binary("ssh"), "-v", "-E", str(log), "-F", str(saved), "-o", ends, host + session.SUFFIX, "true"]
+        subprocess.run(argv, capture_output=True, timeout=60, input=b"")
+        said = log.read_text(encoding="utf-8", errors="replace")
         used = [line.partition("identity file ")[2] for line in said.splitlines() if "identity file " in line]
         assert any("client type " in line and not line.endswith(" type -1") for line in used), (host, said[-1500:])
