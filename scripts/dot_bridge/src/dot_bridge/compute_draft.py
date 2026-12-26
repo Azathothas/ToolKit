@@ -603,6 +603,31 @@ def final_copy_open(manager, worker, row):
     )
 
 
+def own_discard(row):
+    """The service acknowledged a discard that this lease sent. Somebody else can have dropped the draft, too."""
+    return row.get("discard_ack") is True and row.get("discard_revision") is not None
+
+
+def draft_ended(manager, row, status):
+    """The end of a guest whose draft the service still shows. It does so for good, in the same words as for a living
+    one, and it accepts a second discard (measured 2026-12-26). So waiting for the draft to go cannot end.
+
+    What proves the end: the service itself calls exactly this machine `deleted`, and it acknowledged our discard. The
+    configuration is asked, too, but it can only object: it named no draft for a living machine either."""
+    from .compute_admission import FAILURES
+
+    if status.get("phase") != "deleted" or status.get("inferred") or not own_discard(row):
+        return False
+    draft, env = identities(row)
+    try:
+        cfg = surviving_configuration(ConfigService(manager.asb), row["environment_config_id"]) or {}
+        named = field(cfg, "draft")
+        places = (field(named, "environment_id"), field(cfg, "environment_id")) if named else ()
+        return not named or field(named, "id") != draft and env not in places
+    except FAILURES:
+        return False  # Without this answer it waits as before.
+
+
 def stop(manager, worker, row):
     from .compute_admission import authority_check
     from .env_access import lifecycle
@@ -716,6 +741,7 @@ def stop(manager, worker, row):
     row["state"] = "cleanup_pending"
     if rev is None and status["phase"] in PHASE_STOPPED:
         row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
+        row.pop("discard_revision", None)  # So it is no answer to a discard of ours (own_discard).
     stopped = status["phase"] in PHASE_STOPPED
     unreachable = rev is None and not stopped and status["phase"] != "deleted"
     if unreachable:
@@ -727,7 +753,9 @@ def stop(manager, worker, row):
             code="cleanup_pending",
             details={"cleanup_wait": True, "reason": CONFIGURATION_DELETED},
         )
-    if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
+    # A guest whose machine ended by itself still has its draft. Without a discard nobody would ever drop it.
+    kept = "guest_options" in row["compute"] and not row.get("discard_ack")
+    if status["phase"] != "deleted" or rev is not None and (status.get("inferred") or kept):
         if not row.get("discard_ack"):
             confirm(manager, worker, row)
             # A retry reads the original draft again before accepting a fresh revision.
@@ -767,13 +795,17 @@ def stop(manager, worker, row):
     ended = {"deleted"} | (PHASE_STOPPED if row.get("discard_ack") else set())
     require(status.get("phase") in ended, "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
-        absent_revision, terminal = retirement_proof(manager, worker, row)
-        if absent_revision is not None or terminal.get("phase") not in ended:
+        revision, terminal = retirement_proof(manager, worker, row)
+        listed = revision is not None
+        if terminal.get("phase") not in ended or listed and not draft_ended(manager, row, terminal):
             raise BridgeError(
-                "Waiting for by-ID absence of the original guest draft.",
+                "Waiting for the end of the original guest draft.",
                 code="environment_unverified",
                 details={"cleanup_wait": True},
             )
+        if listed:
+            row["compute"]["draft_listed"] = row["draft_id"]  # For the receipt of the release.
+            manager._store(worker, row)
     from .direct_tailnet import retire as retire_road
 
     retire_road(manager, worker, row)

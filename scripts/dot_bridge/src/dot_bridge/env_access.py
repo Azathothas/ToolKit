@@ -2837,7 +2837,8 @@ class Environments:
 
     def _remove_released(self, slot, worker):
         row = self.record(worker)
-        if row and row["mode"] == "draft" and row.get("owner"):
+        listed = ((row or {}).get("compute") or {}).get("draft_listed")
+        if row and row["mode"] == "draft" and (row.get("owner") or listed):
             from .sessions import _atomic_write_json
 
             directory = self.path.parent / "released"
@@ -2846,7 +2847,8 @@ class Environments:
                 directory / worker,
                 {
                     "worker": worker,
-                    "owner": row["owner"],
+                    "owner": row.get("owner"),
+                    **({"draft_listed": listed} if listed else {}),  # Ended, but the service still shows it.
                     "status": "released",
                     "phase": "deleted",
                     "released_at": time.time(),
