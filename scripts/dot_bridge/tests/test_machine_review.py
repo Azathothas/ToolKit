@@ -243,3 +243,26 @@ def test_a_flood_over_the_standing_connection_ends_it(farm, monkeypatch):
             out.write('DOT-BRIDGE-MACHINE {"beat": true}\n')
     until(lambda: states["m1"].get("port") not in (None, port))
     assert "reason=flood" in "\n".join(farm.log) and states["m2"]["state"] == "up"
+
+
+def test_failed_state_write_releases_partial_file(tmp_path):
+    import subprocess
+    import sys
+
+    source = """
+import resource, signal, sys
+from pathlib import Path
+from dot_bridge.machine_agent import write
+
+path = Path(sys.argv[1])
+write(path, "previous")
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+try:
+    write(path, b"x" * 65536)
+except OSError:
+    pass
+assert path.read_text() == "previous"
+assert list(path.parent.iterdir()) == [path]
+"""
+    subprocess.run([sys.executable, "-I", "-c", source, str(tmp_path / "state")], check=True)
