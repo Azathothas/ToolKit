@@ -6198,7 +6198,7 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.30 (`-`) and `via: out`, the host proxy with the guest CA.
+UML defaults to podnet `unix-eth:` with v0.4.0-beta.30 (`5ccb7cf6`) and `via: out`, the host proxy with the guest CA.
 A snapshot baked with a build before it, such as `b59eb445`, still works.
 
 Under `via: out` a guest that is to join a tailnet
