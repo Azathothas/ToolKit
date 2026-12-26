@@ -418,6 +418,8 @@ def test_operator_can_find_changed_files_and_recoveries(spec):
         "gateway-listening.port",
     ):
         assert name in files
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    assert "service policy refusal ends the turn with `cyber_policy`" in guide
     for code in ("lease_busy", "compute_slot_held", "gateway_busy", "cyber_policy"):
         assert code in spec.errors
 

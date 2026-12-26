@@ -879,7 +879,7 @@ def mcp_text(spec, owner=None):
     if owner in (None, "dot-bridge"):
         out.append(
             "Text clients get the refusal code, stage and correlation. "
-            "A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. "
+            "A service policy refusal ends the turn with `cyber_policy`, including during fork checks or batch work. "
             "Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. "
             "For worker calls, `isError=true` means the call failed without a usable result. "
             "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), "

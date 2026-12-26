@@ -1519,7 +1519,7 @@ The proxy binds loopback only, rejects browser `Origin` headers (HTTP 403), chec
 
 ## Usage and quota
 
-Run `dot_bridge quota --all-profiles` to compare Dot worker availability, observed usage and Codex windows across profiles.
+Run `dot_bridge quota --all-profiles` to compare Dot worker availability, observed usage and Codex windows across profiles. Worker probes record their status, error code and usage in the profile ledger.
 
 ```powershell
 .\dot_bridge.ps1 usage
@@ -4375,7 +4375,7 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 
