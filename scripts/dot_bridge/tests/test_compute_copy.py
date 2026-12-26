@@ -446,3 +446,26 @@ def test_final_byte_count_without_publication_is_a_failure(folders):
     commands = [[sys.executable, "-c", script] for script in (sender, receiver)]
     with pytest.raises(copy.TransferError, match="confirm publication"):
         copy.transfer(ends, commands, None, None, 1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file size limit")
+def test_short_marker_write_can_be_retried(tmp_path):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "out"
+    program = """
+import resource, signal, sys
+from pathlib import Path
+from dot_bridge.copy_files import staging
+resource.setrlimit(resource.RLIMIT_FSIZE, (3, 3))
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+try:
+    with staging(Path(sys.argv[1])):
+        pass
+except OSError:
+    sys.exit(75)
+"""
+    assert subprocess.run([sys.executable, "-I", "-c", program, target]).returncode == 75
+    with copy_files.staging(target) as stream:
+        stream.write(b"finished")
+    assert target.read_bytes() == b"finished"

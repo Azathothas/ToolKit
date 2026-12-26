@@ -165,12 +165,21 @@ def staging(target):
         keep_dir = marker + b"\x00keep directory"
         stored = held.read(len(keep_dir) + 1)
         if fresh:
-            if part.exists():
-                raise OSError("Destination staging name is already in use")
-            stored = marker if created else keep_dir
-            if held.write(stored) != len(stored):
-                raise OSError("Short write of copy staging marker")
-            os.fsync(held.fileno())
+            try:
+                if part.exists():
+                    raise OSError("Destination staging name is already in use")
+                stored = marker if created else keep_dir
+                if held.write(stored) != len(stored):
+                    raise OSError("Short write of copy staging marker")
+                os.fsync(held.fileno())
+            except OSError:
+                # This attempt created the guard and has not opened any data file.
+                held.close()
+                guard.unlink()
+                if created:
+                    with contextlib.suppress(OSError):
+                        folder.rmdir()
+                raise
         elif stored not in (marker, keep_dir):
             raise OSError("Destination staging name is already in use")
         with private(part) as file:
