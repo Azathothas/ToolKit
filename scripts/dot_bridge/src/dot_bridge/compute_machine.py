@@ -360,17 +360,18 @@ def restarts(member):
         at, count = pending["at"], count + 1  # It is not completely admitted again yet.
     if not count:
         return None
-    ended = (
-        "The guest started again from its disk, so all its sessions and programs ended"
-        if "guest_options" in member
-        else "Running programs, background jobs and /dev/shm are gone"
-    )
+    if "guest_options" in member:  # Its container or only its kernel. `guest_end` says more.
+        what = "The guest restarted"
+        ended = "It started again from its disk, so all its sessions and programs ended"
+    else:
+        what = "The platform restarted the machine"
+        ended = "Running programs, background jobs and /dev/shm are gone"
     often = f" (restart {count} of this lease)" if count > 1 else ""
     kept = "its files, its SSH key and the lease are unchanged"
     return {
         "at": utc(at),
         "count": count,
-        "detail": f"The platform restarted the machine at {utc(at)}{often}. {ended}; {kept}.",
+        "detail": f"{what} at {utc(at)}{often}. {ended}; {kept}.",
     }
 
 

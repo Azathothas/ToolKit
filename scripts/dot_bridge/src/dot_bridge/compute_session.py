@@ -593,7 +593,8 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
             row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:
-        count_restart(row["compute"], time.time())
+        if not row["compute"].get("restart"):  # Else the admission counts it (compute_admission.commit).
+            count_restart(row["compute"], time.time())
     elif restarted:
         # Kept until the new boot is admitted (compute_admission.commit).
         note = row["compute"].get("restart") or {}
