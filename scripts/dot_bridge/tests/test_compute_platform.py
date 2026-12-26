@@ -1319,3 +1319,16 @@ def test_a_machine_admitted_that_way_uses_the_portal_when_it_opens(lease, tunnel
 def test_the_guard_of_the_tests_refuses_a_real_program():
     with pytest.raises(RuntimeError, match="no real tunnel"):
         subprocess.run(["codex", "tcp-tunnel", "--help"], check=False)
+
+
+def test_named_full_portal_explains_the_first_refusal(lease, tunnel, capsys):  # noqa: F811
+    proven(lease, 5)
+
+    def connect(*args, **kwargs):
+        if tunnel.portal.call_count == 1:
+            raise refusal(429)
+        assert "32 connections" in capsys.readouterr().err
+        return "socket"
+
+    tunnel.portal.side_effect = connect
+    assert session.run_proxy(tunnel.m, HANDLE, "portal") == 0

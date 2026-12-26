@@ -1153,7 +1153,21 @@ def proxy(manager, host, route="auto", *, host_plane=False):
                 connect = functools.partial(compute_platform.dialed, *around)
                 ws = dial(manager, worker, row, connect, deadline, caller_ticket)
             else:
-                ws = over_portal()
+                told = False
+
+                def capacity(exc):
+                    nonlocal told
+                    if http_status(exc) == 429 and not told:
+                        import sys
+
+                        print(
+                            "dot_bridge compute proxy: portal_busy: All 32 connections are in use. Close one or wait.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        told = True
+
+                ws = over_portal(stumbled=capacity)
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, LeaseRowChanged
         from .compute_errors import Outcome, classify_failure
