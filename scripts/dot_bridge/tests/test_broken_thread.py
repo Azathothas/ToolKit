@@ -185,7 +185,14 @@ def test_failures_that_a_new_thread_cannot_help_keep_the_thread(place, reason):
         h.service.broken = set(h.service.threads())
         extra, client.items = dict(previous_response_id=client.last["id"]), [{"role": "user", "content": "more"}]
     before = len(set(h.service.threads()))
-    assert "ok" not in [client.post(**extra) for _ in range(4)]
+    submissions = len(h.service.used)
+    errors = [client.post(**extra) for _ in range(4)]
+    if reason == "final":
+        assert errors == ["asb_rpc_error"] * 4
+        assert len(h.service.used) == submissions + 4
+    else:
+        assert errors == ["asb_rpc_error", "validation_error", "validation_error", "validation_error"]
+        assert len(h.service.used) == submissions + 1
     assert len(set(h.service.threads())) == before
 
 
@@ -306,3 +313,17 @@ def test_binding_reload_preserves_failure_and_restart_budget(worker):
     assert restored.failed == 1
     assert restored.restarted == first.binding.prefix
     assert restored.last_counted_turn == first.binding.last_counted_turn
+
+
+def test_reader_error_without_terminal_service_evidence(worker):
+    start, service, _ = worker
+    ex = start()
+    ex.handle.wait(2)
+    ex.close()
+    handle = ex.handle
+    row = service.asb.listed_turns[ex.session.thread_id][0]
+    row["status"] = "TURN_STATUS_IN_PROGRESS"
+    handle._driver._status = "failed"
+    handle._driver.error_code = "asb_rpc_error"
+    handle._driver.upstream_error = asb.AsbRpcError("reader lost", method=asb.RPC_METHODS["ATTACH"])
+    assert not bridge._ended_with_error(handle)

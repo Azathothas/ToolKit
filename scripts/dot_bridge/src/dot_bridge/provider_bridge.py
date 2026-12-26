@@ -403,7 +403,16 @@ def _ended_with_error(handle: Any) -> bool:
     if handle.status != "failed" or not isinstance(cause, BridgeError) or _final_failure(handle):
         return False
     typed = isinstance(cause, AsbRpcError) and cause.status_code is None and cause.__cause__ is None
-    return bool(cause.details.get("turn_failed")) or typed and handle.error_code == "asb_rpc_error"
+    if cause.details.get("turn_failed") is True:
+        return True
+    if not typed or handle.error_code != "asb_rpc_error" or not handle.turn_id:
+        return False
+    if getattr(handle, "closed_by_service", False):
+        return True
+    # Generic RPC errors can come from Attach itself. Ask for the status of this exact turn.
+    thread = handle.session.thread_id
+    saved = {"thread_hash": short_hash(thread, 32), "turn_id": handle.turn_id}
+    return replay.lookup(handle.session.pool.asb, thread, saved).status == "failed"
 
 
 def _no_history() -> BridgeError:
