@@ -1,7 +1,7 @@
 """One local maintenance process for the profile's compute leases, exiting with the last lease or with its home.
 
-Every lease has its own visit in its own thread, with a deadline, so a dead lease delays no other. A visit first renews
-the service grant, which needs no lock, and then checks, repairs, copies or retires the lease under its work lock. A
+The timer renews each due grant independently, including while the lease is being repaired. Up to four visits
+check, repair, copy or retire leases under their work locks. A
 visit that finds the lock taken waits some seconds and then writes down who held it.
 
 An update replaces the program while the timer runs. The timer notices that, ends its visits between two steps and
@@ -26,6 +26,7 @@ from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
 from .upstream import current_deadline, extend_deadline, own_deadline, request_deadline
 
+MAX_VISITS = 4
 PASS_S = 5  # Pause between two looks at the due leases.
 LOCK_WAIT_S = 20
 RENEW_BUDGET_S = 90
@@ -185,12 +186,55 @@ def note(manager, worker, **fields):
         pass
 
 
+def retry_delay(row, count):
+    from .compute_draft import service_time
+
+    grant = row["compute"].get("grant")
+    left = grant - service_time() if isinstance(grant, (int, float)) else 0
+    limit = 60 if 0 < left < 5400 else BACKOFF_S
+    return min(limit, 10 * 2 ** min(count - 1, 6))
+
+
+class Renewal(threading.Thread):
+    """One grant attempt. Only this lease's check waits for its result."""
+
+    def __init__(self, manager, worker, row, count):
+        super().__init__(daemon=True, name="renew-" + worker[-8:])
+        self.manager, self.worker, self.row = manager, worker, row
+        self.count = count
+        self.failed = None
+        self.unavailable = False
+        self.retry_at = 0
+        self.sign_in = None
+
+    def run(self):
+        from .compute_admission import unavailable
+        from .compute_lifecycle import renew
+
+        manager = self.manager()
+        self.sign_in = auth_stamp(manager.home)
+        try:
+            with request_deadline(time.monotonic() + RENEW_BUDGET_S):
+                renew(manager, self.worker, None, VISIT_WORK_S)
+        except Exception as exc:  # noqa: BLE001 - retry this lease independently of its check
+            self.failed = dict(step="renewal", **Visits.reason(exc))
+            self.unavailable = unavailable(exc)
+            delay = retry_delay(self.row, self.count)
+            if self.failed["reason"] == "reauth_required":
+                delay = BACKOFF_S
+                if mark := revoked_sign_in(manager.home, asking=True):
+                    self.failed["since"] = mark.get("since")
+            self.retry_at = time.time() + delay
+            note(manager, self.worker, failed=self.failed)
+
+
 class Visits:
     """The visits of one timer process. `manager` makes a fresh lease manager for each thread."""
 
     def __init__(self, manager):
         self.manager = manager
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
+        self.renewals = {}
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
 
     def leases(self):
@@ -202,21 +246,53 @@ class Visits:
             if isinstance(row.get("compute"), dict) and "admission" in row["compute"] and not other_build(row)
         }
 
+    def renewal(self, worker, row, now):
+        from .compute_lifecycle import timer_renewal_due
+
+        previous = self.renewals.get(worker)
+        if previous and previous.is_alive():
+            return previous
+        # A malformed lease must fail inside its own attempt, never end this profile's timer.
+        try:
+            due = timer_renewal_due(row, now, VISIT_WORK_S)
+        except (KeyError, TypeError, ValueError):
+            due = True
+        if not due:
+            self.renewals.pop(worker, None)
+            return None
+        if previous and now < previous.retry_at <= now + BACKOFF_S:
+            if previous.failed["reason"] != "reauth_required" or auth_stamp(self.manager().home) == previous.sign_in:
+                return previous
+        count = previous.count + 1 if previous and previous.failed else 1
+        attempt = self.renewals[worker] = Renewal(self.manager, worker, row, count)
+        attempt.start()
+        return attempt
+
+    def active(self):
+        return any(t.is_alive() for group in (self.threads, self.renewals) for t in group.values())
+
     def look(self):
-        """Start every visit that is due. False: no lease is left."""
+        """Start due visits in least recently visited order. False: no lease is left."""
         leases = self.leases()
-        now = time.time()
+        now, elapsed = time.time(), time.monotonic()
         for worker, refused in tuple(self.signed_out.items()):
             if auth_stamp(self.manager().home) != refused:
                 del self.signed_out[worker]
                 self.due.pop(worker, None)
+        # Launch every due grant before considering work slots, including grants of leases already under repair.
         for worker, row in leases.items():
+            self.renewal(worker, row, now)
+        available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
+        for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
+            row = leases[worker]
             thread = self.threads.get(worker)
             if thread is not None and thread.is_alive():
-                late = now - self.started[worker]
+                late = elapsed - self.started[worker]
                 if late > REPAIR_BUDGET_S + LOCK_WAIT_S:
-                    self.started[worker] = now
+                    self.started[worker] = elapsed
                     note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
+                continue
+            if available <= 0:
                 continue
             planned = (row["compute"].get("timer") or {}).get("next_due", 0)
             # A visit that is planned later than any pause can be: the clock of this PC went back.
@@ -224,32 +300,33 @@ class Visits:
                 row.get("state") == "running" and not self.failures.get(worker) and now < planned <= now + 30
             ):
                 continue
-            self.started[worker] = now
+            self.started[worker] = elapsed
             self.threads[worker] = threading.Thread(
-                target=self.visit, args=(worker, row), daemon=True, name="lease-" + worker[-8:]
+                target=self.visit,
+                args=(worker, row, self.renewals.get(worker)),
+                daemon=True,
+                name="lease-" + worker[-8:],
             )
             self.threads[worker].start()
-        for worker in set(self.threads) - set(leases):
-            if not self.threads[worker].is_alive():
-                for record in (self.threads, self.started, self.due, self.failures, self.signed_out):
+            available -= 1
+        for worker in (self.threads.keys() | self.renewals.keys()) - leases.keys():
+            if not any(group[worker].is_alive() for group in (self.threads, self.renewals) if worker in group):
+                for record in (self.threads, self.renewals, self.started, self.due, self.failures, self.signed_out):
                     record.pop(worker, None)
-        return bool(leases) or any(t.is_alive() for t in self.threads.values())
+        return bool(leases) or self.active()
 
-    def visit(self, worker, row):
-        from .compute_admission import unavailable
-        from .compute_draft import CONTAINER_STOPPED, service_time
-        from .compute_lifecycle import must_renew_first, renew
+    def visit(self, worker, row, renewal):
+        from .compute_draft import CONTAINER_STOPPED
+        from .compute_lifecycle import must_renew_first
 
         manager = self.manager()
         failed, waiting, put_off = None, False, False
         sign_in = auth_stamp(manager.home)
         try:
-            try:
-                with request_deadline(time.monotonic() + RENEW_BUDGET_S):
-                    renew(manager, worker, None, VISIT_WORK_S)
-            except Exception as exc:  # noqa: BLE001 - the check below still has to run
-                failed = dict(step="renewal", **self.reason(exc))
-                put_off = unavailable(exc) and must_renew_first(manager, worker, VISIT_WORK_S)
+            if renewal is not None:
+                renewal.join()
+                failed = renewal.failed
+                put_off = renewal.unavailable and must_renew_first(manager, worker, VISIT_WORK_S)
             if not put_off:
                 with request_deadline(time.monotonic() + VISIT_BUDGET_S):
                     manager._check_lease(worker, row, wait=LOCK_WAIT_S)
@@ -284,9 +361,7 @@ class Visits:
             self.due[worker] = time.time() + RECHECK_S
             return
         count = self.failures[worker] = self.failures.get(worker, 0) + 1
-        grant = (row["compute"].get("grant") or 0) - service_time()
-        limit = 60 if 0 < grant < 5400 else BACKOFF_S
-        self.due[worker] = time.time() + min(limit, 10 * 2 ** min(count - 1, 6))
+        self.due[worker] = time.time() + retry_delay(row, count)
 
     @staticmethod
     def reason(exc):
@@ -363,7 +438,7 @@ def hand_over(home, lock, visits):
     leaving.set()
     try:
         until = time.monotonic() + HAND_OVER_S
-        while any(thread.is_alive() for thread in visits.threads.values()):
+        while visits.active():
             if time.monotonic() >= until:
                 return False
             time.sleep(0.2)

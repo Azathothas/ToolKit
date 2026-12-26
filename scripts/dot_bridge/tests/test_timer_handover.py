@@ -37,7 +37,7 @@ def _leases(self):
     return {WORKER: {"state": "running", "compute": {"admission": "admitted"}}}
 
 
-def _visit(self, worker, row):
+def _visit(self, worker, row, renewal):
     from .compute_draft import operation
     from .compute_record import step
 
@@ -213,7 +213,7 @@ def pc(builds, tmp_path, monkeypatch):  # noqa: F811
     for version, source in builds.sources.items():
         program = source / "src/dot_bridge/compute_maintenance.py"
         text = program.read_text(encoding="utf8")
-        if "def _visit(self, worker, row)" not in text:
+        if "Visits.leases, Visits.visit = _leases, _visit" not in text:
             stand_in = STAND_IN.replace("WORKER", repr(WORKER)).replace("STEPS", "10_000")
             at = text.index('if __name__ == "__main__":')
             text = text[:at] + stand_in.replace('"one"', f'"{version}"') + "\n\n" + text[at:]
@@ -417,7 +417,7 @@ def test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read(select
     lock = maintenance.timer_lock(selected.home)
     lock.acquire()
     try:
-        assert maintenance.hand_over(selected.home, lock, SimpleNamespace(threads={})) is known
+        assert maintenance.hand_over(selected.home, lock, maintenance.Visits(None)) is known
         assert lock.is_locked is not known and taken.is_locked is known and maintenance.alive(selected.home)
         assert not compute_record.leaving.is_set()  # So its visits go on.
     finally:

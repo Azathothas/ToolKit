@@ -240,7 +240,7 @@ def lifetime_text(row, grant, now):
 
 
 def renewal_due(row, grant, now, ahead=0):
-    """`ahead`: how long the work can take that begins now, because nothing renews the lease meanwhile."""
+    """`ahead`: how much time to allow for work that begins now."""
     from .compute_admission import was_admitted
 
     member = row["compute"]
@@ -283,18 +283,27 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
     return resume_grant(manager, worker, row, grant, now)
 
 
+def timer_renewal_due(row, now, ahead):
+    """Test the timer's local snapshot before allocating a renewal thread."""
+    if row is None or row.get("state") != "running" or "ttl_seconds" not in row["compute"]:
+        return False
+    member = row["compute"]
+    grant = member.get("grant")
+    return (
+        grant is not None and (not member.get("replaced") or is_kept(row, now)) and renewal_due(row, grant, now, ahead)
+    )
+
+
 def renew(manager, worker, now=None, ahead=0):
-    """The timer's first step for a lease. It needs no work lock, so the repair of another program never costs the
-    lease. The timer's own work does not renew, so what it can take is added (`ahead`)."""
+    """Renew independently of the work lock, rechecking the current grant before dispatch."""
     from .compute_admission import AdmissionEvidence
 
     row = manager.record(worker)
-    if row is None or row.get("state") != "running" or "ttl_seconds" not in row["compute"]:
+    now = time.time() if now is None else now
+    if not timer_renewal_due(row, now, ahead):
         return False
-    member, now = row["compute"], time.time() if now is None else now
-    grant = member.get("grant")
-    if grant is None or not renewal_due(row, grant, now, ahead):
-        return False
+    member = row["compute"]
+    grant = member["grant"]
     observed = renew_if_due(manager, worker, row, grant, now, ahead)
     AdmissionEvidence.partial(member, observed).apply(manager, worker, row, renew_grant=True)
     return observed > grant
@@ -305,7 +314,7 @@ LAST_COPY_S = 1800
 
 def must_renew_first(manager, worker, work_s):
     """After a renewal that did not get through: whether the visit puts its work off until one does. The work can take
-    longer than the grant lasts, and nothing renews meanwhile. In the last half hour it goes on, because then the
+    longer than the remaining grant. In the last half hour it goes on, because then the
     outputs are copied. A lease that its user ends never waits."""
     row = manager.record(worker)
     if row is None or row.get("state") != "running" or manager._stop_request(worker).exists():

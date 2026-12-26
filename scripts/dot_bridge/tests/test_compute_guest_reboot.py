@@ -233,7 +233,9 @@ def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypat
     monkeypatch.setattr(lifecycle, "guest_deadline", REAL_DEADLINES[0])
     monkeypatch.setattr(lifecycle, "grant_deadline", REAL_DEADLINES[1])
     monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
-    compute_maintenance.Visits(lambda: guest.m).visit(HANDLE, guest.m.record(HANDLE))
+    visits = compute_maintenance.Visits(lambda: guest.m)
+    row = guest.m.record(HANDLE)
+    visits.visit(HANDLE, row, visits.renewal(HANDLE, row, time.time()))
     assert len(copies) == 1 and guest.member["timer"]["failed"]["step"] == "renewal", (
         guest.member["timer"],
         guest.member["renewal"],

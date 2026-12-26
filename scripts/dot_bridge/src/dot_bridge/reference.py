@@ -2372,8 +2372,8 @@ The timer does not renew a start that never passed its checks. That machine ends
 of the start says when. If only the timer was missing, it finishes the start itself within 10 minutes after the checks.
 Later, `compute status` and `list` say that all checks pass now. Then `compute up --resume NAME` finishes the start.
 
-The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
-running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
+Each profile’s timer renews every due grant independently, even during a repair or copy. It checks up to four leases
+at once, taking the least recently checked due leases first. Status reports `lease_timer_down` when the timer is down. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
 Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
 does not, `compute up`, `status`, `list` and `doctor` say so. They name its process if it is known, or a command that

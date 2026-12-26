@@ -49,6 +49,10 @@ RESUME = SimpleNamespace(resume=HANDLE, config_name=None)
 # --- the timer ----------------------------------------------------------------------------------------------
 
 
+def visit_one(visits, worker, row):
+    visits.visit(worker, row, visits.renewal(worker, row, time.time()))
+
+
 def run_timer(monkeypatch, manager):
     for name in ("backend.DotsBackendClient", "asb.AsbClient"):
         monkeypatch.setattr("dot_bridge." + name, lambda auth: nullcontext())
@@ -103,7 +107,7 @@ def test_a_skipped_lease_is_reported_with_the_holder(live, monkeypatch):  # noqa
     m._store(HANDLE, row)
     monkeypatch.setattr(maintenance, "LOCK_WAIT_S", 0.2)
     with work_lock_elsewhere(m.home, "admission") as pid:
-        maintenance.Visits(lambda: m).visit(HANDLE, m.record(HANDLE))
+        visit_one(maintenance.Visits(lambda: m), HANDLE, m.record(HANDLE))
     timer = m.record(HANDLE)["compute"]["timer"]
     assert timer["skipped"]["reason"] == "lease_busy" and f"process {pid}" in timer["skipped"]["holder"]
     monkeypatch.setattr(maintenance, "alive", lambda home: True)
@@ -117,13 +121,13 @@ def test_a_failing_lease_is_visited_less_often_and_says_why(live, monkeypatch): 
     monkeypatch.setattr(m, "_check_lease", Mock(side_effect=AsbRpcError("The service is down.", status_code=503)))
     waits = []
     for _ in range(4):
-        visits.visit(HANDLE, m.record(HANDLE))
+        visit_one(visits, HANDLE, m.record(HANDLE))
         waits.append(visits.due[HANDLE] - time.time())
     assert waits == sorted(waits) and waits[0] <= 10 < 60 < waits[-1] <= maintenance.BACKOFF_S
     failed = m.record(HANDLE)["compute"]["timer"]["failed"]
     assert failed["reason"] == "asb_rpc_error" and failed["detail"] == "The service is down."
     monkeypatch.setattr(m, "_check_lease", Mock(return_value=False))
-    visits.visit(HANDLE, m.record(HANDLE))
+    visit_one(visits, HANDLE, m.record(HANDLE))
     assert HANDLE not in visits.due and HANDLE not in visits.failures
 
 
@@ -859,7 +863,7 @@ def test_a_visit_renews_before_work_that_can_outlast_the_grant(running, monkeypa
     seen = []
     monkeypatch.setattr(m, "_check_lease", lambda *a, **k: seen.append(m.record(HANDLE)["compute"]["grant"]))
     visits = maintenance.Visits(lambda: m)
-    visits.visit(HANDLE, m.record(HANDLE))
+    visit_one(visits, HANDLE, m.record(HANDLE))
     assert seen == [31_600]
     # A service that does not extend it is not asked at every visit while there is time.
     row = m.record(HANDLE)
@@ -868,7 +872,7 @@ def test_a_visit_renews_before_work_that_can_outlast_the_grant(running, monkeypa
     m.asb.unary.side_effect = lambda method, *a, **k: spec(row, 15_000) if "Read" in method else {}
     m.asb.unary.reset_mock()
     for _ in range(5):
-        visits.visit(HANDLE, m.record(HANDLE))
+        visit_one(visits, HANDLE, m.record(HANDLE))
         running.now[0] += 30
     assert sum("Resume" in call.args[0] for call in m.asb.unary.call_args_list) == 1
 
@@ -888,7 +892,7 @@ def cut_off(running, monkeypatch):
         return row
 
     def visit():
-        visits.visit(HANDLE, m.record(HANDLE))
+        visit_one(visits, HANDLE, m.record(HANDLE))
 
     return SimpleNamespace(m=m, seen=seen, visits=visits, wake=wake, visit=visit, now=running.now)
 
@@ -1132,12 +1136,12 @@ def test_a_restarted_plain_machine_with_a_changed_program_is_admitted_after_the_
     machine.restart("boot-2")
     visits = maintenance.Visits(lambda: machine.m)
     for _ in range(2):
-        visits.visit(HANDLE, machine.m.record(HANDLE))
+        visit_one(visits, HANDLE, machine.m.record(HANDLE))
     saved = machine.compute()
     assert saved["restart"] and not saved.get("replaced") and "compute repair" in saved["timer"]["failed"]["detail"]
     assert lifecycle.keep(machine.m, HANDLE, duration="48h")[1] == 0
     monkeypatch.setattr(session, "access", whole)  # compute repair --apply
-    visits.visit(HANDLE, machine.m.record(HANDLE))
+    visit_one(visits, HANDLE, machine.m.record(HANDLE))
     out, code = lifecycle.command(machine.m, "status", HANDLE)
     assert code == 0 and out["state"] == "ready" and out["restarted"]["count"] == 1 and out["kept_until"], out
 
@@ -1917,3 +1921,129 @@ def test_slow_pc_still_retries_within_a_minute(cut_off):
     cut_off.visits.failures[HANDLE] = 6
     cut_off.visit()
     assert abs(cut_off.visits.due[HANDLE] - time.time() - 60) < 2
+
+
+def test_timer_bounds_and_rotates_thirty_due_leases():
+    visits = maintenance.Visits(None)
+    rows = {str(i): {"compute": {}} for i in range(30)}
+    visits.leases = lambda: rows
+    release = threading.Event()
+    visits.visit = lambda *_: release.wait(5)
+    try:
+        visits.look()
+        assert sum(t.is_alive() for t in visits.threads.values()) == 4
+        release.set()
+        for _ in range(8):
+            for thread in visits.threads.values():
+                thread.join()
+            visits.look()
+        assert set(visits.threads) == set(rows)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("outage", [False, True], ids=["healthy", "outage"])
+def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeypatch, outage):
+    start = 1_000_000
+    clock = [start]
+    # All 30 enter the three-hour renewal window after four checks are already stuck.
+    original = start + 3 * 3600 + maintenance.PASS_S
+    rows = {
+        str(i): dict(
+            state="running",
+            create_at=start,
+            compute=dict(
+                schema=draft.SCHEMA, admission="admitted", ttl_seconds=86400, keep={"set_at": start}, grant=original
+            ),
+        )
+        for i in range(30)
+    }
+    release, four = threading.Event(), threading.Event()
+    checked, attempts = [], {worker: [] for worker in rows}
+
+    def check(worker, row, **kwargs):
+        checked.append(worker)
+        if len(checked) == 4:
+            four.set()
+        release.wait(20)
+
+    # Stand in for the ownership proof and service. The timer still dispatches Resume, rereads
+    # the service grant and commits the observed deadline through the normal renewal path.
+    grants = dict.fromkeys(rows, original)
+    dispatched = threading.Event()
+
+    def unary(method, request, **kwargs):
+        assert method.endswith("/ResumeManagedEnvironment")
+        worker = request["environment_id"]
+        attempts[worker].append(clock[0])
+        if all(attempts.values()):
+            dispatched.set()
+        assert dispatched.wait(5)  # One slow service reply must not hold another request back.
+        if outage and clock[0] < start + 3600:
+            raise httpx.ConnectError("service unavailable")
+        grants[worker] = clock[0] + 6 * 3600
+        return {}
+
+    for worker, row in rows.items():
+        row["environment_id"] = worker
+    manager = SimpleNamespace(
+        home=tmp_path,
+        records=lambda **kw: rows,
+        record=rows.get,
+        _store=rows.__setitem__,
+        _check_lease=check,
+        asb=SimpleNamespace(unary=unary),
+    )
+    visits = maintenance.Visits(lambda: manager)
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(maintenance, "note", lambda *a, **kw: None)
+    monkeypatch.setattr(lifecycle, "proof", lambda *a, **kw: None)
+    monkeypatch.setattr(lifecycle, "local", lambda *a: None)
+    monkeypatch.setattr(admission, "local", lambda *a: None)
+    monkeypatch.setattr(admission, "authority_check", lambda *a: nullcontext())
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda manager, row: grants[row["environment_id"]])
+
+    def settle_renewals():
+        for thread in visits.renewals.values():
+            thread.join(5)
+            assert not thread.is_alive()
+
+    try:
+        visits.look()
+        assert four.wait(5) and not any(attempts.values())
+        clock[0] += maintenance.PASS_S
+        visits.look()
+        settle_renewals()
+        assert all(times == [clock[0]] for times in attempts.values())
+        if outage:
+            assert all(row["compute"]["grant"] == original for row in rows.values())
+            # A failed renewal waits before retrying, including on leases still waiting for a check.
+            clock[0] += maintenance.PASS_S
+            visits.look()
+            settle_renewals()
+            assert all(len(times) == 1 for times in attempts.values())
+            # Look on every timer tick for the full outage. No lease loses its turn or hammers the service.
+            while clock[0] < start + 3600:
+                clock[0] += maintenance.PASS_S
+                visits.look()
+                settle_renewals()
+            assert all(3 < len(times) < 30 for times in attempts.values())
+            while (
+                any(grant == original for grant in grants.values()) and clock[0] < start + 3600 + maintenance.BACKOFF_S
+            ):
+                clock[0] += maintenance.PASS_S
+                visits.look()
+                settle_renewals()
+        assert all(row["compute"]["grant"] == grants[w] > original for w, row in rows.items())
+        clock[0] = start + 2 * 3600
+        visits.look()
+        assert len(checked) == 4
+    finally:
+        release.set()
+        for thread in visits.threads.values():
+            thread.join(5)
+    for _ in range(7):
+        visits.look()
+        for thread in visits.threads.values():
+            thread.join(5)
+    assert set(checked) == set(rows)
