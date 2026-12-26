@@ -818,3 +818,11 @@ def test_limit_wait_budget_survives_wall_clock_change(clock, monkeypatch, jump):
     elapsed.return_value += 1
     assert wait.over()
     assert "2 min" in limit_wait.over_text(wait, "limit")
+
+
+def test_due_check_skips_a_member_that_recovered_before_dispatch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import limit_wait, worker_plane
+
+    monkeypatch.setattr(worker_plane, "probe_worker", lambda *args, **kwargs: pytest.fail("unneeded turn"))
+    assert limit_wait.probe(SimpleNamespace(home=tmp_path), "model") == "skipped"

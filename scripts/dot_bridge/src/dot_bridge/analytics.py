@@ -105,6 +105,7 @@ DIAGNOSTICS = frozenset(
 ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
     {
         "ts",
+        "turn_started_at",
         "bridge_version",
         *ATTEMPT_GROUPS,
         "metadata_incomplete",
@@ -921,6 +922,7 @@ class AnalyticsLedger:
         metadata_incomplete: bool = False,
         first_output_ms: int | None = None,
         first_event_ms: int | None = None,
+        turn_started: float | None = None,
         quota_log=None,
     ) -> dict[str, Any]:
         """Append one zero-PII telemetry record to analytics.jsonl."""
@@ -1036,6 +1038,8 @@ class AnalyticsLedger:
             raw_entry["output_tokens_known"] = (
                 u.get("output_tokens") is not None or u.get("completion_tokens") is not None
             )
+        if turn_started is not None:
+            raw_entry["turn_started_at"] = dt.datetime.fromtimestamp(turn_started, dt.UTC).isoformat()
         if member_usage:
             raw_entry["member_usage"] = [_member_record(item) for item in member_usage[:4]]
         if not raw_entry["usage_known"]:

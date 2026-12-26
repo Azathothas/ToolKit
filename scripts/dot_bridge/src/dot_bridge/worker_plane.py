@@ -6198,6 +6198,7 @@ def probe_worker(
         t1 = time.monotonic()
         # The marker is split so the prompt never contains it literally; only a real reply joins it.
         phase = "admission"
+        turn_started = time.time()
         head, tail = marker[:9], marker[9:]
         handle = session.start_turn(
             f"Synthetic probe. Reply with only the concatenation of '{head}' and '{tail}', no spaces.",
@@ -6212,6 +6213,22 @@ def probe_worker(
             handle.interrupt()
             handle.wait(15)
         report.timings_ms["turn"] = int((time.monotonic() - t1) * 1000)
+        try:
+            from .analytics import AnalyticsLedger
+            from .profiles import resolve_profile
+
+            AnalyticsLedger(pool.home).record_turn(
+                profile=resolve_profile(codex_home=pool.home).name,
+                plane="worker",
+                probe=True,
+                status=handle.status,
+                error_code=handle.error_code,
+                model=model,
+                usage=handle.usage,
+                turn_started=turn_started,
+            )
+        except Exception:
+            _log.debug("Could not record the probe turn", exc_info=True)
         report.confirmed = dict(session.confirmed)
         evidence = session.confirmed.get("effort_evidence")
         report.checks = {

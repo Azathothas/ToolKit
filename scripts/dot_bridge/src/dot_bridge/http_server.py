@@ -5022,6 +5022,7 @@ def create_http_server(
         if state.bridge.environment_for(request).mode != "none":
             raise ValidationError("Canaries require environment-free Dot workers.")
         started = time.monotonic()
+        turn_started = time.time()
         status = "failed"
         code = None
         usage = {}
@@ -5051,6 +5052,7 @@ def create_http_server(
                 pool=pool_config.id,
                 plane="dot_worker",
                 quota_log=state.quota_logger(ctx.codex_home),
+                turn_started=turn_started,
                 surface="probe",
                 probe=True,
                 reason="probe",
@@ -5082,6 +5084,8 @@ def create_http_server(
             member = next(m for m in pool_config.members if m.profile == ctx)
             member.verify_account(_account_id(bundle, member))
         code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
+        if code == "skipped":
+            return
         row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}
         if code != "completed":
             row["error_code"] = code

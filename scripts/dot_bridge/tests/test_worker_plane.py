@@ -1119,3 +1119,15 @@ def test_itemless_final_message_after_a_completed_message(fakes):
     events = drain(session.start_turn("task", model="gpt-6.3-astra", effort="high"))
     assert events[-1].text == "First. Second."
     assert "".join(e.text for e in events if e.type == "text_delta") == events[-1].text
+
+
+def test_probe_alone_opens_an_estimated_window(fakes):
+    from dot_bridge import dot_limits
+    from dot_bridge.worker_plane import probe_worker
+
+    pool, _, _ = fakes
+    result = probe_worker(pool, model="model", effort="low", context_window=None)
+    assert result.checks["completed"]
+    snap = dot_limits.snapshot(pool.home)
+    assert snap["worker_usage"]["since"] and snap["worker_usage"]["requests"] == 1
+    assert snap["activity"]["worker_completions"] == 0

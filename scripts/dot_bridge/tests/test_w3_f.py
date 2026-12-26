@@ -370,8 +370,17 @@ def test_one_saturated_member_and_one_limited_member_is_congestion(config):
         turn.finish()
 
 
+def prior_canary_failure(config):
+    from unittest.mock import patch
+    from dot_bridge.affinity import Affinity
+
+    with patch("dot_bridge.affinity.time.time", return_value=time.time() - 7200):
+        Affinity(config.root).note(config.members[0].account, code="server_busy")
+
+
 def test_probe_singleflight_and_sticky_cache(config):
     config = replace(config, members=config.members[:1], probe=True)
+    prior_canary_failure(config)
     started, release = threading.Event(), threading.Event()
     probes = []
 
@@ -404,6 +413,7 @@ def test_repeated_limit_until_completed_canary(config, monkeypatch):
             return ProbeResult("incomplete")
         return ProbeResult("completed")
 
+    prior_canary_failure(config)
     pool = DotPool(config, probe=probe, queue_s=0)
     for delay in [0, 30, 120, 1500]:
         now += delay
@@ -679,3 +689,12 @@ def test_slow_limit_probe_respects_the_request_deadline(config, monkeypatch, exi
     with pytest.raises(PoolError):
         run(router, request(), deadline=time.monotonic() + 0.1)
     assert len(waits) == 1 and 0 < waits[0] <= 0.1
+
+
+def test_enabled_canary_skips_cold_and_idle_members(config, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    pool = DotPool(replace(config, probe=True), probe=lambda *_: pytest.fail("unnecessary probe"))
+    run(pool, request("first"))
+    now += 86401
+    run(pool, request("second"))

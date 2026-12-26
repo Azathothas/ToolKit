@@ -5883,7 +5883,8 @@ Idle routes expire after 24 hours or 30 minutes for environments. Authentication
 
 After sign-in, an authenticated same-account read can clear quarantine. Restart alone cannot.
 Optional probe=true requires environment-free workers and spends Dot usage on a sticky low-effort canary.
-Acceptance lasts 420 seconds. Shutdown cancels probes.
+A cold or idle member serves the real request. A recorded failure can trigger one recovery canary after backoff.
+A successful probe can start the estimated 24-hour window. Shutdown cancels probes.
 
 Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
 delays.

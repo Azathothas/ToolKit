@@ -207,6 +207,8 @@ def probe(pool, model):
     from .worker_plane import probe_worker
 
     try:
+        if not dot_limits.member_evidence(pool.home).get("probe_due"):
+            return "skipped"
         dot_limits.admit(pool.home)
         with dot_limits.request():
             report = probe_worker(pool, model=model, effort="low", context_window=None, timeout=PROBE_TIMEOUT_S)

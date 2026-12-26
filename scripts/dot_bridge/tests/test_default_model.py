@@ -462,6 +462,7 @@ def test_dot_workers_start_on_a_model_that_the_service_takes(config):
         return ProbeResult("completed")
 
     # A pool member that failed once returns only after its canary passed.
+    pool_cases.prior_canary_failure(config)
     pool = DotPool(replace(config, probe=True, members=config.members[:1]), probe=probe)
     assert pool_cases.run(pool, pool_cases.request())
     assert seen == [agent_spec.DEFAULT_MODEL]

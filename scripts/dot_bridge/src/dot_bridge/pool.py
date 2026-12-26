@@ -33,7 +33,6 @@ from .provider_bridge import (
     item_hash,
 )
 
-PROBE_INTERVAL = 420
 # A conversation waits this long for the limit test of its own member. Then it goes to a free one.
 TEST_WAIT_S = 30
 # The longest Retry-After while nobody can say how a turn stands.
@@ -376,7 +375,7 @@ class DotPool:
             return False
         elif self._probe is None:
             return health.limits < 2
-        elif not health.failures and 0 <= time.time() - health.success < PROBE_INTERVAL:
+        elif not health.failures:
             return True
 
         cancel = threading.Event()
@@ -446,7 +445,7 @@ class DotPool:
                 return False
             if self._probe is None:
                 return health.limits < 2
-            if not health.failures and 0 <= now - health.success < PROBE_INTERVAL:
+            if not health.failures:
                 return True
             request = dict(
                 plane="worker",

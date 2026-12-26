@@ -207,6 +207,8 @@ def test_p11_bad_probe_configuration_not_health(config):
 
     config = replace(config, probe=True, members=config.members[:1])
 
+    pool_cases.prior_canary_failure(config)
+
     def bad(m, settings):
         raise ValidationError("Canaries require environment-free Dot workers.")
 
@@ -232,6 +234,7 @@ def test_p12_deadline_and_release(config):
         finally:
             finished.set()
 
+    pool_cases.prior_canary_failure(config)
     pool = DotPool(config, probe=slow, capacity=1)
     start = time.monotonic()
     try:
@@ -334,6 +337,7 @@ def test_p12_close_cancels_inflight_probe(config):
             stopped.set()
         return ProbeResult("completed")
 
+    pool_cases.prior_canary_failure(config)
     pool = DotPool(replace(config, probe=True), probe=slow)
     with ThreadPoolExecutor(1) as executor:
         pending = executor.submit(run, pool, request(), submit=unexpected)
