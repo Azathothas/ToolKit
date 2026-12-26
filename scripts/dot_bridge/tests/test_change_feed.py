@@ -427,3 +427,16 @@ def test_signin_retry_after_stamp_failure_records_one_warning(tmp_path, monkeypa
         AuthManager(tmp_path, codex_bin="").read()
         events.publish(tmp_path, "worker.finished", "unit", 1)
     assert [r["kind"] for r in events.read(tmp_path, None)].count("signin.ending") == 1
+
+
+@pytest.mark.parametrize("next_seq,rotate", [(1, False), (3, False), (1, True), (3, True)])
+def test_cursor_never_crosses_a_broken_sequence(tmp_path, next_seq, rotate):
+    path = events.journal(tmp_path)
+    events._append(tmp_path, "machine.back", "unit")
+    row = json.loads(path.read_bytes())
+    if rotate:
+        path.rename(path.with_suffix(".1"))
+    with path.open("a") as stream:
+        print(json.dumps(dict(row, seq=next_seq)), file=stream)
+    with pytest.raises(ValidationError, match="sequence"):
+        events.read(tmp_path, 1)

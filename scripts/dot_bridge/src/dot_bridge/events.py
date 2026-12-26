@@ -233,6 +233,8 @@ def read(home, after, offsets=None):
                 if not first.endswith(b"\n"):
                     continue
                 begin = _decode(first)["seq"]
+                if latest and begin != latest + 1:
+                    raise ValidationError("Broken event sequence between journal generations.")
                 if earliest is None:
                     earliest = begin
                 last, offset = (offsets or {}).get(begin, (begin - 1, 0))
@@ -241,6 +243,8 @@ def read(home, after, offsets=None):
                     if not line.endswith(b"\n"):
                         break
                     row = _decode(line)
+                    if row["seq"] != last + 1:
+                        raise ValidationError("Broken event sequence within a journal generation.")
                     last, offset = row["seq"], stream.tell()
                     if after is None or last > after:
                         rows.append(row)
