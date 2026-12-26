@@ -3490,7 +3490,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers (see --not-in-use). One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -3501,11 +3501,12 @@ dot_bridge cloudenv pool update --dry-run
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
+| `--not-in-use` | `optional` | `I know that no other computer runs a machine on the named ones. Update them although this computer has no record that it made them. A machine that runs there all the same keeps the setup of its start.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go, or any with --not-in-use. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -3517,6 +3518,7 @@ dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
 | `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
 | `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
 | `--yes` | `optional` | `Delete without a question.` |
+| `--not-in-use` | `optional` | `I know that no other computer runs a machine on it. Delete it although this computer has no record that it made it. A machine that runs there all the same can no longer be used or stopped.` |
 
 ### cloudenv show
 

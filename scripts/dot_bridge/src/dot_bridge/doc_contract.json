@@ -3061,7 +3061,8 @@
       "names",
       "--default-configuration",
       "--dry-run",
-      "--yes"
+      "--yes",
+      "--not-in-use"
     ],
     "cloudenv pool update": [
       "-h --help",
@@ -3079,6 +3080,7 @@
       "--timeout",
       "names",
       "--yes",
+      "--not-in-use",
       "--dry-run"
     ]
   },

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=48c92b47e1ea8f97b414686d9cfcafedf9eb57aba7dcca7935f4db499dbe30df -->
+<!-- bridge-sha256: PinnedSha256=a5e1d48e81808a3f550881c68d2ea18f63a9f168719179c8b06fe81b45ed044d -->
 
 # dot-bridge-cloud
 
@@ -90,7 +90,8 @@ Releases before this one cannot use an updated configuration.
 
 The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
 Update and delete therefore change only configurations that this computer made, and the question names the risk.
-All others stay as they are and usable. For the new setup, run `dot_bridge cloudenv pool add 1`.
+All others stay as they are and usable. You may know that no other computer runs a machine on one of them.
+Then name it with `--not-in-use` for `cloudenv pool update` or `cloudenv delete`.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
@@ -1251,7 +1252,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers (see --not-in-use). One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -1262,11 +1263,12 @@ dot_bridge cloudenv pool update --dry-run
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
+| `--not-in-use` | `optional` | `I know that no other computer runs a machine on the named ones. Update them although this computer has no record that it made them. A machine that runs there all the same keeps the setup of its start.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go, or any with --not-in-use. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -1278,6 +1280,7 @@ dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
 | `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
 | `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
 | `--yes` | `optional` | `Delete without a question.` |
+| `--not-in-use` | `optional` | `I know that no other computer runs a machine on it. Delete it although this computer has no record that it made it. A machine that runs there all the same can no longer be used or stopped.` |
 
 ### cloudenv show
 
