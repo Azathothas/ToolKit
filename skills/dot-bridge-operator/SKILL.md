@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=164a5a682ed4112fb2b76e4a13b1dd59725a783476d10813fdbb3ad8d3282d72 -->
+<!-- bridge-sha256: PinnedSha256=eb77fae0dcf26f7ce3b1f0fb66dec16472acbeeb65576626dbbaa2ac3bbd7f07 -->
 
 # dot-bridge-operator
 
@@ -175,6 +175,9 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+
+`dot_bridge quota` and `dot_bridge doctor` show the number and last time of service policy refusals
+in the past seven days from retained worker records.
 
 Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
 and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
@@ -3045,6 +3048,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
 | `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
 | `conversation_conflict` | `provider_bridge replay` | `Conversation or delivery evidence conflicts. Check the prior result and replay status before resending.` |
+| `cyber_policy` | `agent_spec` | `The service refused this request under its rules. Repeating it, including in a new thread, will also be refused and may have consequences for your account.` |
 | `delegation_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
