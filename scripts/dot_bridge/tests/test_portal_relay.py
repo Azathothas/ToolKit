@@ -454,7 +454,11 @@ def test_the_pin_and_the_bake_decide_which_program_serves_a_plain_machine(monkey
 
 def test_the_open_pin_is_the_only_row_that_may_lack_its_digest():
     text = (cwe.SOURCE_DIR / "pins.tsv").read_text(encoding="utf8")
-    row = next(line for line in text.splitlines() if line.startswith("podportal\t"))
+    # The pin is closed in this version. The next relay without a release can open it again.
+    pinned = next(line for line in text.splitlines() if line.startswith("podportal\t"))
+    row = "podportal\t-\t-\t-\tbin\t-\talways"
+    text = text.replace(pinned, row)
+    assert next(r for r in cwe.parse_pins(text) if r["name"] == "podportal")["sha256"] == "-"
     closed = "podportal\t1.0\thttps://x/1.0/podportal\tPINNED_SHA256=" + "f" * 64 + "\tbin\t-\talways"
     rows = {r["name"]: r for r in cwe.parse_pins(text.replace(row, closed))}
     assert rows["podportal"]["sha256"] == "f" * 64
