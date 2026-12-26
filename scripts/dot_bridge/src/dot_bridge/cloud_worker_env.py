@@ -1469,7 +1469,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
             # cloudenv update changes only the configuration with the default name.
             main = name == CONFIG_NAME
             action = (
-                "Run `dot_bridge cloudenv update` to replace the setup (usually 80 to 140 seconds)."
+                "Run `dot_bridge cloudenv update` to replace the setup (usually 2 to 4 minutes)."
                 if main
                 else _DESELECT.get(origin, "Run dot_bridge cloudenv verify.")
             )
@@ -1757,6 +1757,28 @@ def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
     return out
 
 
+def made_here(asb: Any, home: Path, config_id: str) -> Path:
+    """The record that this computer made a configuration.
+
+    The service never says which configuration a running machine uses (measured 2026-12-16, 2026-12-18 and
+    2026-12-26). An update or a deletion therefore starts only with a configuration that has this record."""
+    from .container_lock import compute_root, workspace_root
+
+    name = hashlib.sha256(config_id.encode()).hexdigest()
+    return workspace_root(compute_root(home, asb)) / "made-configurations" / name
+
+
+def _create_here(service: ConfigService, home: Path, spec: ConfigSpec) -> dict[str, Any]:
+    cfg = service.create(spec)
+    try:
+        record = made_here(service.asb, home, str(cfg["id"]))
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.touch()
+    except (BridgeError, OSError):
+        pass  # It then counts as made elsewhere, and nothing here changes it.
+    return cfg
+
+
 def ensure_config(
     asb: Any, home: Path, *, offline: bool = False, wait: bool = True, timeout_s: float = 1800.0
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1785,7 +1807,7 @@ def ensure_config(
                 spec = offline_spec() if offline else build_spec()
                 if not offline:
                     _bind_pending(pending, spec, None)
-                cfg = service.create(spec)
+                cfg = _create_here(service, home, spec)
                 if not offline:
                     _bind_pending(pending, spec, str(cfg["id"]), source=_publication_source(cfg), own=True)
             if error := _identity_error(cfg):
@@ -2275,7 +2297,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
 
 UPGRADE_NOTE = (
     "This configuration works. Its setup is from an older release. "
-    "Optional: run dot_bridge cloudenv update (usually 80 to 140 seconds). "
+    "Optional: run dot_bridge cloudenv update (usually 2 to 4 minutes). "
     f"Releases before {SETUP_CHANGE[0]} cannot use it after that."
 )
 
@@ -2577,7 +2599,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         if len(existing) > 1:
             raise CloudEnvConfigError("Several configurations share the compute name. Keep one.")
         created = not existing
-        cfg = service.create(spec) if created else existing[0]
+        cfg = _create_here(service, home, spec) if created else existing[0]
         config_id = cfg.get("id")
         if not _valid_id(config_id) or cfg.get("name") != spec.name or _field(cfg, "is_owner") is False:
             raise CloudEnvConfigError("The compute configuration is not an owned private configuration.")
@@ -2844,7 +2866,7 @@ def _cloudenv_command(
                 while f"{POOL_PREFIX} {number}" in names:
                     number += 1
                 name = f"{POOL_PREFIX} {number}"
-                created.append(service.create(replace(spec, name=name)))
+                created.append(_create_here(service, home, replace(spec, name=name)))
                 names.add(name)
         if wait:
             for cfg in created:

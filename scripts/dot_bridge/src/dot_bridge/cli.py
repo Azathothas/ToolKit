@@ -1333,23 +1333,24 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_renew = ce_pool.add_parser(
         "update",
         parents=[sub_globals, ce_timeout],
-        help="Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 "
-        "to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it "
-        "again after a break. Earlier releases cannot use an updated configuration.",
+        help="Give numbered worker configurations the setup of this version, one after the other. Each one usually "
+        "takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not "
+        "show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left "
+        "alone. Run it again after a break. Earlier releases cannot use an updated configuration.",
     )
     ce_renew.add_argument(
         "names",
         nargs="*",
         metavar="NAME",
-        help="Only these. Without a name, every one with an older setup and no draft.",
+        help="Only these. Without a name, every one with an older setup that this computer made.",
     )
     ce_renew.add_argument("--yes", action="store_true", help="Update without a question.")
     ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
     ce_delete = cesub.add_parser(
         "delete",
         parents=[sub_globals],
-        help="Delete worker configurations that you own for good. One that has a draft, a lease or a selection "
-        "stays, and then none is deleted.",
+        help="Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a "
+        "lease or a selection stays, and then none is deleted.",
     )
     ce_delete.add_argument("names", nargs="+", metavar="NAME", help="The full name, such as 'dot-bridge vm-pool 2'.")
     ce_delete.add_argument(

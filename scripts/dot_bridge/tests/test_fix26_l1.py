@@ -354,7 +354,7 @@ def test_stale_spawn(tmp_path, monkeypatch):
     monkeypatch.delenv(cloud.ENV_OVERRIDE, raising=False)
     with pytest.raises(cloud.CloudEnvConfigError) as error:
         cloud.resolve(Cloud([ready_config(start_skill="old")]), tmp_path, use_cache=False)
-    assert "dot_bridge cloudenv update" in str(error.value) and "80 to 140" in str(error.value)
+    assert "dot_bridge cloudenv update" in str(error.value) and "2 to 4 minutes" in str(error.value)
 
 
 def older_release(monkeypatch, cfg):
@@ -387,14 +387,14 @@ def test_offer_update(binaries, tmp_path, monkeypatch, capsys, yes, reply, build
     monkeypatch.setattr(post.sys, "stdin", stdin)
     assert post.post_install(tmp_path, yes=yes, dry_run=False, uninstall=False) == 0
     assert calls == (["verify", "update"] if build else ["verify"])
-    assert "80 to 140" in capsys.readouterr().out
+    assert "2 to 4 minutes" in capsys.readouterr().out
 
 
 def test_spawn_advice(client, monkeypatch):
     monkeypatch.setattr(cloud.ConfigService, "find_named", lambda *a: [ready_config(start_skill="old")])
     result = spawn(client)
     assert result["error_code"] == "cloud_env_config_error"
-    assert "dot_bridge cloudenv update" in str(result) and "80 to 140" in str(result)
+    assert "dot_bridge cloudenv update" in str(result) and "2 to 4 minutes" in str(result)
 
 
 @pytest.mark.parametrize(

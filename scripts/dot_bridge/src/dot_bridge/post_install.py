@@ -448,7 +448,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         return 0
     detail = (
         "The cloud worker configuration works. Its setup is from an older release. "
-        f"Optional: run `{hint}` (usually 80 to 140 seconds). "
+        f"Optional: run `{hint}` (usually 2 to 4 minutes). "
         f"Releases before {SETUP_CHANGE[0]} cannot use it after that, on any computer of the account."
     )
     offer = plan["cloud_update"] = {"status": "offered", "command": hint, "detail": detail}
