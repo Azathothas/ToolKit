@@ -1571,6 +1571,8 @@ Server memory holds 256 files or 128 MiB for one hour at most. Restart clears th
 Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
 
 Allow 32 source attachments and 40 converted media parts. Keep each stage within 8 MiB per part and 32 MiB total.
+These limits hold for each message or tool result. Earlier messages of a repeated history do not count. A new worker
+that starts from the history gets the newest attachments, with a note in place of each older one.
 
 Multipart overhead has 32 KiB extra. Validate strict base64, actual format and decoded dimensions.
 
@@ -1578,7 +1580,7 @@ Server paths, URI fetches and opaque binary input are refused. Use explicit mana
 
 PNG, JPEG, WebP and static GIF allow 8192 pixels per side, 16 MP each and 64 MP total.
 
-Two isolated decoder slots allow 15 seconds and 768 MiB per process.
+Two isolated decoder slots allow 15 seconds and 768 MiB per process. An attachment waits up to 10 seconds for one.
 
 Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
 proxy or credentials.

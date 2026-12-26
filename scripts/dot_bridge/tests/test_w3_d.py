@@ -14,6 +14,7 @@ from PIL import Image
 from provider_harness import Harness
 from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, tool_req
 
+from dot_bridge import media
 from dot_bridge import provider_bridge as bridge
 from dot_bridge.artifacts import ArtifactStore
 from dot_bridge.asb import TurnEvent
@@ -196,6 +197,40 @@ def test_restored_responses_prefix_and_media_edit(tmp_path):
         assert "base64" not in content and json.loads(content)["hash_version"] == 2
     finally:
         h.stop()
+
+
+def test_conversation_goes_on_past_the_picture_limit(tmp_path, monkeypatch):
+    """Each message has one picture, and a message can carry three. Only a new worker gets fewer than all."""
+    monkeypatch.setattr(media, "MAX_PARTS", 3)
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    colors, history = ["red", "blue", "green", "white", "black", "gray"], []
+
+    def say(name, **headers):
+        history.append(msg(f"look at {name}", picture(name)))
+        return h.post("/v1/responses", {"model": MODEL, "input": history}, {"thread-id": "pictures"} | headers)
+
+    try:
+        for name in colors[:5]:
+            assert say(name).status_code == 200
+            assert flat(h.asb.added[-1]["text"]) == f"look at {name}<image>"
+        assert len(h.asb.forks) == 1
+        history[0] = msg("an edited start", picture("red"))
+        assert say(colors[5]).status_code == 200 and len(h.asb.forks) == 2
+        parts = h.asb.added[-1]["text"]
+        assert [p.data for p in parts if p.kind == "image"] == [png(name) for name in colors[3:]]
+        text = flat(parts)
+        assert text.count("[An older attachment was here.") == 3 and text.count("<image>") == 3
+        assert "an edited start[An older" in text and all(f"look at {name}" in text for name in colors[1:])
+    finally:
+        h.stop()
+
+
+def test_too_many_pictures_in_one_message_take_no_decoder(monkeypatch):
+    monkeypatch.setattr(media, "MAX_PARTS", 3)
+    monkeypatch.setattr("dot_bridge.documents.inspect_media", lambda *_, **__: pytest.fail("decoded"))
+    with pytest.raises(media.MediaError, match="4 .limit 3."):
+        parse([msg(*[picture()] * 4)])
 
 
 def test_restart_and_mixed_tool_reply_over_real_driver(tmp_path):
@@ -537,13 +572,13 @@ def test_chat_media_across_roles_and_negotiation():
         bridge.parse_request(body, {"x-dot-bridge-artifacts": "inline"}, wire="chat", defaults=bridge.RequestDefaults())
 
 
-def test_budget_shared_by_message_and_tool_result(monkeypatch):
-    from dot_bridge import media
-
+def test_budget_of_each_message_and_of_what_goes_out_together(monkeypatch):
     monkeypatch.setattr(media, "MAX_PARTS", 1)
     with pytest.raises(media.MediaError) as error:
-        parse([msg(picture()), result("x", picture())])
+        parse([msg("one"), result("x", picture(), picture())])
     assert error.value.status_code == 413
+    parts = bridge.render_turn(parse([msg(picture("red")), result("x", picture("blue"))]).items)
+    assert [p.data for p in parts if p.kind == "image"] == [png("blue")] and "[An older attachment" in flat(parts)
 
 
 def test_no_implicit_generation_or_raw_room_blobs():
