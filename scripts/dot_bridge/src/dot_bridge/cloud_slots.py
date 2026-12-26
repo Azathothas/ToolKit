@@ -5,7 +5,8 @@ Each configuration is one draft slot. An update writes the setup of this version
 configuration after the other. A break costs only the running build: the next call finishes it and goes on.
 
 A machine can run on a configuration that another computer of the account started, and the service does not show it. So
-only a configuration that this computer made itself is changed, and only after a question that names this risk.
+only a configuration that this computer made itself is changed, and only after a question that names this risk. For any
+other one the user has to say that nobody uses it (--not-in-use). Everything else that speaks against it still counts.
 """
 
 import json
@@ -52,17 +53,27 @@ NO_RECORD = (
     "on it"
 )
 UNSEEN = "The service does not say whether another computer runs a machine there. Such a machine"
-OLDER_ONES = (
-    "A configuration without a record stays as it is and usable. Run dot_bridge cloudenv pool add 1 for a new one with "
-    "the setup of this version."
-)
 UPDATE = "dot_bridge cloudenv pool update"
+DELETE = "dot_bridge cloudenv delete"
 NEEDS_CONFIRMATION = 11
 
 
 def _owned(service):
     """The configurations of this account. One that others shared with it is never listed here."""
     return [cfg for cfg in service.list() if not _identity_error(cfg)]
+
+
+def _call(command, names, *options):
+    return " ".join([command, *(json.dumps(name) for name in names), *options])
+
+
+def _without_record(command, rows, *options):
+    """What helps with the configurations that this computer has no record of, or None."""
+    if names := [row["name"] for row in rows if row.get("reason") == NO_RECORD]:
+        return (
+            f"If you know that no other computer runs a machine on it, run {_call(command, names, *options)} "
+            "--not-in-use. Without that it stays as it is and usable."
+        )
 
 
 def _order(name):
@@ -76,7 +87,7 @@ def _shown(cfg):
     return "has a machine" if _field(cfg, "environment_id") or _field(cfg, "thread_id") else None
 
 
-def _decide(asb, home, cfg, spec):
+def _decide(asb, home, cfg, spec, not_in_use=False):
     """What an update does with this configuration: (action, reason, revision that the update is bound to)."""
     pending = _snapshot_pending(home, spec.name)
     journal = _pending_record(pending)
@@ -88,7 +99,7 @@ def _decide(asb, home, cfg, spec):
     # This computer has already written the new setup to this configuration. Only the end of its build is missing.
     begun = journal.get("config") == cfg["id"] and (journal.get("generation") or current)
     done = current and (foreign or not pending.exists())
-    if not (begun or done or made_here(asb, home, cfg["id"]).exists()):
+    if not (begun or done or not_in_use or made_here(asb, home, cfg["id"]).exists()):
         return "skip", NO_RECORD, None
     if journal.get("generation"):
         return "update", "finishes a build that has begun", None
@@ -133,10 +144,14 @@ def update(
     ask=None,
     timeout_s=1800.0,
     say=lambda text: None,
+    not_in_use=False,
 ):
     """Give numbered configurations the setup of this version, after a question: the named ones, or every one with an
-    older setup that this computer made and nothing uses. Returns (report, exit code)."""
+    older setup that this computer made and nothing uses. `not_in_use`: the user knows that no other computer runs a
+    machine on the named ones. Returns (report, exit code)."""
     names = list(dict.fromkeys(names))
+    if not_in_use and not names:
+        raise ValidationError("Name the configurations that --not-in-use is about.")
     for name in names:
         if name == CONFIG_NAME:
             raise ValidationError(f"{name!r} is the default configuration. Run dot_bridge cloudenv update.")
@@ -156,7 +171,7 @@ def update(
         if found.count(cfg["name"]) > 1:
             action, reason = "skip", "another configuration has the same name"
         else:
-            action, reason, _ = _decide(asb, home, cfg, spec)
+            action, reason, _ = _decide(asb, home, cfg, spec, not_in_use)
         rows.append({"name": cfg["name"], "action": action, "reason": reason})
     todo = [row for row in rows if row["action"] == "update"]
     report = {"dry_run": dry_run, "configurations": rows, "to_update": len(todo)}
@@ -166,11 +181,11 @@ def update(
             warning=f"{UNSEEN} keeps the setup of its start. Releases before {__version__} cannot use a configuration "
             "after its update.",
         )
-    if any(row["reason"] == NO_RECORD for row in rows):
-        report["suggested_action"] = OLDER_ONES
+    if helps := _without_record(UPDATE, rows):
+        report["suggested_action"] = helps
     if dry_run:
         return report, 0
-    confirmed = " ".join([UPDATE, *(json.dumps(name) for name in names), "--yes"])
+    confirmed = _call(UPDATE, names, *(["--not-in-use"] if not_in_use else []), "--yes")
     if todo and not yes:
         if ask is None:
             return {**report, "status": "needs_confirmation", "next_call": confirmed}, NEEDS_CONFIRMATION
@@ -184,7 +199,7 @@ def update(
         say(f"{index} of {len(todo)}: {name!r}, {BUILD_TIME}")
         started = time.monotonic()
         try:
-            _update_one(asb, home, service, by_name[name], name, row, timeout_s)
+            _update_one(asb, home, service, by_name[name], name, row, timeout_s, not_in_use)
         except KeyboardInterrupt:
             row.update(action="stopped", reason="The next call finishes this build.")
             code = 130
@@ -209,7 +224,7 @@ def update(
     return report, code
 
 
-def _update_one(asb, home, service, ident, name, row, timeout_s):
+def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=False):
     spec = replace(build_spec(), name=name)
     pending = _snapshot_pending(home, name)
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +236,7 @@ def _update_one(asb, home, service, ident, name, row, timeout_s):
         cfg = service.read(ident)
         if _identity_error(cfg, ident) or cfg.get("name") != name:
             raise CloudEnvConfigError("The configuration changed. Run the update again.")
-        action, reason, revision = _decide(asb, home, cfg, spec)
+        action, reason, revision = _decide(asb, home, cfg, spec, not_in_use)
         if action != "update":
             row.update(action=action, reason=reason)
             return
@@ -254,13 +269,16 @@ def _foreign_setup(cfg):
     return cfg["name"] != OFFLINE_CONFIG_NAME and not verify(cfg, build_spec())["checks"]["content_known"]
 
 
-def _in_use(manager, root, home, cfg):
+def _in_use(manager, root, home, cfg, not_in_use=False):
     """Why this configuration must stay, or None if nothing that this computer or the service knows uses it."""
     ident, name = cfg["id"], cfg["name"]
     if shown := _shown(cfg):
         return shown
     if not made_here(manager.asb, home, ident).exists():
-        return NO_RECORD
+        if not not_in_use:
+            return NO_RECORD
+        if _foreign_setup(cfg):
+            return "this computer has no record of it and its setup is unknown, so it can hold work of somebody"
     for handle, row in manager.records().items():
         if row.get("reservation_released"):
             continue
@@ -282,8 +300,9 @@ def _in_use(manager, root, home, cfg):
     return None
 
 
-def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=None):
-    """Delete configurations of this account for good. All of them or none. Returns (report, exit code)."""
+def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=None, not_in_use=False):
+    """Delete configurations of this account for good. All of them or none. `not_in_use`: the user knows that no other
+    computer runs a machine on them. Returns (report, exit code)."""
     from .env_access import Environments
 
     names = list(dict.fromkeys(names))
@@ -304,7 +323,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
         if len(same) != 1:
             reason = f"{len(same)} configurations of yours have this name" if same else "you own none with this name"
         else:
-            reason = _in_use(manager, root, home, same[0])
+            reason = _in_use(manager, root, home, same[0], not_in_use)
             if not reason and _foreign_setup(same[0]):
                 foreign.append(name)
                 if not dry_run and (yes or ask is None):
@@ -314,8 +333,9 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             targets += same
         rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
     report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
-    if any(row.get("reason") == NO_RECORD for row in rows):
-        report["suggested_action"] = OLDER_ONES
+    extra = ["--default-configuration"] if CONFIG_NAME in names else []
+    if helps := _without_record(DELETE, rows, *extra):
+        report["suggested_action"] = helps
     if any(row["action"] == "keep" for row in rows):
         return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
     warning = (
@@ -333,9 +353,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
     if not yes:
         question = f"Delete {', '.join(repr(name) for name in names)} for good? {warning}"
         if ask is None:
-            quoted = " ".join(json.dumps(name) for name in names)
-            extra = " --default-configuration" if CONFIG_NAME in names else ""
-            call = f"dot_bridge cloudenv delete {quoted}{extra} --yes"
+            call = _call(DELETE, names, *extra, *(["--not-in-use"] if not_in_use else []), "--yes")
             return {**report, "status": "needs_confirmation", "next_call": call}, NEEDS_CONFIRMATION
         if not ask(question):
             return {**report, "status": "declined", "detail": "Nothing was deleted."}, 1
@@ -346,7 +364,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             if _identity_error(fresh, cfg["id"]) or fresh.get("name") != row["name"]:
                 reason = "the configuration changed"
             else:
-                reason = _in_use(manager, root, home, fresh)
+                reason = _in_use(manager, root, home, fresh, not_in_use)
             if reason:
                 row.update(action="keep", reason=reason)
                 return {**report, "status": "stopped"}, 1

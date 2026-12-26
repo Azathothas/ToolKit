@@ -204,13 +204,80 @@ def test_another_computer_changes_nothing(elsewhere):
         reasons = {row["name"]: row["reason"] for row in report["configurations"]}
         assert all("no record that it made it" in reasons[name] for name in old)
         assert "whether another computer runs a machine" in reasons[old[0]]
-        assert "cloudenv pool add 1" in report["suggested_action"]
+        assert "--not-in-use" in report["suggested_action"] and "pool add" not in report["suggested_action"]
         assert actions(report).get(f"{POOL} 4", "current") == "current"
     for options in ({"dry_run": True}, {"yes": True}, {"ask": lambda text: pytest.fail("nothing to ask")}):
         report, code = slots.delete(asb, home, [f"{POOL} 4"], **options)
         assert code == 1 and report["status"] == "refused" and "no record" in report["configurations"][0]["reason"]
     assert slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, yes=True)[1] == 1
     assert set(asb.names()) == {"ListConfigs"} and not asb.deleted
+
+
+@pytest.fixture
+def left_by_0_1_19(elsewhere):
+    """Configurations with the setup of an earlier release, which kept no record of what it made."""
+    home, asb = elsewhere
+    asb.auth.codex_home = home  # A build looks there for its journal.
+    assert not any(cloud.made_here(asb, home, cfg["id"]).exists() for cfg in asb.configs)
+    return home, asb
+
+
+def test_what_the_user_knows_updates_a_configuration_without_a_record(left_by_0_1_19):
+    home, asb = left_by_0_1_19
+    name = f"{POOL} 2"
+    refused, code = slots.update(asb, home, [name])
+    assert code == 1 and not builds(asb) and refused["configurations"][0]["reason"] == slots.NO_RECORD
+    assert f'cloudenv pool update "{name}" --not-in-use' in refused["suggested_action"]
+    asked = []
+    report, code = slots.update(asb, home, [name], not_in_use=True, ask=lambda text: asked.append(text) or True)
+    assert code == 0 and actions(report) == {name: "updated"} and setups(asb)[name], report
+    assert "whether another computer runs a machine there. Such a machine keeps the setup" in asked[0]
+    # Nobody can answer: the next call keeps the word of the user.
+    report, code = slots.update(asb, home, [f"{POOL} 6"], not_in_use=True)
+    assert code == 11 and report["next_call"] == f'{slots.UPDATE} "{POOL} 6" --not-in-use --yes'
+    with pytest.raises(ValidationError, match="Name the configurations"):
+        slots.update(asb, home, not_in_use=True)
+
+
+def test_what_the_user_knows_deletes_a_configuration_without_a_record(left_by_0_1_19):
+    home, asb = left_by_0_1_19
+    name = "dot-bridge compute 2"
+    refused, code = slots.delete(asb, home, [name], yes=True)
+    assert code == 1 and not asb.deleted and refused["configurations"][0]["reason"] == slots.NO_RECORD
+    assert f'cloudenv delete "{name}" --not-in-use' in refused["suggested_action"]
+    asked = []
+    report, code = slots.delete(asb, home, [name], not_in_use=True, ask=lambda text: asked.append(text) or True)
+    assert code == 0 and report["deleted"] == 1 and len(asb.deleted) == 1
+    assert "could no longer be used or stopped" in asked[0]
+    report, code = slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, not_in_use=True)
+    assert code == 11 and report["next_call"].endswith("--default-configuration --not-in-use --yes")
+
+
+@pytest.mark.parametrize("why", ["shown", "lease", "held", "build", "unknown setup"])
+def test_the_word_of_the_user_never_beats_what_this_computer_sees(left_by_0_1_19, monkeypatch, why):
+    home, asb = left_by_0_1_19
+    name = f"{POOL} 2"
+    cfg = next(cfg for cfg in asb.configs if cfg["name"] == name)
+    ident = cfg["id"]
+    if why == "shown":
+        cfg["environment_id"] = "somebody"
+    elif why == "lease":
+        row = {"mode": "draft", "state": "running", "environment_config_id": ident}
+        monkeypatch.setattr(env.Environments, "records", lambda self, **options: {"env-" + "a" * 32: row})
+    elif why == "held":
+        ContainerLock.compute(compute_root(home, asb), ident).acquire(client="env", session="other", worker="other")
+    elif why == "build":
+        pending = cloud._snapshot_pending(home, name)
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(json.dumps({"config": ident, "generation": "1"}))
+    else:
+        cfg["start_skill"] = "my own"
+    report, code = slots.delete(asb, home, [name], yes=True, not_in_use=True)
+    assert code == 1 and not asb.deleted, report
+    assert report["configurations"][0]["reason"] != slots.NO_RECORD
+    if why in ("shown", "held", "unknown setup"):
+        report, _ = slots.update(asb, home, [name], yes=True, not_in_use=True)
+        assert actions(report) == {name: "skip"} and not builds(asb), report
 
 
 def test_a_configuration_made_here_has_a_record_until_it_is_deleted(tmp_path):
@@ -493,8 +560,12 @@ def test_the_command_line_reaches_both(tmp_path, capsys, monkeypatch, services):
     monkeypatch.setattr(slots, "delete", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
     assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", "--yes", "--dry-run")[0] == 0
     assert seen["yes"] and seen["dry_run"] and seen["names"] == [] and seen["timeout_s"] == 1800
+    assert not seen["not_in_use"]
+    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", f"{POOL} 2", "--not-in-use")[0] == 0
+    assert seen["not_in_use"] and seen["names"] == [f"{POOL} 2"]
     assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--yes")[0] == 0
-    assert seen["names"] == [f"{POOL} 2"] and seen["yes"] and not seen["default"]
+    assert seen["names"] == [f"{POOL} 2"] and seen["yes"] and not seen["default"] and not seen["not_in_use"]
+    assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--not-in-use")[0] == 0 and seen["not_in_use"]
 
 
 # --- a draft on a named configuration, and the end of a lease ---
