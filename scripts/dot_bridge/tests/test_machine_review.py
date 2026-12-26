@@ -266,3 +266,26 @@ assert path.read_text() == "previous"
 assert list(path.parent.iterdir()) == [path]
 """
     subprocess.run([sys.executable, "-I", "-c", source, str(tmp_path / "state")], check=True)
+
+
+def test_close_stops_current_work_when_closure_record_cannot_be_created(farm, monkeypatch):
+    import errno
+    from pathlib import Path
+    from dot_bridge import machine_agent as agent
+
+    host = farm.add("m1")
+    farm.spawn(prompt="SLEEP 60")
+    row = machine_workers._rows(farm.home)[0]
+    root = host / machines.load(farm.home)["m1"]["dir"].removeprefix("~/")
+    touch = Path.touch
+
+    def full(path, *args, **kwargs):
+        if path.name == "closed":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return touch(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "touch", full)
+    assert stand_ins(farm, "exec")
+    with pytest.raises(OSError, match="space"):
+        agent.op_stop(dict(dir=str(root), worker=row["id"], close=True))
+    assert not stand_ins(farm, "exec")

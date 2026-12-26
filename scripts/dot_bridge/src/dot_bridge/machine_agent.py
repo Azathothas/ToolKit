@@ -802,10 +802,12 @@ def op_stop(request):
     folder = worker_folder(root, request["worker"], create=bool(request.get("close")))
     if not folder.is_dir():
         return dict(stopped=False, processes_left=0)
-    if request.get("close"):
-        with locked(folder):
-            (folder / "closed").touch(mode=0o600)
-    result = halt(folder)
+    try:
+        if request.get("close"):
+            with locked(folder):
+                (folder / "closed").touch(mode=0o600)
+    finally:
+        result = halt(folder)
     return dict(result, processes_left=len(marked(*(name for _, name, _ in turns_of(folder)))))
 
 
