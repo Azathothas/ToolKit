@@ -1,7 +1,8 @@
 """A fault of the moment does not cost a new machine: `compute up` repeats a step on the same one, within a bound."""
 
 import errno
-from contextlib import nullcontext
+import time
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -293,6 +294,52 @@ def test_only_a_start_without_any_other_fault_is_called_unfinished(first, monkey
     checks = {**row["compute"]["checks"], **change.get("checks", {})}
     row["compute"].update({**change, "checks": checks})
     assert admission.unfinished(row, "box") is None
+
+
+def test_the_timer_finishes_a_start_that_only_its_visit_was_missing_for(first, monkeypatch):
+    """The scheduler brings a timer back within five minutes. Nobody has to run a command then."""
+    out, code = given_up(first, monkeypatch, 5)
+    assert code == 0 and out["state"] == "ready" and first.passes == 1, out  # Not one check was made again.
+    assert out["lifetime"] == "kept until you turn it off" and "warning" not in out
+    row = first.m.record(HANDLE)
+    assert row["compute"]["admitted_at"] and lifecycle.renewal_due(row, first.grant, first.grant - 60)
+
+
+@pytest.mark.parametrize("change", ["restarted", "another machine", "another check failed", "up works on it"])
+def test_the_timer_admits_no_start_too_early(first, monkeypatch, change):
+    given_up(first, monkeypatch, 11)
+    row = first.m.record(HANDLE)
+    row["compute"]["checks_completed_at"] = time.time() - 100
+    if change == "another check failed":
+        row["compute"]["checks"]["R7"]["ok"] = False
+    elif change == "up works on it":
+        row["compute"]["admission"] = "certifying"
+    first.m._store(HANDLE, row)
+    if change == "restarted":
+        first.restart("boot-2")
+    elif change == "another machine":
+        first.seen.update(boot_id="boot-2", workspace="cd" * 16)
+    for _ in range(2):
+        with suppress(BridgeError):
+            first.visit()
+    member = first.m.record(HANDLE)["compute"]
+    assert member["admission"] != "admitted" and "admitted_at" not in member
+    assert admission.unfinished(first.m.record(HANDLE), "box") is None
+
+
+def test_a_service_that_is_silent_at_the_last_step_is_asked_again(first, monkeypatch):
+    given_up(first, monkeypatch, 11)
+    row = first.m.record(HANDLE)
+    row["compute"]["checks_completed_at"] = time.time() - 100
+    first.m._store(HANDLE, row)
+    real = admission.live_proof
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=unreachable()))
+    with pytest.raises(AsbRpcError):
+        first.visit()
+    assert first.m.record(HANDLE)["compute"]["admission"] == "incomplete"
+    monkeypatch.setattr(admission, "live_proof", real)
+    first.visit()
+    assert first.m.record(HANDLE)["compute"]["admission"] == "admitted"
 
 
 def test_the_checks_end_within_the_bound(first, monkeypatch):

@@ -864,18 +864,18 @@ KEEP_PASS_S = 600
 
 def commit_recovery(manager, worker, row):
     """Admit a restarted machine after a pass that is complete. A fault of the service or of the network keeps the pass
-    for the next visit: it took minutes."""
-    from .compute_admission import FAILURES, commit, unavailable
+    for the next visit: it took minutes. The same for a first start that only this visit was missing for."""
+    from .compute_admission import FAILURES, commit, unavailable, unfinished
     from .compute_errors import reason_of
     from .compute_session import Restarted
 
     member = row["compute"]
-    if not member.get("recovery_certifying"):
+    if not member.get("recovery_certifying") and not unfinished(row, worker):
         return
     if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
         # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
-        member.pop("recovery_certifying")
-        manager._store(worker, row)
+        if member.pop("recovery_certifying", None):
+            manager._store(worker, row)
         return
     try:
         commit(manager, worker, row)
