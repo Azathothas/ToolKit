@@ -472,6 +472,18 @@ class Lanes:
             stream.abandon()
 
 
+def tailnet_certified(member):
+    """The last admission took a login over the tailnet, and the guest still is this device."""
+    found = (member.get("routes") or {}).get("tailnet") or {}
+    return bool(found.get("ok") and (member.get("guest_node") or {}).get("node_sha"))
+
+
+def over_tailnet(manager, member):
+    from .compute_guest_tailnet import Wire, ssh_target  # The code of the workers comes with it, 0.15 s.
+
+    return Wire(ssh_target(manager, member))
+
+
 def race(manager, worker, row, deadline, over_portal):
     """`auto`: an open connection over the portal, this route or the tailnet of the guest, or the fault of the portal.
 
@@ -480,14 +492,13 @@ def race(manager, worker, row, deadline, over_portal):
     `check` before each of its tries and `stumbled` with the fault of each one.
 
     No way is tried out before: a login that only looks costs as much as the login itself, 4.4 s (MEASURED)."""
-    from . import compute_guest_tailnet
     from .compute_session import failure
 
     member = row["compute"]
     waiting = [ROUTE, PORTAL] if portal_failed(member, LATELY_S) else [PORTAL, ROUTE]
     if paused(member):
         waiting.remove(ROUTE)
-    if compute_guest_tailnet.certified(member):
+    if tailnet_certified(member):
         waiting.append(TAILNET)
     if waiting == [PORTAL]:
         found = over_portal()
@@ -497,7 +508,7 @@ def race(manager, worker, row, deadline, over_portal):
         openers = {
             PORTAL: lambda: over_portal(lanes.check, lambda exc: lanes.results.put((STUMBLED, exc))),
             ROUTE: lambda: connect(manager, worker, row, deadline, started=lanes.check, renew=False),
-            TAILNET: lambda: compute_guest_tailnet.Wire(compute_guest_tailnet.ssh_target(manager, member)),
+            TAILNET: lambda: over_tailnet(manager, member),
         }
         ways, faults, trouble, beside = list(waiting), {}, None, 0
 

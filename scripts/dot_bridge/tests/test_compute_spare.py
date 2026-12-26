@@ -722,6 +722,26 @@ def test_the_start_of_a_login_stays_short():
     assert not asks & {"dataclasses", "inspect", "argparse", "asyncio", "json", "subprocess"}
     names = "compute_session, compute_admission, compute_lifecycle, compute_maintenance, compute_socket, compute_spare"
     dials = modules(f"from dot_bridge import compute_dial, {names}")
-    heavy = "asb backend worker_plane agents agent_spec analytics install_mcp distribution cloud_worker_env network"
-    assert not dials & {f"dot_bridge.{name}" for name in heavy.split()}
-    assert not dials & {"httpx", "httpcore", "h2"} and "websockets" in dials
+    assert "websockets" in dials and not dials & HEAVY
+
+
+OURS = ("asb", "backend", "worker_plane", "agents", "agent_spec", "analytics", "install_mcp", "distribution")
+HEAVY = {"httpx", "httpcore", "h2"} | {
+    f"dot_bridge.{name}" for name in (*OURS, "cloud_worker_env", "network", "tailnet_worker")
+}
+
+
+def test_a_whole_login_loads_nothing_heavy_before_it_dials(standing):  # noqa: F811
+    """An import inside of a function costs the same, and the list above does not see it."""
+    home, handle = standing
+    code = (
+        "import os, sys; from dot_bridge import compute_transport as t; "
+        "t.portal_socket = lambda *a, **k: (print(*sys.modules, flush=True), os._exit(0)); "
+        f"sys.argv = ['dot_bridge', '--codex-home', {str(home)!r}, 'compute', 'proxy', {handle!r}]; "
+        "from dot_bridge.__main__ import run; run()"
+    )
+    env = {**os.environ, "PYTHONPATH": str(SRC)}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60)
+    loaded = set(done.stdout.split())
+    assert "dot_bridge.compute_admission" in loaded, done.stderr
+    assert not loaded & HEAVY
