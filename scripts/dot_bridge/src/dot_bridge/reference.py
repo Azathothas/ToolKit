@@ -2271,6 +2271,28 @@ programs in the guest go on. Connections through the router end. If the guest ha
 ends again within 60 s, the guest and the router both start again. In a guest with an older kernel a small service,
 dot-bridge-link, connects the link.
 
+Every login, service and container of a guest runs below a memory limit of 1 TiB (`MemoryHigh=1T` on `system.slice`,
+`user.slice` and `machine.slice`). It limits nobody. It selects how the kernel of the guest keeps the memory of a
+program: without it a program with more than about 65,000 memory areas can read old memory in place of a file that it
+has mapped, with no error ([podos#84](https://github.com/PodUtils/podos/issues/84)). An older guest gets it at the next
+`up` of its installer, and a program that runs already when it starts again. Not covered are programs outside of the
+three slices, such as a container with a `--cgroup-parent` of its own there. Any `memory.high` or `memory.max` on that
+parent does the same.
+
+The price is a slower `fork()`. MEASURED on a guest whose host was not quiet, medians of runs in turns: `configure` of
+GNU sed took 62 s in place of 46 s. `make -j4` of 400 small C files took 12.2 s in place of 11.8 s. One job can run
+without the limit. A program in it with more than about 65,000 memory areas can then read wrong data:
+
+```sh
+sudo -E systemd-run --quiet --scope --slice=fast.slice runuser -u "$USER" -- env HOME="$HOME" PATH="$PATH" ./configure
+```
+
+To switch the limit off for the whole guest, remove the three files. Every program in the guest with more than about
+65,000 memory areas can then read wrong data. The installer does not put the files back:
+
+```sh
+sudo rm /etc/systemd/system/{system,user,machine}.slice.d/10-dot-bridge-guest.conf && sudo systemctl daemon-reload
+```
 The reply of `compute guest` lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
 directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
 confirmed tagged node before READY. Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment
