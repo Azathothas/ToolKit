@@ -705,7 +705,7 @@ class MachineWorkers:
             effort=row["effort"],
             mine=row["owner"] == self.team.session,
             owner_host=row["owner_host"],
-            age_s=int(time.time() - row["created_at"]),
+            age_s=max(0, int(time.time() - row["created_at"])),
             unread=len(unread),
         )
         if row.get("last_line"):
@@ -717,7 +717,7 @@ class MachineWorkers:
         if waiting := [turn["turn"] for turn in _active(row) if turn is not now]:
             out["queued_turns"] = waiting
         if _active(row):
-            out["seen_s"] = int(time.time() - row["observed_at"]) if row.get("observed_at") else None
+            out["seen_s"] = max(0, int(time.time() - row["observed_at"])) if row.get("observed_at") else None
             if exc := self.problems.get(row["machine"]):
                 out.update(error_code=exc.code, error=str(exc))
             elif self.no_supervisor:
@@ -908,7 +908,7 @@ class MachineWorkers:
 
     def _fresh(self, rows):
         """Look at open workers again if the last look is old, but never hold up the caller for long."""
-        old = [row for row in rows if time.time() - (row.get("observed_at") or 0) > 5]
+        old = [row for row in rows if not 0 <= time.time() - (row.get("observed_at") or 0) <= 5]
         end = time.monotonic() + LIST_S
         # A long look that a wait has under way stores every change at once, so there is nothing to wait for.
         for thread in self.refresh(old, 0):

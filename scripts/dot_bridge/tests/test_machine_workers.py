@@ -289,3 +289,25 @@ def test_large_answer_is_never_delivered_as_complete(farm, capsys):
     assert "whole file" in refused["error"] and not (farm.folder / "out/answer.md").exists()
     partial = farm.good("result", name="w", save_to="out/answer.md", allow_partial=True)
     assert partial["save_scope"] == "partial_answer" and partial["answer_cut"]
+
+
+def test_status_refreshes_after_the_pc_clock_moves_back(farm):
+    import time
+
+    from dot_bridge.machine_workers import MachineWorkers
+
+    farm.add("m1")
+    release = farm.folder / "continue"
+    farm.spawn(prompt=f"UNTIL {release}")
+    workers = MachineWorkers.of(farm.session.team)
+    with workers.edit("w") as box:
+        box["row"]["observed_at"] = box["row"]["created_at"] = time.time() + 3600
+    release.touch()
+    until(
+        lambda: any(
+            json.loads(path.read_text()).get("state") == "finished"
+            for path in (farm.folder / "hosts").rglob("state.json")
+        )
+    )
+    until(lambda: farm.good("list", name="w")["agents"][0]["status"] == "completed", 5)
+    assert farm.good("list", name="w")["agents"][0]["age_s"] >= 0
