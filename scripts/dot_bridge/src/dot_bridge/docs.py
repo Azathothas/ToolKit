@@ -1255,7 +1255,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
-| Run a long job on a lease | `dot_bridge compute job start dev -- make test` |
+| [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev -- make test` |
 | See lease health and assignments | `dot_bridge compute top` |
 | Label a lease with the job it runs | `dot_bridge compute assign dev "build team"` |
 | Save unfinished work to this PC | `dot_bridge compute save dev` |
