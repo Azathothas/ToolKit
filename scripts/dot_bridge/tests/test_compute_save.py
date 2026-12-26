@@ -911,3 +911,17 @@ def test_hard_link_replacing_a_tracked_symlink(machine, tmp_path):
     assert not (after / "alias").is_symlink()
     assert (after / "alias").samefile(after / "a")
     assert git_bytes(after, "status", "--porcelain") == git_bytes(project, "status", "--porcelain")
+
+
+def test_save_keeps_user_files_older_than_the_lease_key(machine, tmp_path):
+    note = machine.home / "draft"
+    note.write_bytes(b"only copy")
+    (key,) = machine.home.glob(".local/state/*/leases/*/host")
+    later = note.stat().st_ctime_ns + 1_000_000_000
+    os.utime(key, ns=(later, later))
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "home/draft").read_bytes() == note.read_bytes()

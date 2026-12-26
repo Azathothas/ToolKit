@@ -36,7 +36,7 @@ saving=globals().get("saving",False)
 credentials=globals().get("credentials",False)
 loose,skipped,empty_dirs=[],[],[]
 def skip(path,why,partial=False):
-    if saving: skipped.append(dict(path=str(path),reason=why,partial=partial or why not in ("declared output","Git metadata","platform state","home or platform exclusion","clean repository","predates lease")))
+    if saving: skipped.append(dict(path=str(path),reason=why,partial=partial or why not in ("declared output","Git metadata","platform state","home or platform exclusion","clean repository")))
 def exclusion(name):
     name=name.lower()
     if saving and name in (".config",".docker"): return "user configuration"
@@ -169,7 +169,7 @@ def walk(root,omit):
             except FileNotFoundError: missed(path,"disappeared during scan"); continue
             except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
             if path in declared: skip(path,"declared output"); continue
-            if max(info.st_mtime,info.st_ctime)<=since: skip(path,"predates lease"); continue
+            if not saving and max(info.st_mtime,info.st_ctime)<=since: continue
             if saving: loose.append(path)
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
