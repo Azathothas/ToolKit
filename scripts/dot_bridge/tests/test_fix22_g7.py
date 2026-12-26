@@ -1175,3 +1175,11 @@ def test_snapshot_version_drift_while_waiting_skips_bootstrap(snapshot, monkeypa
         cloud.cloudenv_command(asb, snapshot.home, "update")
     install.assert_not_called()
     assert "BeginOnboardingDraftApproval" not in asb.names()
+
+
+def test_failed_helper_inventory_is_retried(monkeypatch):
+    manager = Mock()
+    looks = Mock(side_effect=[OSError("busy"), ["helper"]])
+    monkeypatch.setattr(cloud, "finished_helpers", looks)
+    cloud.look_again(manager, SCOPED, (0, 0))
+    manager.gc.assert_called_once_with(recheck="helper")

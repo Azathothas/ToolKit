@@ -2037,15 +2037,15 @@ def look_again(manager, config_id, pauses):
         for pause in pauses:
             try:
                 helpers = finished_helpers(manager, config_id)
-            except (BridgeError, OSError):  # The look never fails a finished build or a start. They say what is left.
-                return
-            if not helpers or time.monotonic() + pause >= end:
+            except (BridgeError, Timeout, OSError):
+                helpers = None  # Unknown. Spend this pause before the next inventory.
+            if helpers == [] or time.monotonic() + pause >= end:
                 return
             if pause and not said:
                 at_once("The build's helper machine has not ended yet; looking again for up to a minute")
                 said = True
             time.sleep(pause)
-            for handle in helpers:
+            for handle in helpers or ():
                 try:
                     manager.gc(recheck=handle)
                 except (BridgeError, Timeout, OSError):  # Somebody else has just ended it, or it stays pending.
