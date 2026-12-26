@@ -2,7 +2,11 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
+<<<<<<< HEAD
 <!-- bridge-sha256: PinnedSha256=a909817bddb60d8e98cc84f58851d63f9826d7e92751fc597bf64201f14ebc6d -->
+=======
+<!-- bridge-sha256: PinnedSha256=c056193cd02277830520e60e7e70de77f59ce0bf3d6458b0bea412ff0ad44b64 -->
+>>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
 
 # dot-bridge-operator
 
@@ -23,7 +27,11 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
+<<<<<<< HEAD
 `dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Stop the timer of that home before the installation. Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
+=======
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check the timer for that home and retry before installing. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
+>>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -2618,7 +2626,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
-| `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge` | `Path conversion marker` | `False` |
+| `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
 | `DOT_BRIDGE_PC_ROOT` | `cli` | `Read-only PC root` | `False` |
 | `DOT_BRIDGE_PODMAN` | `workspace, mcp_stdio, supervise_protocol` | `Enable sandbox tests with 1` | `False` |
@@ -2663,11 +2671,11 @@ It removes other bridge variables before setting the managed instance. The child
 | `LESS` | `env.sh` | `Pager settings` | `False` |
 | `LOCALAPPDATA` | `acceptance, hosts, log_review, runtime_env, PS` | `Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA` | `False` |
 | `LOGONSERVER` | `PS` | `Clean mode session copy as LOGONSERVER` | `False` |
-| `MSYSTEM` | `msys_paths` | `Git Bash environment for native launcher path conversion` | `False` |
+| `MSYSTEM` | `msys_paths, events` | `Git Bash environment for native launcher path conversion` | `False` |
 | `NO_COLOR` | `usage_table, PS` | `Output color` | `False` |
 | `NO_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
 | `NPM_CONFIG_PREFIX` | `env.sh` | `Node prefix` | `False` |
-| `OS` | `dot_bridge.ps1` | `Windows_NT launcher branch` | `False` |
+| `OS` | `dot_bridge.ps1, save_restore` | `Windows_NT launcher branch and offline restore filename check` | `False` |
 | `PAGER` | `env.sh` | `Pager` | `False` |
 | `PATH` | `runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker, headless` | `Discovery and child forwarding. The Local Work sandbox uses /usr/bin:/bin.` | `False` |
 | `PATHEXT` | `gateway` | `Windows child fallback` | `False` |
@@ -2734,6 +2742,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `/opt/dot-bridge-cloud-worker/{program}` | `Worker installation` | `install.sh` | `Root branch: the bridge's own programs, linked from the home` |
 | `/tmp/.dtn-id-helper` | `Tailnet` | `tailnet_worker` | `Compatibility staging` |
 | `/tmp/dot-bridge-cw-{run}.sh` | `Worker installation` | `cloud_worker_env` | `Bootstrap script` |
+| `/tmp/dot-bridge-save-{nonce}/ on the lease` | `Workers and cloud` | `compute_save` | `Temporary inventory and transfer data, removed after the save when reachable.` |
 | `/tmp/dot_bridge-pull.*/p.* and /tmp/dot_bridge-read.*/head` | `Workers and cloud` | `env_access` | `Split and bounded read scratch` |
 | `/workspace/.dot-bridge-inputs` | `Workers and cloud` | `input_files` | `Input readiness` |
 | `/workspace/AGENTS.md or /workspace/AGENTS.dot-bridge.md` | `Worker installation` | `userland.sh` | `Worker guide without replacing existing instructions` |
@@ -2766,7 +2775,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-config.work` | `Workers and cloud` | `compute_record` | `Which process builds an image now` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
+| `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Configuration readiness and publications. D/cloud-readiness.json.lock protects updates.` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
@@ -2796,7 +2805,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
-| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two generations of changes and sign-in notification stamps` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -2812,6 +2821,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
+| `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `Private markers suppress another race for matching input or conversation.` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
@@ -2833,6 +2843,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
 | `D/pricing.json` | `Sessions and reporting` | `pricing` | `Pricing override` |
 | `D/quota-preflight.json` | `Sessions and reporting` | `quota_cache` | `Quota cache` |
+| `D/quota-{quota,gateway}.json[.lock]` | `Sessions and reporting` | `dot_limits` | `Estimated usage warnings already delivered this window, per output.` |
 | `D/recovery-live.json` | `Managed gateway, remote plan and logs` | `recovery` | `Local activity sample for recovery status` |
 | `D/recovery-live.lock` | `Managed gateway, remote plan and logs` | `recovery` | `Serializes activity samples` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
@@ -2846,6 +2857,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
+| `D/saves/{handle}/ or DIR` | `Workers and cloud` | `compute_save` | `Keep the whole directory. manifest.json selects the latest snapshot. restore.sh uses objects/ and recipes/{snapshot}/{manifest.json,steps,files.tar}.` |
 | `D/serve-{port}.json` | `Managed gateway, remote plan and logs` | `gateway` | `Process ID of a running serve command` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
@@ -2879,6 +2891,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/workers/strategies.json` | `Workers and cloud` | `worker_plane` | `Strategy results` |
 | `D/workers/{hash}.acquire.lock` | `Workers and cloud` | `worker_plane` | `Binding acquisition` |
 | `D/workers/{owner}.owner` | `Workers and cloud` | `worker_plane` | `Pool lease` |
+| `DIR/{.save.lock,.lease-HANDLE,.includes-credentials}` | `Workers and cloud` | `compute_save` | `Save lock, lease identity (formerly .lease) and persistent credential opt-in marker.` |
 | `Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk` | `Profile` | `PS` | `Per-profile shortcuts` |
 | `F/bootstrap.{lock,out,tmp,rc,pid}` | `Worker installation` | `cloud_worker_env` | `Installer lock, output, temporary and final receipts, legacy process ID` |
 | `F/install.log or /var/log/dot-bridge-cloud-worker.log` | `Worker installation` | `install.sh` | `Install log` |
@@ -3003,7 +3016,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/start-{hash}.lock` | `Workers and cloud` | `compute_configurations` | `Reserve a configuration by name from publication through the first start` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
-| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
+| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts.` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
@@ -3043,6 +3056,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set workers --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
 | `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check worker_wait.` |
+| `compute_slot_held` | `compute_configurations` | `Use another configuration or wait for the current holder to finish.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
@@ -3124,6 +3138,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `agent_spec` | `The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run dot_bridge doctor if the limit persists.` |
 | `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
+| `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
 | `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |

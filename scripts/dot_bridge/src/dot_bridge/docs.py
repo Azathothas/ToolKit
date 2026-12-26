@@ -878,7 +878,9 @@ def mcp_text(spec, owner=None):
     ]
     if owner in (None, "dot-bridge"):
         out.append(
-            "Text clients get the refusal code, stage and correlation. Check any retry fields. "
+            "Text clients get the refusal code, stage and correlation. "
+            "A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. "
+            "Stop retrying the request. "
             "For worker calls, `isError=true` means the call failed without a usable result. "
             "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), "
             f"`{agent_spec.CANCELLED_BY_REQUEST}` (caller stopped work) "
@@ -1080,8 +1082,8 @@ def release_install(known):
         f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
         "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
         "On Windows, a direct `uv tool install --force` breaks it then. "
-        "Stop the timer of that home before the installation. "
-        'Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
+        'Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
+        "If stop reports `lease_busy`, check that timer and retry. "
         'Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. '
         "Do both for each home whose timer uses that installation."
     )

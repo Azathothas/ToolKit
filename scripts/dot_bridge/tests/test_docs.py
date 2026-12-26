@@ -391,3 +391,25 @@ def test_guide_task_table_and_section_openings(spec):
     }.items():
         opening = manual.split(f"\n{heading}\n", 1)[1].splitlines()[:12]
         assert all(any(command in line for line in opening) for command in commands)
+
+
+def test_operator_can_find_changed_files_and_recoveries(spec):
+    from dot_bridge import registry
+
+    files = "\n".join(f"{path} {row}" for path, row in registry.FILES.items())
+    for name in (
+        "objects/",
+        "recipes/",
+        ".save.lock",
+        ".includes-credentials",
+        "submission.lock",
+        "install.lock",
+        "stop.json",
+        "cloud-readiness.json.lock",
+        "quota-{quota,gateway}.json",
+        "quota.estimate",
+        "gateway-listening.port",
+    ):
+        assert name in files
+    for code in ("lease_busy", "compute_slot_held", "gateway_busy", "cyber_policy"):
+        assert code in spec.errors

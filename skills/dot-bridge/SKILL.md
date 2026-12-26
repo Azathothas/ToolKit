@@ -2,7 +2,11 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
+<<<<<<< HEAD
 <!-- bridge-sha256: PinnedSha256=2164f07cba6a0ff116c228c59584087ae60d81399f1511c9e5bd45052c35b53b -->
+=======
+<!-- bridge-sha256: PinnedSha256=c7ac7cdda6ad739aace675fcd5d124e3577323f043b9e1481ef616623cf2818a -->
+>>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
 
 # dot-bridge
 
@@ -23,7 +27,11 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
+<<<<<<< HEAD
 `dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Stop the timer of that home before the installation. Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
+=======
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check the timer for that home and retry before installing. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
+>>>>>>> 29c3bf4f (Document recovery files, contention and terminal refusals at their point of use)
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -559,7 +567,7 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. Check any retry fields. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 

@@ -181,8 +181,10 @@ ENVIRONMENT = {
     "DOT_BRIDGE_MANAGED_INSTANCE": Environment("gateway, http_server", "Internal child identity", False),
     "DOT_BRIDGE_MAX_CONCURRENT": Environment("delegate", "Active delegation cap, 8, clamp 1..32", False),
     "DOT_BRIDGE_MODEL": Environment("analytics, asb, supervise, gateway", "Model override for these routes", False),
-    "MSYSTEM": Environment("msys_paths", "Git Bash environment for native launcher path conversion", False),
-    "DOT_BRIDGE_MSYS_ARGS": Environment("msys_paths, dot_bridge", "Path conversion marker", False),
+    "MSYSTEM": Environment("msys_paths, events", "Git Bash environment for native launcher path conversion", False),
+    "DOT_BRIDGE_MSYS_ARGS": Environment(
+        "msys_paths, dot_bridge, events", "Launcher marker for Windows path conversion", False
+    ),
     "DOT_BRIDGE_OAI_CLIENT_VERSION": Environment("backend, gateway", "Catalog client version override", False),
     "DOT_BRIDGE_GUEST_TAILNET": Environment(
         "guest_up", "Set by the bridge at each guest start: yes or no, asked to join a tailnet", False
@@ -251,7 +253,9 @@ ENVIRONMENT = {
     "NO_COLOR": Environment("usage_table, PS", "Output color", False),
     "NO_PROXY": Environment("rootbox", "Proxy pass-through, literal case", False),
     "NPM_CONFIG_PREFIX": Environment("env.sh", "Node prefix", False),
-    "OS": Environment("dot_bridge.ps1", "Windows_NT launcher branch", False),
+    "OS": Environment(
+        "dot_bridge.ps1, save_restore", "Windows_NT launcher branch and offline restore filename check", False
+    ),
     "PAGER": Environment("env.sh", "Pager", False),
     "PATH": Environment(
         "runtime_env, gateway, workspace_exec, dot_bridge.cmd, PS, env.sh, tailnet_worker, headless",
@@ -300,6 +304,36 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "D/hedge-refusals/{hash}": FileFamily(
+        "D/hedge-refusals/{hash}",
+        "Gateway",
+        "hedge",
+        "Private markers suppress another race for matching input or conversation.",
+    ),
+    "D/quota-{quota,gateway}.json[.lock]": FileFamily(
+        "D/quota-{quota,gateway}.json[.lock]",
+        "Sessions and reporting",
+        "dot_limits",
+        "Estimated usage warnings already delivered this window, per output.",
+    ),
+    "/tmp/dot-bridge-save-{nonce}/ on the lease": FileFamily(
+        "/tmp/dot-bridge-save-{nonce}/ on the lease",
+        "Workers and cloud",
+        "compute_save",
+        "Temporary inventory and transfer data, removed after the save when reachable.",
+    ),
+    "DIR/{.save.lock,.lease-HANDLE,.includes-credentials}": FileFamily(
+        "DIR/{.save.lock,.lease-HANDLE,.includes-credentials}",
+        "Workers and cloud",
+        "compute_save",
+        "Save lock, lease identity (formerly .lease) and persistent credential opt-in marker.",
+    ),
+    "D/saves/{handle}/ or DIR": FileFamily(
+        "D/saves/{handle}/ or DIR",
+        "Workers and cloud",
+        "compute_save",
+        "Keep the whole directory. manifest.json selects the latest snapshot. restore.sh uses objects/ and recipes/{snapshot}/{manifest.json,steps,files.tar}.",
+    ),
     "uv/dot-bridge/.bridge-versions/": FileFamily(
         "uv/dot-bridge/.bridge-versions/",
         "Install",
@@ -626,7 +660,7 @@ FILES = {
         "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
         "Local changes",
         "events",
-        "Two generations of changes and sign-in notification stamps",
+        "Two journal generations and their lock. signin.*.stamp and quota.estimate{80,95}.stamp suppress duplicate warnings.",
     ),
     "D/gateway-listening.port": FileFamily(
         "D/gateway-listening.port", "Local changes", "gateway", "Port of the supervised listener"
@@ -870,7 +904,7 @@ FILES = {
         "~/.dot_bridge/machine/{pc}-{name}/ on the machine",
         "Machines",
         "machine_agent",
-        "Client folder, tunnel port, installed client and all files of the workers",
+        "Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts.",
     ),
     "D/fleet/{name}/state.json": FileFamily(
         "D/fleet/{name}/state.json", "Fleet", "fleet", "Private session, activity and watchdog state"
@@ -988,7 +1022,10 @@ FILES = {
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
     "D/cloud-readiness.json": FileFamily(
-        "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
+        "D/cloud-readiness.json",
+        "Workers and cloud",
+        "capability_cache",
+        "Configuration readiness and publications. D/cloud-readiness.json.lock protects updates.",
     ),
     "D/cloud-snapshot.{sha16}.pending": FileFamily(
         "D/cloud-snapshot.{sha16}.pending",
@@ -1378,6 +1415,10 @@ FAILURES = {
     "file_purpose": Failure("other", "artifacts", "Use user_data or vision for images."),
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
+    "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "compute_slot_held": Failure(
+        "other", "compute_configurations", "Use another configuration or wait for the current holder to finish."
+    ),
     "pool_limited": Failure("other", "pool", "Retry after the indicated delay."),
     "pool_unavailable": Failure("other", "pool", "Check member capacity and retry after the indicated delay."),
     "pool_replay_required": Failure(
