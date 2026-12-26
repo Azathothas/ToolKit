@@ -387,7 +387,8 @@ def test_offer_update(binaries, tmp_path, monkeypatch, capsys, yes, reply, build
     monkeypatch.setattr(post.sys, "stdin", stdin)
     assert post.post_install(tmp_path, yes=yes, dry_run=False, uninstall=False) == 0
     assert calls == (["verify", "update"] if build else ["verify"])
-    assert "2 to 4 minutes" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "2 to 4 minutes" in said and "workers of other computers can run on it. What runs keeps its setup." in said
 
 
 def test_spawn_advice(client, monkeypatch):

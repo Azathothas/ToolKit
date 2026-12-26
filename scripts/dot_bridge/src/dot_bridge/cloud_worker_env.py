@@ -2295,9 +2295,10 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
         return cfg, build
 
 
+OTHERS_RUN = "Machines and workers of other computers can run on it. What runs keeps its setup."
 UPGRADE_NOTE = (
     "This configuration works. Its setup is from an older release. "
-    "Optional: run dot_bridge cloudenv update (usually 2 to 4 minutes). "
+    f"Optional: run dot_bridge cloudenv update (usually 2 to 4 minutes). {OTHERS_RUN} "
     f"Releases before {SETUP_CHANGE[0]} cannot use it after that."
 )
 

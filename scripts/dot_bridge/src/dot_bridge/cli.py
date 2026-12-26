@@ -1380,7 +1380,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     ce_update = cesub.add_parser(
         "update",
-        help="Upload the current sources as a new configuration revision and publish it.",
+        help="Upload the current sources as a new configuration revision and publish it. Machines and workers of "
+        "other computers can run on the configuration. What runs keeps its setup.",
         parents=[sub_globals, ce_wait, ce_ids],
     )
     ce_update.add_argument(
@@ -3764,7 +3765,7 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_tailnet(args, pctx, asb, backend)
             if args.command == "cloudenv":
                 from . import cloud_slots
-                from .cloud_worker_env import cloudenv_command
+                from .cloud_worker_env import OTHERS_RUN, cloudenv_command
                 from .compute_guest_bake import requested
                 from .compute_unsaved import terminal_question
 
@@ -3795,6 +3796,8 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(payload, as_json=args.as_json)
                     return code
 
+                if args.cloudenv_verb == "update" and not args.as_json:
+                    print(OTHERS_RUN, file=sys.stderr, flush=True)
                 with requested(args):
                     payload, code = cloudenv_command(
                         asb,

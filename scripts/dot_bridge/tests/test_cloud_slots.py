@@ -164,7 +164,7 @@ def test_without_a_name_the_question_names_every_one(pool):
     (question,) = asked
     assert f"'{POOL} 2', '{POOL} 6'?" in question and f"{POOL} 3" not in question
     assert "usually 2 to 4 minutes" in question and "cannot use" in question
-    assert "whether another computer runs a machine" in question and "no longer be used or stopped" in question
+    assert "whether another computer runs a machine" in question and "keeps the setup of its start" in question
     # Nobody can answer.
     report, code = slots.update(asb, home)
     assert code == 11 and report["next_call"] == f"{slots.UPDATE} --yes" and set(asb.names()) == {"ListConfigs"}

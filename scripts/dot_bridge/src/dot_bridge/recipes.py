@@ -422,7 +422,7 @@ All others stay as they are and usable. For the new setup, run `dot_bridge cloud
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
 
-If another computer updates the configuration of your lease, you can stop the lease but no longer use it.
+Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
 If somebody deletes the configuration, the machine ends with its grant. The bridge settles the lease then.
 
 A worker can keep its container for follow-ups.

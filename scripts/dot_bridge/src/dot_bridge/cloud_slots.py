@@ -51,10 +51,7 @@ NO_RECORD = (
     "this computer has no record that it made it, and the service does not say whether another computer runs a machine "
     "on it"
 )
-UNSEEN = (
-    "The service does not say whether another computer runs a machine there. Such a machine could no longer be used or "
-    "stopped."
-)
+UNSEEN = "The service does not say whether another computer runs a machine there. Such a machine"
 OLDER_ONES = (
     "A configuration without a record stays as it is and usable. Run dot_bridge cloudenv pool add 1 for a new one with "
     "the setup of this version."
@@ -154,7 +151,8 @@ def update(
     if todo:
         report.update(
             build_time=f"{BUILD_TIME} for each",
-            warning=f"{UNSEEN} Releases before {__version__} cannot use a configuration after its update.",
+            warning=f"{UNSEEN} keeps the setup of its start. Releases before {__version__} cannot use a configuration "
+            "after its update.",
         )
     if any(row["reason"] == NO_RECORD for row in rows):
         report["suggested_action"] = OLDER_ONES
@@ -307,7 +305,10 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
         report["suggested_action"] = OLDER_ONES
     if any(row["action"] == "keep" for row in rows):
         return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
-    warning = f"{UNSEEN} A deleted configuration cannot be restored. Its snapshot and its draft slot are gone."
+    warning = (
+        f"{UNSEEN} could no longer be used or stopped. A deleted configuration cannot be restored. Its snapshot and "
+        "its draft slot are gone."
+    )
     if foreign:
         warning = (
             f"The setup of {_some(foreign)} is unknown: changed by hand, made without this program or from a later "
