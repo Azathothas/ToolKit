@@ -928,8 +928,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     autostart_parser.add_argument(
         "autostart_action",
-        choices=("enable", "disable", "status", "check"),
-        help="check is what the scheduler runs.",
+        choices=("enable", "disable", "status", "check", "stop"),
+        help="stop ends this home's running timer. check starts it again when leases need it.",
     )
     autostart_parser.add_argument("--dry-run", action="store_true", help="Show what would change and change nothing.")
     keep = compute_actions.add_parser(

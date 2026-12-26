@@ -1056,12 +1056,6 @@ def network_text(spec, *, manual=False):
     return "\n\n".join(out)
 
 
-END_TIMER = (
-    "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
-    "Stop-Process -Id {$_.ProcessId}"
-)
-
-
 def release_install(known):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
     tag = known["bridge.tag"]
@@ -1086,9 +1080,9 @@ def release_install(known):
         f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
         "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
         "On Windows, a direct `uv tool install --force` breaks it then. "
-        "First end the timer with this PowerShell command. "
-        f"`{END_TIMER}`. "
-        "Start it again with `dot_bridge compute autostart check`."
+        'First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
+        'After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. '
+        "Repeat both steps for each home whose timer uses that installation."
     )
 
 

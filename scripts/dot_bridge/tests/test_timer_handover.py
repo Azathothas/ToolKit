@@ -19,7 +19,7 @@ from test_saved_ssh_config import Installation, builds  # noqa: F401
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_maintenance as maintenance
-from dot_bridge import compute_record, distribution, docs, updater
+from dot_bridge import compute_record, distribution, updater
 from dot_bridge.errors import BridgeError
 from dot_bridge.release_layout import VERSIONS
 
@@ -100,10 +100,10 @@ def installed(tmp_path):
         part.write_text(text[:at] + stand_in + NO_COMMAND + "\n\n" + text[at:], encoding="utf8")
         os.replace(part, program)
 
-    def start():
+    def start(target=home):
         # Its successor starts as in real use. The guard of the tests, which comes through PYTHONPATH, forbids that.
         env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-        argv = [str(python), "-m", "dot_bridge.compute_maintenance", str(home)]
+        argv = [str(python), "-m", "dot_bridge.compute_maintenance", str(target)]
         with open(tmp_path / "first.txt", "w") as out:
             return subprocess.Popen(argv, stdout=out, stderr=out, env=env, cwd=tmp_path)
 
@@ -305,13 +305,8 @@ def test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first(pc):
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
     with pytest.raises(AssertionError):
         pc.install("7.0.2")
-    # The command of the guide finds this timer. It only says so here: another test can have a timer, too.
-    argv = ["pwsh.exe", "-NoProfile", "-Command", docs.END_TIMER + " -WhatIf"]
-    found = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
-    assert f"({pc.log()[0].split()[1]})" in found, found
-    end_timers(pc.home, pc.log())
+    pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "stop")
     first.wait(20)
-    (pc.home / "end").unlink()
     pc.install("7.0.2")
     done = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "check", "--json")
     assert json.loads(done.out)["timer"] == "started", (done.out, done.err)
@@ -462,3 +457,23 @@ def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp
 def test_a_step_of_another_program_is_never_interrupted():
     assert not compute_record.leaving.is_set()
     compute_record.step("goes on")
+
+
+def test_stop_timer_targets_one_home(installed):
+    from dot_bridge import cli
+
+    first = installed.start()
+    until(lambda: len(installed.log()) > 1, 40, installed.said)
+    other = installed.home.parent / "other"
+    (other / ".dot_bridge/env").mkdir(parents=True)
+    second = installed.start(other)
+    try:
+        until(lambda: (other / "log").exists(), 40, second.poll)
+        stop = ["--codex-home", str(installed.home), "compute", "autostart", "stop"]
+        assert cli.main([*stop, "--dry-run"]) == 0 and first.poll() is None
+        assert cli.main(stop) == 0
+        first.wait(10)
+        assert second.poll() is None and maintenance.alive(other)
+    finally:
+        second.terminate()
+        second.wait(10)

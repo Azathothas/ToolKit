@@ -223,10 +223,42 @@ def timer_health(home):
         return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}
 
 
+def stop_timer(home, dry_run):
+    import psutil
+
+    from .compute_maintenance import alive, timer_lock
+    from .compute_record import holder
+
+    if not alive(home):
+        return {"timer": "already_stopped"}
+    owner = holder(timer_lock(home).lock_file) or {}
+    try:
+        if owner.get("action") == "lease timer":
+            process = psutil.Process(owner["pid"])
+            words = process.cmdline()
+            if words[1:-1] in (
+                ["-I", "-m", "dot_bridge.compute_maintenance"],
+                ["-m", "dot_bridge.compute_maintenance"],
+            ) and os.path.normcase(words[-1]) == os.path.normcase(str(home.resolve())):
+                if dry_run:
+                    return {"timer": "running", "dry_run": True, "pid": process.pid}
+                process.terminate()
+                process.wait(15)
+                return {"timer": "stopped", "pid": process.pid}
+    except psutil.NoSuchProcess:
+        if not alive(home):
+            return {"timer": "already_stopped"}
+    except psutil.Error as exc:
+        raise BridgeError(f"Could not stop the timer of {home}: {exc}", code="lease_busy") from exc
+    raise BridgeError(f"Could not verify the running timer of {home}.", code="lease_busy")
+
+
 def command(home, action, *, dry_run=False, say=lambda text: None):
-    """`compute autostart enable|disable|status|check`."""
+    """Manage this home’s lease timer and its scheduled restart."""
     from .compute_maintenance import alive
 
+    if action == "stop":
+        return stop_timer(home, dry_run)
     if action == "check":
         return check(home, dry_run)
     if action == "disable" and not dry_run:
