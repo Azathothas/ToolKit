@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=9d7584af24cc89a1aee4dfa75151b27431f65f1e8c8c62adb46713f6cd1168ee -->
+<!-- bridge-sha256: PinnedSha256=2164f07cba6a0ff116c228c59584087ae60d81399f1511c9e5bd45052c35b53b -->
 
 # dot-bridge
 
@@ -23,7 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Stop the timer of that home before the installation. Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
