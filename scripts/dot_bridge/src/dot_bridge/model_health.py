@@ -383,6 +383,12 @@ def refused_models(home):
     return refused
 
 
+def refused_last(home, rows, name=lambda row: row):
+    """The same rows, with the models at the end that the service refuses for Dot workers now."""
+    refused = refused_models(home)
+    return sorted(rows, key=lambda row: name(row) in refused)
+
+
 def returned_models(home):
     """Models that the service takes again after a refusal, with the time of the first success."""
     now = time.time()
@@ -544,6 +550,7 @@ def worker_catalog(home, rows, *, default=None):
         for r in rows
         if isinstance(r, dict) and r.get("slug") and (source := r.get("alias_of") or r["slug"])
     ]
+    models.sort(key=lambda row: row["worker_status"] == "refused")
     return models, patterns, health, refused
 
 

@@ -556,7 +556,8 @@ def test_inventory_and_wording():
     } <= registry.FILES.keys()
     assert "(base64)" in agent_spec.QUESTION_RULE
     assert "parent" in agent_spec.error_text("name_in_use")
-    assert "lost reply" in agent_spec.spawn_description().lower()
+    spawn = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_spawn")
+    assert "lost reply" in spawn["request_key"]["description"]
     with pytest.raises(BridgeError, match="Dot workers require a context window"):
         dw._one_setting("model", "high", agent_spec.DOTS_CONTEXT_WINDOW_MIN - 1, None)
 

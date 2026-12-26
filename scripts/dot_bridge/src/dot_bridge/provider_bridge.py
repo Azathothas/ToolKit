@@ -2144,6 +2144,10 @@ class Exchange:
 
     def _fail_calls(self, request_ids: list[str], why: str) -> None:
         for rid in request_ids:
+            if rid in self.binding.answered:
+                # The service has the result. Only its confirmation was lost, so the reader still shows the call.
+                self.handle._driver.close_call(rid)
+                continue
             try:
                 self.handle.submit_tool_output(
                     rid, f"The client returned no result for this call ({why}).", success=False

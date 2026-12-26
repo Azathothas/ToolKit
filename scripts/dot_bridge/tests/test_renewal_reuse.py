@@ -415,7 +415,9 @@ def test_a_program_that_never_answers_ends_after_its_time(case, monkeypatch):
     started = []
     one_that_hangs(case.key(-10), monkeypatch, started)
     assert AuthManager(case.home, desktop_wait_seconds=0).read().refresh_token == "rt_1"
-    assert [name for name, _ in started] == ["one", "two"] and not psutil.pid_exists(started[0][1])
+    assert [name for name, _ in started] == ["one", "two"]
+    # In a container whose first process collects no children an ended program keeps its PID as a zombie.
+    assert auth._born(started[0][1]) is None
     case.used_once(1)
 
 
