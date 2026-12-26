@@ -1449,6 +1449,32 @@ def _finish_images(client, thread_id: str, turn_id: str | None, images: Generate
     images.finish(emit_text)
 
 
+def _finish_attached_turn(client, thread_id, turn_id, images):
+    _finish_images(client, thread_id, turn_id, images)
+    messages = images.messages
+    if images.text:
+        messages.verify(images)
+        return
+    if messages.visible or (images.images and not messages.pending.strip()):
+        return
+    outcome = "no scoped history"
+    if turn_id and callable(getattr(client, "list_items", None)):
+        try:
+            with request_deadline(time.monotonic() + 3):
+                items = scoped_items(client, thread_id, turn_id)
+            text = _extract_text_from_turn_items({"items": items})
+        except (BridgeError, OSError, httpx.TransportError):
+            outcome = "history unavailable"
+        else:
+            outcome = "no matching message"
+            draft = messages.text
+            if text and text.startswith(draft):
+                messages._send(text[len(draft) :], messages.ident)
+                messages.result_text = text
+                outcome = "message recovered"
+    _log.warning("Turn ended without a completed message item (%s).", outcome, extra={"bridge_safe": True})
+
+
 def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedImages, emit_text=None) -> str:
     """ListTurns may be a stub. Only a complete ListItems page proves an empty answer."""
     if images.history_verified:
@@ -2965,9 +2991,7 @@ class AsbClient:
                                 raise BridgeError("Missing turn scope after Attach loss.", code="stream_lost")
                             messages.verify_replay(self, active_thread_id, expected_turn_id, images)
                         else:
-                            _finish_images(self, active_thread_id, expected_turn_id, images)
-                            if images.text:
-                                messages.verify(images)
+                            _finish_attached_turn(self, active_thread_id, expected_turn_id, images)
                     if not meter.calls and isinstance(ev_body.get("usage"), dict):
                         meter.update(ev_body["usage"])
                     break
@@ -5011,9 +5035,7 @@ class AsbTurnDriver:
                     return
                 self._complete_history(terminal=True)
                 return
-            _finish_images(self.asb, self.thread_id, self.turn_id, self.generated)
-            if self.generated.text:
-                self._messages.verify(self.generated)
+            _finish_attached_turn(self.asb, self.thread_id, self.turn_id, self.generated)
             self._finish(TURN_COMPLETED)
         elif status_class == "interrupted":
             self._finish(TURN_INTERRUPTED, code=self._interrupt_reason or "interrupted", message="Turn interrupted.")

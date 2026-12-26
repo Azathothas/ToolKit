@@ -425,6 +425,46 @@ def test_direct_source_is_opt_in_shared_and_never_archived(tmp_path):
 # --- turn driver ---
 
 
+@pytest.mark.parametrize("draft", ["", "part"])
+def test_itemless_completion_checks_the_turn_history(fakes, draft, caplog):
+    pool, asb, _ = fakes
+    looked = []
+
+    def history(thread, *, turn_id, limit):
+        looked.append((thread, turn_id))
+        return {"items": [{"turnId": turn_id, "agentMessage": {"text": "partial answer"}}]}
+
+    asb.list_items = history
+    asb.script = lambda thread, turn, _: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta=draft),
+        done(thread, turn),
+    ]
+    session = pool.acquire(
+        "job", model="gpt-6.3-astra", effort="high", context_window=872000, tools=[], developer_instructions=None
+    )
+    handle = session.start_turn("task", model="gpt-6.3-astra", effort="high")
+    events = drain(handle)
+    assert events[-1].text == "partial answer"
+    assert "".join(e.text for e in events if e.type == "text_delta") == events[-1].text
+    assert looked == [(session.thread_id, handle.turn_id)]
+    assert "without a completed message" in caplog.text
+
+
+def test_itemless_completion_keeps_draft_when_history_has_another_turn(fakes):
+    pool, asb, _ = fakes
+    asb.list_items = lambda *a, **kw: {"items": [{"turnId": "other", "agentMessage": {"text": "private"}}]}
+    asb.script = lambda thread, turn, _: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="draft"),
+        done(thread, turn),
+    ]
+    session = pool.acquire(
+        "job", model="gpt-6.3-astra", effort="high", context_window=872000, tools=[], developer_instructions=None
+    )
+    events = drain(session.start_turn("task", model="gpt-6.3-astra", effort="high"))
+    assert events[-1].text == "draft"
+    assert "".join(e.text for e in events if e.type == "text_delta") == "draft"
+
+
 def test_text_turn_confirms_settings_from_server_signals(fakes):
     pool, asb, _ = fakes
 
