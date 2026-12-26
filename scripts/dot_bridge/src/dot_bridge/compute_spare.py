@@ -382,9 +382,8 @@ def run(home, worker):
             atomic_write_text(door(home), f"{port} {helper.secret}", private=True)
             helper.serve(server, compute_maintenance.Home(held).gone)
             helper.drop()
-            known = helper.manager().records(errors={}) if helper.none else {}
-            if none := {worker: boot for worker, boot in helper.none.items() if worker in known}:
-                atomic_write_text(door(home), json.dumps({"none": none}))
+            if helper.none:
+                atomic_write_text(door(home), json.dumps({"none": helper.none}))
             else:
                 door(home).unlink(missing_ok=True)
     finally:

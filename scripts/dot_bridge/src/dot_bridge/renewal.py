@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .fileio import retry_sharing_violation
 from .registry import process as bridge_env
 
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
@@ -127,8 +128,8 @@ def _refused() -> bool:
 def _note_start(*, runs: bool) -> None:
     note = _open_start()
     try:
-        if runs:
-            note.unlink(missing_ok=True)
+        if runs:  # A scanner can have the new file open for a moment, and one left behind stops all starts for a day.
+            retry_sharing_violation(lambda: note.unlink(missing_ok=True))
         else:
             note.parent.mkdir(parents=True, exist_ok=True)
             note.touch()
