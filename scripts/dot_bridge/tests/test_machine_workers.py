@@ -373,3 +373,17 @@ def test_repeated_cli_kill_leaves_a_new_followup_running(farm, monkeypatch, caps
     original(farm.home, "m1", "stop", requests[0])
     release.touch()
     assert farm.one()["status"] == "completed"
+
+
+@pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
+def test_worker_finishes_with_a_faulty_journal(tmp_path, journal_fault):
+    import time
+    from types import SimpleNamespace
+
+    workers = machine_workers.MachineWorkers(SimpleNamespace(root=tmp_path / ".dot_bridge" / "workers"))
+    with journal_fault(tmp_path):
+        start = time.monotonic()
+        with workers.edit("unit") as box:
+            box["row"] = {"version": 1, "turns": [{"id": "1", "state": "done", "turn": 1, "status": "completed"}]}
+        assert time.monotonic() - start < 1
+        assert json.loads(workers._path("unit").read_text())["turns"][0]["state"] == "done"

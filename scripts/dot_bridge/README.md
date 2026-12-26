@@ -671,7 +671,7 @@ Wait for a machine to answer again. Replace `NAME` with its lease alias or, for 
 dot_bridge events --until machine.back=NAME
 ```
 
-Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Each home retains the current 512 KiB journal and its previous generation. An expired cursor gives an error. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation. An expired cursor gives an error. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
 ## Gateway
 

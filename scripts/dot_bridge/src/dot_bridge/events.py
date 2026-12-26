@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Local, bounded change journals. The sequence belongs to the home, across rotations."""
 
+import atexit
 import base64
 import hashlib
 import heapq
@@ -8,7 +9,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -61,8 +64,7 @@ def _tail(path, *, repair=False):
         return json.loads(data[:end].splitlines()[-1])["seq"]
 
 
-def publish(home, kind, subject, value=None, *, once=None):
-    """A diagnostics failure must never fail a renewal, worker commit or request."""
+def _append(home, kind, subject, value=None, *, once=None, at=None):
     path = journal(home)
     previous = path.with_suffix(".1")
     try:
@@ -74,7 +76,7 @@ def publish(home, kind, subject, value=None, *, once=None):
                 if marker.exists() and marker.read_text() == str(once):
                     return
             seq = _tail(path, repair=True) or _tail(previous)
-            row = dict(seq=seq + 1, at=time.time(), kind=kind, subject=str(subject)[:128])
+            row = dict(seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=str(subject)[:128])
             if value is not None:
                 row["value"] = value
             line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
@@ -91,9 +93,67 @@ def publish(home, kind, subject, value=None, *, once=None):
         pass
 
 
+# Never do journal I/O while the producer owns a lease, gateway or worker lock.
+# One FIFO per process preserves local observation order and bounds memory on a stalled disk.
+_pending = deque()
+_guard = threading.Lock()
+_writer = None
+
+
+def _after_fork():
+    global _pending, _guard, _writer
+    _pending, _guard, _writer = deque(), threading.Lock(), None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+def _drain():
+    global _writer
+    while True:
+        with _guard:
+            if not _pending:
+                _writer = None
+                return
+            args, kwargs = _pending.popleft()
+        try:
+            _append(*args, **kwargs)
+        except Exception:
+            # Malformed local data or an unavailable filesystem affects only this observation.
+            pass
+
+
+def publish(home, kind, subject, value=None, *, once=None):
+    global _writer
+    with _guard:
+        if len(_pending) >= 1024:
+            return
+        _pending.append(((home, kind, subject, value), dict(once=once, at=time.time())))
+        if _writer is None:
+            _writer = threading.Thread(target=_drain, daemon=True, name="event-journal")
+            try:
+                _writer.start()
+            except RuntimeError:
+                _pending.clear()
+                _writer = None
+
+
+def _flush(timeout):
+    with _guard:
+        thread = _writer
+    if thread is not None:
+        thread.join(timeout)
+
+
+# Give short-lived commands a bounded opportunity to deliver their last observation.
+atexit.register(_flush, 0.2)
+
+
 def read(home, after, offsets=None):
     """Read both generations under one lock. Cache byte offsets by first sequence,
     so a follower can resume the same file after it moves to the previous name."""
+    _flush(0.5)
     path = journal(home)
     previous = path.with_suffix(".1")
     if not path.exists() and not previous.exists():

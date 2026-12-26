@@ -213,3 +213,52 @@ def two_profiles_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[st
     cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
     monkeypatch.setenv("CG_PROFILES_CONFIG", str(cfg_path))
     return {"config": cfg_path, "alpha": alpha_home, "beta": beta_home}
+
+
+@pytest.fixture
+def journal_fault(request, monkeypatch):
+    """Keep the journal unavailable while the actual caller completes."""
+    import errno
+    import threading
+    from contextlib import contextmanager
+    from filelock import FileLock
+    from dot_bridge import events
+
+    @contextmanager
+    def inject(home):
+        path = events.journal(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        events._flush(5)
+        release = threading.Event()
+        lock = FileLock(str(path) + ".lock")
+        fault = request.param
+        if fault == "locked":
+            lock.acquire()
+        elif fault == "broken":
+            path.write_bytes(b"{}\n")
+        elif fault == "slow":
+            tail = events._tail
+
+            def stalled(file, **kwargs):
+                if file == path:
+                    release.wait(2)
+                return tail(file, **kwargs)
+
+            monkeypatch.setattr(events, "_tail", stalled)
+        else:
+            open_fd = events.os.open
+
+            def full(file, flags, *args, **kwargs):
+                if file == path and flags & events.os.O_APPEND:
+                    raise OSError(errno.ENOSPC, "full")
+                return open_fd(file, flags, *args, **kwargs)
+
+            monkeypatch.setattr(events.os, "open", full)
+        try:
+            yield
+        finally:
+            release.set()
+            lock.release()
+            events._flush(5)
+
+    return inject

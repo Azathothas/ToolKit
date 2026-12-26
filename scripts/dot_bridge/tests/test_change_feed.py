@@ -12,6 +12,7 @@ from dot_bridge.errors import ValidationError
 def write_batch(home):
     for i in range(20):
         events.publish(home, "worker.finished", str(i))
+    events._flush(5)
 
 
 def test_parallel_append(tmp_path):
@@ -122,6 +123,7 @@ def test_gateway_refusal_then_success(tmp_path, status, code):
 
 def test_partial_append_repaired_before_next_writer(tmp_path):
     events.publish(tmp_path, "worker.finished", "unit", 1)
+    events._flush(5)
     with events.journal(tmp_path).open("ab") as out:
         out.write(b'{"seq":2')
     assert len(events.read(tmp_path, None)) == 1
@@ -134,7 +136,7 @@ def test_follow_sleeps_through_rotation(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(events, "LIMIT", 410)
     for i in range(5):
-        events.publish(tmp_path, "worker.finished", "old", i)
+        events._append(tmp_path, "worker.finished", "old", i)
     sleeps = []
 
     def sleep(seconds):
@@ -142,8 +144,8 @@ def test_follow_sleeps_through_rotation(tmp_path, monkeypatch, capsys):
         if len(sleeps) == 2:
             # More than fits at the old end, but fits in the retained generations.
             for i in range(4):
-                events.publish(tmp_path, "worker.finished", "new", i)
-            events.publish(tmp_path, "machine.back", "unit")
+                events._append(tmp_path, "worker.finished", "new", i)
+            events._append(tmp_path, "machine.back", "unit")
         assert len(sleeps) < 3
 
     reads = []
@@ -228,3 +230,18 @@ def test_idle_follow_interrupts_cleanly(tmp_path, monkeypatch):
     monkeypatch.setattr(events.time, "sleep", interrupt)
     assert quick(["events", "--codex-home", str(tmp_path), "--follow"]) == 0
     assert not (tmp_path / ".dot_bridge").exists()
+
+
+@pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
+def test_gateway_limit_returns_with_a_faulty_journal(tmp_path, journal_fault):
+    import time
+    from types import SimpleNamespace
+    from dot_bridge.http_server import _ServerState, HttpGatewayConfig
+
+    ctx = SimpleNamespace(codex_home=tmp_path)
+    state = _ServerState(SimpleNamespace(profile_ctx=ctx), HttpGatewayConfig(log_requests=False), None, None, None)
+    with journal_fault(tmp_path):
+        start = time.monotonic()
+        state.emit_access_log(dict(path="/v1/responses", status=429))
+        assert time.monotonic() - start < 1
+        assert tmp_path in state.limited_homes

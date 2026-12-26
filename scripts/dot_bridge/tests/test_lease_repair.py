@@ -2050,3 +2050,15 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
         for thread in visits.threads.values():
             thread.join(5)
     assert set(checked) == set(rows)
+
+
+@pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
+def test_timer_renews_with_a_faulty_journal(cut_off, journal_fault):
+    row = cut_off.wake(4500, None)
+    cut_off.m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    with journal_fault(cut_off.m.home):
+        start = time.monotonic()
+        cut_off.visit()
+        assert time.monotonic() - start < 1
+        assert cut_off.seen == [31_600]
+        assert cut_off.visits.renewals[HANDLE].failed is None
