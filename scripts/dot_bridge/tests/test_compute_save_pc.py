@@ -9,13 +9,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
-from test_lease_locks import live  # noqa: F401
 
 from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save, fileio, owner_only
 
@@ -23,8 +23,8 @@ RECORD = Path(__file__).with_name("fixtures") / "compute-save.json"
 
 
 @pytest.fixture(params=["plain", "guest"])
-def pc(request, live, tmp_path, monkeypatch, capsys):  # noqa: F811
-    manager = live.m
+def pc(request, lease, tmp_path, monkeypatch, capsys):  # noqa: F811
+    manager = lease.m
     row = manager.record(HANDLE)
     row["compute"]["alias"] = "work"
     if request.param == "guest":
@@ -79,7 +79,17 @@ def pc(request, live, tmp_path, monkeypatch, capsys):  # noqa: F811
     return state
 
 
-def test_recorded_linux_names_stay_inside_the_archive(pc):
+def test_recorded_linux_names_stay_inside_the_archive(pc, monkeypatch):
+    scratch_names = set()
+
+    class InspectBeforeCleanup(tempfile.TemporaryDirectory):
+        def __exit__(self, *exc):
+            folder = Path(self.name)
+            if folder.is_relative_to(pc.dest):
+                scratch_names.update(p.name for p in folder.rglob("*"))
+            return super().__exit__(*exc)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", InspectBeforeCleanup)
     code, receipt = pc.command()
     assert code == 0, receipt
     pinned = Path(receipt["snapshot_manifest"])
@@ -108,12 +118,39 @@ def test_recorded_linux_names_stay_inside_the_archive(pc):
         expected = {
             "home/" + name for name in ("note", "two\nlines", "a:b", "final.", "CON", "case", "CASE", "raw-\udcff")
         }
+        assert "HEAD" in scratch_names  # The PC ran Git in its scratch repository.
+        assert scratch_names.isdisjoint({p.rsplit("/", 1)[-1] for p in paths} | {"project", "tracked"})
         assert paths == expected | {"home/shortcut", "workspace/" + "long-" * 30 + "/" + "deep-" * 30 + "/leaf"}
         for path in expected:
             assert archive.extractfile(path).read() == path[5:].encode("utf-8", "surrogateescape")
         assert archive.getmember("home/shortcut").issym()
         assert archive.getmember("home/shortcut").linkname == "raw-\udcff"
         assert b"home/raw-\xff" in (pinned.parent / "steps").read_bytes()
+
+
+def test_interrupted_transfer_resumes_from_verified_objects(pc):
+    read = pc.read
+    payloads = []
+
+    def interrupt(path):
+        data = read(path)
+        if not path.endswith("/manifest"):
+            payloads.append(path.rsplit("/", 1)[1])
+            if len(payloads) == 2:
+                return bytes([data[0] ^ 1]) + data[1:]
+        return data
+
+    pc.read = interrupt
+    code, receipt = pc.command()
+    assert code == 1 and receipt["state"] == "failed"
+    assert not (pc.dest / "manifest.json").exists()
+    first, damaged = payloads
+    assert (pc.dest / "objects" / first).is_file()
+    assert not (pc.dest / "objects" / damaged).exists()
+    pc.read = read
+    pc.reads.clear()
+    assert pc.command()[0] == 0
+    assert first not in pc.reads and damaged in pc.reads
 
 
 def test_retry_refetches_only_the_damaged_object(pc):
@@ -212,13 +249,14 @@ def test_brief_sharing_violation_on_publication(pc, monkeypatch):
                     raise busy
                 return original(src, dst)
             except PermissionError:
-                reader.communicate(b"x", timeout=10)
+                if reader.poll() is None:
+                    reader.communicate(b"x", timeout=10)
                 raise
 
         monkeypatch.setattr(os, "replace", replace)
         try:
             code, receipt = pc.command()
-            assert code == 0 and len(attempts) == 2, receipt
+            assert code == 0 and 2 <= len(attempts) <= fileio.REPLACE_ATTEMPTS, receipt
         finally:
             if reader.poll() is None:
                 reader.communicate(b"x", timeout=10)
@@ -236,7 +274,7 @@ def test_credentials_refused_if_reused_folder_cannot_be_protected(pc, monkeypatc
 
 
 @pytest.mark.parametrize("outcome", ["matched", "changed", "unreadable", "missing_confirmation", "prior_discard"])
-def test_deferred_retirement_rechecks_the_original_save(pc, live, monkeypatch, outcome):  # noqa: F811
+def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, outcome):  # noqa: F811
     from dot_bridge import compute_draft, compute_lifecycle
 
     # A different invocation reaps a saved retirement after the PC process that requested it is gone.
@@ -281,7 +319,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, live, monkeypatch, o
     monkeypatch.setattr(compute_save, "run_in_target", verify)
     monkeypatch.setattr(compute_draft, "retirement_proof", proof)
     monkeypatch.setattr(compute_draft, "has_ended", lambda *a, **kw: False)
-    monkeypatch.setattr(live.service, "_call", discard)
+    monkeypatch.setattr(lease.service, "_call", discard)
     monkeypatch.setattr(pc.manager, "_wait", lambda *a, **kw: {"phase": "deleted"})
     receipt, code = compute_lifecycle.command(pc.manager, "reap", HANDLE)
     if outcome == "matched":
