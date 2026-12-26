@@ -1002,6 +1002,9 @@ def _policy_refusals(rows, now):
         # The MCP call receipt describes delivery of an error already owned by its worker.
         if row.get("plane") == "agent" or at < now - 7 * 86400:
             continue
+        # The logical terminal already includes a policy decision from either physical hedge branch.
+        if row.get("winner") is False and row.get("reason") in ("primary", "hedge"):
+            continue
         members = sum(
             member.get("error_code") == "cyber_policy"
             for member in (row.get("member_usage") or [])

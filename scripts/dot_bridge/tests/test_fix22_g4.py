@@ -952,11 +952,8 @@ def test_matching_hedge_readers_share_one_refusal(h, monkeypatch):
         assert "response.failed" in first.text and len(h.asb.added) == 1
 
 
-def test_hedge_retry_sees_only_winner(h, monkeypatch):
-    h.config["hedge_first_output"] = 0.02
-    h.restart()
-    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
-
+@pytest.fixture
+def available_spare(monkeypatch):
     def spare(self, key, *, primary, **kwargs):
         return self.acquire(
             key,
@@ -969,6 +966,12 @@ def test_hedge_retry_sees_only_winner(h, monkeypatch):
         )
 
     monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", spare)
+
+
+def test_hedge_retry_sees_only_winner(h, monkeypatch, available_spare):
+    h.config["hedge_first_output"] = 0.02
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
 
     def script(t, u, text):
         if len(h.asb.added) == 1:
@@ -1402,3 +1405,48 @@ def test_pinned_completion_cannot_certify_a_different_draft(h, monkeypatch):
         clock.t += 45
         reply = result.result(5)
     assert "stream_lost" in reply.text and "response.completed" not in reply.text
+
+
+@pytest.mark.parametrize("source", ["primary", "spare", "selected"])
+def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source):
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge.dot_limits import snapshot
+    from test_runtime_hardening import _until
+
+    h.config.update(hedge_first_output=0.02, confirm_wait_seconds=1)
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    h.asb.script = lambda *_: []
+    req = dict(model=MODEL, input="same question", stream=True)
+    headers = {"thread-id": "original"}
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(h.post, RESPONSES, req, headers)
+        _until(lambda: len(h.asb.added) == 2)
+        first, spare = h.asb.added
+        row = first if source == "primary" else spare
+        thread, turn = row["thread"], row["turn"]
+        if source == "selected":
+            h.asb.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="first"))
+            _until(lambda: first["turn"] in h.asb.interrupts)
+        h.asb.feed(thread).put(
+            notif(
+                "error",
+                threadId=thread,
+                turnId=turn,
+                willRetry=False,
+                error={"code": "cyber_policy", "message": "service reason"},
+            )
+        )
+        reply = future.result(4)
+    assert reply.headers["x-dot-bridge-hedged"] == "1"
+    assert "service reason" in reply.text
+    if source == "selected":
+        assert reply.status_code == 200 and reply.text.count("event: response.failed") == 1
+        assert "invalid_prompt" in reply.text and "response.completed" not in reply.text
+    else:
+        assert reply.status_code == 400 and reply.json()["error"]["retryable"] is False
+    assert (spare if source == "primary" else first)["turn"] in h.asb.interrupts
+    # The logical binding survives cancellation of the worker that owned it.
+    h.restart()
+    assert h.post(RESPONSES, req, headers).status_code == 400
+    assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1

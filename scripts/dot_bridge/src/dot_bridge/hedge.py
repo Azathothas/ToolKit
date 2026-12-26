@@ -24,7 +24,7 @@ from .analytics import (
     current_conversation,
 )
 from .asb import TERMINAL_TURN_STATES
-from .errors import BridgeError
+from .errors import BridgeError, PolicyRefusal
 from .fileio import atomic_write_text
 from .provider_bridge import Out, worker_timeout_message
 from .responses import _image_reference
@@ -264,6 +264,8 @@ class _Race:
         self.lock = threading.Lock()
         self.ready = queue.Queue()
         self.cleanup: list[threading.Thread] = []
+        self.refusal = None
+        self.readers = {}
         self.error = None
         self.closed = False
         self.committed = False
@@ -279,11 +281,40 @@ class _Race:
         thread.start()
         return thread
 
+    def _refuse(self, error, source):
+        """Latch the first service decision even when it arrives on a retired reader."""
+        with self.lock:
+            if self.refusal is not None:
+                return
+            self.refusal = error
+            self.cancel.set()
+            for branch in (self.primary, self.spare):
+                if branch is not None:
+                    branch.stop.set()
+            peer = self.spare if source is self.primary else self.primary
+        self.ready.put(None)
+        if peer is not None and peer.ex.handle.status not in TERMINAL_TURN_STATES:
+            # Interrupt independently of the HTTP writer, which may be waiting on a slow client.
+            try:
+                peer.ex.handle.interrupt()
+            except Exception:
+                log.warning("Hedge interrupt failed, attempting archive")
+
+    def _handle_refusal(self, branch):
+        handle = getattr(branch.ex, "handle", None)
+        if getattr(handle, "error_code", None) == PolicyRefusal.code:
+            cause = getattr(handle, "upstream_error", None)
+            self._refuse(cause or PolicyRefusal(getattr(handle, "error_message", "")), branch)
+
     def _read(self, branch):
         """Report validated output, a terminal, or a typed failure before commitment."""
         first = True
         try:
             for event in branch.ex.stream(_POLL):
+                if event.kind == "end" and event.code == PolicyRefusal.code:
+                    self._handle_refusal(branch)
+                    self._refuse(BridgeError(event.message or PolicyRefusal.message, code=event.code), branch)
+                    return
                 if branch.stop.is_set():
                     return
                 if first:
@@ -313,6 +344,9 @@ class _Race:
             raise BridgeError("Worker stream ended without a terminal.", code="stream_lost")
         except Exception as exc:
             error = exc if isinstance(exc, BridgeError) else BridgeError("Worker stream lost.", code="stream_lost")
+            if error.code == PolicyRefusal.code:
+                self._refuse(error, branch)
+                return
             if first:
                 branch.error = error
                 self.ready.put(branch)
@@ -339,6 +373,9 @@ class _Race:
                 self.spare_timings = timings
                 ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
         except Exception as exc:
+            if isinstance(exc, BridgeError) and exc.code == PolicyRefusal.code:
+                self._refuse(exc, None)
+                return
             self.ready.put(None)
             if isinstance(exc, BridgeError):
                 self._record_refusal(exc, started)
@@ -360,6 +397,7 @@ class _Race:
         with self.lock:
             late = self.committed
             self.spare = spare
+        self._handle_refusal(spare)
         if late:
             self._discard(spare)
             return
@@ -465,6 +503,11 @@ class _Race:
             self.cleanup.append(self._spawn(self._discard, loser))
 
     def _check(self):
+        for branch in (self.primary, self.spare):
+            if branch is not None:
+                self._handle_refusal(branch)
+        if self.refusal is not None:
+            raise self.refusal
         receipt = getattr(self.primary.ex.req, "receipt", None)
         if getattr(receipt, "disconnected", False) or (self.disconnected and self.disconnected()):
             self.gone = True
@@ -474,7 +517,8 @@ class _Race:
 
     def _choose(self):
         start_spare = self.start_spare
-        self.cleanup.append(self._spawn(self._read, self.primary))
+        self.readers["primary"] = self._spawn(self._read, self.primary)
+        self.cleanup.append(self.readers["primary"])
         launched = False
         waiting = 1
         ended = []
@@ -491,12 +535,13 @@ class _Race:
                     self._check()
                     launched = True
                     waiting += 1
-                    self.cleanup.append(self._spawn(self._open))
+                    self.readers["hedge"] = self._spawn(self._open)
+                    self.cleanup.append(self.readers["hedge"])
                 yield Out("keepalive")
                 continue
+            self._check()
             waiting -= 1
             if branch is not None:
-                self._check()
                 if branch.first_ms is not None:
                     return branch
                 ended.append(branch)
@@ -527,6 +572,7 @@ class _Race:
     def _select(self):
         try:
             branch = yield from self._choose()
+            self._check()
             if branch is not self.primary and branch.error is None:
                 self.primary.ex.adopt_spare(branch.ex)
             self._commit(self.primary if branch.error else branch)
@@ -542,6 +588,10 @@ class _Race:
             self.selected.ex.final_status = "timeout" if self.error.code == "turn_timeout" else "failed"
 
     def early_failure(self):
+        if self.seconds and self.refusal:
+            self.selected.ex.error_code = self.refusal.code
+            self.selected.ex.final_status = "failed"
+            return self.refusal
         return self.error if self.seconds else self.selected.ex.early_failure()
 
     def headers(self):
@@ -576,6 +626,13 @@ class _Race:
             try:
                 self._check()
                 event = branch.output.get(timeout=max(0, min(_POLL, self.deadline - time.monotonic())))
+                if event.kind == "end":
+                    # A cancelled admission or reader can still have a service decision in flight.
+                    peer = self.readers.get("hedge" if branch is self.primary else "primary")
+                    while peer and peer.is_alive():
+                        self._check()
+                        peer.join(_POLL)
+                self._check()
             except queue.Empty:
                 if time.monotonic() - last >= keepalive_s:
                     last = time.monotonic()
@@ -604,7 +661,7 @@ class _Race:
         branch.stop.set()
         if self.seconds:
             self._commit(branch)
-            if client_gone or self.error or self.selected.ex.final_status is None:
+            if client_gone or self.refusal or self.error or self.selected.ex.final_status is None:
                 self.cleanup.append(self._spawn(self._discard, branch, False))
         try:
             branch.ex.close(client_gone=client_gone)

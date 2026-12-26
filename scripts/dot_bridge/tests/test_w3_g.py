@@ -672,3 +672,51 @@ def test_real_exchange_usage_and_worker_registry_with_scripted_dot(tmp_path):
     finally:
         pool.close()
         bridge.close()
+
+
+@pytest.mark.parametrize("source", ["primary", "spare", "opening", "retired", "selected"])
+def test_service_policy_ends_both_branches(setup, source):
+    from dot_bridge.errors import PolicyRefusal
+
+    _, _, ex, prepare = setup
+    refusal = PolicyRefusal("service reason")
+    release = threading.Event()
+
+    def refuse():
+        assert release.wait(2)
+        raise refusal
+
+    ex.events = [refuse] if source in ("primary", "retired") else [lambda: ex.handle.interrupted.wait(2)]
+    spare = ex.spare
+    if source == "opening":
+        ex.spare = refusal
+    elif source == "spare":
+        spare.events = [refuse]
+    elif source == "primary":
+        spare.events = [lambda: spare.handle.interrupted.wait(2)]
+    else:
+        spare.events = [
+            Out("text", text="first"),
+            refuse if source == "selected" else lambda: spare.handle.interrupted.wait(2),
+            END,
+        ]
+
+    race = prepare()
+    try:
+        if source in ("retired", "selected"):
+            race.prime(0)
+            stream = race.stream(1)
+            assert next(stream).text == "first" and ex.adopted is spare
+            release.set()
+            events = [ev for ev in stream if ev.kind != "keepalive"]
+            assert len(events) == 1 and events[0].code == refusal.code and "service reason" in events[0].message
+        else:
+            ex.events.insert(0, lambda: ex.opened.wait(1))
+            release.set()
+            race.prime(1)
+            assert race.early_failure() is refusal
+        peer = spare if source in ("primary", "retired") else ex
+        assert peer.handle.interrupted.wait(1)
+    finally:
+        release.set()
+        race.close()

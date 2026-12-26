@@ -361,8 +361,11 @@ def _rpc_message(fields):
 
 def _worker_failure(ex, code, message, headers, *, pooled=False):
     if code == PolicyRefusal.code:
-        cause = getattr(ex.handle, "upstream_error", None)
-        return str(cause or message or PolicyRefusal()), {"retryable": False, "reason": code}
+        cause = getattr(ex, "refusal", None) or getattr(ex.handle, "upstream_error", None)
+        return str(cause if isinstance(cause, PolicyRefusal) else message or PolicyRefusal()), {
+            "retryable": False,
+            "reason": code,
+        }
     if code == "turn_timeout":
         return message, {}
     if code == "model_unavailable":

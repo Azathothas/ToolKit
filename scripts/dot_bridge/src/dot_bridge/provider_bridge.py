@@ -2309,11 +2309,11 @@ class Exchange:
                 if text.strip():
                     self.binding.emitted_texts.append(text_hash(text))
             self.binding.emitted_texts = self.binding.emitted_texts[-MAX_EMITTED_TEXTS:]
+            if self.error_code == PolicyRefusal.code or self.handle.error_code == PolicyRefusal.code:
+                self.binding.refused_input = _sha(compact(self.hashes))
+                if self.req.receipt:
+                    self.req.receipt.refuse()
             if self.handle.status in TERMINAL_TURN_STATES:
-                if self.handle.error_code == PolicyRefusal.code:
-                    self.binding.refused_input = _sha(compact(self.hashes))
-                    if self.req.receipt:
-                        self.req.receipt.refuse()
                 self.binding.calls = {}
                 self.binding.paused = {}
                 self.binding.leading_text = None
