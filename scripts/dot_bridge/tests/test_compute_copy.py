@@ -469,3 +469,17 @@ except OSError:
     with copy_files.staging(target) as stream:
         stream.write(b"finished")
     assert target.read_bytes() == b"finished"
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_cleanup_error_preserves_transfer_outcome(monkeypatch, capsys, published):
+    grant = dict(lease="a" * 32 + ".b." + "c" * 32, client_token="p", container_token="c")
+    monkeypatch.setattr(copy.rdvlib, "base_url", lambda: "https://relay.invalid")
+    monkeypatch.setattr(copy.rdvlib, "mint", lambda **params: grant)
+    monkeypatch.setattr(copy.rdvlib, "revoke", lambda *args, **kwargs: (503, "unavailable"))
+    reason = "published" if published else "source changed"
+    with pytest.raises(OSError, match=reason), copy.pairing(1):
+        if not published:
+            raise OSError("source changed")
+    if not published:
+        assert "revoke" in capsys.readouterr().err

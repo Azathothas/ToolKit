@@ -111,6 +111,16 @@ def pairing(streams):
     except rdvlib.MintLedgerError as exc:
         rdvlib.revoke(exc.minted["lease"], exc.minted["client_token"], origin=origin)
         raise
+
+    def release():
+        try:
+            status, _ = rdvlib.revoke(grant["lease"], grant["client_token"], origin=origin)
+        except Exception as exc:
+            return f"Could not revoke copy pairing ({type(exc).__name__})"
+        if status not in (200, 404, 410):
+            return f"Could not revoke copy pairing (HTTP {status})"
+        return None
+
     try:
         # Bind role tokens to the configured origin, including after an operator
         # update. The mint result supplies a handle, never a dial destination.
@@ -119,10 +129,15 @@ def pairing(streams):
             raise ValueError("Invalid rendezvous lease handle")
         base = "wss" + origin[5:] + "/v1/"
         yield {**grant, "urls": {"container": base + "c/" + lease, "client": base + "p/" + lease}}
-    finally:
-        status, _ = rdvlib.revoke(grant["lease"], grant["client_token"], origin=origin)
-        if status not in (200, 404, 410):
-            raise OSError(f"Could not revoke copy pairing (HTTP {status})")
+    except BaseException as exc:
+        if error := release():
+            print(f"compute copy: {error}", file=sys.stderr)
+            if isinstance(exc, TransferError):
+                exc.retryable = False
+        raise
+    else:
+        if error := release():
+            raise OSError(f"Destination already published. {error}")
 
 
 def send(process, value):
