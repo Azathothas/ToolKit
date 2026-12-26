@@ -1772,7 +1772,10 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 `dot_bridge gateway start`. Use `dot_bridge gateway status` for member limits, resets and recent requests
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
-For a standalone listener use `serve --dot-pool dev` with authenticated tokens.
+For a standalone listener use `serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+One unbound bearer authorizes the named profiles. The gateway saves its pool for restart and replay inspection.
+It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
+Existing standalone grants still work with `serve --dot-pool dev`.
 
 For users of one workspace, set `member_key` to `workspace_user` in the standalone pool entry.
 
@@ -1795,8 +1798,8 @@ The gateway skips members with a recorded worker block when work can move.
 After dispatch, only a confirmed dot_worker_limit rejection before output permits a switch.
 A started turn stays on its owner. Look for x-dot-bridge-profile-failover set to 1.
 
-When a limited member is due for a check and another member is free, the gateway sends its own small test turn.
-No client request tests the member.
+When a limited member is due for a check, the gateway sends its own small test turn.
+If the check is inconclusive, a later request may establish the member's state.
 
 Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete
 paired history within 64 MiB.

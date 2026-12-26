@@ -489,6 +489,7 @@ class HttpGatewayConfig:
     allow_codex_credits: bool = False
     dot_pool: str | None = None
     pool_slots: int = 8
+    pool_profiles: tuple[str, ...] = ()
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
     limit_wait_seconds: float = DEFAULT_LIMIT_WAIT
@@ -1262,7 +1263,9 @@ def create_http_server(
         raise ValidationError("First-output hedging requires exclusive spare and handoff support.")
     if not 0 <= config.hedge_first_output < math.inf:
         raise ValidationError("Invalid hedge delay.")
-    if config.dot_pool is not None:
+    if config.pool_slots < 1:
+        raise ValidationError("--pool-slots must be at least 1.")
+    if config.dot_pool is not None or config.pool_profiles:
         if (
             config.allow_unauthenticated_loopback
             or config.allow_codex_credits
@@ -1363,7 +1366,16 @@ def create_http_server(
         ),
     )
 
-    pool_config = load_dot_pool(dispatcher.profile_ctx, config.dot_pool) if config.dot_pool is not None else None
+    if config.pool_profiles:
+        from .profiles import foreground_pool
+
+        if config.dot_pool is not None or len(config.principals) != 1:
+            raise ValidationError("Inline pool profiles require one unbound bearer and no named pool.")
+        pool_config = foreground_pool(
+            dispatcher.profile_ctx, list(config.pool_profiles), config.principals[0].principal_id
+        )
+    else:
+        pool_config = load_dot_pool(dispatcher.profile_ctx, config.dot_pool) if config.dot_pool is not None else None
     if pool_config and instance and managed:
         from .gateway import _reusable_token
         from .profiles import MANAGED_PRINCIPAL

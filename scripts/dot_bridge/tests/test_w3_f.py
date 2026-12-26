@@ -114,6 +114,41 @@ def test_operator_guard(base, monkeypatch):
         configure(base, members=["one"])
 
 
+def test_serve_profiles_binds_its_bearer_and_slots(base, monkeypatch):
+    from dot_bridge import cli
+
+    class Checked(BaseException):
+        pass
+
+    monkeypatch.setattr(cli, "resolve_profile", lambda **_: base)
+    create = cli.create_http_server
+
+    def check(dispatcher, cfg):
+        with create(dispatcher, cfg) as server:
+            router = server.state.dot_pool
+            assert router.config.labels == ("one", "two") and router._capacity == 10
+            assert router.config.principals == {cfg.principals[0].principal_id}
+        raise Checked
+
+    monkeypatch.setattr(cli, "create_http_server", check)
+    args = ["serve", "--port", "0", "--pool-profiles", "one,two", "--token", "test-token", "--pool-slots", "10"]
+    assert cli.main(args) != 0
+    with pytest.raises(Checked):
+        cli.main([*args, "--share-history"])
+
+
+def test_foreground_pool_keeps_grant_and_routes_on_restart(base):
+    from dot_bridge.profiles import foreground_pool
+
+    other = configure(base)
+    first = foreground_pool(base, ["one", "two"], "bearer")
+    assert first.principals == {"bearer"} and first.labels == ("one", "two")
+    assert foreground_pool(base, ["one", "two"], "bearer") == load_dot_pool(base, first.id) == first
+    assert load_dot_pool(base, other.id) == other
+    with pytest.raises(ProfileIsolationError):
+        foreground_pool(base, ["one", "onealias"], "bearer")
+
+
 def test_access_and_compatibility(config):
     pool = DotPool(config)
     for req, kw in [

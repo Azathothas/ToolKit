@@ -1769,7 +1769,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     add_confirm_wait_argument(p_serve, managed=False)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
     p_serve.add_argument("--pool-slots", type=int, default=8, help="Concurrent requests per Dot pool member.")
-    p_serve.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
+    pool_source = p_serve.add_mutually_exclusive_group()
+    pool_source.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
+    pool_source.add_argument(
+        "--pool-profiles",
+        metavar="A,B",
+        help="Serve a Dot pool from these profiles with --share-history and one unbound bearer.",
+    )
+    p_serve.add_argument(
+        "--share-history",
+        action="store_true",
+        help="Allow portable conversation history to follow a request across the named pool profiles.",
+    )
     p_serve.add_argument(
         "--hedge-first-output",
         type=float,
@@ -3538,6 +3549,10 @@ def main(argv: list[str] | None = None) -> int:
             for token_file in args.token_file:
                 principals_list.extend(load_token_file(token_file))
 
+            if args.pool_profiles is not None or args.share_history:
+                if not args.pool_profiles or not args.share_history:
+                    raise ValidationError("Use --pool-profiles A,B together with --share-history.")
+
             # Gateway chat accepts additional efforts. Only forward defaults that Dot workers can run.
             from .dots_workers import worker_efforts
 
@@ -3583,6 +3598,7 @@ def main(argv: list[str] | None = None) -> int:
                 force_plane=force_plane,
                 dot_pool=args.dot_pool,
                 pool_slots=args.pool_slots,
+                pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,
                 confirm_wait_seconds=args.confirm_wait_seconds,
                 limit_wait_seconds=args.limit_wait,
@@ -3637,7 +3653,7 @@ def main(argv: list[str] | None = None) -> int:
                         )
                 from .network_health import endpoints, monitor
 
-                pool = server.state.dot_pool if cfg.dot_pool else None
+                pool = server.state.dot_pool if cfg.dot_pool or cfg.pool_profiles else None
                 homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()

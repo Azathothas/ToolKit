@@ -479,6 +479,34 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
     )
 
 
+def foreground_pool(base, members, principal):
+    """Save the standalone grant so a restart and replay status find the same routes."""
+    from hashlib import sha256
+
+    from filelock import FileLock
+    from .analytics import _ensure_private_dir
+    from .fileio import atomic_write_text
+
+    if len(_labels(members)) < 2:
+        raise ValidationError("Specify at least two Dot pool profiles.")
+    accounts = {_pool_member(base, name).account for name in members}
+    mode = "workspace_user" if len(accounts) == 1 else "account"
+    name = "serve-" + sha256(json.dumps([members, principal]).encode()).hexdigest()[:24]
+    entry = dict(id=name, members=members, member_key=mode, principals=[principal], share_history=True)
+    folder = base.codex_home / ".dot_bridge"
+    _ensure_private_dir(folder)
+    path = folder / "dot-pools.json"
+    with FileLock(str(folder / "gateway.lock"), timeout=30):
+        pools = _pool_entries(path, creating=True)
+        if entry in pools:
+            return _resolve_pool(base, name, pools)
+        if any(name.casefold() in {m.casefold() for m in _labels(p.get("members"))} for p in pools):
+            raise ValidationError("Pool name conflicts with an existing member.")
+        config = _resolve_pool(base, name, [*pools, entry])
+        atomic_write_text(path, json.dumps([*pools, entry], indent=2) + "\n", private=True)
+        return config
+
+
 def create_pool(base: ProfileContext, name: str, members: list[str], *, same_workspace: bool, share_history: bool):
     from filelock import FileLock
 
