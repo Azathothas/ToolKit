@@ -216,7 +216,9 @@ def publish(home, kind, subject, value=None, *, once=None, since=None, on_record
     with _guard:
         if len(_pending) >= 1024:
             return
-        _pending.append(((home, kind, subject, value), dict(once=once, since=since, at=time.time(), on_recorded=on_recorded)))
+        _pending.append(
+            ((home, kind, subject, value), dict(once=once, since=since, at=time.time(), on_recorded=on_recorded))
+        )
         if _writer is None:
             _writer = threading.Thread(target=_drain, daemon=True, name="event-journal")
             try:
