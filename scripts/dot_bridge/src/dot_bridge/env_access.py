@@ -1994,13 +1994,13 @@ class Environments:
 
     def _launch(self, pool, worker, row, root, cancel, config_name=None):
         from .asb import rejected_before_commit
-        from .cloud_worker_env import ConfigService, look_again
+        from .cloud_worker_env import CLEANUP_LOOKS_S, ConfigService, look_again
 
         draft = row["mode"] == "draft"
         rejected = set()
         if "compute" in row:
             free_ended(self, row["compute"]["publication"]["config"])
-            look_again(self, row["compute"]["publication"]["config"], pauses=(0,))
+            look_again(self, row["compute"]["publication"]["config"], (0, *CLEANUP_LOOKS_S))
         while True:
             with draft_mutex(root) if draft else nullcontext():
                 configs, candidates = [], [None]

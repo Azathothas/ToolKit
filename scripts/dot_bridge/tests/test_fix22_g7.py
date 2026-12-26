@@ -15,7 +15,7 @@ from test_cloud_worker_env import FakeAsb, ready_config
 from test_qa_blind_fixes import make_bundle
 from test_w3_c import Compute, FakeBackend
 
-from dot_bridge import capability_cache, mcp_stdio, wire
+from dot_bridge import capability_cache, compute_repeat, mcp_stdio, wire
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
 from dot_bridge.container_lock import ContainerLock, compute_root
@@ -358,12 +358,31 @@ def test_a_start_ends_the_helper_of_a_finished_build_itself(leftover):
     assert leftover.helper not in leftover.m.records()
 
 
-def test_a_start_looks_once_and_then_names_the_command(leftover, monkeypatch):
-    looks = lookups_fail(leftover.m.asb, monkeypatch, 99)
-    with pytest.raises(BridgeError) as refused:
+def test_a_start_looks_a_few_times_and_then_names_the_command(leftover, monkeypatch):
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0.01, 0.01))
+    looks, said = lookups_fail(leftover.m.asb, monkeypatch, 99), []
+    with pytest.raises(BridgeError) as refused, compute_repeat.minutes(said.append):
         leftover.start()
-    assert refused.value.code == "compute_slot_held" and len(looks) == 1
+    assert refused.value.code == "compute_slot_held" and len(looks) == 3
     assert f"Free it with dot_bridge env gc --recheck {leftover.helper}" in str(refused.value)
+    assert said == ["The build's helper machine has not ended yet; looking again for up to a minute"]
+
+
+def test_a_start_waits_for_a_helper_that_the_service_still_shows(leftover, monkeypatch):
+    """No lookup fails. The service only needs some seconds more to end the machine."""
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0.01, 0.01))
+    asb, answer, shown = leftover.m.asb, leftover.m.asb.unary, []
+
+    def unary(method, *args, **kw):
+        reply = answer(method, *args, **kw)
+        if method.endswith("ReadEnvironmentStatuses"):
+            shown.append(method)
+            if len(shown) < 3:
+                reply["data"]["values"][0]["observations"]["phase"] = "running"
+        return reply
+
+    monkeypatch.setattr(asb, "unary", unary)
+    assert leftover.start()[1] == "started" and leftover.helper not in leftover.m.records()
 
 
 @pytest.mark.parametrize(

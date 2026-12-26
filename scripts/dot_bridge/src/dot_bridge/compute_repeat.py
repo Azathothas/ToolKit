@@ -92,6 +92,13 @@ def meanwhile(what):
             now.update(phase=before, step=None)
 
 
+def at_once(text):
+    """One line for a user who begins to wait now."""
+    if (now := waiting.get()) is not None:
+        with suppress(OSError, ValueError):  # A closed terminal never ends the command.
+            now["say"](text)
+
+
 def take(path, timeout_s):
     """The lock at `path`. If another process has it, a user who waits reads that at once, and then each minute.
 
@@ -100,14 +107,13 @@ def take(path, timeout_s):
     try:
         return lock.acquire(timeout=0)
     except Timeout:
-        if (now := waiting.get()) is None:
+        if waiting.get() is None:
             return lock.acquire(timeout=timeout_s)
     held = holder(path)
     other = "build" if held else "command"
     who = f" (process {held['pid']}, since {datetime.fromtimestamp(held['since'], UTC):%H:%M} UTC)" if held else ""
     with meanwhile(f"waiting for another {other} of this profile"):
-        with suppress(OSError, ValueError):  # A closed terminal never ends the command.
-            now["say"](f"Another {other} of this profile is running{who}; this one starts after it")
+        at_once(f"Another {other} of this profile is running{who}; this one starts after it")
         return lock.acquire(timeout=timeout_s)
 
 
