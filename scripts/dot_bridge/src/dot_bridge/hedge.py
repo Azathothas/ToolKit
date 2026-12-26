@@ -206,6 +206,7 @@ class _Branch:
     output: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1))
     stop: threading.Event = field(default_factory=threading.Event)
     resume: threading.Event = field(default_factory=threading.Event)
+    archived: threading.Event = field(default_factory=threading.Event)
 
 
 def _meaningful(event: Out) -> bool:
@@ -337,20 +338,24 @@ class _Race:
                     branch.stop.set()
             peer = self.spare if source is self.primary else self.primary
         self.ready.put(None)
-        if self.history:
-            self.history.remember()
         if peer is not None and peer.ex.handle.status not in TERMINAL_TURN_STATES:
             # Interrupt independently of the HTTP writer, which may be waiting on a slow client.
             try:
                 peer.ex.handle.interrupt()
             except Exception:
                 log.warning("Hedge interrupt failed, attempting archive")
+        if self.history:
+            self.history.remember()
 
-    def _handle_refusal(self, branch):
+    def _handle_refusal(self, branch, event=None):
         handle = getattr(branch.ex, "handle", None)
-        if getattr(handle, "error_code", None) == PolicyRefusal.code:
-            cause = getattr(handle, "upstream_error", None)
-            self._refuse(cause or PolicyRefusal(getattr(handle, "error_message", "")), branch)
+        if getattr(handle, "error_code", None) != PolicyRefusal.code and event is None:
+            return
+        cause = getattr(handle, "upstream_error", None)
+        if not isinstance(cause, PolicyRefusal):
+            message = (event and event.message) or getattr(handle, "error_message", "") or ""
+            cause = PolicyRefusal(message.removeprefix(PolicyRefusal.message).removeprefix(" Service reason: "))
+        self._refuse(cause, branch)
 
     def _read(self, branch):
         """Report validated output, a terminal, or a typed failure before commitment."""
@@ -358,8 +363,7 @@ class _Race:
         try:
             for event in branch.ex.stream(_POLL):
                 if event.kind == "end" and event.code == PolicyRefusal.code:
-                    self._handle_refusal(branch)
-                    self._refuse(BridgeError(event.message or PolicyRefusal.message, code=event.code), branch)
+                    self._handle_refusal(branch, event)
                     return
                 if branch.stop.is_set():
                     return
@@ -398,6 +402,13 @@ class _Race:
                 self.ready.put(branch)
             else:
                 self._put(branch, Out("end", status="failed", code=error.code, message=str(error)))
+        finally:
+            # Interrupt is asynchronous. The retired worker can still receive a refusal while
+            # its archive is pending, including while the HTTP writer is blocked on a client.
+            while branch.stop.is_set() and not (self.closed or self.refusal):
+                if branch.ex.handle.status in TERMINAL_TURN_STATES or branch.archived.wait(_POLL):
+                    self._handle_refusal(branch)
+                    break
 
     def _put(self, branch, event):
         while not branch.stop.is_set():
@@ -489,6 +500,9 @@ class _Race:
             archive = _archive(self.ledger, self.account, ex)
         except Exception:
             archive = "failed"
+        finally:
+            branch.archived.set()
+            self._handle_refusal(branch)
         if archive == "failed":
             log.warning("Hedge archive pending")
         if not loser:
@@ -641,7 +655,11 @@ class _Race:
             self.selected.ex.final_status = "timeout" if self.error.code == "turn_timeout" else "failed"
 
     def early_failure(self):
-        if self.seconds and self.refusal:
+        if self.seconds:
+            for branch in (self.primary, self.spare):
+                if branch is not None:
+                    self._handle_refusal(branch)
+        if self.refusal:
             self.selected.ex.error_code = self.refusal.code
             self.selected.ex.final_status = "failed"
             return self.refusal
@@ -717,7 +735,9 @@ class _Race:
             if client_gone or self.refusal or self.error or self.selected.ex.final_status is None:
                 self.cleanup.append(self._spawn(self._discard, branch, False))
         try:
-            branch.ex.close(client_gone=client_gone)
+            if self.refusal:
+                branch.ex.error_code, branch.ex.final_status = self.refusal.code, "failed"
+            branch.ex.close(client_gone=client_gone and not self.refusal)
         finally:
             # Cleanup can outlive a short HTTP deadline. Its guarded receipt
             # remains retryable if the process exits while the RPC is pending.

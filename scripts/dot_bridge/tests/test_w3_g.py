@@ -720,3 +720,42 @@ def test_service_policy_ends_both_branches(setup, source):
     finally:
         release.set()
         race.close()
+
+
+def test_winner_waits_for_the_retired_turn_decision(setup):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from dot_bridge.errors import PolicyRefusal
+
+    _, pool, ex, prepare = setup
+    # The service accepts the interrupt first and supplies its decision during archive.
+    release = threading.Event()
+    ex.handle.interrupt = ex.handle.interrupted.set
+    ex.events = [lambda: ex.handle.interrupted.wait(2), Out("keepalive")]
+    archive = pool.release
+
+    def finish(key, **kwargs):
+        if key == ex.session.key:
+            assert release.wait(3)
+            ex.handle.upstream_error = PolicyRefusal("late service reason")
+            ex.handle.status, ex.handle.error_code = "failed", "cyber_policy"
+        return archive(key, **kwargs)
+
+    pool.release = finish
+    race = prepare()
+    try:
+        race.prime(0)
+        output = race.stream(1)
+        assert next(output).text == "summary"
+        assert next(output).text == "second"
+        with ThreadPoolExecutor(1) as executor:
+            terminal = executor.submit(next, output)
+            try:
+                with pytest.raises(TimeoutError):
+                    terminal.result(0.2)
+            finally:
+                release.set()
+            last = terminal.result(1)
+        assert last.code == "cyber_policy" and "late service reason" in last.message
+    finally:
+        release.set()
+        race.close()
