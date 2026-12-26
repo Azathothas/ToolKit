@@ -105,6 +105,10 @@ def lock(file):
 
 @contextlib.contextmanager
 def staging(target):
+    with contextlib.suppress(FileNotFoundError):
+        mode = target.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise OSError("Expected a regular file at the destination")
     tag = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:32]
     folder = target.parent / (".dot-bridge-copy-" + tag)
     folder.mkdir(mode=0o700, exist_ok=True)

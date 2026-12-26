@@ -285,3 +285,15 @@ def test_source_directory_changes_after_inventory(folders, monkeypatch):
     monkeypatch.setattr(copy, "send", add_file)
     with relay() as (_, grant), pytest.raises(OSError):
         run_pair(source, target, grant)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX special files")
+def test_existing_destination_fifo(folders):
+    import stat
+
+    source, target = (folder / "item" for folder in folders)
+    source.write_bytes(b"data")
+    os.mkfifo(target)
+    with relay() as (_, grant), pytest.raises(OSError):
+        run_pair(source, target, grant)
+    assert stat.S_ISFIFO(target.lstat().st_mode)
