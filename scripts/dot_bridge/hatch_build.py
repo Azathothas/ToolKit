@@ -2,11 +2,19 @@
 """Collect the existing sources once, including when uv builds through an sdist."""
 
 import json
+import re
 import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+
+
+def refuse_open_pins(kit):
+    """A program without a release has a dash for its digest (tools/kit_pins.py). No package may hold one."""
+    for name in ("pins.env", "vm/kit.pin", "vm/alt.pin"):
+        if found := re.search(r"(?m)^[^#\n]*=-.*", (kit / name).read_text(encoding="utf-8")):
+            raise ValueError(f"Open pin in guest_kit/{name}: {found[0]}. Close it with tools/kit_pins.py.")
 
 
 class ResourceHook(BuildHookInterface):
@@ -40,6 +48,7 @@ class ResourceHook(BuildHookInterface):
             manifest.write_text(json.dumps(dict(sources, root=root), default=str), encoding="utf-8")
             build_data["extra_metadata"][str(manifest)] = manifest.name
             return
+        refuse_open_pins(vm.parent)
 
         # Hatch relocates a force-included file. Stage the guest payload separately
         # so the original remains importable as a normal Python module.

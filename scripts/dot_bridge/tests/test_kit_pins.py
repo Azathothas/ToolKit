@@ -4,9 +4,12 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,6 +111,36 @@ def test_a_new_router_is_one_command_and_the_one_before_is_the_fallback(tree):
     tree.podnet("NEXT")
     tree.settle()
     assert tree.pins_now() == now
+
+
+def test_an_open_pin_builds_nothing_and_the_same_command_closes_it(tree, monkeypatch):
+    """A release that is not out yet: everything has moved, and a dash stands for each fact of the release."""
+    files = (tree.PINS, tree.KIT_PIN, tree.ALT_PIN, tree.GUEST)
+    unsettled = tree.PINS.read_text(encoding="utf-8"), tree.GUEST.read_text(encoding="utf-8")
+    tree.podnet("NEXT")
+    moved = tree.PINS.read_text(encoding="utf-8")
+    tree.settle()
+    closed = [path.read_text(encoding="utf-8") for path in files]
+    assert moved != unsettled[0]
+    tree.write(tree.PINS, moved.replace(f"PIN_PODNET={NEXT['podnet']}{tree.MARK}", "PIN_PODNET=-"))
+    tree.write(tree.GUEST, unsettled[1])
+    for path in (tree.KIT_PIN, tree.ALT_PIN):
+        text = path.read_text(encoding="utf-8").replace(f"podnet={NEXT['podnet']} ", "podnet=- ")
+        tree.write(path, re.sub(r"(?m)^podnet-alt=.*$", "podnet-alt=-", text))
+        with pytest.raises(ValueError, match="invalid podnet manifest entry"):
+            release_cache.router_sources(path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(verify, "__file__", str(tree.KIT / "verify.py"))
+    with pytest.raises(ValueError, match="invalid pin file"):
+        verify.read_pins()
+    hook = SimpleNamespace(BuildHookInterface=object)
+    monkeypatch.setitem(sys.modules, "hatchling.builders.hooks.plugin.interface", hook)
+    refuse = runpy.run_path(str(HERE / "hatch_build.py"))["refuse_open_pins"]
+    with pytest.raises(ValueError, match="Open pin in guest_kit/pins.env: PIN_PODNET=-"):
+        refuse(tree.KIT)
+    tree.podnet("NEXT")
+    tree.settle()
+    assert [path.read_text(encoding="utf-8") for path in files] == closed
+    refuse(tree.KIT)
 
 
 def test_a_new_disk_and_a_new_relay(tree):

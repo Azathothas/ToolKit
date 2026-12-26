@@ -8,7 +8,8 @@
 
 The digests come from the SHA256SUMS of the release. The pin before stays known where a running guest or an older
 snapshot needs it. `settle` only brings pins.env and compute_guest.py in line after an edit of a kit file; the others
-do it too.
+do it too. A dash in place of a digest is an open pin: the program has no release yet, the one before is moved already,
+and nothing can be built. The command of that program fills it in.
 It writes files of this tree and nothing else. A new disk also needs a new stock-tools.json, and the tests say so."""
 
 import hashlib
@@ -76,6 +77,9 @@ def move(name, digest):
     if old == digest:
         return False
     text = put(text, f"PIN_{name}=", f"PIN_{name}={digest}{MARK}")
+    if old is None:  # An open pin.
+        write(PINS, text)
+        return True
     before = f"PIN_{name}_PREVIOUS={old}{MARK}"
     if older := pin(text, name + "_PREVIOUS"):
         count = len(re.findall(rf"(?m)^PIN_{name}_PACKAGED_V", text))
@@ -157,9 +161,9 @@ def podnet(tag):
     rows = {
         "podnet": f"{digest} {GITHUB}/podnet/releases/download/{tag}/{ROUTER}{MARK}",
         "podnet-alt": f"https://api.github.com/repos/PodUtils/podnet/releases/assets/{asset}",
-        "podnet-previous": lines["podnet"],
-        "podnet-previous-alt": lines["podnet-alt"],
     }
+    if not lines["podnet"].startswith("-"):
+        rows |= {"podnet-previous": lines["podnet"], "podnet-previous-alt": lines["podnet-alt"]}
     for path in (ALT_PIN, KIT_PIN):
         text = path.read_text(encoding="utf-8")
         for name, value in rows.items():

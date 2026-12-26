@@ -31,6 +31,7 @@ from dot_bridge import __version__
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
 from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit import release_cache, verify
 
 PACKAGE = Path(__file__).resolve().parents[1]
 BUILD_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv"
@@ -384,3 +385,7 @@ def test_no_program_of_a_release_has_an_open_pin():
     rows = cloud.parse_pins((cloud.SOURCE_DIR / "pins.tsv").read_text(encoding="utf-8"))
     downloads = [row for row in rows if row["kind"] not in ("toolchain", "image")]
     assert len(downloads) > 10 and [row["name"] for row in downloads if "-" in (row["url"], row["sha256"])] == []
+    assert len(verify.read_pins()) > 20  # It refuses a dash (tools/kit_pins.py).
+    for name in ("kit.pin", "alt.pin"):
+        manifest = (Path(verify.__file__).with_name("vm") / name).read_text(encoding="utf-8")
+        assert len(release_cache.router_sources(manifest)) == 4
