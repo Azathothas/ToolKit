@@ -226,9 +226,12 @@ def _by_tunnel(home, name, request, timeout):
 
 
 def _by_ssh(name, row, request, timeout):
+    from .compute_keys import own_pipes
+
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+    argv = ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes")
     try:
-        child = subprocess.Popen(ssh_argv(row, BOOT, "-o", "ClearAllForwardings=yes"), **pipes, **NO_WINDOW)
+        child = subprocess.Popen(argv, env=own_pipes(), **pipes, **NO_WINDOW)
     except OSError as exc:
         raise BridgeError(f"Cannot start ssh: {exc}", code="machine_not_ready") from None
 

@@ -1256,6 +1256,8 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
     extra = {**({"host_plane": True} if host_plane else {}), **({"forwards": forwards} if forwards else {})}
     argv, env = ssh_invocation(manager, worker, row, route, command, tty=tty, identity=identity, **extra)
+    if kwargs.get("capture_output"):
+        env = compute_keys.own_pipes(env)
     if env is not None:
         kwargs["env"] = env
     if kwargs.get("capture_output") and "stdin" not in kwargs and kwargs.get("input") is None:

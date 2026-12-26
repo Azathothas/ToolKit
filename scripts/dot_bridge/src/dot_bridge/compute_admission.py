@@ -471,7 +471,8 @@ def clock_sample(manager, worker, row, route, timeout=60):
 
     compute_session.require_no_platform_state(CLOCK_PROGRAM)
     argv, env = compute_session.ssh_invocation(manager, worker, row, route, ["sh", "-c", CLOCK_PROGRAM])
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes)
     timer = threading.Timer(timeout, proc.kill)
     timer.start()
     try:

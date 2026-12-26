@@ -134,9 +134,12 @@ def config_conflicts(row):
     A forward in that file would open with the standing connection too. It can stop it, and a remote one would give
     every worker on the machine a way to a port of this PC.
     """
+    from .compute_keys import own_pipes
+
     try:
         argv = [*_base(row), "-G", "-o", "ClearAllForwardings=no", row["host"]]
-        done = subprocess.run(argv, capture_output=True, timeout=20, stdin=subprocess.DEVNULL, **NO_WINDOW)
+        pipes = dict(capture_output=True, stdin=subprocess.DEVNULL, env=own_pipes())
+        done = subprocess.run(argv, timeout=20, **pipes, **NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return []
     found = []

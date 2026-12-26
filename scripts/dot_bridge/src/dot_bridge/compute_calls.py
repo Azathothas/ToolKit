@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import compute_lifecycle
+from . import compute_keys, compute_lifecycle
 from .compute_maintenance import ensure_for_leases
 from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS, PARTIAL_SUFFIX
 from .errors import BridgeError, ValidationError
@@ -91,7 +91,8 @@ def transport_detail(raw):
 
 
 def _spawn(argv, env, stdin):
-    return subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    pipes = dict(stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes)
 
 
 class _Drain(threading.Thread):

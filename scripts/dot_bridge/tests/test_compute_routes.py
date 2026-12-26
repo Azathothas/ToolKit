@@ -1742,14 +1742,18 @@ def test_private_ssh_config_include(lease, tmp_path, capsys, monkeypatch):  # no
     config.write_text("old")
     assert cli.main([*args, "--output", str(config)]) == 0
     assert config.read_text(encoding="utf-8") == expected
+    line = capsys.readouterr().err.splitlines()[-1]
+    assert line.startswith("Include ")
     if os.name != "nt":
         assert stat.S_IMODE(config.stat().st_mode) == 0o600
-    ssh = shutil.which("ssh")
-    if ssh:
+    # On Windows both programs: the one of the system, and that of Git, which stands first in many a PATH.
+    for ssh in {shutil.which("ssh"), session.compute_keys.binary("ssh")} - {None}:
         include = tmp_path / "include.conf"
-        include.write_text(f'Include "{config.as_posix()}"\n', encoding="utf-8")
-        text = subprocess.check_output([ssh, "-G", "-F", str(include), "dev.dbr"], text=True)
-        assert "user agent" in text.splitlines() and HANDLE + ".dbr/client" in text
+        include.write_text(line + "\n", encoding="utf-8")
+        argv = [ssh, "-G", "-F", str(include), "dev.dbr"]
+        pipes = dict(stdin=subprocess.DEVNULL, text=True, timeout=30, env=session.compute_keys.own_pipes())
+        text = subprocess.check_output(argv, **pipes)
+        assert "user agent" in text.splitlines() and HANDLE + ".dbr/client" in text, ssh
         assert "compute proxy" in text and "compute known-host" in text
 
     from dot_bridge import fileio

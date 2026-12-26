@@ -3706,7 +3706,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = None, run_known_host(manager, args.handle)
                 elif args.compute_action == "ssh-config":
-                    from .compute_session import ssh_config, write_ssh_names
+                    from .compute_session import include_line, ssh_config, write_ssh_names
                     from .fileio import atomic_write_bytes
 
                     config = ssh_config(pctx.codex_home, route=args.route)
@@ -3718,6 +3718,9 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     if args.output is None:
                         sys.stdout.write(config)
+                    else:  # In two forms on Windows: Git's own ssh silently leaves out the first one.
+                        line = include_line(args.output.resolve())
+                        print(f"For ssh NAME.dbr, put this line at the top of ~/.ssh/config:\n{line}", file=sys.stderr)
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect

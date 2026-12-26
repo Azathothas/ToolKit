@@ -753,12 +753,36 @@ def test_only_a_plain_environment_id_gets_into_a_command(lease, name):  # noqa: 
         platform.server_argv(["client"], {**proven(lease, 5), "environment_id": name})
 
 
+NOTE = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE"
+
+
 def test_openssh_gets_no_note_about_the_handles_of_its_parent(tmp_path, monkeypatch):
     """OpenSSH on Windows starts `compute proxy` with this note, and `compute proxy` starts another OpenSSH. With the
     note that one never answered. Seen with a real server; without one both cases look the same."""
-    note = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE"
-    monkeypatch.setenv(note, "AAAAAAICAwA=")
-    assert note.upper() not in {name.upper() for name in platform.environment(tmp_path)}
+    monkeypatch.setenv(NOTE, "AAAAAAICAwA=")
+    assert NOTE.upper() not in {name.upper() for name in platform.environment(tmp_path)}
+
+
+@pytest.mark.parametrize("token", [None, "t"])
+def test_a_login_into_a_pipe_of_ours_gets_no_such_note(lease, monkeypatch, token):  # noqa: F811
+    """The whole bridge can run below a login to a Windows PC, and has the note then. A login that shows its output to
+    the user has the handles of the parent, so it keeps the note."""
+    proven(lease, 5)
+    monkeypatch.setenv(NOTE, "AAAAAAICAjI=")
+    seen = []
+    done = subprocess.CompletedProcess([], 0, b"", b"")
+    started = SimpleNamespace(**vars(subprocess))
+    started.run = started.Popen = lambda argv, **options: seen.append(options.get("env")) or done
+    monkeypatch.setattr(session, "subprocess", started)
+    monkeypatch.setattr(calls, "subprocess", started)
+    row = lease.m.record(HANDLE)
+    with session.ticket(token):
+        session.ssh(lease.m, HANDLE, row, "portal", ["true"], capture_output=True)
+        calls._spawn(*session.ssh_invocation(lease.m, HANDLE, row, "portal", ["true"]), None)
+        session.ssh(lease.m, HANDLE, row, "portal", ["true"])
+    has = [NOTE.upper() in {name.upper() for name in (os.environ if env is None else env)} for env in seen]
+    assert has == [False, False, True]
+    assert all(env.get(session.TICKET_ENV) == token and "PATH" in {n.upper() for n in env} for env in seen[:2])
 
 
 @pytest.mark.parametrize(

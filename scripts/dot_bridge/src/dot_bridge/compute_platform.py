@@ -63,9 +63,6 @@ PORTAL_CLOSED = (
     "as soon as it opens. compute up --resume checks it."
 )
 NOTED_S = 30
-# OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
-# OpenSSH that it starts takes the note for its own handles, and then never answers.
-HANDLE_NOTE = "_POSIX_FD_STATE"
 # The program would take it in place of the login of the profile, and the tunnel refuses it.
 OTHER_LOGIN = "CODEX_ACCESS_TOKEN"
 
@@ -80,7 +77,7 @@ def environment(home):
         name: value
         for name, value in codex_child_env().items()
         if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG", OTHER_LOGIN))
-        and not name.upper().endswith(HANDLE_NOTE)
+        and not name.upper().endswith(compute_keys.HANDLE_NOTE)
     }
     return {**env, "CODEX_HOME": str(home.resolve())}
 
