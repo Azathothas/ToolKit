@@ -49,7 +49,7 @@ from .compute_draft import (
     unconfirmed_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
-from .compute_record import describe, step
+from .compute_record import describe, other_program, step
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
@@ -1724,6 +1724,7 @@ def fenced(manager, worker):
 
 LEASE_CHANGED_RETRY_S = 15
 JOIN_S = 2700  # As long as the timer's own repair may take.
+OTHER_BUILD_S = compute_maintenance.HAND_OVER_S + compute_maintenance.SUCCESSOR_S
 FIRST_TICK_S = 20
 # One visit of the timer can come first. It is bounded, and `up` never gives up a machine that it just allocated.
 ADMISSION_WAIT_S = compute_maintenance.VISIT_BUDGET_S + 30
@@ -1749,6 +1750,7 @@ def resume(manager, worker, args, kept, say):
     from .compute_maintenance import ensure
 
     until = time.monotonic() + JOIN_S
+    old_until = None
     said = None
     joined = False
     while True:
@@ -1795,6 +1797,15 @@ def resume(manager, worker, args, kept, say):
         joined = True
         if time.monotonic() >= until:
             raise lease_busy(SimpleNamespace(work=work))
+        if other_program(work):
+            old_until = old_until or time.monotonic() + OTHER_BUILD_S
+            if time.monotonic() >= old_until:
+                raise BridgeError(
+                    f"The lease is busy: {describe(work)}. A timer from before an update ends by itself within "
+                    f"minutes, and this one did not. End process {work['pid']}, then repeat the command.",
+                    code="lease_busy",
+                    details={"reason": "lease_busy", "retry_after_s": 60},
+                )
         if (text := describe(work)) != said:
             said = text
             say("joined: " + text)

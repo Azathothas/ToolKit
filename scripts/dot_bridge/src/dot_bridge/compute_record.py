@@ -12,6 +12,7 @@ new deadlines. LeaseRow remembers the stored version it came from, so both sides
 
 import json
 import os
+import threading
 import time
 from contextlib import suppress
 from contextvars import ContextVar
@@ -147,12 +148,20 @@ def clock_text(seconds):
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def other_program(holder):
+    """The holder runs another build of dot_bridge than this process, for example the one before an update."""
+    from .distribution import running_build
+
+    return bool(holder and holder.get("build")) and holder["build"] != running_build()
+
+
 def describe(holder):
     """`lease check by the timer (process 4120) since 2026-12-25T09:36:12Z, now: portal route`."""
     if not holder:
         return "another process"
     step = f", now: {holder['step']}" if holder.get("step") else ""
-    return f"{holder['action']} (process {holder['pid']}) since {clock_text(holder['since'])}{step}"
+    build = ", another build of dot_bridge" if other_program(holder) else ""
+    return f"{holder['action']} (process {holder['pid']}{build}) since {clock_text(holder['since'])}{step}"
 
 
 class LeaseBusy(Timeout):
@@ -172,8 +181,17 @@ class LeaseBusy(Timeout):
 _current = ContextVar("lease_work", default=None)
 
 
+leaving = threading.Event()  # Only in the lease timer, while it hands its work to the program after an update.
+
+
+class HandedOver(BaseException):
+    """Ends a visit between two steps, like an interrupt. The next program does the visit again."""
+
+
 def step(text, **facts):
     """Say what the work of this thread does now. A waiting `up --resume` shows it."""
+    if leaving.is_set():
+        raise HandedOver
     if (work := _current.get()) is not None:
         work.write(step=text, **facts)
 
@@ -211,10 +229,13 @@ class WorkLock:
         except Timeout as exc:
             raise LeaseBusy(exc.lock_file, holder(self.path)) from exc
         if self.action:
+            from .distribution import running_build
             from .worker_plane import _process_start
 
             pid = os.getpid()
-            self.note = dict(action=self.action, pid=pid, birth=_process_start(pid), since=time.time())
+            self.note = dict(
+                action=self.action, pid=pid, birth=_process_start(pid), since=time.time(), build=running_build()
+            )
             self.write()
             self.outer = _current.get()
             _current.set(self)
