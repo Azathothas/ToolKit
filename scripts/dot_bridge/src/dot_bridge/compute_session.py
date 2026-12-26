@@ -363,25 +363,23 @@ def late_key(member, seen):
 
 def new_boot(manager, worker, row):
     """The platform's key is another one. Return `Restarted` if this is our machine in a new boot: its own host key,
-    its workspace and our client key are the stored ones. Raise for anything else. It only reads, so nothing of ours
-    runs on a machine that is not proven."""
+    its workspace and our client key are the stored ones. Raise for anything else. It only reads.
+
+    The service proves that this is the container of our draft (compute_draft.proof), but it has no name for one start
+    or one disk of it. So an older copy of the same disk looks like a restart: it has the same host key and name."""
     member = row["compute"]
     guest = "guest_options" in member
     known = {"ssh": member.get("host_ssh" if guest else "ssh"), "workspace_id": member.get("workspace_id")}
-    # A machine that never had a server of ours has nothing to compare.
-    require(guest or known["ssh"], "Portal SSH host key changed.", "platform_key_changed")
-    seen = read_identity(manager, row, worker)
-    if guest and not known["ssh"]:
-        # The container of this guest never had an SSH server of ours. The guest behind it proves itself before its
-        # key is stored (compute_guest.setup), and the workspace with its disk has the name that this lease gave it.
-        if known["workspace_id"] not in (None, seen.get("workspace")):
-            changed = {"reason": "replaced", "changed": ["workspace"]}
-            raise Replaced("The container of the guest was replaced.", code="environment_replaced", details=changed)
-        return Restarted(
-            "The container of the guest restarted. The lease timer admits it again before the next login.",
-            code="lease_restarted",
-            details={"reason": "restarted", "changed": ["platform_key"]},
+    if not known["ssh"]:
+        # A machine that never had a server of ours has nothing to compare, not even its boot.
+        whose = "this guest's container" if guest else "this machine"
+        raise ConfirmedRefusal(
+            f"The platform's SSH key of {whose} changed, and the lease has nothing on record to tell a restart from "
+            "another machine. compute down copies the outputs and ends the lease.",
+            code="environment_unverified",
+            details={"reason": "platform_key_changed"},
         )
+    seen = read_identity(manager, row, worker)
     try:
         same_machine(known, seen)
     except Restarted as restarted:
@@ -478,7 +476,13 @@ def setup(manager, worker, row):
         row["compute"].pop("host_route", None)
         manager._store(worker, row)
         return
-    return setup_container(manager, worker, row, access(manager, worker, row, admitting=True))
+    platform_key = access(manager, worker, row, admitting=True)
+    if row["compute"].get("ssh"):
+        # After a restart the platform can still show its old key (late_key), and then nobody has compared the machine
+        # yet. Do it before a program of ours starts there.
+        with suppress(Restarted):
+            same_machine(row["compute"], read_identity(manager, row, worker))
+    return setup_container(manager, worker, row, platform_key)
 
 
 def mark_workspace(manager, row):
@@ -581,10 +585,11 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"][field] = {**(previous or {}), **observed}
     if not host_plane or restarted:
-        late = restarted and not host_plane and row["compute"].get("portal_host_key") == platform_key
+        same_key = row["compute"].get("portal_host_key") == platform_key
         row["compute"]["portal_host_key"] = platform_key
-        row["compute"].pop("platform_key_of_last_boot", None)
-        if late:
+        if restarted or not same_key:  # Another setup in the same boot goes on waiting for the late key.
+            row["compute"].pop("platform_key_of_last_boot", None)
+        if restarted and same_key and not host_plane:
             row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:

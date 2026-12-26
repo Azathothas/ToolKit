@@ -1875,7 +1875,8 @@ def launch(manager, args):
     if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
         out["next_argv"] = [*following[:-3], "status", following[-1]]
         refused = out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused"
-        if refused and was_admitted(manager.record(following[-1]) or {}):  # For the others see what_stays.
+        told = "compute down" in (out.get("detail") or "")
+        if refused and not told and was_admitted(manager.record(following[-1]) or {}):  # For the others: what_stays.
             out["detail"] = (
                 f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
                 "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
