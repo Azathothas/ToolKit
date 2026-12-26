@@ -987,6 +987,9 @@ FILES = {
     "D/cloud-config.lock": FileFamily(
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),
+    "D/cloud-config.work": FileFamily(
+        "D/cloud-config.work", "Workers and cloud", "compute_record", "Which process builds an image now"
+    ),
     "D/env/audit.jsonl": FileFamily("D/env/audit.jsonl", "Workers and cloud", "env_access", "Direct access ledger"),
     "D/env/env-{handle}.owner": FileFamily(
         "D/env/env-{handle}.owner", "Workers and cloud", "env_access", "Local stdio lease ownership lock"

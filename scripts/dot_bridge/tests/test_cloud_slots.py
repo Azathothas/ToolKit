@@ -2,6 +2,7 @@
 """Numbered configurations: update their setup, delete them, name one for a draft. A stop is never lost (issue 192)."""
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from test_w3_c import FakeBackend
 
 from dot_bridge import cloud_slots as slots
 from dot_bridge import cloud_worker_env as cloud
+from dot_bridge import compute_repeat
 from dot_bridge import env_access as env
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
@@ -182,6 +184,63 @@ def test_all_updates_one_after_the_other_and_only_what_it_may(pool):
     assert done == {f"{POOL} 2", f"{POOL} 4", f"{POOL} 6"}
     # Nothing is left to do, so nothing is asked.
     assert slots.update(asb, home)[0]["to_update"] == 0 and builds(asb) == 2
+
+
+def slow(asb, monkeypatch, method):
+    """Each call of this method takes some of the short minutes of the test."""
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    answer = asb.unary
+
+    def unary(name, *args, **kw):
+        if name.endswith(method):
+            time.sleep(0.2)
+        return answer(name, *args, **kw)
+
+    asb.unary = unary
+
+
+def test_each_build_of_an_update_has_its_own_minutes(pool, monkeypatch):
+    home, asb = pool
+    said = []
+    slow(asb, monkeypatch, "ExecuteCommand")
+    with compute_repeat.minutes(said.append):
+        report, code = slots.update(asb, home, yes=True, say=said.append)
+    assert code == 0 and report["updated"] == 2
+    waited = "Still making the image, 1 min so far (usually 2 to 4)"
+    first, second = (
+        said.index(f"1 of 2: '{POOL} 2', usually 2 to 4 minutes"),
+        len(said) - 1 - said[::-1].index(f"2 of 2: '{POOL} 6', usually 2 to 4 minutes"),
+    )
+    assert set(said[first + 1 : second]) == set(said[second + 1 :]) == {waited}
+
+
+def test_an_update_ends_its_machine_in_spite_of_one_failed_lookup(pool, monkeypatch):
+    home, asb = pool
+    monkeypatch.setattr(cloud, "CLEANUP_LOOKS_S", (0, 0))
+    answer, failed = asb.unary, []
+
+    def unary(name, *args, **kw):
+        if name.endswith("ReadEnvironmentStatuses") and "ReadEnvironmentOperation" in asb.names() and not failed:
+            failed.append(name)
+            asb.gone.add("env1")
+            raise TimeoutError
+        return answer(name, *args, **kw)
+
+    asb.unary = unary
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
+    assert code == 0 and report["updated"] == 1 and failed
+    assert report["configurations"][0]["cleanup"] == "released", report
+    assert not env.Environments(home, FakeBackend(), asb).records()
+
+
+def test_an_addition_says_which_configuration_it_waits_for(tmp_path, monkeypatch):
+    asb, said = Listed(), []
+    asb.auth = SimpleNamespace(codex_home=tmp_path, read=lambda **kw: SimpleNamespace(account_id="fixture"))
+    slow(asb, monkeypatch, "ReadConfig")
+    with compute_repeat.minutes(said.append):
+        assert cloud.cloudenv_command(asb, tmp_path, "pool", value=2)[1] == 0
+    lines = [f"Still waiting until configuration {n} of 2 is ready, 1 min so far" for n in (1, 2)]
+    assert [line for line in dict.fromkeys(said) if "ready" in line] == lines
 
 
 def test_a_name_updates_exactly_that_one(pool):

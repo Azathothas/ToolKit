@@ -58,6 +58,10 @@ from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
+IMAGE_MINUTES = "2 to 4"
+COMPUTE_IMAGE_MINUTES = "4 to 6"  # 264, 300 and 343 s measured.
+CLEANUP_LOOKS_S = (3, 6, 12, 24)  # Pauses before the looks at the helper machine of a finished build.
+CLEANUP_BUDGET_S = 60
 CREATE_ATTEMPTS = 20  # Deleted configurations of one name and setup that the service still remembers.
 CONFIG_NAME = "dot-bridge cloud worker"
 # The setup of each release in release order: build_spec().fingerprint of its tag. test_setup_recipe.py checks the tags.
@@ -763,13 +767,31 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None, closin
 
 
 @contextmanager
-def _setup_lock(path, timeout_s):
+def publication_lock(path, timeout_s, name=CONFIG_NAME, *, image=True):
+    """One build after the other in a profile. A user who waits for this command reads what it does: it waits for
+    another build, or it makes the image of `name`."""
+    from .compute_record import noted
+    from .compute_repeat import phase, take
+
+    with take(path, timeout_s), noted(path, "configuration"):
+        usual = COMPUTE_IMAGE_MINUTES if compute_config_name(name) else IMAGE_MINUTES
+        phase("making the image" if image else None, usual)
+        try:
+            yield
+        finally:
+            phase(None)
+
+
+@contextmanager
+def _setup_lock(path, timeout_s, *, image=True):
+    from .compute_record import noted
+
     stop = _preparing.get()
-    lock = FileLock(str(path))
     if stop is None:
-        with lock.acquire(timeout=timeout_s):
+        with publication_lock(path, timeout_s, image=image):
             yield
         return
+    lock = FileLock(str(path))
     end = time.monotonic() + min(timeout_s, LOOKUP_S)
     while True:
         _check_cancelled()
@@ -780,7 +802,7 @@ def _setup_lock(path, timeout_s):
             if time.monotonic() >= end:
                 raise CloudEnvConfigError("Cloud configuration update in progress. Retry the spawn.") from None
             _preparation_wait(0.1)
-    with guard:
+    with guard, noted(path, "configuration"):
         _check_cancelled()
         yield
 
@@ -1833,7 +1855,7 @@ def ensure_config(
     try:
         with (
             request_deadline(time.monotonic() + _remaining(timeout_s)),
-            _setup_lock(pending.parent / "cloud-config.lock", timeout_s),
+            _setup_lock(pending.parent / "cloud-config.lock", timeout_s, image=wait and not offline),
         ):
             matches = service.find_named(name)
             _check_cancelled()
@@ -1880,6 +1902,7 @@ def ensure_config(
                         suggested_action="Worker config is invalid. Run dot_bridge configuration verify.",
                     )
                 elif not out.get("status"):
+                    _end_helpers(asb, home, config_id)
                     _show_cleanup(out, asb, home, config_id)
             if offline and (network_of(cfg) != "disabled" or not _empty_requirements(cfg)):
                 raise BridgeError(
@@ -1983,8 +2006,66 @@ def _pending_record(path):
     raise CloudEnvConfigError("Cannot read the pending snapshot. Restore the last valid snapshot journal from backup.")
 
 
+def finished_helpers(manager, config_id):
+    """The machines of finished builds of this profile that hold `config_id` until the service confirms their end.
+    Nobody works on them. Every other lease, and one whose receipts do not match, is left out."""
+    from .container_lock import compute_root
+
+    unclear = ("identity_conflict", "approval_conflict", "account_changed")
+    found = {
+        handle: row.get("account")
+        for handle, row in manager.records(errors={}).items()
+        if row.get("snapshot")
+        and row.get("published")
+        and row.get("state") == "cleanup_pending"
+        and "compute" not in row
+        and row.get("environment_config_id") == config_id
+        and not any(row.get(key) for key in unclear)
+    }
+    account = compute_root(manager.home, manager.asb).name if found else None
+    return [handle for handle in found if found[handle] == account]
+
+
+def look_again(manager, config_id, pauses):
+    """One failed lookup must not leave the helper machine of a finished build in the way: a user of compute has no
+    gateway that looks again later. The same check as `env gc --recheck HANDLE`, after each of these pauses."""
+    from .compute_repeat import meanwhile
+
+    end = time.monotonic() + CLEANUP_BUDGET_S
+    with meanwhile("waiting for the end of the build's helper machine"), request_deadline(end):
+        for pause in pauses:
+            try:
+                helpers = finished_helpers(manager, config_id)
+            except (BridgeError, OSError):  # The look never fails a finished build or a start. They say what is left.
+                return
+            if not helpers or time.monotonic() + pause >= end:
+                return
+            time.sleep(pause)
+            for handle in helpers:
+                try:
+                    manager.gc(recheck=handle)
+                except (BridgeError, Timeout, OSError):  # Somebody else has just ended it, or it stays pending.
+                    continue
+
+
+def _end_helpers(asb, home, config_id):
+    """Before a command reports a pending cleanup. A worker that waits for its start has a gateway that looks again."""
+    from .env_access import Environments
+
+    if _preparing.get() is None and hasattr(asb, "auth"):
+        look_again(Environments(home, None, asb), config_id, CLEANUP_LOOKS_S)
+
+
 def _report_publication(result, asb, config_id, cleanup=None, *, current=None):
     """A verified new deletion must not hide a predecessor that is still outstanding."""
+    from .env_access import Environments, cleanup_report
+
+    home = asb.auth.codex_home
+    _end_helpers(asb, home, config_id)
+    if cleanup and current:
+        rows = Environments(home, None, asb).records()
+        worker = next((worker for worker, row in rows.items() if row.get("environment_id") == current), None)
+        cleanup = cleanup_report(rows[worker], worker, home=home) if worker else None
     if cleanup:
         result.update(
             status="published_cleanup_pending",
@@ -2556,6 +2637,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     manager = Environments(pending.parent.parent, None, asb)
     if content_matches and current["checks"]["ready"] and not pending.exists() and not rebake:
         result = {"updated": False, "reason": "content already current", "verify": current}
+        _end_helpers(asb, pending.parent.parent, config_id)
         _show_cleanup(result, asb, pending.parent.parent, config_id)
         return result
     from .container_lock import ContainerLock, compute_root, draft_mutex
@@ -2639,7 +2721,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
         request_deadline(time.monotonic() + _remaining(timeout_s)),
-        FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+        publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name),
     ):
         existing = service.find_named(spec.name)
         if len(existing) > 1:
@@ -2894,6 +2976,7 @@ def _cloudenv_command(
             raise ValidationError("--compute-configuration applies to configuration create, update and verify only.")
     service = ConfigService(asb)
     if verb == "pool":
+        from .compute_repeat import phase
         from .container_lock import compute_root, draft_mutex
 
         if type(value) is not int or value < 1:
@@ -2905,14 +2988,16 @@ def _cloudenv_command(
             names = {c.get("name") for c in service.list()}
             spec = build_spec()
             number = 2
-            for _ in range(value):
+            for index in range(1, value + 1):
                 while f"{POOL_PREFIX} {number}" in names:
                     number += 1
                 name = f"{POOL_PREFIX} {number}"
+                phase(f"making configuration {index} of {value}")
                 created.append(_create_here(service, home, replace(spec, name=name)))
                 names.add(name)
         if wait:
-            for cfg in created:
+            for index, cfg in enumerate(created, 1):
+                phase(f"waiting until configuration {index} of {value} is ready")
                 ready = service.wait_ready(cfg["id"], timeout_s=timeout_s)
                 if (
                     ready.get("id") != cfg["id"]
@@ -2990,7 +3075,7 @@ def _cloudenv_command(
                 raise ValidationError("Build requires waiting. Run dot_bridge configuration build without --no-wait.")
             with (
                 request_deadline(time.monotonic() + _remaining(timeout_s)),
-                FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+                publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name, image=wait),
             ):
                 if verb == "build":
                     _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)

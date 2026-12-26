@@ -15,12 +15,13 @@ import time
 from dataclasses import replace
 
 import httpx
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from . import __version__
 from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
     CONFIG_NAME,
+    IMAGE_MINUTES,
     OFFLINE_CONFIG_NAME,
     CloudEnvConfigError,
     ConfigService,
@@ -41,6 +42,7 @@ from .cloud_worker_env import (
     made_here,
     name_update_error,
     numbered_config_name,
+    publication_lock,
     read_selection,
     verify,
 )
@@ -49,7 +51,7 @@ from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .upstream import check_status, request_deadline, require_identity
 from .worker_plane import WorkerRegistry, short_hash
 
-BUILD_TIME = "usually 2 to 4 minutes"
+BUILD_TIME = f"usually {IMAGE_MINUTES} minutes"
 NO_RECORD = (
     "this computer has no record that it made it, and the service does not say whether another computer runs a machine "
     "on it"
@@ -241,7 +243,7 @@ def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=Fals
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
         request_deadline(time.monotonic() + timeout_s),
-        FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+        publication_lock(pending.parent / "cloud-config.lock", timeout_s, name),
     ):
         # The list can be minutes old by now.
         cfg = service.read(ident)

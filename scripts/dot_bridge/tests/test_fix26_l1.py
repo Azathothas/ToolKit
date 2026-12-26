@@ -891,7 +891,8 @@ def test_guarded_update_reports_actual_publication(snapshot, monkeypatch):
     monkeypatch.setattr(post, "_decision", lambda question, as_json: True)
     assert post._offer_cloud_update(plan, snapshot.home, yes=False, as_json=True) == 0
     assert plan["cloud_update"]["status"] == "published_cleanup_pending"
-    assert plan["cloud_update"]["next_call"] == "dot_bridge env gc"
+    (helper,) = snapshot.records()
+    assert plan["cloud_update"]["next_call"] == f"dot_bridge env gc --recheck {helper}"
     assert snapshot.asb.names().count("UpdateConfigDraft") == 1
 
 

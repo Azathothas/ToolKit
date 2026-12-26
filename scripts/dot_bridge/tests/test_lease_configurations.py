@@ -3,11 +3,17 @@
 import contextlib
 import hashlib
 import json
+import os
+import threading
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from filelock import FileLock, Timeout
 from test_cloud_worker_env import ready_config
+from test_fix34_h3b import services as services
 
 from dot_bridge import cli, compute_record, compute_repeat, container_lock
 from dot_bridge import cloud_worker_env as cwe
@@ -278,6 +284,97 @@ def test_the_line_counts_the_minutes_and_needs_somebody_who_reads(monkeypatch):
     with compute_repeat.minutes(closed):
         compute_repeat.phase("starting the machine", "7 to 10")
         time.sleep(0.15)
+
+
+@contextlib.contextmanager
+def taken(path, note=contextlib.nullcontext()):
+    """Another process has this lock, for as long as the block runs or until `free`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    began, free = threading.Event(), threading.Event()
+
+    def hold():
+        with FileLock(str(path)), note:
+            began.set()
+            free.wait(20)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert began.wait(10)
+    try:
+        yield free
+    finally:
+        free.set()
+        thread.join(10)
+
+
+@pytest.mark.parametrize(
+    ("verb", "options"),
+    [
+        ("create", {}),
+        ("create", {"config_name": BASE}),
+        ("update", {}),
+        ("update", {"config_name": BASE}),
+        ("build", {}),
+    ],
+)
+def test_a_build_that_waits_for_another_one_says_so(tmp_path, monkeypatch, verb, options):
+    """Seen live: 13 minutes and 31 seconds without a word, and most of it was another build of the profile."""
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    said, service = [], MagicMock()
+    lock, refused = tmp_path / ".dot_bridge/cloud-config.lock", pytest.raises((Timeout, BridgeError))
+    with taken(lock), compute_repeat.minutes(said.append), refused:
+        cwe.cloudenv_command(service, tmp_path, verb, timeout_s=0.4, **options)
+    assert said[0] == "Another command of this profile is running; this one starts after it"
+    assert set(said[1:]) == {"Still waiting for another command of this profile, 1 min so far"}
+
+
+def test_the_line_names_the_other_build_and_changes_to_the_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    path, said = tmp_path / ".dot_bridge/cloud-config.lock", []
+    note = compute_record.note_path(path)
+    with taken(path, compute_record.noted(path, "configuration")) as free, compute_repeat.minutes(said.append):
+        since = f"{datetime.fromtimestamp(json.loads(note.read_text())['since'], UTC):%H:%M} UTC"
+        threading.Timer(0.3, free.set).start()
+        with cwe.publication_lock(path, 20, BASE):
+            assert json.loads(note.read_text())["pid"] == os.getpid()
+            time.sleep(0.2)
+        count = len(said)
+        time.sleep(0.15)
+        assert len(said) == count  # The image is made. What comes now has another name.
+    assert said[0] == (
+        f"Another build of this profile is running (process {os.getpid()}, since {since}); this one starts after it"
+    )
+    assert said[1] == "Still waiting for another build of this profile, 1 min so far"
+    assert said[-1] == "Still making the image, 1 min so far (usually 4 to 6)"
+    assert len(set(said)) == 3 and not note.exists()
+
+
+def test_a_start_says_that_it_waits_for_another_one_that_adds_a_configuration(account, monkeypatch):
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse[BASE] = held(BASE)
+    with taken(account.home / ".dot_bridge/env/compute-configuration.lock") as free:
+        threading.Timer(0.3, free.set).start()
+        account.up("--add-configuration")
+    line = account.said.index("Another command of this profile is running; this one starts after it")
+    assert "Adding" in account.said[line + 1] and account.created
+
+
+@pytest.mark.parametrize("verb", ["create", "update"])
+def test_the_command_line_shows_the_minutes_beside_an_unchanged_result(tmp_path, capsys, monkeypatch, services, verb):
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+
+    def build(asb, home, verb, **options):
+        with cwe.publication_lock(home / ".dot_bridge/cloud-config.lock", 20):
+            time.sleep(0.2)
+        return {"changed": True}, 0
+
+    (tmp_path / ".dot_bridge").mkdir()
+    monkeypatch.setattr(cwe, "cloudenv_command", build)
+    assert cli.main(["--codex-home", str(tmp_path), "--json", "configuration", verb]) == 0
+    shown = capsys.readouterr()
+    assert json.loads(shown.out) == {"changed": True}
+    assert set(shown.err.splitlines()) == {"Still making the image, 1 min so far (usually 2 to 4)"}
 
 
 @pytest.mark.parametrize("made", [True, False])
