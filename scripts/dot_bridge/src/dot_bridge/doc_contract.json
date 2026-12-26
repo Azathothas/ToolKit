@@ -3502,8 +3502,8 @@
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py environment": "cLPbucojO352PCFgzrnWSs3s5zQLOFhrNtfeoEwiBIo=",
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py errors": "NY2TY8Y8BLnL0NgAOWsjXhHjADgtcGnw4ZYuOa+/H6E=",
     "scripts/dot_bridge/src/dot_bridge/compute_ask.py names": "a+SiySmn8bMqgKztqOhL5RG5RSTu4GuskLf2/mmLMpM=",
-    "scripts/dot_bridge/src/dot_bridge/compute_ask.py state": "SjaCgBxWApRvIZl08hhJNpJelGt3F+xY+EyAwd4orYw=",
-    "scripts/dot_bridge/src/dot_bridge/compute_spare.py state": "23cDrxxSMsa1XyoU87A74NhlI6Vtkq7aa8DKV6ERWRU="
+    "scripts/dot_bridge/src/dot_bridge/compute_ask.py state": "ZpeF5Dm0D8ORFEnT8heqmTfi2VfsPFJYFPiUx9rdrE4=",
+    "scripts/dot_bridge/src/dot_bridge/compute_spare.py state": "iilZhjaKNFpfvPktQPqdeowSErrl9D2cS1AyUzPgYTk="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
