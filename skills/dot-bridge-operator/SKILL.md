@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d02179aa8f0dc547b82f4b13421d57e8f878d249e97e2c83cc45494162d3fe1f -->
+<!-- bridge-sha256: PinnedSha256=db213c37840ff1b4236e07539e9ab1553753a77b047f21ef5452b448562f3a5b -->
 
 # dot-bridge-operator
 
@@ -79,7 +79,9 @@ Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a
 Register and check in one step with `dot_bridge machine add HOST --install-client`.
 Use `--ssh-program PROGRAM` for another OpenSSH client or `--ssh-config FILE` for a separate host list.
 The machine reuses a verified loopback worker gateway of this profile. A foreground `serve` with a single local
-principal and a raw `--token-file` also qualifies. Otherwise the profile can start a managed worker gateway.
+principal and a raw `--token-file` also qualifies.
+
+Otherwise the profile can start a managed worker gateway.
 The local client keeps its provider.
 Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (quote the remote path).
 Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
@@ -232,7 +234,9 @@ After the limit ends, the waiting requests continue in order, one per second.
 
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
 Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
-Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
+Zero gives the refusal at once.
+
+A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 
 After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
@@ -244,6 +248,7 @@ Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, ob
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
 Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
 or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
 On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.

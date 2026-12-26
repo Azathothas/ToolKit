@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=154e753991c18dd3f25d2fc10504fe9697a8bfc7a0e89928a3f91abb2b231790 -->
+<!-- bridge-sha256: PinnedSha256=29071c1ba199463cfb58316ab8542f29cd070924a4740fe9c75e7ad81a1a500a -->
 
 # dot-bridge-remote
 
@@ -66,7 +66,9 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
-For a Windows PC and Windows SSH host, add `--windows-host`. Use PowerShell 7 locally and Python 3 on the host.
+For a Windows PC and Windows SSH host, add `--windows-host`.
+
+Use PowerShell 7 locally and Python 3 on the host.
 Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
 `--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 
