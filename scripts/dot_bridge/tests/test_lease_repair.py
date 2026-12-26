@@ -1335,6 +1335,37 @@ def test_the_timer_renews_a_kept_lease_even_beside_a_repair(running):
     assert not lifecycle.renew(m, HANDLE) and m.asb.unary.call_count == 2
 
 
+@pytest.mark.parametrize("wrong", [18_000, -9_000], ids=["ahead", "behind"])
+def test_a_wrong_clock_does_not_keep_the_timer_from_renewing(running, wrong):
+    m = running.m
+    assert lifecycle.keep(m, HANDLE, duration="48h")[1] == 0
+    m.asb.unary.side_effect = [{}, spec(running.row, 31_600)]
+    running.now[0] += wrong
+    runtime_env.note_clock_offset(-wrong, "test")
+    assert lifecycle.renew(m, HANDLE) and m.record(HANDLE)["compute"]["grant"] == 31_600
+
+
+@pytest.mark.parametrize("guest", [False, True])
+def test_the_timer_renews_at_the_same_moment_whatever_the_clock_of_the_pc_says(running, guest):
+    row, grant = running.m.record(HANDLE), 40_000
+    row["compute"].update(keep={"set_at": 1.0}, **({"guest_options": {}} if guest else {}))
+
+    def decisions(wrong):
+        runtime_env.note_clock_offset(-wrong, "test")
+        found = []
+        for left, ago in itertools.product((-1, 1, 30, 1799, 1801, 5399, 5401), (None, 5, 61, 599, 601)):
+            now = grant - left + wrong
+            tried = {"attempt_at": now - (ago or 0), "observed_grant": grant, "dispatched": True}
+            row["compute"]["renewal"] = {} if ago is None else tried
+            found.append(lifecycle.renewal_due(row, grant, now))
+        return found
+
+    right = decisions(0)
+    assert set(right) == {True, False} and decisions(18_000) == decisions(-18_000) == right
+    runtime_env.note_clock_offset(4, "test")
+    assert draft.service_time(10_000) == 10_000  # A clock that is right to some seconds is taken as it is.
+
+
 def test_a_service_that_does_not_extend_is_not_asked_every_visit(running):
     m = running.m
     m.asb.unary.side_effect = lambda method, *a, **k: spec(running.row, 15_000) if "Read" in method else {}

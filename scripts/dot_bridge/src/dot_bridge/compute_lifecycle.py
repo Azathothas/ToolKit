@@ -227,16 +227,18 @@ def renewal_due(row, grant, now):
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
+    left = grant - service_time(now)  # The service ends the lease by its own clock.
     if is_kept(row, now):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
-        if grant - now > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
+        if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
             return False  # There is time: ask a service that did not extend it again later.
-    retry_window = 60 if "guest_options" not in member else min(60, (grant - previous.get("attempt_at", now)) / 2)
+    since = service_time(previous.get("attempt_at", now))
+    retry_window = 60 if "guest_options" not in member else min(60, (grant - since) / 2)
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
         previous.get("dispatched", True) and 0 <= now - previous.get("attempt_at", 0) < retry_window
     )
-    return grant < requested and 0 < grant - now <= lead and not just_attempted
+    return grant < requested and 0 < left <= lead and not just_attempted
 
 
 def renew_if_due(manager, worker, row, grant, now):
