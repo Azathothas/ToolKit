@@ -707,3 +707,15 @@ def test_delayed_disk_error_preserves_the_previous_manifest(machine, tmp_path, m
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/note").read_text() == "previous"
+
+
+def test_restore_prints_omissions(machine, tmp_path):
+    (machine.work / ".env").touch()
+    code, receipt = machine.save()
+    assert code == 2
+    restored = tmp_path / "after"
+    restored.mkdir()
+    output = subprocess.check_output([machine.dest / "restore.sh", restored], text=True)
+    result = json.loads(output.splitlines()[-1])
+    assert result["state"] == "restored_with_exclusions"
+    assert result["omissions"] == receipt["omissions"] and result["excluded"] == receipt["excluded"]

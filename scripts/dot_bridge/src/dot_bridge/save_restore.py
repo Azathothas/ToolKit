@@ -99,6 +99,9 @@ def commands(manifest):
             yield "g --literal-pathspecs ls-files --stage -z -- " + quote(name) + " | g update-index -z --index-info"
             yield "rm -f " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'
+    if manifest["skipped"]:
+        result = dict(state="restored_with_exclusions", omissions=manifest["omissions"], excluded=manifest["skipped"])
+        yield "printf '%s\\n' " + quote(json.dumps(result, ensure_ascii=True))
 
 
 def sync_directory(path):
