@@ -6198,13 +6198,17 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `952bd393` still works.
+UML defaults to podnet `unix-eth:` with v0.4.0-beta.30 (`-`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with a build before it, such as `b59eb445`, still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
-tailscaled then works in the guest, and a configured control relay is used only where that fails. If the session does
-not come up, the router starts without it.
+tailscaled then works in the guest, and a configured control relay is used only where that fails. The router does not
+wait for the session. While it is down, these connections take the host proxy too, and the router tries it again.
+
+The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules, for example
+`domain:example.org=reject`. They come before the rules of the bridge, count within seconds and stay after a restart.
+No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
 without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
