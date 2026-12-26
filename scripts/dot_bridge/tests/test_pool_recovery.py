@@ -37,7 +37,7 @@ from dot_bridge import (
     runtime_env,
     worker_plane,
 )
-from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS
+from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS, _unwrap_asb_error
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
@@ -62,6 +62,10 @@ class Service:
         self.pace = 0  # seconds that the model needs for each step
         self.limited = set()  # members whose turns end at the usage limit
         self.window = 1 << 40  # characters that one message may have
+        self.largest = 1 << 40  # characters that one tool result may have
+        self.refusal = {"code": "out_of_range", "message": "synthetic"}  # what it says to a larger one
+        self.after_refusal = "open"  # the state of the call then: open, closed, or its turn failed
+        self.offered = []  # each result that came here, also a refused one: the call, its size, its success
         self.lose = Counter()  # RPC name: how many replies get lost after the service accepted the call
         self.lock = threading.RLock()
         self.history, self.archive = asb.list_turns, asb.archive_thread
@@ -157,8 +161,16 @@ class Service:
 
     def respond_server_request(self, thread, rid, *, content_items=None, success=True, payload=None):
         self.connect("RESPOND_SERVER_REQUEST")
+        size = len(json.dumps(content_items))
         with self.lock:
+            self.offered.append((rid, size, success))
             turn = next((t for t in self.running(thread) if t["open"] == rid), None)
+            if size > self.largest:
+                if turn and self.after_refusal != "open":
+                    turn["open"] = None
+                if self.after_refusal == "failed":
+                    self.fail(1)
+                raise _unwrap_asb_error(RPC_METHODS["RESPOND_SERVER_REQUEST"], 400, json.dumps(self.refusal))
             if turn is None:
                 raise ThreadNotFoundError(
                     "gone", method=RPC_METHODS["RESPOND_SERVER_REQUEST"], rpc_code="NOT_FOUND", status_code=404
@@ -524,6 +536,111 @@ def test_result_after_a_lost_reply_reaches_the_model(h, then):
     if then == "repeat":
         assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(4)]
     assert not any("returned no result" in text for _, text in h.service.taken)
+
+
+# --- a tool result that the service refuses for its size ---
+
+TOO_LARGE = "This tool result is too large: 2.00 MB"
+
+
+def without_pool(h, route):
+    """The same gateway for one account, on Dot credits or on the other credits."""
+    h.stop()
+    h.config.pop("dot_pool")
+    if route == "codex":
+        h.config.update(force_plane="subagent", allow_codex_credits=True)
+    h.start()
+
+
+def large_result(h, **options):
+    """A client whose second tool result of three has two million characters. The service takes one and a half."""
+    h.service.steps, h.service.largest = 3, 1_500_000
+    client = Client(h, **options).say()
+    client.take(client.send())
+    client.padding = "x" * 2_000_000
+    client.take(client.send())
+    client.padding = ""
+    return client
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["sse", "json"])
+@pytest.mark.parametrize("route", ["pool", "dot", "codex"])
+def test_model_learns_that_its_tool_result_was_too_large(h, route, stream, caplog):
+    if route != "pool":
+        without_pool(h, route)
+    client = large_result(h, stream=stream)
+    assert client.work() == "finished after 3" and not client.failures
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
+    calls = [(rid, success) for rid, _, success in h.service.offered]
+    # The large result goes out once. The note answers the same call, and the worker goes on with its turn.
+    assert calls == [("turn-1-0", True), ("turn-1-1", True), ("turn-1-1", False), ("turn-1-2", True)]
+    note = h.service.taken[1][1]
+    assert TOO_LARGE in note and "limit" not in note and "xxx" not in note and len(note) < 600
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    row = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("tool_result_too_large"))
+    assert json.loads(row.split(" ", 1)[1])["result_bytes"] > 2_000_000
+    # The client keeps the large result in its history. The next message does not send it again.
+    assert client.say().work() == "finished after 3" and not client.failures
+    assert len(h.asb.added) == 2 and len(h.asb.added[1]["text"]) < 10_000
+
+
+def test_note_names_the_limit_only_if_the_service_does(h):
+    text = "Error, decoded message length too large: found 2000123 bytes, the limit is: 1500000 bytes"
+    h.service.refusal = {"code": "out_of_range", "message": text}
+    assert large_result(h).work() == "finished after 3"
+    assert f"{TOO_LARGE}, limit 1.50 MB." in h.service.taken[1][1]
+
+
+def test_note_replaces_only_the_large_result(h):
+    """The text that the user added while the tool ran is in the same answer. It still reaches the model."""
+    client = large_result(h)
+    client.body["input"].append(user("also look at the second page"))
+    assert client.work() == "finished after 3" and not client.failures
+    assert TOO_LARGE in h.service.taken[1][1] and "also look at the second page" in h.service.taken[1][1]
+
+
+@pytest.mark.parametrize("route", ["pool", "dot"])
+def test_lost_reply_to_the_note_sends_no_large_result_again(h, route):
+    if route != "pool":
+        without_pool(h, route)
+    client = large_result(h)
+    respond = h.asb.respond_server_request
+
+    def offline(*args, **kwargs):
+        if h.service.offered[-1][0] == "turn-1-1":
+            h.asb.respond_server_request = respond
+            raise AsbRpcError("no reply", method=RPC_METHODS["RESPOND_SERVER_REQUEST"], status_code=504)
+        return respond(*args, **kwargs)
+
+    h.asb.respond_server_request = offline
+    assert client.work(20) == "finished after 3"
+    assert [size > 1_500_000 for rid, size, _ in h.service.offered if rid == "turn-1-1"] == [True, False]
+    assert TOO_LARGE in h.service.taken[1][1] and len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("after", ["closed", "failed"])
+def test_refusal_that_also_ends_the_call(h, after, monkeypatch):
+    """Then no note can arrive. The conversation goes on from its history, as after each lost turn."""
+    monkeypatch.setattr(provider_bridge, "DELIVERY_WAIT_S", 2)
+    h.service.after_refusal = after
+    client = large_result(h)
+    client.patience = 10.0
+    assert client.work(60) == "finished after 3"
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
+    assert sum(size > 1_500_000 for _, size, _ in h.service.offered) == 1
+
+
+@pytest.mark.parametrize("fault", ["small", "other"])
+def test_other_refusals_get_no_note_about_the_size(h, fault):
+    """A small result, or another code: the size is not the reason."""
+    client = large_result(h)
+    if fault == "small":
+        client.body["input"][-1]["output"] = "x" * 10_000
+        h.service.largest = 5_000
+    else:
+        h.service.refusal = {"code": "invalid_argument", "message": "synthetic"}
+    assert client.post() is None and client.failures
+    assert len(h.service.taken) == 1 and all(success for _, _, success in h.service.offered)
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])

@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import dot_limits, replay
+from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
 from .artifacts import FileScope
 from .asb import (
@@ -132,6 +132,8 @@ UNCERTAIN_S = replay.MAX_UNCERTAIN_S
 DELIVERY_WAIT_S = 45
 # A new reader repeats older output at its start. What comes later is new.
 REPLAY_S = 10
+# The service takes results of this size. If it refuses a smaller one, the size is not the reason.
+OVERSIZE_FLOOR = 1 << 20
 # New threads that one request may use, each after its own lost submission.
 MAX_REBUILDS = 3
 # A new Attach shows the open tool calls of a turn within this time.
@@ -3860,7 +3862,7 @@ class WorkerBridge:
         for item, (label, body) in _render_items(delta):
             if item["type"] in OUTPUT_TYPES and item["call_id"] in waiting:
                 waiting.remove(item["call_id"])
-                replies.append((item, [*prefix, body]))
+                replies.append((item, [*prefix, body], len(prefix)))
                 prefix = []
             else:
                 extra = _join([f"\n\n[The client added this while the tool ran]\n[{label}]\n", body])
@@ -3871,15 +3873,32 @@ class WorkerBridge:
         # Without a receipt the binding itself remembers the calls that the service confirmed.
         paused = binding.paused
         answered = set(receipt.data.get("acknowledged", []) if receipt else paused.get("acknowledged", []))
+        # Results that the service refused as too large: call ID to the note that takes their place.
+        refused = dict(paused.get("refused", {}))
 
-        def submit(call_id, output, success):
-            if call_id in answered:
-                return
+        def deliver(call_id, output, success):
             try:
                 live.submit_tool_output(binding.calls[call_id], output, success=success)
             except AsbRpcError as exc:
                 exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
                 raise
+
+        def submit(call_id, blocks, success, at=0):
+            if call_id in answered:
+                return
+            if call_id not in refused:
+                try:
+                    deliver(call_id, _join(blocks), success)
+                except AsbRpcError as exc:
+                    if not (note := _oversize_note(exc, blocks[at])):
+                        raise
+                    refused[call_id] = note
+                    if paused:
+                        # The reply to the note can get lost. The next attempt then sends only the note again.
+                        paused["refused"] = refused
+            if call_id in refused:
+                # What the client added beside the result still arrives.
+                deliver(call_id, _join([*blocks[:at], refused[call_id], *blocks[at + 1 :]]), False)
             answered.add(call_id)
             if len(answered) < len(binding.calls):
                 if receipt:
@@ -3887,14 +3906,37 @@ class WorkerBridge:
                 elif paused:
                     paused["acknowledged"] = sorted(answered)
 
-        for out, blocks in replies:
-            submit(out["call_id"], _join(blocks), not out.get("is_error", False))
+        for out, blocks, at in replies:
+            submit(out["call_id"], blocks, not out.get("is_error", False), at)
         for call_id in binding.calls:
-            submit(call_id, "The client returned no result for this call.", False)
+            submit(call_id, ["The client returned no result for this call."], False)
         binding.answered.extend(binding.calls.values())
         binding.leading_text = None
         binding.calls = {}
         binding.paused = {}
+
+
+def _oversize_note(exc: AsbRpcError, result: WorkerInput) -> str | None:
+    """The tool answer in place of a result that the service refused as too large. None: another failure.
+
+    The refusal is typed and comes before the call gets an answer. A part of the result never goes out unnoticed.
+    """
+    if str(exc.rpc_code).upper() not in ("11", "OUT_OF_RANGE") or not rejected_before_commit(exc):
+        return None
+    parts = [result] if isinstance(result, str) else [p.text if p.kind == "text" else p.data_url() for p in result]
+    size = sum(len(part.encode()) for part in parts)
+    if size < OVERSIZE_FLOOR:
+        return None
+    details = {"result_bytes": size, "service_error": str(exc)[:240]}
+    rpc_log.service_error("tool_result_too_large", exc.method, exc.status_code, details)
+    # Only the service knows its limit. Without its number the note gives none.
+    named = re.search(r"\blimit\D{1,12}(\d{6,10}) bytes", str(exc))
+    limit = f", limit {int(named[1]) / 1e6:.2f} MB" if named else ""
+    return (
+        f"This tool result is too large: {size / 1e6:.2f} MB{limit}. The tool ran, but the service refused its result "
+        "and nothing of it is here. Get the content in smaller pieces, for example one image for each call, smaller "
+        "images or a part of the text. An image counts as base64, a third more than its file."
+    )
 
 
 def _instruction_update(binding: Binding, current: str) -> str:

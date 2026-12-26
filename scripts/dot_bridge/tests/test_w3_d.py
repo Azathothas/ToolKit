@@ -5,6 +5,7 @@ import base64
 import copy
 import io
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, tool_req
 from dot_bridge import provider_bridge as bridge
 from dot_bridge.artifacts import ArtifactStore
 from dot_bridge.asb import TurnEvent
-from dot_bridge.errors import BridgeError, ValidationError
+from dot_bridge.errors import AsbRpcError, BridgeError, ValidationError
 from dot_bridge.profiles import resolve_profile
 from dot_bridge.replay import Receipt
 from dot_bridge.responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn
@@ -169,6 +170,28 @@ def test_pause_keeps_tool_and_added_media_together():
     assert rid == "1" and not ok and not binding.calls
     assert flat(parts).startswith("x<image>y") and flat(parts).endswith("more<image>")
     assert [p.call_id for p in parts if p.kind == "image"] == ["a", None]
+
+
+def test_note_replaces_only_the_images_that_are_too_large_together():
+    """Each image alone is small enough. The other result and what the client added arrive in full."""
+    noise = io.BytesIO()
+    Image.frombytes("RGB", (500, 500), os.urandom(750_000)).save(noise, "PNG")
+    large = picture() | {"image_url": "data:image/png;base64," + base64.b64encode(noise.getvalue()).decode()}
+    offered, received = [], []
+
+    def submit(rid, body, *, success):
+        offered.append(rid)
+        if not isinstance(body, str) and sum(p.size for p in body) > 1_000_000:
+            raise AsbRpcError("refused", rpc_code="OUT_OF_RANGE", status_code=400)
+        received.append((rid, flat(body), success))
+
+    binding = bridge.Binding("k", "header", "s", calls={"a": "1", "b": "2"})
+    delta = parse([result("a", "x", large, large), msg("more", picture("green")), result("b", "y", picture())]).items
+    bridge.WorkerBridge._continue(binding, SimpleNamespace(submit_tool_output=submit), delta)
+    assert offered == ["1", "1", "2"] and not binding.calls
+    (rid, note, ok), other = received
+    assert (rid, ok) == ("1", False) and other == ("2", "y<image>", True)
+    assert note.startswith("This tool result is too large: 2.0") and note.endswith("more<image>")
 
 
 def test_restored_responses_prefix_and_media_edit(tmp_path):
