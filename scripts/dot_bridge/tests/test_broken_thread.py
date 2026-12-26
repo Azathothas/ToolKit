@@ -353,3 +353,33 @@ def test_failed_replacement_acquisition_does_not_log_a_restart(worker, monkeypat
     with pytest.raises(bridge.BridgeError, match="capacity"):
         start(("first", "next"))
     assert not any(record.getMessage().startswith("thread_restarted") for record in caplog.records)
+
+
+def test_stale_receipt_preserves_newer_tool_pause(worker, tmp_path):
+    start, service, owner = worker
+    earlier = start(tools=TOOLS)
+    earlier.handle.wait(2)
+    earlier.close()
+
+    service.tool = True
+    current = start(tools=TOOLS, instructions="New instructions")
+    list(current.stream(1))
+    current.close()
+    binding = current.binding
+    assert current.session is earlier.session and binding.paused["turn_id"] == current.handle.turn_id
+    calls = dict(binding.calls)
+    assert calls
+    receipt = earlier.req.receipt = bridge.replay.Receipt(tmp_path / "stale.json")
+    receipt.save(
+        state="submitting",
+        phase="admitted",
+        key=binding.key,
+        **current.session.binding(),
+        turn_id=earlier.handle.turn_id,
+        previous_prefix=binding.prefix,
+        prefix=binding.prefix,
+        response_id=earlier.response_id,
+    )
+    with pytest.raises(bridge.BridgeError):
+        owner.open(resolve_profile(codex_home=tmp_path), None, earlier.req, principal_id="p", plane="worker")
+    assert binding.calls == calls and binding.paused["turn_id"] == current.handle.turn_id

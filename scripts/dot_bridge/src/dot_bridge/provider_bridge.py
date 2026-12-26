@@ -3201,7 +3201,7 @@ class WorkerBridge:
         """
         key = binding.worker_key or binding.key
         try:
-            return st.pool.acquire(
+            session = st.pool.acquire(
                 key,
                 model=req.model,
                 effort=req.effort,
@@ -3213,10 +3213,28 @@ class WorkerBridge:
                 binding=saved,
             )
         except BridgeError as exc:
-            own = st.pool.get(key) if exc.code == "busy" else None
-            if own is None or own.environment != environment or not own.matches_binding(saved):
+            session = st.pool.get(key) if exc.code == "busy" else None
+            if (
+                session is None
+                or session.environment != environment
+                or session.origin != PLANE_ORIGINS[plane]
+                or not session.matches_binding(saved)
+            ):
                 raise
-            return own
+            with session._lock:
+                if not saved.get("turn_id") or session._turn is None or session._turn.turn_id != saved["turn_id"]:
+                    raise _conflict("The worker is serving another turn.", "worker_turn_changed") from exc
+        # Compatible acquisition can also return a busy session. Check before reconciliation changes the binding.
+        with session._lock:
+            active = session._turn
+            if (
+                saved.get("turn_id")
+                and active
+                and active.status not in TERMINAL_TURN_STATES
+                and active.turn_id != saved["turn_id"]
+            ):
+                raise _conflict("The worker is serving another turn.", "worker_turn_changed")
+        return session
 
     def _reconcile(self, st, binding, req, plane, environment):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
@@ -3238,7 +3256,7 @@ class WorkerBridge:
         try:
             session = self._saved_worker(st, binding, req, plane, environment, saved)
         except BridgeError as exc:
-            if replay.transport_failure(exc):
+            if replay.transport_failure(exc) or exc.code == "conversation_conflict":
                 raise
             receipt.answered()
             if exc.code != "busy":
