@@ -434,6 +434,26 @@ class Collection:
         return self.manifest
 
 
+def small_groups(manifest):
+    sizes = {
+        row["sha256"]: row["bytes"]
+        for row in manifest["files"]
+        if type(row["bytes"]) is int and 0 < row["bytes"] <= 4096
+    }
+    if len(sizes) < 32:
+        return
+    group = []
+    offset = 0
+    for digest, size in sizes.items():
+        if offset + size > BLOCK:
+            yield group
+            group = []
+            offset = 0
+        group.append((digest, offset, size))
+        offset += size
+    yield group
+
+
 def prepare(directory, scanner, credentials):
     import resource
 
@@ -450,6 +470,11 @@ def prepare(directory, scanner, credentials):
     scope = dict(saving=True, credentials=credentials)
     exec(scanner, scope)
     manifest = Collection(directory, scope, until).collect()
+    for i, group in enumerate(small_groups(manifest)):
+        with (directory / ("pack-" + str(i))).open("wb") as pack:
+            for digest, _, _ in group:
+                pack.write((directory / digest).read_bytes())
+        manifest["packed"] = True
     data = json.dumps(manifest, sort_keys=True).encode()
     (directory / "manifest").write_bytes(data)
     print(json.dumps(dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())))

@@ -92,6 +92,13 @@ def cached(path, size):
 
 
 def download(manifest, directory, fetch, deadline):
+    packed = {}
+    if manifest.get("packed"):
+        for i, group in enumerate(save_collect.small_groups(manifest)):
+            length = group[-1][1] + group[-1][2]
+            for digest, offset, size in group:
+                packed[digest] = (i, length, offset, size)
+    current = page = None
     total = 0
     for item in artifacts(manifest):
         size, digest = item["bytes"], item["sha256"]
@@ -111,7 +118,16 @@ def download(manifest, directory, fetch, deadline):
             length = min(save_collect.BLOCK, size - len(value))
             data = cached(directory / block, length)
             if data is None:
-                data = checked(fetch(block, length), length, block)
+                if block in packed:
+                    number, page_size, offset, part_size = packed[block]
+                    if current != number:
+                        page = fetch("pack-" + str(number), page_size)
+                        require(len(page) == page_size, "Incomplete small-file transfer.")
+                        current = number
+                    value_read = page[offset : offset + part_size]
+                else:
+                    value_read = fetch(block, length)
+                data = checked(value_read, length, block)
                 atomic(directory / block, data)
             value.extend(data)
         checked(value, size, digest)

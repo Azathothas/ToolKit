@@ -607,3 +607,23 @@ def test_final_receipt_names_each_omitted_path(machine):
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
     assert receipt["excluded"] == manifest["skipped"]
     assert receipt["omissions"]["credential"] == 2
+
+
+def test_small_files_recover_in_bounded_reads(machine, tmp_path, monkeypatch):
+    for i in range(80):
+        (machine.work / str(i)).write_bytes(bytes([i]))
+    calls = []
+    original = compute_save.read_part
+
+    def record(*args, **kwargs):
+        calls.append(args[3])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(compute_save, "read_part", record)
+    assert machine.save()[0] == 0
+    assert len(calls) <= 3
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    for i in range(80):
+        assert (restored / "workspace" / str(i)).read_bytes() == bytes([i])
