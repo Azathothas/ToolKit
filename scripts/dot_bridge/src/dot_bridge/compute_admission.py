@@ -1994,7 +1994,7 @@ def launch(manager, args):
         if refused and not told and was_admitted(manager.record(following[-1]) or {}):  # For the others: what_stays.
             out["detail"] = (
                 f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
-                "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
+                "timer sees."
             )
     return out, code
 
@@ -2212,7 +2212,7 @@ def launched(manager, args):
             out.update(next_argv=None, error_class=Outcome.REFUSED.value)
         elif worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
-            out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
+            out.update(handle=worker, next_argv=prefix(manager) + ["status" if was_admitted(row) else "down", worker])
         elif getattr(exc, "build_failed", False):
             out.update(next_argv=build_recovery(manager, name))
         elif worker:

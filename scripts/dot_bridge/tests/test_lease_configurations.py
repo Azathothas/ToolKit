@@ -201,7 +201,10 @@ def test_a_refused_resume_says_once_how_to_end_the_machine(account, monkeypatch)
         member.update({"admitted_at": 1.0} if admitted else {})
         out, code = account.up("--resume", first["handle"])
         assert code == 1 and out["next_argv"][-2:] == ["status", first["handle"]]
-        assert out["detail"].count("compute down") == 1 and ("exists and occupies" in out["detail"]) is not admitted
+        assert (
+            out["detail"].count("compute down") == int(not admitted)
+            and ("exists and occupies" in out["detail"]) is not admitted
+        )
 
 
 def test_a_command_that_can_never_run_is_not_tried_again(account, monkeypatch):

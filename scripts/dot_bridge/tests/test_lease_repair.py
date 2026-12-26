@@ -1119,7 +1119,7 @@ def test_resume_returns_early_only_if_a_login_would_pass(machine, monkeypatch):
     monkeypatch.setattr(session, "origin", lambda *a: "https://other.chatgpt.site")
     out, code = admission.launch(machine.m, args)
     assert code == 1 and out["detail"].startswith("certified again. ") and certified.called
-    assert out["next_argv"][-2:] == ["status", HANDLE] and "compute down copies the outputs" in out["detail"]
+    assert out["next_argv"][-2:] == ["status", HANDLE] and "compute down" not in out["detail"]
 
 
 CHANGED = CloudEnvConfigError("Changed since the bake: rootbox (content). Run compute repair.")

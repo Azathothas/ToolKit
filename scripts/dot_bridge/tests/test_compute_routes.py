@@ -1053,7 +1053,7 @@ def test_erase_keeps_a_directory_that_still_holds_other_data(tmp_path):
 def test_minors_resume_exemption_guard_and_stanza(lease, monkeypatch, tmp_path):  # noqa: F811
     from dot_bridge import cloud_worker_env as cwe
 
-    # Minor 5: a refused resume of a lease on another configuration recovers by down, not the same resume.
+    # Minor 5: a refused resume of an admitted lease on another configuration offers inspection.
     row = admitted_row(lease)
     row["compute"]["publication"]["name"] = cwe.CONFIG_NAME
     lease.m._store(HANDLE, row)
@@ -1061,7 +1061,7 @@ def test_minors_resume_exemption_guard_and_stanza(lease, monkeypatch, tmp_path):
     out, _ = admission.launch(
         lease.m, SimpleNamespace(resume=HANDLE, ttl="2h", route="auto", output=None, config_name=None)
     )
-    assert parse(out["next_argv"]).compute_action == "down"
+    assert parse(out["next_argv"]).compute_action == "status"
     # Minor 7: a superset of the loopback exemption is refused.
     assert not session.exempt_exactly(["127.0.0.1/32,::1/128,0.0.0.0/0"])
     assert session.exempt_exactly(["::1/128,127.0.0.1/32"])
