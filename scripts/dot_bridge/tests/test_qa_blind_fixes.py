@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import queue
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_agent_tools import call, client
+from test_agent_tools import call, client, long_waits
 from test_cloud_env import EnvAsb, computers_backend
 from test_worker_plane import FakeAsb, FakeBackend, done, make_pool, notif
 
@@ -163,18 +165,63 @@ def test_stdio_answer_text_is_in_structured_content_and_content(tmp_path, dots):
     assert result["content"][1]["text"].startswith("[agent_result] name=solo turn=1")
 
 
+def finish_after(asb, delays):
+    """The answer to a prompt that ends with one of these words comes that many seconds after its start."""
+    script = asb.script
+
+    def late(thread, turn, text):
+        events = script(thread, turn, text)
+        delay = next((seconds for word, seconds in delays.items() if text.endswith(word)), 0)
+        if not delay:
+            return events
+        threading.Timer(delay, lambda: [asb.feed(thread).put(event) for event in events]).start()
+        return []
+
+    asb.script = late
+
+
+def start_one_and_a_batch(a):
+    tasks = [dict(name=n, prompt="task " + n) for n in ("alpha", "bravo")]
+    assert not call(a, "spawn", name="one", prompt="task one", backend="dots")["isError"]
+    assert not call(a, "spawn", name="two", prompt="y", backend="dots", assignments=tasks)["isError"]
+
+
 def test_several_ready_answers_are_labelled_in_content(tmp_path, dots):
     a = client(tmp_path, "host", dots)
-    tasks = [dict(name=n, prompt="task " + n) for n in ("alpha", "bravo")]
-    assert not call(a, "spawn", name="one", prompt="x", backend="dots")["isError"]
-    assert not call(a, "spawn", name="two", prompt="y", backend="dots", assignments=tasks)["isError"]
-    for _ in range(20):
-        got = call(a, "wait", timeout=2, all=True)
-        if len(got["structuredContent"]["ready"]) == 2:
-            break
+    start_one_and_a_batch(a)
+    # At its limit a wait hands out what is ready by then, and that is not both on a busy computer.
+    with long_waits(a):
+        got = call(a, "wait", timeout=30, all=True)
     rows = got["structuredContent"]["ready"]
     assert len(rows) == 2 and all(r["text"] for r in rows)
     assert "=== one turn 1 ===" in got["content"][0]["text"] and "=== two turn 1 ===" in got["content"][0]["text"]
+    call(a, "close", name="one")
+    call(a, "close", name="two")
+    a.close()
+
+
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize("order", list(itertools.permutations(("one", "alpha", "bravo"))))
+def test_answers_of_any_order_arrive_once_with_their_names(tmp_path, dots, order, whole):
+    """Each wait ends before the next answer comes, so parts of a batch are handed out alone too."""
+    finish_after(dots.asb, {name: 0.25 * place for place, name in enumerate(order)})
+    a = client(tmp_path, "host", dots)
+    start_one_and_a_batch(a)
+    seen = []
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        got = call(a, "wait", timeout=0.1, all=whole)
+        page, content = got["structuredContent"], got["content"][0]["text"]
+        rows = page.get("ready", [])
+        for row in rows:
+            for part in row.get("assignments") or [row]:
+                assert part["status"] == "completed" and "answer to: task " + part["name"] in row["text"]
+                seen.append(part["name"])
+            assert row["text"] in content
+            assert len(rows) == 1 or f"=== {row['name']} turn 1 ===\n{row['text']}" in content
+        if not rows and not page["pending"]:
+            break
+    assert sorted(seen) == ["alpha", "bravo", "one"]
     call(a, "close", name="one")
     call(a, "close", name="two")
     a.close()
