@@ -4,7 +4,6 @@ is one machine. The relay is a stand-in that carries the same bytes with the sam
 import hashlib
 import json
 import os
-import pwd
 import shutil
 import signal
 import subprocess
@@ -18,6 +17,8 @@ import pytest
 
 if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
     pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
+
+import pwd
 
 from dot_bridge import compute_group, compute_keys
 from dot_bridge import env_access as env

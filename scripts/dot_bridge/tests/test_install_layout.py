@@ -335,7 +335,7 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     generation = tools / (".dot-bridge-install-" + OLD)
     run("uv", "tool", "install", "--python", sys.executable, ROOT, UV_TOOL_DIR=str(generation / "tools"))
     (tools / ".dot-bridge-active").write_text(OLD)
-    assert run("uv", "tool", "list", expected=(2,)).stderr
+    assert run("uv", "tool", "list", expected=(0, 2)).stderr  # Since 0.14 uv leaves such a folder out and goes on.
 
     if shell == "powershell.exe":
         broken = tmp_path / "broken"
