@@ -590,7 +590,31 @@ def _child(argv: list[str]) -> int:
 SUPERVISOR_MAX_DELAY = 30.0
 
 
+def listener_started(home, port, *, managed):
+    from .events import publish
+
+    if managed:
+        # The supervisor owns this home across listener generations. It alone
+        # reports the stop, including a child that cannot run its finally block.
+        with suppress(OSError):
+            atomic_write_text(home / ".dot_bridge" / "gateway-listening.port", str(port))
+    publish(home, "gateway.started", port)
+
+
+def _listener_ended(root):
+    from .events import publish
+
+    marker = root / "gateway-listening.port"
+    try:
+        port = int(marker.read_text())
+        marker.unlink()
+    except (OSError, ValueError):
+        return
+    publish(root.parent, "gateway.stopped", port)
+
+
 def _supervise(root, instance, argv):
+    _listener_ended(root)  # A previous supervisor may itself have been killed.
     crashes = 0
     recent = []
     stop = root / f"stop-{instance}"
@@ -611,6 +635,7 @@ def _supervise(root, instance, argv):
         else:
             with listener as child:
                 result = child.wait()
+            _listener_ended(root)
         if result == 0 or stop.exists() or draining.exists():
             return result
         now = time.monotonic()
@@ -1644,6 +1669,7 @@ def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
             terminate_process_tree(pid, started=_recorded_start(root, record))
         if not _wait_inactive(root, 5.0):
             raise BridgeError("Gateway has not confirmed shutdown.", code="gateway_stop_timeout")
+        _listener_ended(root)
     _clean_stale(root)
     return forced
 

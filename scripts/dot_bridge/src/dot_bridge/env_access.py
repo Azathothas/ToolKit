@@ -1632,7 +1632,18 @@ class Environments:
                 if before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
                     row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row
+            changes = []
+            if row and row.get("compute") and row.get("state") == "running":
+                from .compute_draft import service_time
+                from .event_sources import lease_changes
+
+                changes = lease_changes(worker, previous, row["compute"], service_time())
             self._save(rows)
+            if changes:
+                from .events import publish
+
+                for change in changes:
+                    publish(self.home, *change)
             if row is None or row.get("state") not in ("starting", "running"):
                 self._stop_request(worker).unlink(missing_ok=True)
             if isinstance(row, LeaseRow):

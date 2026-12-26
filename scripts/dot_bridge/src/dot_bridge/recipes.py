@@ -86,6 +86,7 @@ OWNERS = {
             "renew-sign-in": "renew-sign-in --profile demo",
             "delegate": "delegate review",
             "profiles": "profiles",
+            "events": "events --since 30m",
             "watch-codex": "watch-codex events.jsonl --once",
             "logs": "logs review",
             "dot": "dot --help",

@@ -622,6 +622,15 @@ FILES = {
         "gateway",
         "Rotating child output",
     ),
+    "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp": FileFamily(
+        "D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp",
+        "Local changes",
+        "events",
+        "Two generations of changes and sign-in notification stamps",
+    ),
+    "D/gateway-listening.port": FileFamily(
+        "D/gateway-listening.port", "Local changes", "gateway", "Port of the supervised listener"
+    ),
     "D/gateway-access.jsonl or --log-file": FileFamily(
         "D/gateway-access.jsonl or --log-file", "Managed gateway, remote plan and logs", "cli gateway", "Request ledger"
     ),

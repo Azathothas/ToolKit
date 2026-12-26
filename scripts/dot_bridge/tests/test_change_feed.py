@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: 0BSD
+import json
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+
+import pytest
+
+from dot_bridge import events
+from dot_bridge.errors import ValidationError
+
+
+def write_batch(home):
+    for i in range(20):
+        events.publish(home, "worker.finished", str(i))
+
+
+def test_parallel_append(tmp_path):
+    with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
+        list(pool.map(write_batch, [tmp_path, tmp_path]))
+    rows = events.read(tmp_path, None)
+    assert [r["seq"] for r in rows] == list(range(1, 41))
+
+
+def test_rotation_and_expired_cursor(tmp_path, monkeypatch):
+    monkeypatch.setattr(events, "LIMIT", 300)
+    for i in range(15):
+        events.publish(tmp_path, "worker.finished", str(i))
+    rows = events.read(tmp_path, None)
+    assert 1 < rows[0]["seq"] < 15
+    assert [r["seq"] for r in events.read(tmp_path, rows[0]["seq"])] == list(range(rows[0]["seq"] + 1, 16))
+    with pytest.raises(ValidationError, match="expired"):
+        events.read(tmp_path, 0)
+
+
+def test_cli_resume(tmp_path, capsys):
+    from dot_bridge.cli import main
+
+    args = ["events", "--codex-home", str(tmp_path), "--json"]
+    assert main(args) == 0
+    assert not (tmp_path / ".dot_bridge").exists()
+    events.publish(tmp_path, "machine.restarted", "unit", 2)
+    assert main(args) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["kind"] == "machine.restarted" and row["value"] == 2
+    events.publish(tmp_path, "machine.back", "unit")
+    assert main([*args, "--since", row["cursor"]]) == 0
+    assert json.loads(capsys.readouterr().out)["kind"] == "machine.back"
+
+
+def test_distinct_looks_and_lifecycle():
+    from copy import deepcopy
+    from dot_bridge.event_sources import lease_changes
+
+    row = {}
+
+    def save(**changes):
+        nonlocal row
+        before = deepcopy(row)
+        row.update(changes)
+        return [c[0] for c in lease_changes("unit", before, row, 500)]
+
+    def look(at, disk, memory):
+        return save(
+            machine=dict(
+                at=at, disk_used_bytes=disk, disk_free_bytes=100 - disk, memory_used_bytes=memory, memory_bytes=100
+            )
+        )
+
+    assert not look(1, 91, 85)
+    assert not save()
+    assert not look(2, 90, 84)
+    assert not look(3, 91, 85)
+    assert look(4, 95, 92) == ["disk.high", "memory.high"]
+    assert not look(5, 97, 94)
+    assert not save(machine=dict(row["machine"], missed={"count": 1}))
+    assert not save()
+    assert save(machine=dict(row["machine"], missed={"count": 2})) == ["machine.lost"]
+    assert not look(6, 90, 84)
+    assert look(7, 90, 84) == ["machine.back"]
+    assert not look(8, 91, 85)
+    assert look(9, 91, 85) == ["disk.high", "memory.high"]
+    assert save(grant=1800) == ["lease.ending"]
+    assert not save()
+    assert save(grant=4800) == ["lease.renewed"]
+    assert save(renewal={"failure_type": "refused"}) == ["lease.renewal_failed"]
+    assert not save(renewal={"failure_type": "refused", "attempt_at": 600})
+    assert save(restart={"at": 600}) == ["machine.restarted"]
+    assert not save(restarted={"at": 600, "count": 1}, restart=None)
+    assert save(replaced={"at": 800}) == ["machine.replaced"]
+    assert not save()
+
+
+def test_signin_warning_once_per_expiry(tmp_path):
+    import time
+    from conftest import write_auth_json
+    from dot_bridge.auth import AuthManager
+
+    write_auth_json(tmp_path, exp=int(time.time()) + 1500)
+    for _ in range(2):
+        AuthManager(tmp_path, codex_bin="").read()
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["signin.ending"]
+
+
+@pytest.mark.parametrize("status,code", [(429, None), (503, "rate_limit_exceeded")])
+def test_gateway_refusal_then_success(tmp_path, status, code):
+    from types import SimpleNamespace
+    from dot_bridge.http_server import _ServerState, HttpGatewayConfig
+
+    ctx = SimpleNamespace(codex_home=tmp_path)
+    state = _ServerState(SimpleNamespace(profile_ctx=ctx), HttpGatewayConfig(log_requests=False), None, None, None)
+    for response, error in [(200, None), (status, code), (status, code), (503, None), (200, None), (200, None)]:
+        state.emit_access_log(
+            dict(
+                path="/v1/responses",
+                status=response,
+                error_code=error,
+                outcome="completed" if response == 200 else "failed",
+            )
+        )
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.limited", "gateway.open"]
+
+
+def test_partial_append_repaired_before_next_writer(tmp_path):
+    events.publish(tmp_path, "worker.finished", "unit", 1)
+    with events.journal(tmp_path).open("ab") as out:
+        out.write(b'{"seq":2')
+    assert len(events.read(tmp_path, None)) == 1
+    events.publish(tmp_path, "worker.finished", "unit", 2)
+    assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]

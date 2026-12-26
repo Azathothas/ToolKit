@@ -4187,6 +4187,10 @@ class AgentTeam:
             if _expects_question(row, helper, info):
                 info = {**info, "status": "needs_input"}
             current.get("settings_warnings", {}).pop(helper, None)
+            published = partial.setdefault("event_status", {})
+            outcome = _member_status(info)
+            changed = published.get(helper) != outcome
+            published[helper] = outcome
             partial["parts"][helper] = text
             partial["settings"]["confirmed"][helper] = dict(info, member_ready_ms=_since_queue(row))
             partial["settings"]["requested"][helper] = helper_settings(row, helper)
@@ -4197,6 +4201,10 @@ class AgentTeam:
             current["inflight"][str(row["turn"])] = sorted(self.jobs[job][2])
             self.job_workers[job] = len(self.jobs[job][2])
             self._save(current)
+            if changed:
+                from .event_sources import worker_outcome
+
+                worker_outcome(self.root.parent.parent, helper, outcome, row["turn"])
 
             if helper in self.pending.get(name, {}):
                 self._resume_pending(current, bundle)
@@ -5483,6 +5491,13 @@ class AgentTeam:
                 if managed and current.get("released", {}).get("slot") == "cleanup_pending":
                     current.update(status="cleanup_pending", phase="retry archive")
                 self._save(current)
+                from .event_sources import worker_outcome
+
+                for member in members:
+                    info = ((settings or {}).get("confirmed") or {}).get(member) or {}
+                    member_status = _member_status(info) if info else status
+                    if member_status != ((partial or {}).get("event_status") or {}).get(member):
+                        worker_outcome(self.root.parent.parent, member, member_status, row["turn"])
                 if status == "completed" and dots:
                     if managed:
                         self._queue_samples[True].append(duration_ms / max(1, len(row["assignment_status"])))

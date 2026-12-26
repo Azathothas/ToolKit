@@ -33,6 +33,12 @@ def test_start_wait_result_and_second_turn(farm):
     saved = farm.good("result", name="w", save_to="out/answer.md")
     assert (farm.folder / "out/answer.md").read_text() == second["text"] and saved["save_scope"] == "full_answer"
     assert farm.runs("w") == 1
+    from dot_bridge.events import read
+
+    assert [(r["kind"], r["value"]) for r in read(farm.home, None) if r["subject"] == "w"] == [
+        ("worker.finished", 1),
+        ("worker.finished", 2),
+    ]
 
     # The request used the client's own settings and the machine never held the gateway's token.
     path, headers, _ = next(item for item in farm.gateway.seen if item[0] == "/v1/responses")

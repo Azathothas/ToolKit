@@ -724,6 +724,7 @@ class _ServerState:
     # Last client_version each principal sent on a catalog request; the client decides which
     # models /wham/models offers, not the gateway's own CLI version.
     seen_client_versions: dict[str, str] = field(default_factory=dict)
+    limited_homes: set[Path] = field(default_factory=set)
     # Monotonic time of the last Dot quota refusal not yet followed by a served Dot turn.
     dot_limit_at: dict[Path, float] = field(default_factory=dict)
     usage_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -953,6 +954,25 @@ class _ServerState:
 
     def emit_access_log(self, entry: dict[str, Any]) -> None:
         self.note_generation(entry, home=entry.get("_home"))
+        if entry.get("path") in ("/v1/responses", "/v1/chat/completions", "/v1/messages"):
+            limited = (
+                entry.get("error_code") in (dot_limits.WORKER, dot_limits.DAILY, "rate_limit_exceeded")
+                or entry.get("status") == 429
+            )
+            admitted = (
+                entry.get("outcome") == "completed" and not entry.get("error_code") and entry.get("route") != "local"
+            )
+            if limited or admitted:
+                home = entry.get("_home") or self.dispatcher.profile_ctx.codex_home
+                with self.usage_lock:
+                    if limited != (home in self.limited_homes):
+                        from .events import publish
+
+                        if limited:
+                            self.limited_homes.add(home)
+                        else:
+                            self.limited_homes.discard(home)
+                        publish(home, "gateway.limited" if limited else "gateway.open", self.config.port)
         if not self.config.log_requests and self.config.log_file is None:
             return
         safe_entry: dict[str, Any] = {}

@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: 0BSD
+"""Reduce committed local observations to typed changes. No probes."""
+
+from .events import publish
+
+
+def lease_changes(worker, old, new, now):
+    from .compute_machine import MEMORY_WARN_PERCENT, percent
+    from .compute_session import LISTENER_ENDED, alias_of
+
+    subject = alias_of(new) or worker
+    state = dict(old.get("event_state") or {})
+    changes = []
+
+    def add(kind, value=None):
+        changes.append((kind, subject, value))
+
+    def sample(key, alarm, kind, value=None):
+        # A single contrary sample only arms the transition. Another store of the same
+        # observation never enters here. Two good looks rearm a resource warning.
+        pending = key + "_pending"
+        if bool(state.get(key)) == alarm:
+            state.pop(pending, None)
+        elif state.pop(pending, False):
+            if alarm:
+                state[key] = True
+                add(kind, value)
+            else:
+                state.pop(key, None)
+                if key == "lost":
+                    add("machine.back")
+        else:
+            state[pending] = True
+
+    def restarts(member):
+        pending = member.get("restart") or {}
+        return (member.get("restarted") or {}).get("count", 0) + bool(
+            pending and pending.get("reason") != LISTENER_ENDED
+        )
+
+    if restarts(new) > restarts(old):
+        add("machine.restarted", restarts(new))
+    if new.get("replaced") and not old.get("replaced"):
+        add("machine.replaced")
+    grant = new.get("grant")
+    renewal = new.get("renewal") or {}
+    if renewal != old.get("renewal") and (
+        "failure_type" in renewal or {"verified_grant", "observed_grant"} <= renewal.keys()
+    ):
+        failed = "failure_type" in renewal or renewal["verified_grant"] <= renewal["observed_grant"]
+        if failed and not state.get("renewal_failed"):
+            add("lease.renewal_failed")
+            state["renewal_failed"] = True
+        elif not failed:
+            state.pop("renewal_failed", None)
+    if grant and old.get("grant") and grant > old["grant"]:
+        add("lease.renewed")
+        state.pop("renewal_failed", None)
+    if grant and 0 < grant - now <= 1800 and state.get("ending") != grant:
+        state["ending"] = grant
+        add("lease.ending")
+    facts = new.get("machine") or {}
+    before = old.get("machine") or {}
+    failure = (new.get("timer") or {}).get("failed") or {}
+    if failure.get("contact_lost") and failure != (old.get("timer") or {}).get("failed"):
+        sample("lost", True, "machine.lost")
+    elif new.get("first_look_missed_at") and new["first_look_missed_at"] != old.get("first_look_missed_at"):
+        sample("lost", True, "machine.lost")
+    elif facts.get("missed") and facts["missed"] != before.get("missed"):
+        sample("lost", True, "machine.lost")
+    elif facts.get("at") and facts["at"] != before.get("at"):
+        sample("lost", False, "machine.lost")
+        used, free = facts.get("disk_used_bytes"), facts.get("disk_free_bytes")
+        if used is not None and free is not None and used + free > 0:
+            disk = percent(used, used + free, up=1)
+            sample("disk", disk > 90, "disk.high", disk)
+        if facts.get("memory_used_bytes") is not None and facts.get("memory_bytes"):
+            memory = percent(facts["memory_used_bytes"], facts["memory_bytes"], up=1)
+            sample("memory", memory >= MEMORY_WARN_PERCENT, "memory.high", memory)
+    if state:
+        new["event_state"] = state
+    else:
+        new.pop("event_state", None)
+    return changes
+
+
+def worker_outcome(home, name, status, turn):
+    kind = {
+        "completed": "worker.finished",
+        "needs_input": "worker.question",
+        "partial_failure": "worker.failed",
+        "interrupted": "worker.failed",
+        "failed": "worker.failed",
+    }.get(status)
+    if kind:
+        publish(home, kind, name, turn)

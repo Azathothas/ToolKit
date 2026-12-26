@@ -174,11 +174,13 @@ def observe(manager, worker, row):
         return
     facts = answer(manager, row)
     if facts is None:
+        local(manager, worker, row)
         if last:
             missed = last.get("missed") or {"since": time.time(), "count": 0}
-            local(manager, worker, row)
             member["machine"] = {**last, "missed": {**missed, "count": missed["count"] + 1}}
-            manager._store(worker, row)
+        else:
+            member["first_look_missed_at"] = time.time()
+        manager._store(worker, row)
         return
     compare(facts, last)
     if not facts.pop("portal") and "guest_options" not in member and (member.get("ssh") or {}).get("origin"):
@@ -195,6 +197,7 @@ def observe(manager, worker, row):
         except FAILURES as exc:
             facts["relay_failed"] = cause_text(exc)
     local(manager, worker, row)
+    member.pop("first_look_missed_at", None)
     member["machine"] = facts
     manager._store(worker, row)
 

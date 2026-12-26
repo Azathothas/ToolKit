@@ -131,6 +131,9 @@ def test_every_command_says_it_at_once_and_with_the_command(run, home, service, 
         said = run(*argv)
         assert SENTENCE in said and COMMAND in said, (argv, said[-600:])
         assert "Incomplete computer inventory" not in said
+    from dot_bridge.events import read
+
+    assert [r["kind"] for r in read(home, None)].count("signin.ended") == 1
     # One request and one try to renew the key for all of them. No wait for the desktop app.
     assert len(service.seen) == 1 and renewals == ["one"]
 

@@ -390,6 +390,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     post.add_argument("--force", action="store_true", help="Back up and replace edited managed documents during setup.")
+    event_feed = _add("events", "Read changes already recorded by this profile.")
+    event_feed.add_argument("--all-profiles", action="store_true", help="Include every discovered profile.")
+    event_feed.add_argument("--since", metavar="CURSOR|DURATION", help="Resume after a cursor or look back, e.g. 30m.")
+    event_feed.add_argument("--follow", action="store_true", help="Wait for new changes until interrupted.")
+    event_feed.add_argument("--until", metavar="KIND[=SUBJECT]", help="Follow through the first matching change.")
     p_profiles = _add("profiles", "List discovered cg_profile entries.")
     p_profiles.add_argument("--show-ids", action="store_true", help="Print e-mail addresses in full.")
 
@@ -2908,6 +2913,10 @@ def main(argv: list[str] | None = None) -> int:
             restore_log = rpc_log.configure(args.log_level, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
         if keep_backups.get() < 0:
             raise ValidationError("Negative backup count. Retry with --keep-backups 0 for unlimited copies.")
+        if args.command == "events":
+            from . import events
+
+            return events.run(args)
         if args.command == "status":
             from .status import run_status
 
@@ -3663,7 +3672,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
-            from .gateway import clean_stop, serving
+            from .gateway import clean_stop, listener_started, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
@@ -3692,6 +3701,11 @@ def main(argv: list[str] | None = None) -> int:
                     stack.enter_context(
                         serving(pctx.codex_home, server.server_port, config=cfg, token_files=args.token_file)
                     )
+                from .events import publish
+
+                listener_started(pctx.codex_home, server.server_port, managed=server.gateway_activity is not None)
+                if server.gateway_activity is None:
+                    stack.callback(publish, pctx.codex_home, "gateway.stopped", server.server_port)
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
                 try:

@@ -660,6 +660,12 @@ def test_managed_gateway_lifecycle(tmp_path, monkeypatch):
         assert not gw._active(home / ".dot_bridge")
     finally:
         gw.manage(home, "stop", "worker", port, environ=env)
+    from dot_bridge.events import read
+
+    assert [r["kind"] for r in read(home, None) if r["kind"].startswith("gateway.")] == [
+        "gateway.started",
+        "gateway.stopped",
+    ]
     after = gw.manage(home, "status", "worker", port, environ=env)
     assert not after["running"] and not after["healthy"]
     assert not (home / ".dot_bridge" / "managed.json").exists()
@@ -867,3 +873,25 @@ def test_machine_gateway_cold_start_keeps_the_local_provider(tmp_path, monkeypat
     assert first["mode"] == "worker"
     assert machines.require_gateway(tmp_path)["port"] == first["port"]
     assert len(started) == 1 and config.read_text() == 'model_provider = "openai"\n'
+
+
+@pytest.mark.parametrize("listened", [True, False])
+def test_supervisor_records_abrupt_listener_exit(tmp_path, monkeypatch, listened):
+    from dot_bridge import events
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    child = MagicMock()
+
+    def exits():
+        if listened:
+            gw.listener_started(tmp_path, 8111, managed=True)
+        (root / "stop-instance").touch()
+        return -9
+
+    child.__enter__.return_value.wait.side_effect = exits
+    monkeypatch.setattr(gw.subprocess, "Popen", lambda *a, **kw: child)
+    assert gw._supervise(root, "instance", []) == -9
+    assert gw._supervise(root, "instance", []) == 0
+    expected = ["gateway.started", "gateway.stopped"] if listened else []
+    assert [r["kind"] for r in events.read(tmp_path, None)] == expected

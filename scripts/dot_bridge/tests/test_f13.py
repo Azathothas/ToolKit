@@ -35,6 +35,9 @@ def test_question_keeps_history_and_cannot_match_incidental_text(tmp_path, monke
         tool(d, "spawn", name="docs", prompt="ask", expect_input=True)
         row = wait_ready(d, ["docs"], include_text=False)[0]
         assert row["status"] == "needs_input" and row["question"] == "Color?"
+        from dot_bridge.events import read
+
+        assert [r["kind"] for r in read(tmp_path / "home", None)] == ["worker.question"]
         assert tool(d, "result", name="docs")["structuredContent"]["question"] == "Color?"
         assert len(asb.added) == 1
         assert not tool(d, "send", name="docs", message="blue")["isError"]
@@ -471,6 +474,11 @@ def test_question_interrupts_wait_all_and_preserves_batch_failure(tmp_path, monk
         assert page["status"] == "needs_input" and page["question"] == "Color?"
         other = wait_ready(d, ["pair"])[0]
         assert other["batch_outcome"]["status"] == "partial_failure"
+        from dot_bridge.events import read
+
+        changes = [(r["subject"], r["kind"]) for r in read(tmp_path / "home", None)]
+        assert changes.count(("ask", "worker.question")) == 1
+        assert ("slow", "worker.failed") in changes
         final = tool(d, "result", name="ask")["structuredContent"]
         assert final["status"] == "needs_input" and final["question"] == "Color?" and not final["error_code"]
     finally:

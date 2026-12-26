@@ -1027,6 +1027,10 @@ class AuthManager:
                 {**(load_refresh_report(self.codex_home) or {}), "revoked": {**mark, "asking": time.time()}}
             )
         now = self._now()
+        if creds.claims.exp and 0 < creds.claims.exp - now <= 1800:
+            from .events import publish
+
+            publish(self.codex_home, "signin.ending", "sign-in", once=creds.claims.exp)
         expired = creds.claims.is_expired(now=now, skew_seconds=0.0)
         if creds.claims.iat and not expired:
             self._renew_beside(creds)
@@ -1612,6 +1616,9 @@ class AuthManager:
         }
         if status == "failed" and (mark := self._revoked_mark(revoked, now)):
             report["revoked"] = mark
+            from .events import publish
+
+            publish(self.codex_home, "signin.ended", "sign-in", once=mark["since"])
         if attempts and attempts[-1]["strategy"] == "direct_oauth":
             report["refresh_token_rotated"] = self._refresh_token_rotated
             if warning := attempts[-1].get("warning"):

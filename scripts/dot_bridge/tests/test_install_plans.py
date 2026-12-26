@@ -339,7 +339,11 @@ NOT_OFFLINE = {
 
 
 def _offline_cases(home: Path, tmp: Path):
+    from dot_bridge.events import publish
+
+    publish(home, "worker.finished", "unit", 1)
     return {
+        "events": ["--codex-home", str(home), "events"],
         "version": ["version"],
         "backups": ["--codex-home", str(home), "backups", "list"],
         "status": ["--codex-home", str(home), "status"],

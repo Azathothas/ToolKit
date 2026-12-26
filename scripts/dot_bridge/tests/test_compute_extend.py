@@ -34,6 +34,9 @@ def test_extend_reads_back_one_resume(running, handle):
         "ReadEnvironmentSpec",
     ]
     assert m.record(HANDLE)["compute"]["ttl_seconds"] == 1900
+    from dot_bridge.events import read
+
+    assert [r["kind"] for r in read(m.home, None)].count("lease.renewed") == 1
 
 
 def test_extend_reuses_sufficient_grant_without_shortening(running):
@@ -165,6 +168,7 @@ def test_clock_refusal_after_ownership_proof_preserves_admission(running, monkey
     m.asb.unary.assert_not_called()
     after = m.record(HANDLE)["compute"]
     assert after.pop("renewal")["dispatched"] is False
+    assert after["event_state"].pop("renewal_failed") is True
     assert after == before
     assert out["error_class"] == "local_precondition"
 

@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: 0BSD
+"""Local, bounded change journals. The sequence belongs to the home, across rotations."""
+
+import base64
+import hashlib
+import heapq
+import json
+import os
+import re
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filelock import FileLock
+
+from .errors import ValidationError
+from .fileio import atomic_replace
+
+LIMIT = 512 * 1024
+MAX_LINE = 4096
+MESSAGES = {
+    "machine.lost": "lost contact with the machine",
+    "machine.back": "machine answers again",
+    "machine.restarted": "machine restarted (count {})",
+    "machine.replaced": "machine was replaced",
+    "lease.renewed": "lease was renewed",
+    "lease.renewal_failed": "lease could not be renewed",
+    "lease.ending": "lease ends within 30 minutes",
+    "disk.high": "disk is {}% full",
+    "memory.high": "memory is {}% in use",
+    "worker.finished": "worker finished",
+    "worker.failed": "worker failed",
+    "worker.question": "worker asks for input",
+    "gateway.started": "gateway started",
+    "gateway.stopped": "gateway stopped",
+    "gateway.limited": "gateway refused a request at a limit",
+    "gateway.open": "gateway accepts requests again",
+    "signin.ending": "sign-in ends within 30 minutes",
+    "signin.ended": "the service ended the sign-in",
+}
+
+
+def journal(home):
+    return Path(home) / ".dot_bridge" / "events.jsonl"
+
+
+def _tail(path, *, repair=False):
+    if not path.exists():
+        return 0
+    with path.open("r+b" if repair else "rb") as f:
+        size = f.seek(0, 2)
+        start = max(0, size - 2 * MAX_LINE)
+        f.seek(start)
+        data = f.read()
+        end = data.rfind(b"\n") + 1
+        if repair and end < len(data):
+            f.truncate(start + end)
+        if not end:
+            return 0
+        return json.loads(data[:end].splitlines()[-1])["seq"]
+
+
+def publish(home, kind, subject, value=None, *, once=None):
+    """A diagnostics failure must never fail a renewal, worker commit or request."""
+    path = journal(home)
+    previous = path.with_suffix(".1")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with FileLock(str(path) + ".lock", timeout=5):
+            if once is not None:
+                # Sign-in warnings can come from several processes reading the same credential.
+                marker = path.with_name(kind + ".stamp")
+                if marker.exists() and marker.read_text() == str(once):
+                    return
+            seq = _tail(path, repair=True) or _tail(previous)
+            row = dict(seq=seq + 1, at=time.time(), kind=kind, subject=str(subject)[:128])
+            if value is not None:
+                row["value"] = value
+            line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+            if path.exists() and path.stat().st_size + len(line) > LIMIT:
+                atomic_replace(path, previous)
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "ab") as out:
+                out.write(line)
+            if once is not None:
+                from .fileio import atomic_write_text
+
+                atomic_write_text(marker, str(once))
+    except (OSError, ValueError):
+        pass
+
+
+def read(home, after):
+    path = journal(home)
+    previous = path.with_suffix(".1")
+    if not path.exists() and not previous.exists():
+        if after:
+            raise ValidationError("Event cursor expired: the journal is gone.")
+        return []
+    with FileLock(str(path) + ".lock", timeout=10):
+        rows = []
+        for part in (previous, path):
+            if part.exists():
+                with part.open("rb") as stream:
+                    rows.extend(json.loads(line) for line in stream if line.endswith(b"\n"))
+        if after is None:
+            return rows
+        if rows and not rows[0]["seq"] - 1 <= after <= rows[-1]["seq"]:
+            raise ValidationError("Event cursor expired: replay retained history with dot_bridge events.")
+        return [row for row in rows if row["seq"] > after]
+
+
+def _cursor(positions):
+    return "e1." + base64.urlsafe_b64encode(json.dumps(positions, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _start(since, homes):
+    positions = dict.fromkeys(homes)
+    if not since:
+        return positions, None
+    if match := re.fullmatch(r"(\d{1,10})([smhd])", since):
+        return positions, time.time() - int(match[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+    if since.startswith("e1."):
+        try:
+            saved = json.loads(base64.urlsafe_b64decode(since[3:] + "==="))
+            if (
+                isinstance(saved, dict)
+                and saved.keys() == positions.keys()
+                and all(type(v) is int and v >= 0 for v in saved.values())
+            ):
+                return saved, None
+        except (ValueError, RecursionError):
+            pass
+    raise ValidationError("Use a cursor from the same profiles, or a duration such as 30m or 1d.")
+
+
+def run(args):
+    from .profiles import resolve_profile
+
+    ctx = resolve_profile(
+        codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config, require_existing_codex_home=False
+    )
+    if args.all_profiles and (args.profile or args.codex_home):
+        raise ValidationError("Choose --all-profiles or an individual home.")
+    profiles = (ctx, *ctx.discovered) if args.all_profiles else (ctx,)
+    homes = {}
+    for profile in profiles:
+        home = profile.codex_home.resolve()
+        key = hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:16]
+        homes.setdefault(key, (profile.name, home))
+    positions, cutoff = _start(args.since, homes)
+    following = args.follow or args.until is not None
+    if args.until and args.until.partition("=")[0] not in MESSAGES:
+        raise ValidationError("Use an event kind or kind=subject with --until.")
+    first = True
+    try:
+        while True:
+            batches = []
+            for key, (_, home) in homes.items():
+                rows = read(home, positions[key])
+                if positions[key] is None:
+                    positions[key] = rows[0]["seq"] - 1 if rows else 0
+                if following and first and not args.since:
+                    if rows:
+                        positions[key] = rows[-1]["seq"]
+                    continue
+                batches.append([(r["at"], key, r["seq"], r) for r in rows])
+            for _, key, seq, row in heapq.merge(*batches):
+                positions[key] = seq
+                if cutoff is not None and row["at"] < cutoff:
+                    continue
+                profile = homes[key][0]
+                stamp = datetime.fromtimestamp(row["at"], UTC).isoformat(timespec="seconds")
+                cursor = _cursor(positions)
+                if args.as_json:
+                    print(json.dumps(dict(row, profile=profile, cursor=cursor)), flush=True)
+                else:
+                    message = MESSAGES[row["kind"]].format(row.get("value"))
+                    label = " ".join(f"{profile} {row['subject']}".split())
+                    label = "".join(c for c in label if c.isprintable())
+                    print(f"{stamp} {label} {message} [{cursor}]", flush=True)
+                if args.until in (row["kind"], f"{row['kind']}={row['subject']}"):
+                    return 0
+            if not following:
+                return 0
+            first = False
+            time.sleep(5)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"Cannot read the event journal: {exc}", file=sys.stderr)
+        return 1

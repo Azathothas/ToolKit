@@ -341,6 +341,8 @@ class Visits:
         except Exception as exc:  # noqa: BLE001 - one lease never ends the timer
             failed = dict(step="check", **self.reason(exc))
             waiting = (getattr(exc, "details", None) or {}).get("reason") == CONTAINER_STOPPED
+            if waiting or unavailable(exc):
+                failed["contact_lost"] = True
         if failed is None:
             self.failures.pop(worker, None)
             self.due.pop(worker, None)

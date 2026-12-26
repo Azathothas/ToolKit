@@ -188,12 +188,18 @@ class MachineWorkers:
             box = {"row": _read(path, strict=True)}
             if generation and (not box["row"] or box["row"]["id"] != generation):
                 raise BridgeError(agent_spec.error_text("generation_mismatch"), code="generation_mismatch")
+            finished = {t["id"] for t in _done(box["row"])} if box["row"] else set()
             before = json.dumps(box["row"])
             yield box
             if box["row"] is None:
                 path.unlink(missing_ok=True)
             elif (text := json.dumps(box["row"])) != before:
                 atomic_write_text(path, text, private=True)
+                from .event_sources import worker_outcome
+
+                for turn in _done(box["row"]):
+                    if turn["id"] not in finished:
+                        worker_outcome(self.home, name, turn["status"], turn["turn"])
 
     def _answer_path(self, turn):
         return self.root / f"{turn['id']}.md"
