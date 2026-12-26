@@ -133,8 +133,6 @@ class Collection:
     def git(self, repo, *args, env=None, output=None, data=None, optional=False):
         settings = [
             "-c",
-            "safe.directory=*",
-            "-c",
             "core.fsmonitor=false",
             "-c",
             "core.hooksPath=/dev/null",

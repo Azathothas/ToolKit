@@ -484,3 +484,17 @@ def test_tracked_file_mode_and_byte_name(machine, tmp_path):
         ("diff",),
     ):
         assert git_bytes(after, *args) == git_bytes(project, *args)
+
+
+def test_save_respects_git_ownership(machine, tmp_path):
+    project = repository(machine.work / "project")
+    machine.instrument.program = "os.environ['GIT_TEST_ASSUME_DIFFERENT_OWNER'] = '1'"
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert manifest["repositories"] == []
+    assert any(row["path"] == str(project) and "ownership" in row["reason"] for row in manifest["skipped"])
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert not (restored / "workspace/project").exists()

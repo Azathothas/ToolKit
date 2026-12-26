@@ -57,9 +57,12 @@ def run(path,*argv):
     # A damaged repository must not be answered for by the one around it.
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
     env["GIT_CEILING_DIRECTORIES"]=str(Path(path).parent)
-    done=subprocess.run([git,"-c","safe.directory=*","-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
+    trust=[] if saving else ["-c","safe.directory=*"]
+    done=subprocess.run([git,*trust,"-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
         stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="surrogateescape",timeout=max(0.1,left()))
-    if done.returncode: raise ValueError((done.stderr.strip().splitlines() or ["git failed"])[-1][:200])
+    if done.returncode:
+        if "dubious ownership" in done.stderr: raise ValueError("Git refused repository ownership")
+        raise ValueError((done.stderr.strip().splitlines() or ["git failed"])[-1][:200])
     return done.stdout
 def head_of(path):
     try: return [run(path,"rev-parse","--verify","-q","HEAD").strip()]
