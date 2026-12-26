@@ -181,7 +181,8 @@ class Visits:
                     note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
                 continue
             planned = (row["compute"].get("timer") or {}).get("next_due", 0)
-            if now < self.due.get(worker, 0) or (
+            # A visit that is planned later than any pause can be: the clock of this PC went back.
+            if now < self.due.get(worker, 0) <= now + BACKOFF_S or (
                 row.get("state") == "running" and not self.failures.get(worker) and now < planned <= now + 30
             ):
                 continue

@@ -663,7 +663,7 @@ def maintain(manager, worker, row, *, now=None):
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
             and (
-                now - proof_wall >= 120
+                not 0 <= now - proof_wall < 120  # A proof of the future: the clock of this PC went back.
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -743,6 +743,8 @@ def maintain(manager, worker, row, *, now=None):
         manager._stop(worker, row)
         return True
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
+    if previous > now:
+        previous = 0  # The clock of this PC went back. Else nothing is copied until it is there again.
     due = min(previous + 300, deadline - checkpoint_margin(row))
     if member.get("replaced"):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
