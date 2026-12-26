@@ -1873,3 +1873,17 @@ def test_compute_ssh_forwards_only_what_the_user_asks_for(live, monkeypatch):  #
     assert "ClearAllForwardings" not in session.ssh_config(live.m.home)
     with pytest.raises(BridgeError):
         session.forwarding(SimpleNamespace(local_forward=["-oProxyCommand=x"]))
+
+
+def test_replacement_does_not_inherit_unlimited_renewal(lease, monkeypatch):  # noqa: F811
+    now = time.time()
+    m = replaced_lease(lease, keep={"until": None, "set_at": now - 600})
+    row = m.record(HANDLE)
+    grant = row["compute"]["grant"] = now + 1000
+    m._store(HANDLE, row)
+    renew = Mock(return_value=grant)
+    monkeypatch.setattr(lifecycle, "resume_grant", renew)
+    lifecycle.renew(m, HANDLE, now)
+    renew.assert_not_called()
+    assert not lifecycle.renewal_due(row, grant, now)
+    assert lifecycle.projection(m.home, HANDLE, row)["kept_until"] is None

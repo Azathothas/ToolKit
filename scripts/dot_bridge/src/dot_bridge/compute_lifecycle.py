@@ -204,7 +204,7 @@ FOREVER = float("inf")
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
-    if not keep or keep.get("off"):
+    if not keep or keep.get("off") or row["compute"].get("replaced"):
         return None
     return FOREVER if keep.get("until") is None else keep["until"]
 
@@ -244,7 +244,7 @@ def renewal_due(row, grant, now, ahead=0):
     from .compute_admission import was_admitted
 
     member = row["compute"]
-    if "admission" in member and not was_admitted(row):
+    if member.get("replaced") or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
@@ -293,8 +293,6 @@ def renew(manager, worker, now=None, ahead=0):
     member, now = row["compute"], time.time() if now is None else now
     grant = member.get("grant")
     if grant is None or not renewal_due(row, grant, now, ahead):
-        return False
-    if member.get("replaced") and not is_kept(row, now):
         return False
     observed = renew_if_due(manager, worker, row, grant, now, ahead)
     AdmissionEvidence.partial(member, observed).apply(manager, worker, row, renew_grant=True)
@@ -546,6 +544,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
                 return out, 1
             member = local(manager, worker, row)
             require(row.get("state") == "running" and "ttl_seconds" in member, "The lease is being retired.")
+            require(off or not member.get("replaced"), "Cannot renew a replaced machine.")
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
@@ -565,6 +564,8 @@ def expiry_warning(row, deadline, now):
     if not 0 < deadline - now <= WARN_LEAD_S:
         return None
     text = f"Compute lease ends at {utc(deadline)}."
+    if row["compute"].get("replaced"):
+        return f"{text} The machine was replaced. Retry the final copy with compute down LEASE."
     if is_kept(row, deadline):
         # The timer has tried since KEEP_LEAD_S before the end.
         failure = (row["compute"].get("renewal") or {}).get("failure_type")
