@@ -39,9 +39,9 @@ def skip(path,why,partial=False):
     if saving: skipped.append(dict(path=str(path),reason=why,partial=partial))
 def exclusion(name):
     name=name.lower()
-    if name in (".dw",".dot-bridge-lease","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
-    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs",".codex"): return "build or cache"
-    if not credentials and (name in (".ssh",".aws",".gnupg",".docker",".kube",".netrc",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","*secret*"))): return "credential"
+    if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
+    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
+    if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
 def path_exclusion(path):
     return next((reason for part in path.parts if (reason:=exclusion(part))),None)
 declared={work/name for name in outputs}
@@ -58,7 +58,7 @@ def run(path,*argv):
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
     env["GIT_CEILING_DIRECTORIES"]=str(Path(path).parent)
     done=subprocess.run([git,"-c","safe.directory=*","-c","core.fsmonitor=false","-C",str(path),*argv],env=env,
-        stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="replace",timeout=max(0.1,left()))
+        stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="surrogateescape",timeout=max(0.1,left()))
     if done.returncode: raise ValueError((done.stderr.strip().splitlines() or ["git failed"])[-1][:200])
     return done.stdout
 def head_of(path):
@@ -102,10 +102,10 @@ def check(path,bare=False):
             row.update(unpushed=len(commits),commits=[line[:100] for line in commits[:5]])
         if not linked and run(path,"for-each-ref","refs/stash"):
             row["stashes"]=int(run(path,"rev-list","--walk-reflogs","--count","refs/stash"))
-        entries=run(path,"worktree","list","--porcelain").split("\n\n")
+        entries=run(path,"worktree","list","--porcelain","-z").split("\0\0")
         for entry in entries:
-            lines=entry.splitlines()
-            if lines and Path(lines[0][9:]).exists(): queue.append((Path(lines[0][9:]),"bare" in lines))
+            lines=entry.split("\0")
+            if lines[0].startswith("worktree ") and Path(lines[0][9:]).exists(): queue.append((Path(lines[0][9:]),"bare" in lines))
         if (path/".gitmodules").is_file():
             found=run(path,"submodule","foreach","--quiet","--recursive","pwd").splitlines()
             queue.extend((Path(line),False) for line in found)
@@ -125,15 +125,15 @@ def walk(root,omit):
             return
         if folder in declared: skip(folder,"declared output"); continue
         try: entries=list(os.scandir(folder))
-        except FileNotFoundError: continue
+        except FileNotFoundError: missed(folder,"disappeared during scan"); continue
         except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
         if any(entry.name==".git" for entry in entries): check(folder); count=False
         for entry in entries:
             path=folder/entry.name
-            if entry.name==".git": continue
+            if entry.name==".git": skip(path,"Git metadata"); continue
             if path in roots and path!=root: continue
             why=exclusion(entry.name)
-            if why=="credential" and count:
+            if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
                 top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
             if why or folder==root and omit(entry.name):
                 skip(path,why or "home or platform exclusion")
@@ -147,9 +147,11 @@ def walk(root,omit):
                 info=os.lstat(path)
                 if folder_too:
                     if info.st_dev!=device: missed(path,"another file system")
-                    else: stack.append((path,count and not inside(path,entry.name)))
+                    else:
+                        if inside(path,entry.name): skip(path,"dependency cache")
+                        stack.append((path,count and not inside(path,entry.name)))
                     continue
-            except FileNotFoundError: continue
+            except FileNotFoundError: missed(path,"disappeared during scan"); continue
             except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
             if path in declared: skip(path,"declared output"); continue
             if max(info.st_mtime,info.st_ctime)<=since: skip(path,"predates lease"); continue
@@ -160,7 +162,9 @@ walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: name in (".local",".config") or name==".git")
 if shm not in (work,home): walk(shm,lambda name: False)
 while queue:
-    if left()<=0: missed(queue[0][0],"no time left"); break
+    if left()<=0:
+        for pending,_ in queue: missed(pending,"no time left")
+        break
     check(*queue.pop())
 lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
 if saving:

@@ -13,13 +13,15 @@ import tempfile
 import time
 
 from filelock import FileLock
+from httpx import TransportError
 
 from .guest_kit import save_collect
 from .save_restore import prepare_restore
 from .compute_checkpoint import check_machine, read_part, run_in_target
-from .compute_draft import operation, require
+from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
-from .compute_unsaved import LOOK
+from .compute_unsaved import LOOK, LOOK_S
+from .fileio import restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
@@ -53,32 +55,36 @@ def path_of(item):
     path = item["path"]
     parts = path.split("/")
     require(
-        parts[0] in ("workspace", "home", "shm", "external")
-        and all(
-            p
-            and p not in (".", "..")
-            and p.rstrip(". ").casefold() != ".git"
-            and ":" not in p
-            and "\\" not in p
-            and "\0" not in p
-            for p in parts
-        ),
+        parts[0] in ("workspace", "home", "shm", "external", "patches")
+        and all(p and p not in (".", "..") and p.rstrip(". ").casefold() != ".git" and "\0" not in p for p in parts),
         "Invalid recovery path.",
     )
     return path
 
 
 def artifacts(manifest):
+    leaves = {path_of(file) for file in manifest["files"]}
+    repos = {path_of(repo) for repo in manifest["repositories"]}
+    require(len(leaves) == len(manifest["files"]) and not leaves & repos, "Duplicate recovery paths.")
+    for path in leaves | repos:
+        parts = path.split("/")
+        require(not any("/".join(parts[:i]) in leaves for i in range(1, len(parts))), "Conflicting recovery paths.")
     for file in manifest["files"]:
-        path_of(file)
         require(type(file["mode"]) is int and 0 <= file["mode"] <= 0o777, "Invalid file mode.")
         yield file
     for repo in manifest["repositories"]:
-        path_of(repo)
         yield from repo["bundles"]
         for name in ("staged", "unstaged"):
             if name in repo:
                 yield repo[name]
+
+
+def cached(path, size):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
+        return None
+    with path.open("rb") as source:
+        value = source.read(size + 1)
+    return value if len(value) == size and hashlib.sha256(value).hexdigest() == path.name else None
 
 
 def download(manifest, directory, fetch, deadline):
@@ -92,13 +98,21 @@ def download(manifest, directory, fetch, deadline):
         require(total <= save_collect.TOTAL_LIMIT, "Total save size exceeded.")
         blocks = item["blocks"]
         require(len(blocks) == (size + save_collect.BLOCK - 1) // save_collect.BLOCK, "Invalid block count.")
+        require(all(DIGEST.fullmatch(block) for block in blocks), "Invalid block digest.")
+        if cached(directory / digest, size) is not None:
+            continue
         value = bytearray()
         for block in blocks:
             seconds(deadline)
-            require(DIGEST.fullmatch(block), "Invalid block digest.")
             length = min(save_collect.BLOCK, size - len(value))
-            value.extend(checked(fetch(block, length), length, block))
-        atomic(directory / digest, checked(value, size, digest))
+            data = cached(directory / block, length)
+            if data is None:
+                data = checked(fetch(block, length), length, block)
+                atomic(directory / block, data)
+            value.extend(data)
+        checked(value, size, digest)
+        if blocks != [digest]:
+            atomic(directory / digest, value)
 
 
 def verify_repos(manifest, objects, deadline):
@@ -106,10 +120,10 @@ def verify_repos(manifest, objects, deadline):
         fmt = repo["format"]
         require(fmt in ("sha1", "sha256"), "Invalid Git object format.")
         oid = re.compile("[0-9a-f]{%d}" % (40 if fmt == "sha1" else 64))
-        ids = [*repo["refs"].values(), *repo["stashes"], *repo["shallow"]]
+        ids = [*repo["refs"].values(), *repo["stashes"]]
         if repo["head"]:
             ids.append(repo["head"])
-        require(all(oid.fullmatch(x) for x in ids), "Invalid Git object name.")
+        require(all(oid.fullmatch(x) for x in [*ids, *repo["shallow"]]), "Invalid Git object name.")
         with tempfile.TemporaryDirectory(dir=objects.parent) as stage:
 
             def git(*args):
@@ -121,7 +135,7 @@ def verify_repos(manifest, objects, deadline):
                     timeout=seconds(deadline),
                 )
 
-            git("init", "--bare", "--object-format=" + fmt)
+            git("init", "--bare", "--template=", "--object-format=" + fmt)
             if repo["shallow"]:
                 (Path(stage) / "shallow").write_text("\n".join(repo["shallow"]) + "\n")
             for bundle in repo["bundles"]:
@@ -129,16 +143,18 @@ def verify_repos(manifest, objects, deadline):
                 git("bundle", "verify", path)
                 git("bundle", "unbundle", path)
             for ref in [*repo["refs"], *([repo["branch"]] if repo["branch"] else [])]:
-                require(ref.startswith(("refs/heads/", "refs/tags/", "refs/rescue/")), "Invalid recovery ref.")
+                require(
+                    ref.startswith(("refs/heads/", "refs/tags/", "refs/remotes/", "refs/rescue/")),
+                    "Invalid recovery ref.",
+                )
                 git("check-ref-format", ref)
             if ids:
-                git("fsck", "--connectivity-only", "--no-reflogs", *set(ids) - set(repo["shallow"]))
-                for tip in set(ids) - set(repo["shallow"]):
+                git("fsck", "--connectivity-only", "--no-reflogs", *set(ids))
+                for tip in set(ids):
                     git("cat-file", "-e", tip)
 
 
 def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
-    from .compute_lifecycle import check_row
     from .errors import BridgeError
 
     try:
@@ -154,6 +170,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             marker = dest / ".lease"
             if not marker.exists():
                 require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
+                require(restrict_to_owner(dest), "Cannot protect save directory.")
                 atomic(marker, worker.encode())
             require(marker.read_bytes() == worker.encode(), "This directory holds another lease.")
             check_machine(manager, worker, row)
@@ -167,14 +184,15 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
 
             def fetch(name, size):
                 seconds(deadline)
-                return read_part(manager, worker, row, remote + "/" + name, size)
+                return read_part(manager, worker, row, remote + "/" + name, size, deadline=deadline)
 
             try:
                 response = run_in_target(
                     manager,
                     row,
-                    ["python3", "-IB", "-c", program, json.dumps(outputs), "30", worker],
+                    ["python3", "-IB", "-c", program, json.dumps(outputs), str(LOOK_S), worker],
                     timeout_ms=int(seconds(deadline) * 1000),
+                    deadline=deadline,
                 )
                 require(response.get("exit_code") == 0, "The lease could not finish collecting its work.")
                 receipt = json.loads(response["stdout"])
@@ -186,6 +204,14 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 data = checked(fetch("manifest", size), size, receipt["sha256"])
                 manifest = json.loads(data)
                 require(manifest["version"] == 1 and isinstance(manifest["skipped"], list), "Invalid inventory format.")
+                for item in manifest["skipped"]:
+                    require(
+                        isinstance(item["path"], str)
+                        and isinstance(item["reason"], str)
+                        and type(item["partial"]) is bool,
+                        "Invalid exclusion.",
+                    )
+                partial = any(item["partial"] for item in manifest["skipped"])
                 download(manifest, objects, fetch, deadline)
                 verify_repos(manifest, objects, deadline)
                 check_machine(manager, worker, row)
@@ -196,13 +222,13 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             finally:
                 with suppress(Exception):
                     run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=5000)
-        partial = any(item["partial"] for item in manifest["skipped"])
         return dict(
             state="partial" if partial else "saved",
             handle=worker,
             path=str(dest),
             manifest=str(dest / "manifest.json"),
+            restore_argv=[str(dest / "restore.sh"), "EMPTY_DIRECTORY"],
             skipped=len(manifest["skipped"]),
         ), 2 if partial else 0
-    except (BridgeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+    except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         return dict(state="failed", detail=str(exc), handle=lease), 1

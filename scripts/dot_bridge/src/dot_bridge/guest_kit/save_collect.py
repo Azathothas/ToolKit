@@ -78,17 +78,39 @@ class Collection:
                 return str(Path(label) / path.relative_to(root))
         return str(Path("external") / path.relative_to("/"))
 
+    def link(self, path, parent, before):
+        target = os.readlink(path.name, dir_fd=parent)
+        resolved = (path.parent / target).resolve()
+        if os.path.isabs(target) or not any(
+            path.is_relative_to(root) and resolved.is_relative_to(root) for root in self.scan["roots"]
+        ):
+            self.omit(path, "symbolic link outside saved tree")
+            return
+        if signature(before) != signature(path.lstat()):
+            raise ValueError("changed during read")
+        self.manifest["files"].append(
+            dict(path=self.location(path), mode=0o777, type="symlink", **self.artifact(os.fsencode(target)))
+        )
+
+    def exclusion(self, path):
+        if any(path == output or output in path.parents for output in self.scan["declared"]):
+            return "declared output"
+        return self.scan["path_exclusion"](path)
+
     def file(self, path):
         try:
-            reason = self.scan["path_exclusion"](path)
+            reason = self.exclusion(path)
             if reason:
                 self.omit(path, reason)
                 return
             self.remaining()
             with parent_directory(path) as parent:
                 before = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISLNK(before.st_mode):
+                    self.link(path, parent, before)
+                    return
                 if not stat.S_ISREG(before.st_mode):
-                    self.omit(path, "symbolic link" if stat.S_ISLNK(before.st_mode) else "special file")
+                    self.omit(path, "special file")
                     return
                 if before.st_size > FILE_LIMIT:
                     raise ValueError("one-file size limit")
@@ -103,7 +125,7 @@ class Collection:
             self.manifest["files"].append(
                 dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self.omit(path, str(exc), True)
 
     def git(self, repo, *args, env=None, output=None, data=None, optional=False):
@@ -139,8 +161,8 @@ class Collection:
 
         fmt = git("rev-parse", "--show-object-format").decode().strip()
         shadow = scratch / "history"
-        self.git(scratch, "init", "--bare", "--object-format=" + fmt, str(shadow))
-        objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip(b"\n")
+        self.git(scratch, "init", "--bare", "--template=", "--object-format=" + fmt, str(shadow))
+        objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects")[:-1]
         # Use an environment variable so object directories with a newline also work.
         env = dict(os.environ, GIT_OBJECT_DIRECTORY=os.fsdecode(objects))
 
@@ -165,17 +187,29 @@ class Collection:
             git("rev-list", "--reflog", "--not", "--all", *([row["head"]] if row["head"] else [])).decode().splitlines()
         )
         row["refs"].update({"refs/rescue/" + oid: oid for oid in extra})
+        for ref, oid in list(row["refs"].items()):
+            if ref.startswith("refs/tags/") and isolated("cat-file", "-t", oid + "^{}").strip() != b"commit":
+                self.omit(str(repo) + " " + ref, "tag has no commit tree to inspect", True)
+                del row["refs"][ref]
         tips = sorted(set(filter(None, [*row["refs"].values(), row["head"], *row["stashes"]])))
         row["bundles"] = []
         if not tips:
             return
-        for tree in sorted(set(git("log", "--format=%T", *tips).splitlines())):
-            for name in git("ls-tree", "-rz", "--name-only", tree).split(b"\0"):
-                reason = self.scan["path_exclusion"](Path(os.fsdecode(name)))
-                if reason:
-                    self.omit(repo / os.fsdecode(name), reason + " in Git history", True)
-                    row["withheld"] = True
-        if row.get("withheld"):
+        excluded = set()
+        for tree in sorted(set(isolated("log", "--format=%T", *tips).splitlines())):
+            for entry in isolated("ls-tree", "-rzl", tree).split(b"\0"):
+                if not entry:
+                    continue
+                header, raw = entry.split(b"\t", 1)
+                name = os.fsdecode(raw)
+                size = header.split()[-1]
+                reason = self.scan["path_exclusion"](Path(name))
+                if size.isdigit() and int(size) > FILE_LIMIT:
+                    reason = "one-file size limit"
+                if reason and name not in excluded:
+                    self.omit(repo / name, reason + " in Git history", True)
+                    excluded.add(name)
+        if excluded:
             raise ValueError("repository history contains excluded paths")
         # The base bundle makes the local-only bundle independently recoverable offline.
         local = git("rev-list", "--boundary", *tips, "--not", "--remotes").decode().splitlines()
@@ -183,6 +217,12 @@ class Collection:
         for tip in tips:
             if git("for-each-ref", "--count=1", "--contains", tip, "refs/remotes"):
                 base.add(tip)
+        if base:
+            available = set(git("rev-list", *sorted(base)).splitlines())
+            for entry in git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").splitlines():
+                ref, oid = entry.split(b" ")
+                if oid in available:
+                    row["refs"][os.fsdecode(ref)] = oid.decode()
         for kind, ids in (("base", sorted(base)), ("local", tips)):
             refs = []
             for oid in ids:
@@ -197,31 +237,56 @@ class Collection:
             )
             if bundle.stat().st_size > FILE_LIMIT:
                 raise ValueError("bundle size limit")
-            row["bundles"].append(self.artifact(bundle.read_bytes()))
+            row["bundles"].append(dict(kind=kind, **self.artifact(bundle.read_bytes())))
 
     def changes(self, repo, scratch, row):
         index = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")[:-1]))
         env = dict(os.environ, GIT_INDEX_FILE=str(scratch / "index"), GIT_LITERAL_PATHSPECS="1")
-        if index.exists():
+        index_before = signature(index.stat()) if index.exists() else None
+        if index_before:
             shutil.copyfile(index, env["GIT_INDEX_FILE"])
 
         def git(*args, **kw):
             return self.git(repo, *args, env=env, **kw)
 
+        for name in git("ls-files", "-oz", "--exclude-standard").split(b"\0"):
+            if name and not name.endswith(b"/"):
+                self.file(repo / os.fsdecode(name))
+        for name in git("ls-files", "-oiz", "--directory", "--exclude-standard").split(b"\0"):
+            if name:
+                self.omit(repo / os.fsdecode(name), "git ignored")
+
+        if git("ls-files", "--unmerged", "-z"):
+            raise ValueError("unmerged index")
         flags = git("ls-files", "-vz").split(b"\0")
         for entry in flags:
             if entry and (entry[:1] == b"S" or entry[:1].islower()) and os.path.lexists(repo / os.fsdecode(entry[2:])):
                 git("update-index", "--no-assume-unchanged", "--", entry[2:])
                 git("update-index", "--no-skip-worktree", "--", entry[2:])
         for kind, extra in (("staged", ["--cached"]), ("unstaged", [])):
-            options = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", *extra]
+            options = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", *extra]
             names = git(*options, "--name-only", "-z").split(b"\0")
             allowed = []
+            before = {}
             for name in filter(None, map(os.fsdecode, names)):
-                why = self.scan["path_exclusion"](Path(name))
+                why = self.exclusion(repo / name)
                 if why:
                     self.omit(repo / name, why)
                 else:
+                    path = repo / name
+                    info = path.lstat() if os.path.lexists(path) else None
+                    if kind == "unstaged" and info and info.st_size > FILE_LIMIT:
+                        self.omit(path, "one-file size limit", True)
+                        continue
+                    if kind == "staged":
+                        size = git("ls-files", "--stage", "--", name)
+                        if size and not size.startswith(b"160000 "):
+                            size = int(git("cat-file", "-s", size.split()[1]))
+                            if size > FILE_LIMIT:
+                                self.omit(path, "one-file size limit", True)
+                                # An unstaged patch on top of this index would have a missing base.
+                                raise ValueError("staged file exceeds size limit")
+                    before[path] = signature(info) if info else None
                     allowed.append(name)
             if allowed:
                 patch = scratch / kind
@@ -229,13 +294,19 @@ class Collection:
                     git(*options, "--binary", "--full-index", "--", *allowed, output=out)
                 if patch.stat().st_size > FILE_LIMIT:
                     raise ValueError("patch size limit")
+                for path, original in before.items():
+                    if original != (signature(path.lstat()) if os.path.lexists(path) else None):
+                        self.omit(path, "changed during read", True)
+                        raise ValueError("worktree changed while collecting patches")
                 row[kind] = self.artifact(patch.read_bytes())
-        for name in git("ls-files", "-oz", "--exclude-standard").split(b"\0"):
-            if name and not name.endswith(b"/"):
-                self.file(repo / os.fsdecode(name))
-        for name in git("ls-files", "-oiz", "--directory", "--exclude-standard").split(b"\0"):
-            if name:
-                self.omit(repo / os.fsdecode(name), "git ignored")
+        if index_before != (signature(index.stat()) if index.exists() else None):
+            raise ValueError("index changed during read")
+        if row.get("head", "") != git("rev-parse", "-q", "--verify", "HEAD", optional=True).decode().strip():
+            raise ValueError("HEAD changed during read")
+
+    @staticmethod
+    def problem(exc):
+        return "time limit" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
 
     def collect(self):
         for found in self.scan["lost"]:
@@ -252,12 +323,26 @@ class Collection:
                 )
                 with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
                     scratch = Path(temporary)
-                    self.history(repo, scratch, row)
+                    history = True
+                    try:
+                        self.history(repo, scratch, row)
+                    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                        self.omit(repo, "Git history: " + self.problem(exc), True)
+                        history = False
                     if not row["bare"]:
-                        self.changes(repo, scratch, row)
-                self.manifest["repositories"].append(row)
+                        try:
+                            self.changes(repo, scratch, row)
+                        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                            self.omit(repo, "worktree: " + self.problem(exc), True)
+                if history:
+                    self.manifest["repositories"].append(row)
+                else:
+                    for kind in ("staged", "unstaged"):
+                        if kind in row:
+                            path = "patches/" + row["path"] + "/" + kind + ".patch"
+                            self.manifest["files"].append(dict(path=path, mode=0o600, **row[kind]))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                self.omit(repo, str(exc) if not isinstance(exc, subprocess.TimeoutExpired) else "time limit", True)
+                self.omit(repo, self.problem(exc), True)
         for path in self.scan["loose"]:
             self.file(path)
         return self.manifest
@@ -272,7 +357,9 @@ def prepare(directory, scanner, credentials):
     if shutil.which("ionice"):
         subprocess.run(["ionice", "-c3", "-p", str(os.getpid())], capture_output=True)
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
-    os.environ.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+    os.environ.update(
+        GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1"
+    )
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials)
     exec(scanner, scope)

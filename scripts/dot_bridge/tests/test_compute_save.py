@@ -44,7 +44,7 @@ def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
         return dict(exit_code=proc.returncode, stdout=proc.stdout.decode(), stderr=proc.stderr.decode())
 
     monkeypatch.setattr(manager.service, "execute", execute)
-    monkeypatch.setattr(manager.service, "read_file", lambda env, path: Path(path).read_bytes())
+    monkeypatch.setattr(manager.service, "read_file", lambda env, path, **kwargs: Path(path).read_bytes())
     monkeypatch.setattr(compute_guest, "direct", lambda manager, row, argv, **kw: execute(None, argv, **kw))
     monkeypatch.setattr(compute_checkpoint, "machine_proof", lambda *args: None)
     monkeypatch.setattr(compute_save, "check_machine", lambda *args: None)
@@ -92,10 +92,13 @@ def test_history_with_a_deleted_credential_is_withheld(machine):
     git(repo, "commit", "-qm", "add")
     git(repo, "rm", ".env")
     git(repo, "commit", "-qm", "delete")
+    (repo / "notes").touch()
+    (repo / "a").write_text("changed")
     code, report = machine.save()
     assert code == 2, report
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
     assert not manifest["repositories"]
+    assert {f["path"] for f in manifest["files"]} == {"workspace/repo/notes", "patches/workspace/repo/unstaged.patch"}
     assert any(item["path"].endswith("/.env") for item in manifest["skipped"])
 
 
@@ -128,6 +131,8 @@ def test_restore_messy_home(machine, tmp_path):
     git(third, "commit", "-qm", "detached", "--allow-empty")
     (machine.shm / "note").write_text("loose\n")
     (machine.work / "outside").symlink_to(src / "a")
+    (machine.shm / "alias").symlink_to("note")
+    (machine.home / r"notes:one\two").touch()
     moving = machine.work / "being edited"
     moving.write_bytes(b"first")
     # Interpose at the open file descriptor so the change is deterministic on both transports.
@@ -178,11 +183,108 @@ moving = Path("""
             ("reflog", "show", "--format=%H", "refs/stash") if before == main else ("rev-list", "HEAD"),
         ):
             assert git_bytes(before, *args) == git_bytes(after, *args)
+    assert git_bytes(restored / "workspace" / shallow.name, "rev-parse", "origin/main") == git_bytes(
+        shallow, "rev-parse", "origin/main"
+    )
     app = restored / "workspace" / main.name
     assert git_bytes(app, "rev-parse", "refs/rescue/" + lost).strip().decode() == lost
     assert git_bytes(app, "rev-parse", "another") == git_bytes(main, "rev-parse", "another")
     assert (app / "odd\n name").stat().st_mode == (main / "odd\n name").stat().st_mode
+    assert (restored / "home" / r"notes:one\two").read_bytes() == b""
+    assert os.readlink(restored / "shm/alias") == "note"
     assert (restored / "shm/note").read_bytes() == b"loose\n"
     assert not (restored / "workspace/being edited").exists()
     assert not os.path.lexists(restored / "workspace/outside")
     assert subprocess.run([machine.dest / "restore.sh", restored]).returncode != 0
+
+
+def test_retry_after_broken_transfer_reuses_only_verified_bytes(machine, monkeypatch):
+    import hashlib
+    from dot_bridge.guest_kit.save_collect import BLOCK
+    from dot_bridge.errors import BridgeError
+
+    note = machine.work / "note"
+    note.write_text("previous")
+    assert machine.save()[0] == 0
+    previous = (machine.dest / "manifest.json").read_bytes()
+    a, b = b"a" * BLOCK, b"b" * BLOCK
+    note.write_bytes(a + b)
+    digest = lambda data: hashlib.sha256(data).hexdigest()
+    read = compute_save.read_part
+    requests = []
+    broken = True
+
+    def interrupt(manager, worker, row, path, size, **kwargs):
+        name = Path(path).name
+        if name != "manifest":
+            requests.append(name)
+            if broken and name == digest(b):
+                raise BridgeError("connection lost", code="env_integrity")
+        return read(manager, worker, row, path, size, **kwargs)
+
+    monkeypatch.setattr(compute_save, "read_part", interrupt)
+    code, report = machine.save()
+    assert code == 1 and report["state"] == "failed"
+    assert (machine.dest / "manifest.json").read_bytes() == previous
+    assert not (machine.dest / "objects" / digest(a + b)).exists()
+    broken = False
+    requests.clear()
+    assert machine.save()[0] == 0
+    assert requests == [digest(b)]
+    requests.clear()
+    assert machine.save()[0] == 0
+    assert not requests
+    # Truncated local data and a bad cached block cannot be reused.
+    for data in (a + b, b):
+        (machine.dest / "objects" / digest(data)).write_bytes(b"bad")
+    assert machine.save()[0] == 0
+    assert requests == [digest(b)]
+    assert (machine.dest / "objects" / digest(a + b)).read_bytes() == a + b
+
+
+def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
+    repo = repository(machine.work / "repo", tmp_path / "upstream")
+    git(repo, "commit", "--allow-empty", "-qm", "local")
+    local = git_bytes(repo, "rev-parse", "HEAD").strip().decode()
+    git(repo, "reset", "--hard", "origin/main")
+    code, report = machine.save()
+    assert code == 0, report
+    (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert row["refs"]["refs/rescue/" + local] == local and len(row["bundles"]) == 2
+
+
+def test_matching_transport_hash_cannot_certify_a_broken_bundle(machine):
+    repository(machine.work / "repo")
+    machine.instrument.program = """
+original_artifact = Collection.artifact
+def corrupt_bundle(self, data):
+    if data.startswith(b'# v2 git bundle'):
+        data = data[:-12]
+    return original_artifact(self, data)
+Collection.artifact = corrupt_bundle
+"""
+    code, report = machine.save()
+    assert code == 1 and report["state"] == "failed"
+    assert not (machine.dest / "manifest.json").exists()
+
+
+def test_limits_and_pruned_directories_are_named(machine):
+    (machine.work / "build").mkdir()
+    (machine.work / "build/result").write_text("generated")
+    (machine.home / ".cache").mkdir()
+    (machine.work / "outputs").mkdir()
+    (machine.work / "large").write_bytes(b"123456789")
+    (machine.work / "first").write_bytes(b"12345")
+    (machine.work / "second").write_bytes(b"67890")
+    machine.instrument.program = "FILE_LIMIT = 8\nTOTAL_LIMIT = 9"
+    # Keep the system limit for writing the inventory independent of this tiny payload limit.
+    machine.instrument.program += "\nimport resource\nresource.setrlimit = lambda *args: None"
+    code, report = machine.save()
+    assert code == 2, report
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    reasons = {Path(item["path"]).name: item["reason"] for item in manifest["skipped"]}
+    assert reasons["large"] == "one-file size limit"
+    assert reasons["outputs"] == "declared output"
+    assert reasons[".cache"] == reasons["build"] == "build or cache"
+    assert "total size limit" in reasons.values()
+    assert len(manifest["files"]) == 1

@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import posixpath
 from pathlib import Path
 from shlex import quote
 import tarfile
@@ -42,6 +43,9 @@ g() { git -c core.hooksPath=/dev/null -c core.autocrlf=false -C "$repo" "$@"; }
 
 
 def commands(manifest):
+    names = [entry["path"] for group in ("files", "repositories") for entry in manifest[group]]
+    if any(":" in name or "\\" in name for name in names):
+        yield 'if [ "${OS:-}" = Windows_NT ]; then echo "These names require a POSIX filesystem." >&2; exit 1; fi'
     for row in sorted(manifest["repositories"], key=lambda r: r["path"].count("/")):
         yield "repo=" + quote(row["path"])
         yield 'safe_path "$repo"'
@@ -87,7 +91,15 @@ def prepare_restore(dest, manifest, data, atomic):
                     item = tarfile.TarInfo(file["path"])
                     item.mode, item.size = file["mode"], file["bytes"]
                     with (dest / "objects" / file["sha256"]).open("rb") as stream:
-                        archive.addfile(item, stream)
+                        if file.get("type") == "symlink":
+                            target = os.fsdecode(stream.read())
+                            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(item.name), target))
+                            if resolved.split("/")[0] != item.name.split("/")[0]:
+                                raise ValueError("Link target outside recovery tree.")
+                            item.type, item.linkname, item.size = tarfile.SYMTYPE, target, 0
+                            archive.addfile(item)
+                        else:
+                            archive.addfile(item, stream)
             (directory / "steps").write_bytes(os.fsencode("\n".join(commands(manifest)) + "\n"))
             directory.rename(recipe)
     atomic(dest / "restore.sh", START.encode(), 0o700)

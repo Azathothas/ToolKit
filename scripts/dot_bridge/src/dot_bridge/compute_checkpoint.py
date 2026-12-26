@@ -124,7 +124,7 @@ _export_route = ContextVar("guest_export_route", default=None)
 HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 
 
-def run_in_target(manager, row, argv, **kwargs):
+def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
     member = row["compute"]
     guest = "guest_options" in member
     from .compute_admission import FAILURES, issue, record_failure, unavailable, withdraw
@@ -138,6 +138,10 @@ def run_in_target(manager, row, argv, **kwargs):
         routes.remove(preferred)
         routes.insert(0, preferred)
     for index, route in enumerate(routes):
+        if deadline is not None:
+            left = int((deadline - time.monotonic()) * 1000)
+            require(left > 0, "Save transfer time limit reached.")
+            kwargs["timeout_ms"] = min(kwargs.get("timeout_ms", left), left)
         try:
             if route == "exec":
                 if guest:
@@ -197,12 +201,20 @@ def machine_proof(manager, worker, row):
     proof(manager, worker, row, running=True, ending=row.get("state") == "cleanup_pending")
 
 
-def read_part(manager, worker, row, path, size):
+def read_part(manager, worker, row, path, size, *, deadline=None):
+    def remaining(default):
+        if deadline is None:
+            return default
+        seconds = deadline - time.monotonic()
+        require(seconds > 0, "Save transfer time limit reached.")
+        return min(default, seconds)
+
     if "guest_options" not in row["compute"]:
         from .compute_admission import FAILURES, unavailable
 
         try:
-            return manager.service.read_file(row["environment_id"], path)
+            options = {"timeout": remaining(120)} if deadline is not None else {}
+            return manager.service.read_file(row["environment_id"], path, **options)
         except FAILURES as exc:
             if not unavailable(exc):
                 raise
@@ -217,7 +229,8 @@ def read_part(manager, worker, row, path, size):
             row,
             ["python3", "-IB", "-c", READ_RANGE, path, str(len(result)), str(length), str(size)],
             output_bytes_cap=4 * ((length + 2) // 3) + 256,
-            timeout_ms=45_000,
+            timeout_ms=max(1, int(remaining(45) * 1000)),
+            **({"deadline": deadline} if deadline is not None else {}),
         )
         require(reply.get("exit_code") == 0, "Checkpoint range read failed.")
         chunk = base64.b64decode(reply["stdout"], validate=True)
