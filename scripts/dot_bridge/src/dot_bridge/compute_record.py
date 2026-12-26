@@ -188,6 +188,7 @@ class LeaseBusy(Timeout):
 
 
 _current = ContextVar("lease_work", default=None)
+waiting = ContextVar("lease_waiting", default=None)  # What a user who waits reads each minute (compute_repeat.minutes).
 
 
 in_timer = False  # This process is the lease timer. Its notes say so, and only it may be named as one to end.
@@ -202,6 +203,8 @@ def step(text, **facts):
     """Say what the work of this thread does now. A waiting `up --resume` shows it."""
     if leaving.is_set():
         raise HandedOver
+    if (now := waiting.get()) is not None:
+        now["step"] = text
     if (work := _current.get()) is not None:
         work.write(step=text, **facts)
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from test_cloud_worker_env import ready_config
 
-from dot_bridge import cli, container_lock
+from dot_bridge import cli, compute_record, compute_repeat, container_lock
 from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_configurations as configurations
@@ -229,6 +229,79 @@ def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account)
     )
 
 
+def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account, monkeypatch):
+    """Seen live: 5 minutes for the image and 7 for the guest without one word."""
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse[BASE] = held(BASE)
+    make, begin = configurations.cloudenv_command, account.start
+
+    def slowly(*args, **options):
+        time.sleep(0.4)  # One call of the service.
+        return make(*args, **options)
+
+    def start(**options):
+        if options["compute_config"] != BASE:
+            compute_record.step("checking the portal route")
+            time.sleep(0.4)
+        return begin(**options)
+
+    monkeypatch.setattr(configurations, "cloudenv_command", slowly)
+    account.start = start
+    account.up("--add-configuration")
+    waited = [line for line in account.said if line.startswith("Still ")]
+    assert waited[0] == "Still making the image, 1 min so far (usually 4 to 6)"
+    assert waited[-1] == "Still starting the machine: checking the portal route, 1 min so far (usually 4 to 6)"
+    count = len(account.said)
+    time.sleep(0.2)
+    assert len(account.said) == count  # None comes after the result.
+
+
+def test_the_line_counts_the_minutes_and_needs_somebody_who_reads(monkeypatch):
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    said = []
+    with compute_repeat.minutes(said.append):
+        time.sleep(0.15)
+        assert not said  # Nothing long has begun.
+        compute_repeat.phase("starting the machine", admission.start_time(guest=True))
+        compute_record.waiting.get()["phase"] = ("starting the machine", time.monotonic() - 180, "7 to 10")
+        time.sleep(0.2)
+    assert set(said) == {"Still starting the machine, 3 min so far (usually 7 to 10)"}
+    with compute_repeat.minutes(None):  # As for a caller that shows no progress.
+        compute_repeat.phase("starting the machine", "7 to 10")
+        assert compute_record.waiting.get() is None
+
+    def closed(text):
+        raise OSError("the terminal is gone")
+
+    with compute_repeat.minutes(closed):
+        compute_repeat.phase("starting the machine", "7 to 10")
+        time.sleep(0.15)
+
+
+@pytest.mark.parametrize("made", [True, False])
+def test_after_a_failed_image_the_next_step_is_the_command_that_goes_on_with_it(account, monkeypatch, made):
+    """Seen live: `compute reap` was advised, and it refuses the container of a build."""
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse[BASE] = held(BASE)
+    name, handle = f"{BASE} 2", HANDLES[-1]
+
+    def fail(asb, home, verb, *, config_name, timeout_s):
+        journal = cwe._snapshot_pending(home, config_name)
+        journal.write_text(json.dumps({"config": "asenvcfg_new"} if made else {}))
+        account.rows[handle] = {"state": "cleanup_pending", "mode": "draft"}  # The container of the build.
+        cleanup = {"worker": handle, "state": "cleanup_pending"}
+        raise BridgeError("The file is in use.", code="local_io", details={"cleanup": cleanup})
+
+    monkeypatch.setattr(configurations, "cloudenv_command", fail)
+    account.record = lambda worker: account.rows.get(worker)
+    out, code = account.up("--add-configuration")
+    assert code == 1 and "The file is in use" in out["detail"], out
+    assert out["next_argv"][3:] == ["cloudenv", "update" if made else "create", "--config-name", name, "--json"]
+
+
 def test_the_option_adds_nothing_while_one_is_free(account):
     account.publish(BASE, f"{BASE} 2")
     account.lease(BASE)
@@ -256,7 +329,8 @@ def test_an_interrupted_addition_is_finished_before_another_one(account, monkeyp
     working = configurations.cloudenv_command
     monkeypatch.setattr(configurations, "cloudenv_command", interrupted)
     out, code = account.up("--add-configuration")
-    assert code == 1 and out["next_argv"] == ["cloudenv", f"{BASE} 2"] and account.starts == [BASE, BASE]
+    assert code == 1 and out["next_argv"][-4:] == ["create", "--config-name", f"{BASE} 2", "--json"], out
+    assert account.starts == [BASE, BASE]
     monkeypatch.setattr(configurations, "cloudenv_command", working)
     account.up("--add-configuration")
     assert [name for _, name, _ in account.created] == [f"{BASE} 2"] and account.starts[-1] == f"{BASE} 2"
