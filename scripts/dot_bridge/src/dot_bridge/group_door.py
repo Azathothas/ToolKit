@@ -39,7 +39,7 @@ SYSTEMD = Path("/run/systemd/system")
 CONFIG_LINE = b"Include dot-bridge-group.conf\n"
 LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
-CONNECTIONS = 64  # The node of podnet beta.29 takes 16, so that one counts.
+CONNECTIONS = 64  # The node of podnet takes 16, so that one counts.
 UNREACHED = 69  # EX_UNAVAILABLE, also of podnet: no session was opened, and nothing of ssh was read.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
 CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
@@ -368,6 +368,14 @@ def dial(name):
         began = time.monotonic()
         argv = way_in(pair, TOP / "tokens" / name)  # A Ctrl-C of the terminal must not cut it either.
         child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(2)
+        if child.returncode is None:
+            # A session, so no further try needs them. When the other machine ends it, podnet closes its output and
+            # waits for the end of its input. ssh sees that end only if nobody else holds the output.
+            nothing = os.open(os.devnull, os.O_RDWR)
+            os.dup2(nothing, 0)
+            os.dup2(nothing, 1)
         said = child.stderr.read().decode(errors="replace")
         code, now = child.wait(), time.monotonic()
         if code != UNREACHED or now - began > 2 or now > until:

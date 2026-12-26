@@ -64,8 +64,13 @@ elif verb == "connect":
     s = socket.socket(socket.AF_UNIX)
     try: s.connect(str(relay / words[0]))
     except OSError: print("podnet: node offline", file=sys.stderr); sys.exit(69)
-    threading.Thread(target=lambda: (carry(lambda n: os.read(0, n), s.sendall), s.shutdown(1)), daemon=True).start()
-    carry(s.recv, lambda data: os.write(1, data)); time.sleep(0.3)
+    def out():
+        try: carry(lambda n: os.read(0, n), s.sendall); s.shutdown(1)
+        except OSError: pass
+    way = threading.Thread(target=out, daemon=True); way.start()
+    carry(s.recv, lambda data: os.write(1, data))
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1); way.join()  # The end of the target ends the output only.
+    time.sleep(0.3)
     with (relay / "ended").open("a") as f: f.write("x")
 """
 
