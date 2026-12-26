@@ -1,12 +1,14 @@
 """The platform's own tunnel as one more way to a lease: when it is used, what it never does, and how it looks."""
 
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,6 +19,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from dot_bridge import cli, compute_dial
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_calls as calls
+from dot_bridge import compute_guest_tailnet as tailnet
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_platform as platform
@@ -947,36 +950,134 @@ def test_the_report_names_the_route(client):
     assert out["ssh_argv"][-2:] == ["--route", "platform"] == out["next_argv"][-2:]
 
 
-@pytest.mark.parametrize("answers, ends", [(0, "auto"), (255, "tailnet")])
-def test_the_tailnet_comes_after_both(client, monkeypatch, answers, ends):
-    row = client.m.record(HANDLE)
+def enrolled(m):
+    row = m.record(HANDLE)
     row["compute"]["routes"]["tailnet"] = {"ok": True}
     row["compute"]["guest_node"] = {"node_sha": "x"}
-    client.m._store(HANDLE, row)
-    monkeypatch.setattr("dot_bridge.compute_guest_tailnet.ssh_target", lambda *a: "node")
-    monkeypatch.setattr(admission, "authority_check", lambda *a, **k: nullcontext())
-    client.codes.append(answers)
-    admission.connect(client.m, arguments())
-    assert [route for route, _ in client.ran] == ["auto", ends]
+    m._store(HANDLE, row)
 
 
-@pytest.mark.parametrize("word", ["portal_missing: HTTP 404", "portal_refused: HTTP 403", "missing_package"])
-def test_an_enrolled_guest_goes_on_whatever_the_portal_said(client, monkeypatch, word):
-    """The line is the one of our own ProxyCommand. The portal says nothing about the guest, so its proof stays."""
-    row = client.m.record(HANDLE)
-    row["compute"]["routes"]["tailnet"] = {"ok": True}
-    row["compute"]["guest_node"] = {"node_sha": "x"}
-    client.m._store(HANDLE, row)
-    ran = []
+@pytest.mark.parametrize("captured", [False, True])
+def test_a_guest_in_the_tailnet_is_logged_in_to_once(client, captured):
+    """A login that only looks whether the portal works costs as much as the login itself: 4.4 s of 10.4 (MEASURED)."""
+    enrolled(client.m)
+    client.codes.append(255)
+    ran, more = [], {}
+    if captured:
+        more["capture"] = lambda argv, env: ran.append(argv) or SimpleNamespace(returncode=255)
+    assert admission.connect(client.m, arguments(**more)) == (None, 255)
+    assert (len(ran), client.ran) == ((1, []) if captured else (0, [("auto", f"{HANDLE}.dbr")]))
 
-    def ssh(manager, worker, row, route, command, **kwargs):
-        ran.append(route)
-        said = f"dot_bridge compute proxy: {word}. Trying again does not help.\nConnection closed by UNKNOWN port 65535"
-        return subprocess.CompletedProcess([], 0 if route == "tailnet" else 255, b"", said.encode())
 
-    monkeypatch.setattr(session, "ssh", ssh)
-    assert admission.connect(client.m, arguments()) == (None, 0)
-    assert ran == ["auto", "tailnet"] and "proof" in client.record()
+# --- the tailnet of an enrolled guest, behind both --------------------------------------------------------------------
+
+
+@pytest.fixture
+def server():
+    """An SSH server as far as `Wire` looks: it speaks first. Then it answers in capitals until the client is done."""
+    door = socket.create_server(("127.0.0.1", 0))
+    seen = SimpleNamespace(port=door.getsockname()[1], first=b"SSH-2.0-guest\r\n", calls=0)
+
+    def serve():
+        with suppress(OSError):
+            while True:
+                taken = door.accept()[0]
+                seen.calls += 1
+                with taken:
+                    for part in (seen.first[:2], seen.first[2:]):
+                        taken.sendall(part)
+                        time_sleep(0.05)
+                    while data := taken.recv(1 << 16):
+                        taken.sendall(data.upper())
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield seen
+    door.close()
+
+
+@pytest.fixture
+def home(server, monkeypatch):
+    """The guest is this server for the tailnet."""
+    monkeypatch.setattr(tailnet, "ssh_target", lambda manager, member: "127.0.0.1")
+    monkeypatch.setattr(tailnet, "SSH_PORT", server.port)
+    monkeypatch.setattr(tailnet.Wire, "name", "tailnet", raising=False)
+    return server
+
+
+@pytest.mark.parametrize("fault", [AWAY, refusal(404), refusal(403), ImportError("needs python-socks")])
+@pytest.mark.parametrize("left_out", [False, True])
+def test_an_enrolled_guest_is_reached_whatever_the_portal_says(lease, tunnel, home, capsys, fault, left_out):  # noqa: F811
+    """The portal says nothing about the guest, so its proof stays."""
+    row = proven(lease, 5)
+    if left_out:
+        row["compute"]["platform"] = {"ok": False, "at": time.time(), "paused_until": time.time() + 60, "fails": 1}
+        lease.m._store(HANDLE, row)
+    enrolled(lease.m)
+    tunnel.portal.side_effect = fault
+    tunnel.connect.side_effect = platform.unreachable("No.")
+    assert session.run_proxy(tunnel.m, HANDLE) == 0
+    assert [way.name for way in tunnel.pumped] == ["tailnet"] and tunnel.connect.call_count == (not left_out)
+    assert capsys.readouterr().err.splitlines()[-1].endswith("Using the tailnet.")
+    assert "proof" in tunnel.record() and "portal_failed" not in tunnel.record().get("platform", {})
+    tunnel.pumped[0].stop()
+
+
+def test_a_portal_that_works_never_asks_the_tailnet(lease, tunnel, monkeypatch):  # noqa: F811
+    proven(lease, 5)
+    enrolled(lease.m)
+    monkeypatch.setattr(tailnet, "ssh_target", Mock(side_effect=AssertionError("the tailnet was asked")))
+    assert session.run_proxy(tunnel.m, HANDLE) == 0 and tunnel.pumped == ["socket"]
+
+
+@pytest.mark.parametrize("wrong", ["no login", "another way"])
+def test_only_a_way_that_passed_its_checks_is_taken(lease, tunnel, home, wrong):  # noqa: F811
+    row = proven(lease, 5)
+    enrolled(lease.m)
+    row = lease.m.record(HANDLE)
+    row["compute"]["routes"]["tailnet"] = {"ok": wrong == "another way"}
+    lease.m._store(HANDLE, row)
+    tunnel.portal.side_effect = refusal(404)
+    tunnel.connect.side_effect = platform.unreachable("No.")
+    assert session.run_proxy(tunnel.m, HANDLE, "portal" if wrong == "another way" else "auto") == 77
+    assert home.calls == 0
+
+
+@pytest.mark.parametrize("why", ["offline", "no ssh"])
+def test_when_all_fail_the_portal_has_the_last_word(lease, tunnel, home, monkeypatch, capsys, why):  # noqa: F811
+    proven(lease, 5)
+    enrolled(lease.m)
+    tunnel.portal.side_effect = refusal(404)
+    tunnel.connect.side_effect = platform.unreachable("No.")
+    if why == "offline":
+        monkeypatch.setattr(tailnet, "ssh_target", Mock(side_effect=ConnectionError("Enrolled peer is offline.")))
+    else:
+        home.first = b"HTTP/1.1 400\r\n"
+    assert session.run_proxy(tunnel.m, HANDLE) == 77 and tunnel.pumped == []
+    said = capsys.readouterr().err
+    assert "the tailnet failed too: " in said and "the platform route failed too: " in said
+    assert said.splitlines()[-1].startswith("dot_bridge compute proxy: portal_missing")
+
+
+def test_two_ways_that_hang_get_the_tailnet_beside_them(race, home, capsys):
+    enrolled(race.m)
+    assert race.run(Way("tunnel", 6.0), Way("portal", 6.0, AWAY)) == 0
+    assert race.pumped == ["tailnet"] and 2.0 <= race.took < 4.0 and race.tunnel.abandon.call_count == 1
+    assert "the portal failed (portal_slow). Using the tailnet." in capsys.readouterr().err
+
+
+def test_the_bytes_over_the_tailnet_arrive_unchanged(home):
+    way, out = tailnet.Wire("127.0.0.1"), io.BytesIO()
+    sent = os.urandom(300_000).lower()
+    assert transport.pump(way, io.BytesIO(sent), out) is None
+    assert out.getvalue() == home.first + sent.upper() and way.sock.fileno() == -1
+
+
+def test_a_connection_that_breaks_is_no_end(home):
+    way, never = tailnet.Wire("127.0.0.1"), threading.Event()
+    way.sock.close()
+    way.sock = Mock(recv=Mock(side_effect=ConnectionResetError))
+    source = SimpleNamespace(read=lambda size: never.wait(5) and b"")
+    assert transport.pump(way, source, io.BytesIO()) == "the connection over the tailnet broke"
 
 
 def test_status_and_ls_show_this_way_like_the_others(dialer):

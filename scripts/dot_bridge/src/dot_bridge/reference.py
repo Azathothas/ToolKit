@@ -2071,9 +2071,9 @@ at first boot instead of reading the disk image again. For write-heavy work such
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
-An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
-fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
-separately pinned container daemon.
+An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. A login
+without `--route` takes the tailnet by itself, beside the others, when the portal and `platform` do not open. Use
+`compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 
 The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
 on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes

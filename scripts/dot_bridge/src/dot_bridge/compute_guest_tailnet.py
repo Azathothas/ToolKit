@@ -3,12 +3,17 @@
 import json
 import re
 import secrets
+import socket
 import time
+from contextlib import suppress
+
+from websockets.exceptions import ConnectionClosedError
 
 from . import compute_session
 from . import tailnet_worker as tw
 from .compute_draft import local, require
 from .compute_record import step
+from .compute_transport import CHUNK
 from .errors import BridgeError
 
 # The owned guest serializes handoff and cancellation through the single armed
@@ -405,6 +410,66 @@ def ssh_target(manager, member):
     return str(address)
 
 
+def certified(member):
+    """The last admission took a login over the tailnet, and the guest still is this device."""
+    found = (member.get("routes") or {}).get("tailnet") or {}
+    return bool(found.get("ok") and (member.get("guest_node") or {}).get("node_sha"))
+
+
+SSH_PORT = 2222  # Where the node of the guest passes connections on to its SSH server.
+WIRE_OPEN_S = 10
+
+
+class Wire:
+    """The bytes of the guest's SSH server over the tailnet of this PC, with the calls of PortalSocket. It is open once
+    that server has spoken: SSH servers speak first. OpenSSH then checks the pinned host key as on every way."""
+
+    lost = None
+
+    def __init__(self, address):
+        self.sock, self.first = socket.create_connection((address, SSH_PORT), timeout=WIRE_OPEN_S), b""
+        try:
+            while len(self.first) < 4 and (part := self.sock.recv(CHUNK)):
+                self.first += part
+            if not self.first.startswith(b"SSH-"):
+                raise ConnectionError("No SSH server answers at the tailnet address of the guest.")
+            self.sock.settimeout(None)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            # A dead network ends the connection after two minutes, as on the platform route.
+            for name, value in (("TCP_KEEPIDLE", 15), ("TCP_KEEPINTVL", 15), ("TCP_KEEPCNT", 8)):
+                with suppress(AttributeError, OSError):
+                    self.sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+        except BaseException:
+            self.sock.close()
+            raise
+
+    def recv(self):
+        data, self.first = self.first, b""
+        try:
+            data = data or self.sock.recv(CHUNK)
+        except OSError:
+            self.lost = "the connection over the tailnet broke"
+        if not data:
+            raise ConnectionClosedError(None, None)  # What `pump` expects of a connection that has ended.
+        return data
+
+    def send(self, data):
+        self.sock.sendall(data)
+
+    def close(self):
+        """No more input."""
+        with suppress(OSError):
+            self.sock.shutdown(socket.SHUT_WR)
+
+    def abandon(self):
+        with suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+
+    def stop(self):
+        self.abandon()
+        self.sock.close()
+
+
 def prepare_route(manager, worker, row, route):
     from .compute_admission import remote
 
@@ -414,7 +479,7 @@ def prepare_route(manager, worker, row, route):
         worker,
         row,
         route,
-        ["sh", "-c", 'exec "$HOME/.dtn/bin/tailscale" serve --bg --tcp=2222 tcp://127.0.0.1:22'],
+        ["sh", "-c", 'exec "$HOME/.dtn/bin/tailscale" serve --bg --tcp=$1 tcp://127.0.0.1:22', "_", str(SSH_PORT)],
     )
 
 

@@ -1244,10 +1244,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "LogLevel=ERROR",
     ]
     if enrolled:
-        from .compute_guest_tailnet import ssh_target
+        from .compute_guest_tailnet import SSH_PORT, ssh_target
 
         host = ssh_target(manager, row["compute"])
-        options[0] = "Port=2222"
+        options[0] = f"Port={SSH_PORT}"
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

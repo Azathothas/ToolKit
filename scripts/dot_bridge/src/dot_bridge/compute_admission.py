@@ -2188,27 +2188,9 @@ def connect(manager, args, *, attempt=0):
         if args.as_json:
             return out, 0
         chosen = derived["route_chosen"]
+        if args.route == "auto" and chosen in ("portal", compute_platform.ROUTE):
+            chosen = "auto"  # The login itself takes another way if the portal is slow or fails (`race`).
         with compute_session.ticket(token):
-            if (
-                not getattr(args, "host", False)
-                and args.route == "auto"
-                and chosen == "portal"
-                and (member.get("routes", {}).get("tailnet") or {}).get("ok")
-            ):
-                try:
-                    with authority_check(manager, worker, row, locked=False):
-                        probe = compute_session.ssh(
-                            manager, worker, row, "auto", ["true"], timeout=20, capture_output=True
-                        )
-                        if probe.returncode == 255:  # OpenSSH got no login. Every route checks the same pinned key.
-                            raise ConnectionError("Portal preflight unavailable.")
-                        require(probe.returncode == 0, "Portal preflight refused.")
-                except FAILURES as exc:
-                    if not unavailable(exc):
-                        raise
-                    chosen = "tailnet"
-            if args.route == "auto" and (chosen == "portal" or derived["route_chosen"] == compute_platform.ROUTE):
-                chosen = "auto"  # The login itself goes on to the platform route if the portal is slow or fails.
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
