@@ -2,6 +2,7 @@
 """Write an offline recovery recipe using only a POSIX shell, Git and tar."""
 
 import hashlib
+import json
 import os
 import posixpath
 from pathlib import Path
@@ -22,7 +23,7 @@ for entry in ./* ./.[!.]* ./..?*; do
         echo 'Restore needs an empty destination directory.' >&2; exit 1
     fi
 done
-IFS='"' read -r unused field unused snapshot unused < "$backup/manifest.json"
+IFS='"' read -r unused field unused snapshot unused a unused archive_hash unused s unused steps_hash unused < "$backup/manifest.json"
 [ "$field" = snapshot ] && [ "${#snapshot}" = 64 ] || exit 1
 case "$snapshot" in *[!a-f0-9]*) exit 1 ;; esac
 recipe="$backup/recipes/$snapshot"
@@ -38,6 +39,16 @@ safe_path() {
     done
 }
 g() { git -c core.hooksPath=/dev/null -c core.autocrlf=false -C "$repo" "$@"; }
+verify() {
+    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum < "$1")
+    else sum=$(shasum -a 256 < "$1"); fi
+    [ "${sum%% *}" = "$2" ] || { echo 'Recovery checksum mismatch.' >&2; exit 1; }
+}
+if [ -n "$a" ]; then
+    [ "$a" = archive_sha256 ] && [ "$s" = steps_sha256 ] || exit 1
+    verify "$recipe/steps" "$steps_hash"
+    verify "$recipe/files.tar" "$archive_hash"
+fi
 . "$recipe/steps"
 """
 
@@ -55,6 +66,7 @@ def commands(manifest):
             db = "$repo" if bare else "$repo/.git"
             yield "printf '%s\\n' " + " ".join(row["shallow"]) + f' > "{db}/shallow"'
         for bundle in row["bundles"]:
+            yield f'verify "$objects/{bundle["sha256"]}" {bundle["sha256"]}'
             yield f'g bundle unbundle "$objects/{bundle["sha256"]}" >/dev/null'
         for ref, oid in row["refs"].items():
             yield "g update-ref " + quote(ref) + " " + oid
@@ -69,6 +81,7 @@ def commands(manifest):
             yield "g read-tree --reset -u HEAD"
         for kind, options in (("staged", "--index"), ("unstaged", "")):
             if kind in row:
+                yield f'verify "$objects/{row[kind]["sha256"]}" {row[kind]["sha256"]}'
                 yield f'g apply --binary --whitespace=nowarn {options} "$objects/{row[kind]["sha256"]}"'
         for name, mode in row.get("modes", {}).items():
             path = quote(row["path"] + "/" + name)
@@ -80,38 +93,50 @@ def commands(manifest):
 
 
 def prepare_restore(dest, manifest, data, atomic):
-    snapshot = hashlib.sha256(data).hexdigest()
     recipes = dest / "recipes"
     recipes.mkdir(mode=0o700, exist_ok=True)
     if recipes.is_symlink():
         raise ValueError("Invalid recipe directory.")
-    recipe = recipes / snapshot
-    if not recipe.exists():
-        with tempfile.TemporaryDirectory(dir=recipes) as staging:
-            # The complete directory is published before the manifest can refer to it.
-            directory = Path(staging) / "recipe"
-            directory.mkdir(mode=0o700)
-            with tarfile.open(directory / "files.tar", "w") as archive:
-                for file in manifest["files"]:
-                    item = tarfile.TarInfo(file["path"])
-                    item.mode, item.size = file["mode"], file["bytes"]
-                    with (dest / "objects" / file["sha256"]).open("rb") as stream:
-                        if "hardlink" in file:
-                            target = file["hardlink"]
-                            if target not in archive.getnames():
-                                raise ValueError("Missing hard link target.")
-                            item.type, item.linkname, item.size = tarfile.LNKTYPE, target, 0
-                            archive.addfile(item)
-                        elif file.get("type") == "symlink":
-                            target = os.fsdecode(stream.read())
-                            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(item.name), target))
-                            if resolved.split("/")[0] != item.name.split("/")[0]:
-                                raise ValueError("Link target outside recovery tree.")
-                            item.type, item.linkname, item.size = tarfile.SYMTYPE, target, 0
-                            archive.addfile(item)
-                        else:
-                            archive.addfile(item, stream)
-            (directory / "steps").write_bytes(os.fsencode("\n".join(commands(manifest)) + "\n"))
+    with tempfile.TemporaryDirectory(dir=recipes) as staging:
+        # The complete directory is published before the manifest can refer to it.
+        directory = Path(staging) / "recipe"
+        directory.mkdir(mode=0o700)
+        with tarfile.open(directory / "files.tar", "w") as archive:
+            for file in manifest["files"]:
+                item = tarfile.TarInfo(file["path"])
+                item.mode, item.size = file["mode"], file["bytes"]
+                with (dest / "objects" / file["sha256"]).open("rb") as stream:
+                    if "hardlink" in file:
+                        target = file["hardlink"]
+                        if target not in archive.getnames():
+                            raise ValueError("Missing hard link target.")
+                        item.type, item.linkname, item.size = tarfile.LNKTYPE, target, 0
+                        archive.addfile(item)
+                    elif file.get("type") == "symlink":
+                        target = os.fsdecode(stream.read())
+                        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(item.name), target))
+                        if resolved.split("/")[0] != item.name.split("/")[0]:
+                            raise ValueError("Link target outside recovery tree.")
+                        item.type, item.linkname, item.size = tarfile.SYMTYPE, target, 0
+                        archive.addfile(item)
+                    else:
+                        archive.addfile(item, stream)
+        (directory / "steps").write_bytes(os.fsencode("\n".join(commands(manifest)) + "\n"))
+        hashes = {}
+        for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
+            with (directory / name).open("rb") as stream:
+                hashes[field] = hashlib.file_digest(stream, "sha256").hexdigest()
+        snapshot = hashlib.sha256(
+            data + bytes.fromhex(hashes["archive_sha256"]) + bytes.fromhex(hashes["steps_sha256"])
+        ).hexdigest()
+        recipe = recipes / snapshot
+        if recipe.exists():
+            for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
+                with (recipe / name).open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != hashes[field]:
+                        raise ValueError("Damaged recovery recipe. Choose a new save directory.")
+        else:
             directory.rename(recipe)
     atomic(dest / "restore.sh", START.encode(), 0o700)
-    return b'{"snapshot":"' + snapshot.encode() + b'",\n' + data[1:]
+    header = json.dumps(dict(snapshot=snapshot, **hashes), separators=(",", ":")).encode()
+    return header[:-1] + b",\n" + data[1:]

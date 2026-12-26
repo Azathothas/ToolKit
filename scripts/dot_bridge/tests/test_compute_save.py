@@ -498,3 +498,18 @@ def test_save_respects_git_ownership(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert not (restored / "workspace/project").exists()
+
+
+def test_corrupt_recipe_cannot_be_restored_or_recertified(machine, tmp_path):
+    (machine.work / "note").write_bytes(b"unique archive payload")
+    assert machine.save()[0] == 0
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    archive = machine.dest / "recipes" / manifest["snapshot"] / "files.tar"
+    original = archive.read_bytes()
+    archive.write_bytes(original.replace(b"unique archive payload", b"broken archive payload"))
+    restored = tmp_path / "after"
+    restored.mkdir()
+    assert subprocess.run([machine.dest / "restore.sh", restored]).returncode != 0
+    assert not list(restored.iterdir())
+    code, receipt = machine.save()
+    assert code == 1 and "recipe" in receipt["detail"]
