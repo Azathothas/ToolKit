@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: 0BSD
+"""Runs on a leased machine: start, list, read and stop long jobs. It needs only the Python of the system.
+
+A job has a keeper, a process of its own that outlives the login. The keeper writes the output and the exit code, and it
+collects every process that the job leaves, because in some containers nobody else does."""
+
+import base64
+import ctypes
+import fcntl
+import json
+import os
+import re
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
+PART_BYTES = 100 << 20  # The output has two parts. The older one goes when the newer one is full.
+READ_BYTES = 64 << 10
+KEPT_JOBS = 50
+STOP_S = 10
+BEAT_S = 15  # A quiet connection still says that it lives.
+SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
+
+
+class Refused(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def folder():
+    path = Path.home() / ".local/state/dot-bridge/jobs"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise Refused("unsafe_folder", f"{path} belongs to somebody else, or others can write to it.")
+    return path
+
+
+@contextmanager
+def alone(root):
+    with os.fdopen(os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)  # The keeper has a copy of this descriptor, so closing it frees nothing.
+
+
+def put(path, value):
+    stage = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    with os.fdopen(os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+        json.dump(value, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(stage, path)
+
+
+def load(path):
+    try:
+        value = json.loads(path.read_bytes())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def boot():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def birth(pid):
+    """The start time of a process, or None when it does not run."""
+    try:
+        fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def runs(pid, born):
+    return born is not None and birth(pid) == born
+
+
+def state(job):
+    """What is known about a job. "running" needs a live keeper, and "ended" needs the exit code that it wrote."""
+    meta = load(job / "job.json")
+    if not meta:
+        return None
+    alive = meta["boot"] == boot() and runs(meta["keeper"], meta["keeper_birth"])
+    end = load(job / "end.json")  # After the look at the keeper: it writes this last.
+    out = {key: meta[key] for key in ("name", "id", "argv", "dir", "started")}
+    if end:
+        return {**out, "state": "stopped" if end.get("stopped") else "ended", **end}
+    if alive:
+        return {**out, "state": "running"}
+    same = meta["boot"] == boot()
+    reason = "The keeper of the job was ended." if same else "The machine restarted while the job ran."
+    left = {"still_runs": True} if same and runs(meta["pid"], meta["pid_birth"]) else {}
+    return {**out, "state": "lost", "reason": reason, **left}
+
+
+def find(root, name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+        raise Refused("invalid_name", "A job name has letters, digits, - and _, at most 48.")
+    job = root / name
+    if not (found := state(job)):
+        raise Refused("no_such_job", f"This machine has no job {name!r}.")
+    return job, found
+
+
+# --- the output ------------------------------------------------------------------------------------------------------
+
+
+def parts(job):
+    """The parts of the output, oldest first: (offset of the first byte, path)."""
+    return sorted((int(p.name[4:]), p) for p in job.glob("log-*") if p.name[4:].isdigit())
+
+
+class Log:
+    def __init__(self, job):
+        self.job, self.at, self.size = job, 0, 0
+        self.open()
+
+    def open(self):
+        flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_CLOEXEC
+        self.fd, self.size = os.open(self.job / f"log-{self.at:018d}", flags, 0o600), 0
+
+    def write(self, data):
+        while data:
+            if self.size >= PART_BYTES:
+                os.close(self.fd)
+                self.open()
+                for _, old in parts(self.job)[:-2]:
+                    old.unlink(missing_ok=True)
+            piece = data[: PART_BYTES - self.size]
+            try:
+                done = os.write(self.fd, piece)
+            except OSError:
+                done = len(piece)  # A full disk costs output, never the job.
+            self.at, self.size, data = self.at + done, self.size + done, data[done:]
+
+
+def read(job, since, limit=READ_BYTES):
+    """Up to `limit` bytes from `since`, or the last ones. `dropped`: bytes that the machine no longer has."""
+    files = parts(job)
+    end = files[-1][0] + files[-1][1].stat().st_size if files else 0
+    first = files[0][0] if files else 0
+    tail = since is None
+    at = max(first, end - limit) if tail else min(max(since, first), end)
+    data, spot = b"", at
+    for start, path in files:
+        with suppress(FileNotFoundError), path.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if start <= spot < start + size and len(data) < limit:
+                stream.seek(spot - start)
+                piece = stream.read(limit - len(data))
+                data, spot = data + piece, spot + len(piece)
+    if tail and at > first and b"\n" in data:  # Begin with a whole line.
+        cut = data.index(b"\n") + 1
+        data, at = data[cut:], at + cut
+    dropped = 0 if tail else max(0, first - since)
+    return {"at": at, "next": spot, "end": end, "dropped": dropped, "data": base64.b64encode(data).decode()}
+
+
+def last_line(job):
+    data = base64.b64decode(read(job, None, 2048)["data"]).decode("utf-8", "replace")
+    lines = [line.strip() for line in data.replace("\r", "\n").splitlines() if line.strip()]
+    return "".join(c for c in lines[-1] if c.isprintable())[:200] if lines else ""
+
+
+# --- the keeper ------------------------------------------------------------------------------------------------------
+
+
+def group(pid, number):
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, number)
+        return True
+    return False
+
+
+def keep(job, meta, ready):
+    """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
+    with suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+        signal.signal(number, signal.SIG_IGN)
+    os.chdir(job)  # Not the folder of the login: it can go away.
+    source, sink = os.pipe()
+    log = Log(job)
+
+    def fresh():
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+            signal.signal(number, signal.SIG_DFL)
+
+    try:
+        child = subprocess.Popen(
+            meta["argv"],
+            cwd=meta["dir"],
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=sink,
+            start_new_session=True,
+            preexec_fn=fresh,
+            env={**os.environ, "DOT_BRIDGE_JOB": meta["name"]},
+        )
+    except OSError as exc:
+        os.write(ready, f"The program did not start: {exc.strerror or exc}: {meta['argv'][0]!r}.".encode())
+        return
+    os.close(sink)
+    meta.update(pid=child.pid, pid_birth=birth(child.pid), keeper=os.getpid(), keeper_birth=birth(os.getpid()))
+    try:
+        put(job / "job.json", meta)
+    except OSError as exc:  # A job without a record would run unseen.
+        group(child.pid, signal.SIGKILL)
+        os.write(ready, f"The record of the job was not written: {exc.strerror or exc}.".encode())
+        return
+    os.write(ready, b"ok")
+    os.close(ready)
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+
+    status, opened, closing = None, True, None
+    while True:
+        if opened and select.select([source], [], [], 0.2)[0]:
+            if data := os.read(source, 1 << 16):
+                log.write(data)
+            else:
+                opened = False
+        elif not opened:
+            time.sleep(0.05)
+        with suppress(ChildProcessError):
+            while (gone := os.waitpid(-1, os.WNOHANG))[0]:
+                if gone[0] == child.pid:
+                    status = gone[1]
+        if status is None:
+            continue
+        # The job ends with its first process. What it left in its group ends with it.
+        now = time.monotonic()
+        if closing is None:
+            closing = now
+            group(child.pid, signal.SIGTERM)
+        elif now - closing > 2:
+            group(child.pid, signal.SIGKILL)
+        if (not opened and not group(child.pid, 0)) or now - closing > 3:
+            break
+    code = os.waitstatus_to_exitcode(status)
+    end = {"exit_code": code if code >= 0 else 128 - code, "ended": time.time(), "bytes": log.at}
+    if code < 0:
+        end["signal"] = -code
+    if (job / "stop").exists():
+        end["stopped"] = True
+    put(job / "end.json", end)
+
+
+def start(spec):
+    root, argv = folder(), spec.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
+        raise Refused("invalid_command", "Name the program and its arguments after --.")
+    workspace = Path("/workspace")
+    place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser()
+    if not place.is_dir():
+        raise Refused("no_such_folder", f"This machine has no folder {str(place)!r}.")
+    with alone(root):
+        name = spec.get("name")
+        if name is None:
+            used = [int(m[1]) for p in root.iterdir() if (m := re.fullmatch(r"job-(\d+)(\.\d+)?", p.name))]
+            name = f"job-{max(used, default=0) + 1}"
+        elif not isinstance(name, str) or not NAME.fullmatch(name):
+            raise Refused("invalid_name", "A job name has letters, digits, - and _, at most 48.")
+        job = root / name
+        if job.exists():
+            before = state(job)
+            if before and (before["state"] == "running" or before.get("still_runs")):
+                since = int(time.time() - before["started"])
+                raise Refused("job_runs", f"{name!r} already runs, since {since} s. Stop it, or take another name.")
+            number = 1
+            while (root / f"{name}.{number}").exists():
+                number += 1
+            job.rename(root / f"{name}.{number}")  # Its output stays readable under this name.
+        done = [p for p in root.iterdir() if p.is_dir() and (s := state(p)) and s["state"] != "running"]
+        for old in sorted(done, key=lambda p: p.stat().st_mtime)[: -KEPT_JOBS or None]:
+            shutil.rmtree(old, ignore_errors=True)
+        job.mkdir(mode=0o700)
+        meta = dict(name=name, id=secrets.token_hex(4), argv=argv, dir=str(place), started=time.time(), boot=boot())
+        told, ready = os.pipe()
+        if not (first := os.fork()):
+            os.close(told)
+            os.setsid()
+            if os.fork():
+                os._exit(0)
+            try:
+                keep(job, meta, ready)
+            finally:
+                os._exit(0)
+        os.close(ready)
+        os.waitpid(first, 0)
+        with os.fdopen(told, "rb") as stream:
+            said = stream.read().decode("utf-8", "replace")
+        if said != "ok":
+            shutil.rmtree(job, ignore_errors=True)
+            raise Refused("not_started", said or "The keeper of the job ended before the job ran.")
+    return state(job)
+
+
+# --- the other verbs -------------------------------------------------------------------------------------------------
+
+
+def listing(spec):
+    root = folder()
+    jobs = [{**found, "last_line": last_line(p)} for p in root.iterdir() if p.is_dir() and (found := state(p))]
+    return {"jobs": sorted(jobs, key=lambda j: j["started"])}
+
+
+def stop(spec):
+    job, found = find(folder(), spec.get("name"))
+    meta = load(job / "job.json")
+    if found["state"] != "running" and not found.get("still_runs"):
+        return {**found, "already": True}
+    (job / "stop").touch(mode=0o600)
+    for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
+        if runs(meta["pid"], meta["pid_birth"]):
+            group(meta["pid"], number)
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            found = state(job)
+            if found["state"] != "running" and not found.get("still_runs"):
+                return found
+            time.sleep(0.1)
+    raise Refused("still_runs", "The job did not end, not even by force. Restart the machine.")
+
+
+def say(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+
+def follow(spec):
+    """One line for each new piece of output, a beat while nothing comes, and the state at the end."""
+    job, found = find(folder(), spec.get("name"))
+    if spec.get("id") and spec["id"] != found["id"]:
+        raise Refused("another_run", "Another job runs under this name now.")
+    at, quiet = spec.get("since"), time.monotonic()
+    until = time.monotonic() + spec.get("for_s", 3000)
+    while True:
+        found = state(job)  # Before the read, so that nothing is missed when the job just ended.
+        if spec.get("output", True):
+            page = read(job, at)
+            if page["data"] or page["dropped"]:
+                say({"output": page})
+                at, quiet = page["next"], time.monotonic()
+                continue
+            at = page["next"]
+        if found["state"] != "running":
+            say({"job": found})
+            return
+        if time.monotonic() >= until:
+            say({"again": True})
+            return
+        if time.monotonic() - quiet >= BEAT_S:
+            say({"beat": True})
+            quiet = time.monotonic()
+        time.sleep(0.25)
+
+
+def page(spec):
+    job, found = find(folder(), spec.get("name"))
+    since = spec.get("since") if spec.get("id") in (None, found["id"]) else None
+    return {"job": found, "output": read(job, since)}
+
+
+def main():
+    verb, spec = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
+    try:
+        if verb == "follow":
+            follow(spec)
+        else:
+            say({"start": start, "list": listing, "log": page, "stop": stop}[verb](spec))
+    except Refused as exc:
+        say({"error": str(exc), "code": exc.code})
+    except BrokenPipeError:
+        os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

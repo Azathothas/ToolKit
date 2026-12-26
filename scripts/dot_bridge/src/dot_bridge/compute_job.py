@@ -1,0 +1,327 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute job`: a long command on a leased machine that goes on without this PC. job_remote.py runs over there."""
+
+import base64
+import json
+import re
+import sys
+import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import compute_calls
+from .errors import BridgeError, ValidationError
+from .fileio import atomic_write_text, read_shared
+
+LOADER = (
+    "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv.pop(1))),'dot_bridge_job','exec'))"
+)
+FOLLOW_S = 3000  # One connection for so long, then the next one goes on where it was.
+RETRY_S = (2, 5, 10, 15, 30)
+GIVE_UP_S = 900
+STILL_RUNS, LOST = 75, 70
+CURSORS = 200
+
+
+def remote_argv(verb, spec):
+    """The program goes along each time, so nothing has to be installed and both sides always fit together."""
+    source = zlib.compress(Path(__file__).with_name("job_remote.py").read_bytes().replace(b"\r\n", b"\n"), 9)
+    packed = (base64.b64encode(source).decode(), verb, base64.b64encode(json.dumps(spec).encode()).decode())
+    return ["/usr/bin/python3", "-IB", "-c", LOADER, *packed]
+
+
+def refused(answer):
+    if "error" in answer:
+        raise BridgeError(answer["error"], code=answer.get("code", "job_refused"))
+    return answer
+
+
+def ask(manager, lease, verb, **spec):
+    """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
+    out, code = compute_calls.run(manager, lease, remote_argv(verb, spec), timeout_ms=120_000)
+    if "exit_code" not in out:
+        return out, code or 1
+    if out.get("transport_failure"):
+        raise BridgeError(f"The connection to {lease} broke. {out.get('stderr') or ''}".strip(), code="connection_lost")
+    try:
+        answer = json.loads(out["stdout"])
+    except ValueError:
+        said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
+        raise BridgeError(f"{lease} did not answer as expected (exit {out['exit_code']}): {said}", code="job_failed")
+    return refused(answer), 0
+
+
+# --- where the last reader stopped ------------------------------------------------------------------------------------
+
+
+def _cursors(home):
+    path = home / ".dot_bridge" / "job-cursors.json"
+    try:
+        found = json.loads(read_shared(path))
+        return path, found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return path, {}
+
+
+def seen(home, job_id):
+    value = _cursors(home)[1].get(job_id)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def note_seen(home, job_id, offset):
+    path, found = _cursors(home)
+    found.pop(job_id, None)
+    found[job_id] = offset
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
+
+
+# --- one connection that stays ----------------------------------------------------------------------------------------
+
+
+def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None):
+    """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
+
+    A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
+    spec = {"name": name, "since": since, "output": on_output is not None, "for_s": FOLLOW_S}
+    if job_id:
+        spec["id"] = job_id
+    failed_since, tries = None, 0
+    while True:
+        rest, lines, last = [b""], [], {}
+
+        def sink(chunk):
+            *whole, rest[0] = (rest[0] + chunk).split(b"\n")
+            for raw in whole:
+                line = json.loads(raw)
+                last.clear()
+                last.update(line)
+                lines.append(1)
+                if on_output and (page := line.get("output")):
+                    on_output(base64.b64decode(page["data"]), page["dropped"])
+                    spec["since"] = page["next"]
+
+        if until is not None:
+            if (left := until - time.monotonic()) <= 0:
+                return None, STILL_RUNS
+            spec["for_s"] = min(FOLLOW_S, left)
+        capture = compute_calls.Capture(spec["for_s"] + 120, sink=sink)
+        report, code, proc, _ = compute_calls._connect(manager, lease, remote_argv("follow", spec), "auto", capture)
+        if proc is not None and proc.sink_error is not None:
+            raise proc.sink_error
+        if "job" in last:
+            return last["job"], 0
+        refused(last)
+        if last.get("again"):
+            failed_since, tries = None, 0
+            continue
+        if proc is None and report.get("error_class") != "transient" and report.get("reason") != "timeout":
+            return report, code or 1
+        now = time.monotonic()
+        if lines or failed_since is None:
+            failed_since, tries = now, 0
+        if now - failed_since > GIVE_UP_S:
+            raise BridgeError(
+                f"No connection to {lease} for {GIVE_UP_S // 60} minutes. The job does not depend on it. "
+                f"Look again with: dot_bridge compute job wait {lease} {name}",
+                code="connection_lost",
+            )
+        time.sleep(RETRY_S[min(tries, len(RETRY_S) - 1)])
+        tries += 1
+
+
+# --- what a person reads ----------------------------------------------------------------------------------------------
+
+
+def span(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 90:
+        return f"{seconds} s"
+    return f"{seconds // 60} min" if seconds < 5400 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def verdict(job, now=None):
+    """`running for 4 min`, `ended with exit 0 after 12 s`, `lost after ...: why`."""
+    now = time.time() if now is None else now
+    if job["state"] == "running":
+        return f"running for {span(now - job['started'])}"
+    if job["state"] == "lost":
+        more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
+        return f"lost: {job['reason']}{more}"
+    after = span(job["ended"] - job["started"])
+    if job["state"] == "stopped":
+        return f"stopped after {after}"
+    by = f" (signal {job['signal']})" if job.get("signal") else ""
+    return f"ended with exit {job['exit_code']}{by} after {after}"
+
+
+def table(machines):
+    rows = [("MACHINE", "JOB", "STATE", "LAST LINE")]
+    for machine in machines:
+        if "jobs" not in machine:
+            rows.append((machine["name"], "-", f"not asked: {machine['reason']}", machine.get("detail") or ""))
+        for job in machine.get("jobs", ()):
+            rows.append((machine["name"], job["name"], verdict(job), job["last_line"]))
+    if len(rows) == 1:
+        return "No jobs. Start one with: dot_bridge compute job start LEASE -- COMMAND\n"
+    wide = [max(len(row[i]) for row in rows) for i in range(3)]
+    return "".join("  ".join([*(c.ljust(w) for c, w in zip(row, wide)), row[3]])[:200].rstrip() + "\n" for row in rows)
+
+
+def code_of(job):
+    return LOST if job["state"] == "lost" else job["exit_code"]
+
+
+# --- the verbs --------------------------------------------------------------------------------------------------------
+
+
+def running_leases(manager):
+    """[(name, handle)] of the machines of this profile that are not gone."""
+    from .compute_session import alias_of
+
+    rows = manager.records(errors={}).items()
+    return [
+        (alias_of(row["compute"]) or handle, handle)
+        for handle, row in rows
+        if isinstance(row.get("compute"), dict) and row.get("state") == "running" and not row["compute"].get("replaced")
+    ]
+
+
+def _list(manager, args):
+    if args.lease:
+        found, code = ask(manager, args.lease, "list")
+        if "jobs" not in found:
+            return found, code
+        return {"machines": [{"name": args.lease, **found}]}, 0
+
+    def one(item):
+        name, handle = item
+        try:
+            found, _ = ask(manager, handle, "list")
+            if "jobs" in found:
+                return {"name": name, "handle": handle, **found}
+            return {"name": name, "handle": handle, "reason": found.get("reason"), "detail": found.get("detail")}
+        except BridgeError as exc:  # One machine that does not answer hides nothing of the others.
+            return {"name": name, "handle": handle, "reason": exc.code, "detail": compute_calls.scrub(exc)}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        machines = list(pool.map(one, running_leases(manager)))
+    return {"machines": machines}, int(any("jobs" not in m for m in machines))
+
+
+def _printer(raw):
+    def show(data, dropped):
+        if dropped:
+            sys.stderr.write(f"dot_bridge: {dropped} older bytes of the output are gone.\n")
+        raw.write(data)
+        raw.flush()
+
+    return show
+
+
+def _log(manager, args):
+    since = None
+    if args.since_last or args.follow:
+        head, code = ask(manager, args.lease, "log", name=args.name)
+        if "job" not in head:
+            return head, code
+        job = head["job"]
+        since = seen(manager.home, job["id"]) if args.since_last else max(0, head["output"]["at"])
+    if args.follow:
+        if args.as_json:
+            raise ValidationError("--follow prints the output itself. Leave out --json.")
+        at = [since]
+        show = _printer(sys.stdout.buffer)
+
+        def output(data, dropped):
+            show(data, dropped)
+            at[0] += dropped + len(data)
+
+        try:
+            found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
+        finally:
+            note_seen(manager.home, job["id"], at[0])
+        if code:
+            return found, code
+        sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+        return None, 0
+    found, code = ask(manager, args.lease, "log", name=args.name, **({} if since is None else {"since": since}))
+    if "job" not in found:
+        return found, code
+    page = found["output"]
+    note_seen(manager.home, found["job"]["id"], page["next"])
+    data = base64.b64decode(page["data"])
+    left = page["end"] - page["next"]
+    if args.as_json:
+        text = data.decode("utf-8", "replace")
+        return {
+            "job": found["job"],
+            "text": text,
+            **{k: page[k] for k in ("at", "next", "end", "dropped")},
+            "left": left,
+        }, 0
+    _printer(sys.stdout.buffer)(data, page["dropped"])
+    note = f"dot_bridge: {args.name} {verdict(found['job'])}."
+    if left:
+        note += f" {left} more bytes: run the same command again with --since-last."
+    elif page["at"] and since is None:
+        note += f" This is the end of {page['end']} bytes."
+    sys.stderr.write(note + "\n")
+    return None, 0
+
+
+def seconds_of(text):
+    match = re.fullmatch(r"([1-9][0-9]{0,6})([smhd]?)", text)
+    if not match:
+        raise ValidationError("Use a duration such as 90s, 30m or 2h.")
+    return int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+
+
+def _wait(manager, args):
+    limit = seconds_of(args.timeout) if args.timeout else None
+    until = None if limit is None else time.monotonic() + limit
+    found, code = follow(manager, args.lease, args.name, until=until)
+    if found is None:
+        detail = f"{args.name} still runs after {args.timeout}. It goes on. Wait again when you like."
+        if args.as_json:
+            return {"state": "running", "name": args.name, "detail": detail}, STILL_RUNS
+        sys.stderr.write(f"dot_bridge: {detail}\n")
+        return None, STILL_RUNS
+    if code:
+        return found, code
+    if args.as_json:
+        return {"job": found}, code_of(found)
+    sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
+    return None, code_of(found)
+
+
+def command(manager, args):
+    """`compute job VERB`: the report for the caller to print, or None when it is printed, and the exit code."""
+    from .compute_machine import wants_table
+
+    if args.job_action == "start":
+        argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        spec = {k: v for k, v in (("name", args.name), ("dir", args.dir)) if v is not None}
+        found, code = ask(manager, args.lease, "start", argv=argv, **spec)
+        if "started" not in found or args.as_json:
+            return found, code
+        name = found["name"]
+        sys.stdout.write(
+            f"{name} runs on {args.lease} and goes on without this PC.\n"
+            f"  Output:   dot_bridge compute job log {args.lease} {name}\n"
+            f"  The end:  dot_bridge compute job wait {args.lease} {name}\n"
+        )
+        return None, 0
+    if args.job_action == "list":
+        found, code = _list(manager, args)
+        return (table(found["machines"]) if "machines" in found and wants_table(args) else found), code
+    if args.job_action == "log":
+        return _log(manager, args)
+    if args.job_action == "wait":
+        return _wait(manager, args)
+    found, code = ask(manager, args.lease, "stop", name=args.name)
+    if "state" not in found or args.as_json:
+        return found, code
+    sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
+    return None, 0

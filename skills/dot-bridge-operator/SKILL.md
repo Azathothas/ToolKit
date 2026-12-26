@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=db213c37840ff1b4236e07539e9ab1553753a77b047f21ef5452b448562f3a5b -->
+<!-- bridge-sha256: PinnedSha256=b7617a97b86b4c431d9213e74f91cdc81da69c56b873cbb2e6373ef99e155af8 -->
 
 # dot-bridge-operator
 
@@ -2819,6 +2819,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
 | `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `Private markers suppress another race for matching input or conversation.` |
+| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
@@ -3017,6 +3018,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
+| `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
@@ -3031,6 +3033,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `admission_refused` | `agent_spec` | `The server refused to start the turn. Check worker_list before retrying.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `another_run` | `compute` | `The name belongs to a newer job. Look at compute job list LEASE.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
 | `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call worker_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
@@ -3126,15 +3129,20 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
 | `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_binding` | `provider_bridge replay` | `The binding or turn receipt is invalid. Verify the original result before retrying.` |
+| `invalid_command` | `compute` | `Put the program and its arguments after --.` |
 | `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_media` | `agent_spec` | `The media is invalid. Check the indicated field, base64 encoding and MIME type.` |
+| `invalid_name` | `compute` | `Use letters, digits, - and _, at most 48.` |
 | `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
 | `invalid_registry` | `agent_spec` | `A local record or backup is invalid. Preserve the files and restore a verified copy before retrying.` |
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `agent_spec` | `The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run dot_bridge doctor if the limit persists.` |
 | `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
+| `job_failed` | `compute` | `The machine did not answer as expected. Check it with compute status.` |
+| `job_refused` | `compute` | `Read the reason in the message.` |
+| `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
@@ -3160,9 +3168,12 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `newer_turn_pending` | `agent_spec` | `Older servers refused exports while work was pending. Wait or pin a completed turn.` |
 | `no_aeon_id` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `no_source` | `worker_plane` | `Check available fork sources and the selected seed policy.` |
+| `no_such_folder` | `compute` | `Make the folder on the lease, or choose another --dir.` |
+| `no_such_job` | `compute` | `Look at the names with compute job list LEASE.` |
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
+| `not_started` | `compute` | `Read the reason. The program or its folder is wrong. Nothing runs.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check bridge_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
@@ -3218,6 +3229,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `still_runs` | `compute` | `The job did not end by force. Restart the machine.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
@@ -3243,6 +3255,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unknown_id` | `agent_spec` | `No worker or resource matches that name or ID. Check worker_list or the resource list.` |
 | `unknown_tool_call` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `unsafe_folder` | `compute` | `Check who owns the folder of the jobs on the lease.` |
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Call bridge_capabilities with refresh=true for supported efforts.` |

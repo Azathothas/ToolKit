@@ -310,6 +310,18 @@ FILES = {
         "hedge",
         "Private markers suppress another race for matching input or conversation.",
     ),
+    "D/job-cursors.json": FileFamily(
+        "D/job-cursors.json",
+        "Workers and cloud",
+        "compute_job",
+        "Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.",
+    ),
+    "~/.local/state/dot-bridge/jobs/{name}/ on the lease": FileFamily(
+        "~/.local/state/dot-bridge/jobs/{name}/ on the lease",
+        "Workers and cloud",
+        "job_remote",
+        "A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.",
+    ),
     "D/quota-{quota,gateway}.json[.lock]": FileFamily(
         "D/quota-{quota,gateway}.json[.lock]",
         "Sessions and reporting",
@@ -1416,6 +1428,17 @@ FAILURES = {
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
+    "job_runs": Failure("other", "compute", "Stop the job that runs, or start the new one under another name."),
+    "no_such_job": Failure("other", "compute", "Look at the names with compute job list LEASE."),
+    "another_run": Failure("other", "compute", "The name belongs to a newer job. Look at compute job list LEASE."),
+    "not_started": Failure("other", "compute", "Read the reason. The program or its folder is wrong. Nothing runs."),
+    "still_runs": Failure("other", "compute", "The job did not end by force. Restart the machine."),
+    "no_such_folder": Failure("other", "compute", "Make the folder on the lease, or choose another --dir."),
+    "unsafe_folder": Failure("other", "compute", "Check who owns the folder of the jobs on the lease."),
+    "invalid_name": Failure("other", "compute", "Use letters, digits, - and _, at most 48."),
+    "invalid_command": Failure("other", "compute", "Put the program and its arguments after --."),
+    "job_refused": Failure("other", "compute", "Read the reason in the message."),
+    "job_failed": Failure("other", "compute", "The machine did not answer as expected. Check it with compute status."),
     "compute_slot_held": Failure(
         "other", "compute_configurations", "Use another configuration or wait for the current holder to finish."
     ),

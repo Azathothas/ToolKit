@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: 0BSD
+"""Long jobs on a leased machine. The first part runs the real program of the machine, the second the side of the PC."""
+
+import base64
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import cli, compute_calls, compute_job
+from dot_bridge.errors import BridgeError, ValidationError
+
+LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="The program of the machine needs Linux.")
+PYTHON = sys.executable
+
+
+def until(state, seconds=20):
+    end = time.monotonic() + seconds
+    while not (found := state()):
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.05)
+    return found
+
+
+class Machine:
+    """A home of its own, and the same command line that goes through SSH."""
+
+    def __init__(self, home):
+        self.home, self.mark = home, f"job-test-{home.name}-{os.getpid()}"
+        self.env = {"HOME": str(home), "PATH": os.environ["PATH"], "MARK": self.mark}
+        self.change = ()
+
+    def argv(self, verb, spec):
+        argv = compute_job.remote_argv(verb, {"dir": str(self.home), **spec} if verb == "start" else spec)
+        if self.change:
+            source = Path(compute_job.__file__).with_name("job_remote.py").read_text(encoding="utf8")
+            for old, new in self.change:
+                assert old in source
+                source = source.replace(old, new)
+            argv = [PYTHON, "-IB", "-c", source, *argv[-2:]]
+        return [PYTHON, *argv[1:]]
+
+    def __call__(self, verb, **spec):
+        done = subprocess.run(self.argv(verb, spec), env=self.env, capture_output=True, text=True, timeout=60)
+        assert not done.stderr and done.returncode == 0, done.stderr
+        lines = [json.loads(line) for line in done.stdout.splitlines()]
+        return lines if verb == "follow" else lines[0]
+
+    def sh(self, script, **spec):
+        return self("start", argv=["sh", "-c", script], **spec)
+
+    def text(self, name, **spec):
+        return base64.b64decode(self("log", name=name, **spec)["output"]["data"]).decode()
+
+    def state(self, name):
+        return self("log", name=name)["job"]
+
+    def ended(self, name):
+        return until(lambda: (job := self.state(name))["state"] != "running" and job)
+
+    def folder(self, name):
+        return self.home / ".local/state/dot-bridge/jobs" / name
+
+    def left(self):
+        """Every process of this machine, the ended ones that nobody collected too."""
+        found = []
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdigit():
+                try:
+                    if f"MARK={self.mark}".encode() in (entry / "environ").read_bytes():
+                        found.append(int(entry.name))
+                except OSError:
+                    continue
+        return found
+
+
+@pytest.fixture
+def machine(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    made = Machine(home)
+    yield made
+    for pid in made.left():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@LINUX
+def test_a_job_goes_on_after_the_login_and_keeps_its_output_and_exit_code(machine):
+    began = time.monotonic()
+    job = machine.sh("echo one; sleep 1; echo two >&2; echo $DOT_BRIDGE_JOB $PWD; exit 7")
+    assert time.monotonic() - began < 1 and (job["name"], job["state"]) == ("job-1", "running")
+    assert machine("list")["jobs"][0]["last_line"] in ("one", "")
+    end = machine.ended("job-1")
+    assert (end["state"], end["exit_code"]) == ("ended", 7) and end["bytes"] == len(machine.text("job-1"))
+    assert machine.text("job-1") == f"one\ntwo\njob-1 {machine.home}\n"
+    assert machine("list")["jobs"][0]["last_line"] == f"job-1 {machine.home}"
+    until(lambda: not machine.left())  # The keeper is gone too.
+    folder = machine.folder("job-1")
+    assert folder.parent.stat().st_mode & 0o777 == 0o700 and {p.stat().st_mode & 0o77 for p in folder.iterdir()} == {0}
+
+
+@LINUX
+def test_a_running_name_is_refused_and_an_ended_one_keeps_its_output(machine):
+    machine.sh("sleep 30", name="build")
+    refused = machine.sh("echo new", name="build")
+    assert refused["code"] == "job_runs" and "'build' already runs" in refused["error"]
+    assert machine("stop", name="build")["state"] == "stopped"
+    first = machine.sh("echo second", name="build")
+    machine.ended("build")
+    machine.sh("echo third", name="build")
+    machine.ended("build")
+    assert machine.text("build") == "third\n" and machine.text("build.2") == "second\n"
+    assert machine.state("build.2")["id"] == first["id"] and machine.state("build.1")["state"] == "stopped"
+    other = machine("follow", name="build", id=first["id"])
+    assert other[0]["code"] == "another_run"
+
+
+@LINUX
+def test_what_a_job_leaves_in_its_group_ends_with_it_and_nothing_stays_dead(machine):
+    machine.sh("sleep 300 & (trap '' TERM; sleep 301) & (sleep 0.1; true) & echo started; exit 0")
+    end = machine.ended("job-1")
+    assert end["exit_code"] == 0 and end["ended"] - end["started"] < 6
+    until(lambda: not machine.left())
+
+
+@LINUX
+def test_stop_ends_a_job_that_ignores_the_friendly_signal(machine):
+    machine.change = [("STOP_S = 10", "STOP_S = 0.5")]
+    machine.sh("trap '' TERM; echo deaf; while :; do sleep 0.1; done", name="deaf")
+    until(lambda: machine.text("deaf") == "deaf\n")
+    end = machine("stop", name="deaf")
+    assert (end["state"], end["exit_code"], end["signal"]) == ("stopped", 137, 9)
+    assert machine("stop", name="deaf")["already"] is True
+
+
+@LINUX
+def test_the_output_is_capped_and_a_reader_learns_what_is_gone(machine):
+    machine.change = [("PART_BYTES = 100 << 20", "PART_BYTES = 100_000")]
+    machine("start", argv=[PYTHON, "-c", "for n in range(60000): print(f'{n:09d}')"], name="loud")
+    end = machine.ended("loud")
+    sizes = [p.stat().st_size for p in machine.folder("loud").glob("log-*")]
+    assert end["bytes"] == 600_000 and len(sizes) == 2 and max(sizes) <= 100_000
+    page = machine("log", name="loud", since=0)["output"]
+    assert page["dropped"] == page["at"] == 400_000 and page["end"] == 600_000 and page["next"] == 400_000 + 65536
+    tail = machine.text("loud")
+    assert tail.endswith("000059999\n") and len(tail.splitlines()[0]) == 9  # It begins with a whole line.
+
+
+@LINUX
+def test_a_restart_and_a_lost_keeper_are_never_called_running_or_done(machine):
+    machine.sh("sleep 60", name="a")
+    machine.sh("sleep 61", name="b")
+    record = machine.folder("a") / "job.json"
+    meta = json.loads(record.read_text())
+    record.write_text(json.dumps(meta | {"boot": "another"}))
+    lost = machine.state("a")
+    assert lost["state"] == "lost" and "restarted" in lost["reason"] and "still_runs" not in lost
+    meta = json.loads((machine.folder("b") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    lost = until(lambda: (job := machine.state("b"))["state"] == "lost" and job)
+    assert lost["still_runs"] and "keeper" in lost["reason"]
+    assert machine.sh("true", name="b")["code"] == "job_runs"
+    assert "still_runs" not in machine("stop", name="b")
+
+
+@LINUX
+def test_follow_goes_on_at_the_byte_where_the_last_connection_stopped(machine):
+    machine.sh("for n in 1 2 3 4 5 6 7 8; do echo line $n; sleep 0.2; done; exit 3", name="slow")
+    argv = machine.argv("follow", {"name": "slow", "since": 0})
+    with subprocess.Popen(argv, env=machine.env, stdout=subprocess.PIPE) as first:
+        page = json.loads(first.stdout.readline())["output"]
+        first.kill()
+    rest = machine("follow", name="slow", since=page["next"])
+    said = [page, *(line["output"] for line in rest if "output" in line)]
+    assert b"".join(base64.b64decode(p["data"]) for p in said) == b"".join(b"line %d\n" % n for n in range(1, 9))
+    assert rest[-1]["job"]["exit_code"] == 3
+    assert [set(line) for line in machine("follow", name="slow", output=False)] == [{"job"}]
+
+
+@LINUX
+def test_a_quiet_job_beats_and_a_long_watch_comes_back(machine):
+    machine.change = [("BEAT_S = 15", "BEAT_S = 0.3")]
+    machine.sh("sleep 30", name="quiet")
+    lines = machine("follow", name="quiet", output=False, for_s=1)
+    assert lines[-1] == {"again": True} and {"beat": True} in lines
+
+
+@LINUX
+def test_fifty_jobs_at_once_and_only_so_many_ended_ones_stay(machine):
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 5")]
+    with ThreadPoolExecutor(16) as pool:
+        names = [job["name"] for job in pool.map(lambda n: machine.sh(f"sleep 1; echo {n}; exit {n}"), range(50))]
+    assert sorted(names, key=lambda n: int(n[4:])) == [f"job-{n}" for n in range(1, 51)]
+    until(lambda: all(job["state"] == "ended" for job in machine("list")["jobs"]), 40)
+    jobs = machine("list")["jobs"]
+    assert len(jobs) == 50 and sorted(job["exit_code"] for job in jobs) == list(range(50))
+    machine.sh("true")
+    assert len(machine("list")["jobs"]) == 6
+    until(lambda: not machine.left())
+
+
+@LINUX
+def test_what_cannot_start_says_why_and_leaves_nothing(machine):
+    assert "No such file" in machine("start", argv=["no-such-program"])["error"]
+    assert machine("start", argv=["true"], dir="/no/such")["code"] == "no_such_folder"
+    for name in ("", "../up", "a b", "-x", "x" * 49, "a.1", 7):
+        assert machine("start", argv=["true"], name=name)["code"] == "invalid_name", name
+    assert machine("log", name="../../x")["code"] == "invalid_name"
+    assert machine("log", name="nobody")["code"] == "no_such_job"
+    assert machine("list")["jobs"] == []
+
+
+# --- the side of the PC -----------------------------------------------------------------------------------------------
+
+
+JOB = dict(name="build", id="0011aabb", argv=["make"], dir="/workspace", started=1000.0)
+ENDED = dict(JOB, state="ended", exit_code=3, ended=1090.0, bytes=5)
+
+
+def page(data, at=0, end=None, dropped=0):
+    encoded = base64.b64encode(data).decode()
+    return dict(at=at, next=at + len(data), end=at + len(data) if end is None else end, dropped=dropped, data=encoded)
+
+
+@pytest.fixture
+def lease(tmp_path, monkeypatch):
+    """The login is a stand-in: `answers` has what each one brings, and `asked` what went out."""
+    this = SimpleNamespace(manager=SimpleNamespace(home=tmp_path), answers=[], asked=[], slept=[])
+
+    def spec(argv):
+        assert argv[:4] == ["/usr/bin/python3", "-IB", "-c", compute_job.LOADER]
+        return argv[-2], json.loads(base64.b64decode(argv[-1]))
+
+    def run(manager, name, argv, **options):
+        this.asked.append(spec(argv))
+        answer = this.answers.pop(0)
+        if isinstance(answer, dict) and "refuse" in answer:
+            return answer["refuse"], 1
+        if isinstance(answer, dict) and "raw" in answer:
+            return answer["raw"], 0
+        return dict(handle="h", exit_code=0, stdout=json.dumps(answer) + "\n", stderr=""), 0
+
+    def connect(manager, name, argv, route, capture):
+        this.asked.append(spec(argv))
+        answer = this.answers.pop(0)
+        if isinstance(answer, dict):
+            return answer["refuse"], 1, None, None
+        raw = b"".join(json.dumps(line).encode() + b"\n" for line in answer)
+        for at in range(0, len(raw), 7):  # A line can come in pieces.
+            capture.sink(raw[at : at + 7])
+        return None, 0, SimpleNamespace(returncode=0, sink_error=None), "h"
+
+    monkeypatch.setattr(compute_calls, "run", run)
+    monkeypatch.setattr(compute_calls, "_connect", connect)
+    this.clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=this.slept.append)
+    monkeypatch.setattr(compute_job, "time", this.clock)
+
+    def job(*words, as_json=False):
+        args = cli._build_parser().parse_args(["compute", "job", *words, *(["--json"] if as_json else [])])
+        return compute_job.command(this.manager, args)
+
+    this.job = job
+    return this
+
+
+def test_start_sends_the_command_and_says_what_comes_next(lease, capsys):
+    lease.answers = [dict(JOB, state="running")] * 2
+    assert lease.job("start", "dev", "--name", "build", "--dir", "/x", "--", "make", "-j", "4 5") == (None, 0)
+    assert lease.asked[0] == ("start", {"argv": ["make", "-j", "4 5"], "name": "build", "dir": "/x"})
+    assert "compute job log dev build" in capsys.readouterr().out
+    assert lease.job("start", "dev", "--json", "--", "make")[0]["state"] == "running"
+    assert lease.asked[1] == ("start", {"argv": ["make"]})
+
+
+def test_the_whole_command_fits_into_a_windows_command_line():
+    argv = compute_job.remote_argv("start", {"argv": ["x" * 4000]})
+    assert sum(len(word) + 3 for word in argv) < 24_000
+
+
+def test_wait_ends_with_the_exit_code_of_the_job(lease, capsys):
+    for found, code in ((ENDED, 3), (dict(ENDED, exit_code=0), 0), (dict(JOB, state="lost", reason="gone"), 70)):
+        lease.answers = [[{"beat": True}, {"job": found}]]
+        assert lease.job("wait", "dev", "build") == (None, code)
+    assert "build ended with exit 3 after 90 s" not in capsys.readouterr().out  # It goes to stderr, after 1 min.
+    lease.answers = [[{"job": ENDED}]]
+    assert lease.job("wait", "dev", "build", as_json=True) == ({"job": ENDED}, 3)
+
+
+def test_a_broken_connection_goes_on_and_nothing_comes_twice(lease, capsysbinary):
+    head = {"job": dict(JOB, state="running"), "output": page(b"", at=4, end=4)}
+    lease.answers = [
+        head,
+        [{"output": page(b"one\n")}],  # Then the connection broke.
+        {"refuse": {"reason": "portal_closed", "error_class": "transient"}},
+        [{"output": page(b"two\n", at=4)}, {"again": True}],
+        [{"output": page(b"three\n", at=20, dropped=12)}, {"job": ENDED}],
+    ]
+    assert lease.job("log", "dev", "build", "--follow", "--since-last") == (None, 0)
+    out, err = capsysbinary.readouterr()
+    assert out == b"one\ntwo\nthree\n" and b"12 older bytes" in err and b"exit 3" in err
+    assert [spec["since"] for verb, spec in lease.asked if verb == "follow"] == [0, 4, 4, 8]
+    assert all(spec["id"] == JOB["id"] for verb, spec in lease.asked if verb == "follow") and len(lease.slept) == 2
+    assert compute_job.seen(lease.manager.home, JOB["id"]) == 26
+
+
+def test_a_refusal_that_no_repeat_helps_ends_the_wait(lease):
+    refusal = {"reason": "lease_gone", "error_class": "permanent"}
+    lease.answers = [{"refuse": refusal}]
+    assert lease.job("wait", "dev", "build") == (refusal, 1) and not lease.slept
+    lease.answers = [[{"error": "This machine has no job 'x'.", "code": "no_such_job"}]]
+    with pytest.raises(BridgeError) as error:
+        lease.job("wait", "dev", "x")
+    assert error.value.code == "no_such_job"
+
+
+def test_a_machine_that_stays_away_ends_the_wait_and_says_how_to_go_on(lease):
+    clock = iter(range(0, 100_000, 400))
+    lease.clock.monotonic = lambda: next(clock)
+    lease.answers = [{"refuse": {"reason": "x", "error_class": "transient"}} for _ in range(9)]
+    with pytest.raises(BridgeError, match="compute job wait dev build") as error:
+        lease.job("wait", "dev", "build")
+    assert error.value.code == "connection_lost"
+
+
+def test_a_time_limit_ends_the_wait_and_not_the_job(lease, capsys):
+    clock = iter([0, 1, 100])
+    lease.clock.monotonic = lambda: next(clock)
+    lease.answers = [[{"again": True}]]
+    assert lease.job("wait", "dev", "build", "--timeout", "1m") == (None, 75)
+    assert "still runs after 1m" in capsys.readouterr().err and lease.asked[0][1]["for_s"] == 59
+    with pytest.raises(ValidationError):
+        lease.job("wait", "dev", "build", "--timeout", "soon")
+
+
+def test_a_log_is_a_page_and_since_last_brings_the_next_one(lease, capsysbinary):
+    running = dict(JOB, state="running")
+    lease.answers = [{"job": running, "output": page(b"end\n", at=96, end=100)}]
+    assert lease.job("log", "dev", "build") == (None, 0)
+    out, err = capsysbinary.readouterr()
+    assert out == b"end\n" and b"the end of 100 bytes" in err and lease.asked[0] == ("log", {"name": "build"})
+    second = {"job": running, "output": page(b"more", at=100, end=170)}
+    lease.answers = [second, second]
+    found, code = lease.job("log", "dev", "build", "--since-last", as_json=True)
+    assert (found["text"], found["left"], found["next"], code) == ("more", 66, 104, 0)
+    assert lease.asked[-1] == ("log", {"name": "build", "since": 100})
+
+
+def test_one_silent_machine_hides_nothing_of_the_others(lease, monkeypatch):
+    monkeypatch.setattr(compute_job, "running_leases", lambda manager: [("a", "h1"), ("b", "h2")])
+    monkeypatch.setattr(compute_job, "ThreadPoolExecutor", lambda max_workers: ThreadPoolExecutor(1))
+    lease.answers = [{"raw": {"exit_code": 255, "transport_failure": True, "stderr": "cut"}}, {"jobs": [ENDED]}]
+    found, code = lease.job("list")
+    assert code == 1 and found["machines"][0]["reason"] == "connection_lost" and found["machines"][1]["jobs"] == [ENDED]
+    shown = compute_job.table(
+        [{"name": "a", "reason": "connection_lost"}, {"name": "b", "jobs": [ENDED | {"last_line": "x"}]}]
+    )
+    assert "not asked: connection_lost" in shown and "ended with exit 3 after 90" not in shown.splitlines()[1]
+
+
+def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):
+    for n in range(compute_job.CURSORS + 5):
+        compute_job.note_seen(tmp_path, f"{n:08x}", n)
+    path = tmp_path / ".dot_bridge/job-cursors.json"
+    assert len(json.loads(path.read_text())) == compute_job.CURSORS and compute_job.seen(tmp_path, "00000001") == 0
+    path.write_text("broken")
+    assert compute_job.seen(tmp_path, "00000008") == 0

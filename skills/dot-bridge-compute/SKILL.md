@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=f0fbd6e9e0322332804113c01ac73490207ab74f1301ec4121911ea721b590af -->
+<!-- bridge-sha256: PinnedSha256=c4cbe1b2c0596eee542df54331aa1eaaa3fba990ff17327793f000f5b4a0902f -->
 
 # dot-bridge-compute
 
@@ -729,6 +729,83 @@ dot_bridge compute each -- uptime
 | --- | --- | --- |
 | `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 | `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
+
+### compute job
+
+`Run a long command on a lease that goes on when this PC sleeps, and read its output and exit code later.`
+
+```sh
+dot_bridge compute job list
+```
+
+### compute job start
+
+`Start a command after -- and return at once.`
+
+```sh
+dot_bridge compute job start dev -- make test
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--dir DIR` | `optional` | `Folder on the lease (default: /workspace).` |
+| `ARG ...` | `required` | `Use -- before the command and its arguments.` |
+
+### compute job list
+
+`Show the jobs of one lease, or of every lease of this profile.`
+
+```sh
+dot_bridge compute job list
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
+
+### compute job log
+
+`Print the end of the output of a job.`
+
+```sh
+dot_bridge compute job log dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+| `--follow` | `optional` | `Print new output until the job ends.` |
+| `--since-last` | `optional` | `Go on where the last compute job log of this PC stopped.` |
+
+### compute job wait
+
+`Wait until a job ends, and exit with its exit code.`
+
+```sh
+dot_bridge compute job wait dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+| `--timeout DURATION` | `optional` | `Stop waiting after this time, for example 30m.` |
+
+### compute job stop
+
+`End a job and the processes it started.`
+
+```sh
+dot_bridge compute job stop dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
 
 ### compute top
 

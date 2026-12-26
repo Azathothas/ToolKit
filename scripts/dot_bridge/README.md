@@ -23,6 +23,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
+| Run a long job on a lease | `dot_bridge compute job start dev -- make test` |
 | See lease health and assignments | `dot_bridge compute top` |
 | Label a lease with the job it runs | `dot_bridge compute assign dev "build team"` |
 | Save unfinished work to this PC | `dot_bridge compute save dev` |
@@ -2931,6 +2932,83 @@ dot_bridge compute each -- uptime
 | `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 | `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
 
+### compute job
+
+`Run a long command on a lease that goes on when this PC sleeps, and read its output and exit code later.`
+
+```sh
+dot_bridge compute job list
+```
+
+### compute job start
+
+`Start a command after -- and return at once.`
+
+```sh
+dot_bridge compute job start dev -- make test
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--dir DIR` | `optional` | `Folder on the lease (default: /workspace).` |
+| `ARG ...` | `required` | `Use -- before the command and its arguments.` |
+
+### compute job list
+
+`Show the jobs of one lease, or of every lease of this profile.`
+
+```sh
+dot_bridge compute job list
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
+
+### compute job log
+
+`Print the end of the output of a job.`
+
+```sh
+dot_bridge compute job log dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+| `--follow` | `optional` | `Print new output until the job ends.` |
+| `--since-last` | `optional` | `Go on where the last compute job log of this PC stopped.` |
+
+### compute job wait
+
+`Wait until a job ends, and exit with its exit code.`
+
+```sh
+dot_bridge compute job wait dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+| `--timeout DURATION` | `optional` | `Stop waiting after this time, for example 30m.` |
+
+### compute job stop
+
+`End a job and the processes it started.`
+
+```sh
+dot_bridge compute job stop dev job-1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `JOB` | `required` | `Name of the job, as compute job list shows it.` |
+
 ### compute top
 
 `Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
@@ -5786,7 +5864,7 @@ Server memory holds 256 files or 128 MiB for one hour at most. Restart clears th
 
 Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
 
-Allow 32 source attachments and 40 converted media parts. Keep each stage within 8 MiB per part and 32 MiB total.
+One message can hold 32 source attachments and 40 converted media parts. Earlier messages of the conversation do not count. Keep each stage within 8 MiB per part and 32 MiB total.
 These limits hold for each message or tool result. Earlier messages of a repeated history do not count. A new worker
 that starts from the history gets the newest attachments, with a note in place of each older one.
 
@@ -6359,6 +6437,39 @@ request for a container is sent again only if it never reached the service, so o
 A restart keeps /workspace, the SSH key and the lease. It ends running programs, background jobs and /dev/shm, and a
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+
+### Run a long job on a lease
+
+Start a command that goes on when this PC sleeps, the login ends or the bridge is updated:
+
+```sh
+dot_bridge compute job start dev -- make test
+```
+
+The command returns at once with a name such as `job-1`. Look at the end of its output, or wait for its exit code:
+
+```sh
+dot_bridge compute job log dev job-1
+```
+
+```sh
+dot_bridge compute job wait dev job-1
+```
+
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
+still runs after `--timeout`. It makes a broken connection again.
+
+Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
+how much is left. `--follow` prints new output until the job ends.
+
+For several commands, write a script on the lease and start it: `dot_bridge compute job start dev --name nightly -- sh nightly.sh`.
+The job starts in `/workspace` if that folder exists. Choose another one with `--dir`.
+
+`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
+a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
+
+A job ends with its first process. If the machine restarts, the job does not start again and is called lost. The
+machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that ended.
 
 ### Copy a file or directory
 
@@ -7524,6 +7635,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
 | `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `Private markers suppress another race for matching input or conversation.` |
+| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
@@ -7722,6 +7834,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
+| `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
 | `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
@@ -7736,6 +7849,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `admission_refused` | `agent_spec` | `The server refused to start the turn. Check worker_list before retrying.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `another_run` | `compute` | `The name belongs to a newer job. Look at compute job list LEASE.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
 | `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call worker_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
@@ -7831,15 +7945,20 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_argument` | `asb` | `Correct the input or enable the required server feature.` |
 | `invalid_bearer_token` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_binding` | `provider_bridge replay` | `The binding or turn receipt is invalid. Verify the original result before retrying.` |
+| `invalid_command` | `compute` | `Put the program and its arguments after --.` |
 | `invalid_compressed_body` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_media` | `agent_spec` | `The media is invalid. Check the indicated field, base64 encoding and MIME type.` |
+| `invalid_name` | `compute` | `Use letters, digits, - and _, at most 48.` |
 | `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
 | `invalid_registry` | `agent_spec` | `A local record or backup is invalid. Preserve the files and restore a verified copy before retrying.` |
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `agent_spec` | `The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run dot_bridge doctor if the limit persists.` |
 | `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
+| `job_failed` | `compute` | `The machine did not answer as expected. Check it with compute status.` |
+| `job_refused` | `compute` | `Read the reason in the message.` |
+| `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
@@ -7865,9 +7984,12 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `newer_turn_pending` | `agent_spec` | `Older servers refused exports while work was pending. Wait or pin a completed turn.` |
 | `no_aeon_id` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `no_source` | `worker_plane` | `Check available fork sources and the selected seed policy.` |
+| `no_such_folder` | `compute` | `Make the folder on the lease, or choose another --dir.` |
+| `no_such_job` | `compute` | `Look at the names with compute job list LEASE.` |
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
+| `not_started` | `compute` | `Read the reason. The program or its folder is wrong. Nothing runs.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check bridge_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
@@ -7923,6 +8045,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
+| `still_runs` | `compute` | `The job did not end by force. Restart the machine.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
@@ -7948,6 +8071,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unknown_id` | `agent_spec` | `No worker or resource matches that name or ID. Check worker_list or the resource list.` |
 | `unknown_tool_call` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
+| `unsafe_folder` | `compute` | `Check who owns the folder of the jobs on the lease.` |
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Call bridge_capabilities with refresh=true for supported efforts.` |

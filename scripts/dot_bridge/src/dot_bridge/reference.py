@@ -1585,7 +1585,7 @@ Server memory holds 256 files or 128 MiB for one hour at most. Restart clears th
 
 Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
 
-Allow 32 source attachments and 40 converted media parts. Keep each stage within 8 MiB per part and 32 MiB total.
+One message can hold 32 source attachments and 40 converted media parts. Earlier messages of the conversation do not count. Keep each stage within 8 MiB per part and 32 MiB total.
 These limits hold for each message or tool result. Earlier messages of a repeated history do not count. A new worker
 that starts from the history gets the newest attachments, with a note in place of each older one.
 
@@ -2162,6 +2162,39 @@ request for a container is sent again only if it never reached the service, so o
 A restart keeps /workspace, the SSH key and the lease. It ends running programs, background jobs and /dev/shm, and a
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+
+### Run a long job on a lease
+
+Start a command that goes on when this PC sleeps, the login ends or the bridge is updated:
+
+```sh
+dot_bridge compute job start dev -- make test
+```
+
+The command returns at once with a name such as `job-1`. Look at the end of its output, or wait for its exit code:
+
+```sh
+dot_bridge compute job log dev job-1
+```
+
+```sh
+dot_bridge compute job wait dev job-1
+```
+
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
+still runs after `--timeout`. It makes a broken connection again.
+
+Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
+how much is left. `--follow` prints new output until the job ends.
+
+For several commands, write a script on the lease and start it: `dot_bridge compute job start dev --name nightly -- sh nightly.sh`.
+The job starts in `/workspace` if that folder exists. Choose another one with `--dir`.
+
+`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
+a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
+
+A job ends with its first process. If the machine restarts, the job does not start again and is called lost. The
+machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that ended.
 
 ### Copy a file or directory
 

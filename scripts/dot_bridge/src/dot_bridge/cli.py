@@ -789,6 +789,42 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     each.add_argument("--this-profile", action="store_true", help="Only the leases of the selected profile.")
     each.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the remote command and its arguments.")
+    job = compute_actions.add_parser(
+        "job",
+        help="Run a long command on a lease that goes on when this PC sleeps, and read its output and exit code later.",
+    )
+    job_actions = job.add_subparsers(dest="job_action", required=True)
+    job_name = "Name of the job, as compute job list shows it."
+    for verb, description in (
+        ("start", "Start a command after -- and return at once."),
+        ("list", "Show the jobs of one lease, or of every lease of this profile."),
+        ("log", "Print the end of the output of a job."),
+        ("wait", "Wait until a job ends, and exit with its exit code."),
+        ("stop", "End a job and the processes it started."),
+    ):
+        action = job_actions.add_parser(verb, parents=[sub_globals], help=description)
+        action.add_argument("lease", metavar="LEASE", help=lease_help, **({"nargs": "?"} if verb == "list" else {}))
+        if verb == "start":
+            action.description = (
+                "The job runs until its first process ends. Its output is kept on the machine, the newest 100 to 200 "
+                "MB. The name of a job that has ended can be used again. The earlier one is then called NAME.1."
+            )
+            action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
+            action.add_argument("--dir", metavar="DIR", help="Folder on the lease (default: /workspace).")
+            action.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the command and its arguments.")
+        elif verb != "list":
+            action.add_argument("name", metavar="JOB", help=job_name)
+        if verb == "log":
+            action.add_argument("--follow", action="store_true", help="Print new output until the job ends.")
+            action.add_argument(
+                "--since-last", action="store_true", help="Go on where the last compute job log of this PC stopped."
+            )
+        if verb == "wait":
+            action.description = (
+                "Exits with the exit code of the job, 70 if the job was lost, for example by a restart of the machine, "
+                "and 75 if it still runs after --timeout. A connection that breaks is made again."
+            )
+            action.add_argument("--timeout", metavar="DURATION", help="Stop waiting after this time, for example 30m.")
     top = compute_actions.add_parser(
         "top",
         parents=[sub_globals],
@@ -3844,7 +3880,17 @@ def main(argv: list[str] | None = None) -> int:
                 manager = Environments(pctx.codex_home, backend, asb)
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
-                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow", "share", "group"):
+                if args.compute_action in (
+                    "extend",
+                    "ssh",
+                    "attach",
+                    "proxy",
+                    "checkpoint",
+                    "grow",
+                    "share",
+                    "group",
+                    "job",
+                ):
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
@@ -3920,6 +3966,10 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_autostart import settle_quietly
 
                         settle_quietly(manager.home)
+                elif args.compute_action == "job":
+                    from .compute_job import command as job_command
+
+                    report, code = job_command(manager, args)
                 elif args.compute_action == "copy":
                     from .compute_copy import command as copy_command
 
