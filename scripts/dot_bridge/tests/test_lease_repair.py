@@ -217,7 +217,7 @@ def test_one_look_without_a_lease_does_not_end_the_timer(tmp_path, monkeypatch):
 
 def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     (tmp_path / ".dot_bridge/env").mkdir(parents=True)
-    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}]
+    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}, {}]
     reads = []
 
     def records(errors=None):
@@ -230,7 +230,7 @@ def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     monkeypatch.setattr(maintenance.time, "sleep", lambda s: None)
     thread = run_timer(monkeypatch, SimpleNamespace(home=tmp_path, records=records))
     thread.join(10)
-    assert len(reads) == 2 and not thread.is_alive()
+    assert len(reads) == 3 and not thread.is_alive()  # Two looks without a lease end it.
 
 
 def test_freshness_follows_the_number_of_leases(live, monkeypatch):  # noqa: F811
