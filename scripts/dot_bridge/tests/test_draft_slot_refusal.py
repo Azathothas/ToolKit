@@ -294,3 +294,13 @@ def test_a_named_configuration_is_taken_and_no_other_one(tmp_path):
     for name, draft in ((NUMBERED, False), ("dot-bridge compute", True), ("private project", True)):
         with pytest.raises(ValidationError, match="--config-name takes"):
             manager.start(draft=draft, config_name=name)
+
+
+def test_start_help_explains_local_reservations(capsys):
+    from dot_bridge import cli
+
+    with pytest.raises(SystemExit) as help_exit:
+        cli._build_parser().parse_args(["compute", "up", "--help"])
+    assert help_exit.value.code == 0
+    shown = " ".join(capsys.readouterr().out.lower().split())
+    assert "local reservation" in shown and "seven drafts" in shown

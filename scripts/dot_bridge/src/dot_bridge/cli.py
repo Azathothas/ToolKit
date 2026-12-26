@@ -613,6 +613,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[deepcopy(sub_globals)],
         conflict_handler="resolve",
         help="Allocate an owned draft and verify its SSH routes.",
+        description="The bridge uses one local reservation per configuration. A user observed seven drafts "
+        "and a fork running together on one account.",
     )
     up.add_argument(
         "lease_name",

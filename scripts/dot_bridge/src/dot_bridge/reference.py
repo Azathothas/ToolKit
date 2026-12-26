@@ -2585,7 +2585,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot for each configuration.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user observed seven drafts and a fork running together on one account.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
