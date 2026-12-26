@@ -620,3 +620,15 @@ def test_each_reports_an_ambiguous_ssh_exit_without_suggesting_replay(live, monk
     (row,) = json.loads(capsys.readouterr().out)["machines"]
     assert row["exit_code"] == 255 and row["stdout"].strip() == "done"
     assert not row.get("transport_failure") and "remote command" in row["note"]
+
+
+def test_operator_guide_shows_fleet_commands_and_copy_recovery():
+    from pathlib import Path
+
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    for command in (
+        "compute each --this-profile -- uptime",
+        "compute assign LEASE --clear",
+        "compute down LEASE --skip-copy",
+    ):
+        assert command in guide

@@ -2745,6 +2745,33 @@ This profile inventory reads local journals and checks live bindings. Offline co
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
 
+### compute assign
+
+`Record who uses a lease in compute top. Grants no access.`
+
+```sh
+dot_bridge compute assign LEASE "build team"
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `lease` |
+| `[WHO]` | `choose one in group 1` | `A local label of up to 80 printable characters.` |
+| `--clear` | `choose one in group 1` | `Remove the assignment.` |
+
+### compute each
+
+`Run a command on each leased machine of every profile and print the results as JSON.`
+
+```sh
+dot_bridge compute each -- uptime
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--this-profile` | `optional` | `Only the leases of the selected profile.` |
+| `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
+
 ### compute top
 
 `Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
@@ -6030,8 +6057,10 @@ Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge comp
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 32 connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
 lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
-reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says that the new container has none,
-and frees the configuration.
+reconnected. Automatic renewal stops, including an unlimited keep. Run `dot_bridge compute down LEASE` in the
+owning profile to copy declared outputs and retire it. If the copy fails while files may still be recoverable,
+the timer retries during the remaining service grant. Repeat the command to retry now. To give up the final copy
+explicitly, run `dot_bridge compute down LEASE --skip-copy`. Earlier verified checkpoints remain available.
 
 After a restart status shows `lease_restarted` until all checks passed again. The timer repeats a pass that failed, at
 first after about 2 minutes and then after longer waits. Bridge limit (fixed): 30 minutes. `compute up --resume`
@@ -6400,6 +6429,20 @@ column SEEN tells how long ago, so ls opens no connection.
 network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
 sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
 the same keys for each lease, with `null` for an unknown value.
+
+To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
+`compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
+
+Start in one profile with `dot_bridge compute each --this-profile -- uptime`. To run on every configured profile,
+use `dot_bridge compute each -- uptime`. The bridge runs up to four commands at a time. Put each argument after
+`--` as a separate shell word. Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.
+Check remote work before repeating a timed-out command.
+
+Read `machines` in the JSON response for each profile, name, handle and exit code or refusal reason. Exit 255
+can come from SSH or the command. The CLI exits 1 if any machine failed or a registry could not be read,
+and 0 on success. Each output stream keeps up to 64 KiB. Check `stdout_truncated` and `stderr_truncated`.
+Invalid UTF-8 uses base64 in the corresponding field with `stdout_encoding` or `stderr_encoding` set to
+`base64`. On exit 255, stderr contains a redacted SSH diagnostic.
 
 The timer looks every 4 minutes, and every minute if there is a warning. A value older than 15 minutes has a `?`, and
 its warning says "was". CPU and network are the mean between the last two looks.
