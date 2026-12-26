@@ -1,0 +1,2285 @@
+# SPDX-License-Identifier: 0BSD
+# The approved 0.2.0 names and every place that needs more than a whole-word replacement. Read by rename_020.py.
+# Stored keys, state files and folders keep their names. Rule kinds: see rename_020.py.
+
+[scope]
+include = [
+  "scripts/dot_bridge/*",
+  "scripts/cg_profile/*",
+  "skills/*",
+  # The list of the repository's skills, and the file names of recorded answers in the repository's secret check.
+  "README.md",
+  "tools/check/internal/checks/secrets*.go",
+]
+exclude = [
+  "scripts/dot_bridge/tools/rename_020*",
+  "scripts/dot_bridge/tests/test_names_020.py",
+  # The naming registry records old and new names as data. Its inventory and fixtures are written by `finish`.
+  "scripts/dot_bridge/naming/*",
+  "scripts/dot_bridge/tests/fixtures/naming/*",
+  "scripts/dot_bridge/tools/naming_registry.py",
+  "scripts/dot_bridge/tools/naming_scan.py",
+  "scripts/dot_bridge/tools/naming_extract.py",
+  "scripts/dot_bridge/tests/test_naming_check.py",
+  # Generated from the sources below.
+  "scripts/dot_bridge/src/dot_bridge/doc_contract.json",
+  "scripts/dot_bridge/src/dot_bridge/new_names.py",
+  "scripts/dot_bridge/uv.lock",
+  # Captured traffic of another program.
+  "scripts/dot_bridge/tests/fixtures/codex_*",
+]
+
+# Reached by an `edit` only, never by a pattern or a word.
+edit_only = [
+  "scripts/dot_bridge/naming/spec/RENAME-PLAN.md",
+  "scripts/dot_bridge/naming/README.md",
+  "scripts/dot_bridge/naming/terms.toml",
+  "scripts/dot_bridge/tools/naming_check.py",
+  "scripts/dot_bridge/tools/naming_scan.py",
+  "scripts/dot_bridge/tests/test_naming_check.py",
+]
+
+# ---- the table for users --------------------------------------------------------------------------------------------
+
+[[group]]
+id = "tools"
+title = "MCP tools"
+[[group]]
+id = "dot"
+title = "Dot commands"
+[[group]]
+id = "compute"
+title = "Compute"
+[[group]]
+id = "family"
+title = "Other commands"
+[[group]]
+id = "json"
+title = "Fields in JSON answers"
+[[group]]
+id = "skill"
+title = "Skills"
+
+[[name]]
+group = "tools"
+old = "agent_spawn"
+new = "worker_spawn"
+[[name]]
+group = "tools"
+old = "agent_send"
+new = "worker_send"
+[[name]]
+group = "tools"
+old = "agent_wait"
+new = "worker_wait"
+[[name]]
+group = "tools"
+old = "agent_result"
+new = "worker_result"
+[[name]]
+group = "tools"
+old = "agent_list"
+new = "worker_list"
+[[name]]
+group = "tools"
+old = "agent_adopt"
+new = "worker_adopt"
+[[name]]
+group = "tools"
+old = "agent_close"
+new = "worker_close"
+[[name]]
+group = "tools"
+old = "agent_capabilities"
+new = "bridge_capabilities"
+[[name]]
+group = "tools"
+old = "dot_environment_status"
+new = "dot_cloud_computer_status"
+[[name]]
+group = "tools"
+old = "dot_environment_action"
+new = "dot_cloud_computer_action"
+[[name]]
+group = "tools"
+old = "--tool-set agents"
+new = "--tool-set workers"
+note = "Also `--mcp-tool-set`. It is the default, so new client entries no longer write it."
+
+[[name]]
+group = "dot"
+old = "dot_bridge list"
+new = "dot_bridge dot list"
+[[name]]
+group = "dot"
+old = "dot_bridge send | read | react | mark-read"
+new = "dot_bridge dot send | read | react | mark-read"
+[[name]]
+group = "dot"
+old = "dot_bridge upload | download | elicitation"
+new = "dot_bridge dot upload | download | elicitation"
+[[name]]
+group = "dot"
+old = "dot_bridge threads | computers | automations"
+new = "dot_bridge dot threads | computers | automations"
+[[name]]
+group = "dot"
+old = "dot_bridge activity | plugins | watch"
+new = "dot_bridge dot activity | plugins | watch"
+[[name]]
+group = "dot"
+old = "dot_bridge environment [--action status|wake|recreate]"
+new = "dot_bridge dot cloud-computer [status|wake|recreate]"
+note = "The Dot cloud computer. `status` stays the default."
+[[name]]
+group = "dot"
+old = "dot_bridge runtime pause|resume"
+new = "dot_bridge dot runtime pause|resume"
+
+[[name]]
+group = "compute"
+old = "dot_bridge compute ls"
+new = "dot_bridge compute list"
+[[name]]
+group = "compute"
+old = "dot_bridge compute guest-up HANDLE ACTION"
+new = "dot_bridge compute guest ACTION LEASE"
+note = "ACTION is `up`, `stop`, `restart`, `kill`, `status` or `ident`."
+[[name]]
+group = "compute"
+old = "compute ssh --host, compute proxy --host"
+new = "compute ssh --ssh-target container, compute proxy --ssh-target container"
+note = "`guest` is the default target."
+[[name]]
+group = "compute"
+old = "compute up --config NAME, --config-name NAME"
+new = "compute up --compute-configuration NAME"
+note = "`--config` is again only the profiles file."
+[[name]]
+group = "compute"
+old = "cloudenv create | update | verify --config-name NAME"
+new = "configuration create | update | verify --compute-configuration NAME"
+[[name]]
+group = "compute"
+old = "compute_up(config=...)"
+new = "compute_up(compute_configuration=...)"
+[[name]]
+group = "compute"
+old = "4v24g53d-dots-draft-TIME"
+new = "4v24g53d-draft-TIME"
+note = "Guest names. The old names of running guests still resolve."
+
+[[name]]
+group = "family"
+old = "dot_bridge cloudenv ..."
+new = "dot_bridge configuration ..."
+note = "Every action keeps its name."
+[[name]]
+group = "family"
+old = "dot_bridge workers list | probe | gc | close"
+new = "dot_bridge dot-worker list | probe | gc | close"
+note = "Every Dot worker of the profile. The tool `worker_list` shows the workers of one MCP session."
+[[name]]
+group = "family"
+old = "dot_bridge computer register | serve | attach | detach | status"
+new = "dot_bridge local-work register | serve | attach | detach | status"
+
+[[name]]
+group = "json"
+old = "class: dot_draft, backend: cloud"
+new = "lease_class: draft"
+note = "In every `compute` report."
+[[name]]
+group = "json"
+old = "mode: draft | fork"
+new = "lease_class: draft | build_draft | fork"
+note = "In the lease rows of `compute list`. `build_draft` is the draft that bakes a snapshot."
+[[name]]
+group = "json"
+old = "execution_target: uml | container"
+new = "ssh_target: guest | container"
+note = "In every `compute` report."
+
+[[name]]
+group = "skill"
+old = "dot-bridge-cloud"
+new = "dot-bridge-compute"
+note = "An update removes the installed old skill if you did not edit it."
+
+# ---- text that must keep an old name ----------------------------------------------------------------------------------
+
+[[protect]]
+file = "scripts/dot_bridge/src/dot_bridge/documentation.py"
+find = '''LEGACY_HINT = """.*?"""'''
+dotall = true
+why = "The exact text an old installer wrote. It identifies a block that may be replaced."
+[[protect]]
+file = "scripts/dot_bridge/cloud_worker/install.sh"
+find = '''dot_bridge cloudenv(?=` \(cloud_worker_env\.py\))'''
+why = "Part of the setup of each cloud configuration. One changed word makes a new setup, and every configuration that was made with the present one would count as unknown."
+[[protect]]
+file = "scripts/dot_bridge/src/dot_bridge/env_access.py"
+find = '''"--config-name",\n\s+metavar="NAME"|--config-name takes'''
+why = "env start takes a worker configuration, not one of compute. The option keeps its name (decided 2026-12-26)."
+[[protect]]
+file = "scripts/dot_bridge/src/dot_bridge/reference.py"
+find = '''`--config-name NAME` takes that one'''
+why = "See above."
+[[protect]]
+file = "scripts/dot_bridge/README.md"
+find = '''`--config-name NAME`(?= takes that one| \| `optional` \| `With --draft)'''
+why = "See above. The generator writes it again, but a second run of this tool must change nothing."
+[[protect]]
+file = "skills/dot-bridge-cloud/SKILL.md"
+moved = "skills/dot-bridge-compute/SKILL.md"
+find = '''`--config-name NAME`(?= \| `optional` \| `With --draft)'''
+why = "See above."
+[[protect]]
+file = "scripts/dot_bridge/tests/test_draft_slot_refusal.py"
+find = '''--config-name takes'''
+why = "See above."
+[[protect]]
+file = "scripts/dot_bridge/src/dot_bridge/documentation.py"
+find = '''\("worker_spawn", "agent_spawn"\)'''
+why = "Guidance that a user wrote for 0.1.x must still be recognized, or setup adds a second block beside it."
+[[protect]]
+file = "scripts/dot_bridge/src/dot_bridge/documentation.py"
+find = '''"skills/dot-bridge-cloud/SKILL\.md"'''
+why = "The installed skill that an update retires."
+[[protect]]
+file = "scripts/dot_bridge/tests/test_upstream_errors.py"
+find = '''"dot_environment_(status|action)": "/tbo'''
+why = "Keys of the backend path table, which a saved wire.json can override."
+
+[[protect]]
+file = "scripts/dot_bridge/README.md"
+find = '''^\| `backend\.paths` .*$'''
+why = "The generated copy of the same path table."
+[[protect]]
+file = "skills/dot-bridge-operator/SKILL.md"
+find = '''^\| `backend\.paths` .*$'''
+why = "The generated copy of the same path table."
+
+# ---- structural edits -------------------------------------------------------------------------------------------------
+
+[[file]]
+path = "scripts/dot_bridge/tests/test_names_020.py"
+source = "rename_020_guard.py.in"
+[[file]]
+path = "scripts/dot_bridge/src/dot_bridge/new_names.py"
+text = '''
+# SPDX-License-Identifier: 0BSD
+"""The names used until 0.1.x. An error message uses them to state the new name. Nothing accepts them."""
+
+TOOLS = {
+    "agent_adopt": "worker_adopt",
+    "agent_capabilities": "bridge_capabilities",
+    "agent_close": "worker_close",
+    "agent_list": "worker_list",
+    "agent_result": "worker_result",
+    "agent_send": "worker_send",
+    "agent_spawn": "worker_spawn",
+    "agent_wait": "worker_wait",
+    "dot_environment_action": "dot_cloud_computer_action",
+    "dot_environment_status": "dot_cloud_computer_status",
+}
+TOOL_SETS = {"agents": "workers"}
+COMMANDS = {
+    **{
+        name: "dot " + name
+        for name in (
+            "list",
+            "send",
+            "read",
+            "react",
+            "mark-read",
+            "upload",
+            "download",
+            "elicitation",
+            "threads",
+            "computers",
+            "automations",
+            "activity",
+            "plugins",
+            "watch",
+            "runtime",
+        )
+    },
+    "environment": "dot cloud-computer",
+    "cloudenv": "configuration",
+    "computer": "local-work",
+    "workers": "dot-worker",
+    "compute ls": "compute list",
+    "compute guest-up": "compute guest",
+}
+# Command, old option: the new option.
+OPTIONS = {
+    ("compute", "--host"): "--ssh-target container",
+    ("compute", "--config-name"): "--compute-configuration",
+    ("configuration", "--config-name"): "--compute-configuration",
+}
+
+
+def tool_hint(name) -> str:
+    new = TOOLS.get(name) if isinstance(name, str) else None
+    return f" It is now {new}. Reload tools/list." if new else ""
+
+
+def command_hint(prog: str, words: list[str], issue: dict) -> str | None:
+    """The sentence for a refused command line that uses an old name."""
+    rejected = issue.get("rejected_value")
+    argument = issue.get("argument")
+    if argument in ("--tool-set", "--mcp-tool-set") and rejected in TOOL_SETS:
+        return (
+            f"The tool set {rejected} is now {TOOL_SETS[rejected]}, the default. To repair a saved client entry, run "
+            "dot_bridge install-mcp for that client and restart it"
+        )
+    path = " ".join([*prog.split()[1:], str(rejected)])
+    if path in COMMANDS:
+        return f"The command {path} is now {COMMANDS[path]}. Run dot_bridge {COMMANDS[path]} --help"
+    for (command, option), new in OPTIONS.items():
+        if command in words and option in words and argument == "unknown option":
+            return f"The option {option} is now {new}"
+    return None
+'''
+
+[[edit]]
+id = "parser-hint"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''            if issue["rejected_value"] is not None:
+                text += f". Rejected value {issue['rejected_value']!r}"
+'''
+to = '''            if hint := command_hint(self.prog, self._tokens, issue):
+                text = hint
+            elif issue["rejected_value"] is not None:
+                text += f". Rejected value {issue['rejected_value']!r}"
+'''
+done = "command_hint(self.prog"
+[[edit]]
+id = "parser-hint-import"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
+'''
+to = '''def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.ArgumentParser:
+    from .new_names import command_hint
+
+'''
+done = "from .new_names import command_hint"
+[[edit]]
+id = "unknown-tool-hint"
+file = "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py"
+find = '''            raise ValidationError(f"Unknown tool: {name!r}")
+'''
+to = '''            from .new_names import tool_hint
+
+            raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
+'''
+done = "import tool_hint"
+
+# The worker prefix. bridge_capabilities is one of the eight tools and has another prefix.
+[[edit]]
+id = "worker-tool-names"
+file = "scripts/dot_bridge/src/dot_bridge/agent_spec.py"
+find = '''# --- server instructions ---
+'''
+to = '''# --- tool names ---
+
+
+def worker_tool(action: str) -> str:
+    """The MCP name of an action. The capabilities report describes the bridge, not a worker."""
+    return "bridge_capabilities" if action == "capabilities" else "worker_" + action
+
+
+def is_worker_tool(name: str) -> bool:
+    """One of the eight tools of the default tool set."""
+    return name == "bridge_capabilities" or name.startswith("worker_")
+
+
+# --- server instructions ---
+'''
+done = "def worker_tool("
+[[pattern]]
+id = "worker-prefix-test"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py"]
+find = '''\b([\w.]+)\.startswith\("agent_"\)'''
+to = 'is_worker_tool(\1)'
+import = "from .agent_spec import is_worker_tool"
+done = 'is_worker_tool\('
+[[pattern]]
+id = "worker-prefix-test-tests"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''\b([\w.]+(?:\["name"\])?)\.startswith\("agent_"\)'''
+to = 'is_worker_tool(\1)'
+import = "from dot_bridge.agent_spec import is_worker_tool"
+done = 'is_worker_tool\('
+[[pattern]]
+id = "worker-prefix-build"
+files = ["scripts/dot_bridge/src/dot_bridge/agents.py"]
+find = '''"agent_" \+ action'''
+to = 'spec_mod.worker_tool(action)'
+done = 'spec_mod\.worker_tool\(action\)'
+[[pattern]]
+id = "worker-prefix-build-tests"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''"agent_" \+ (\w+)'''
+to = 'worker_tool(\1)'
+import = "from dot_bridge.agent_spec import worker_tool"
+done = 'worker_tool\('
+[[pattern]]
+id = "worker-prefix-strip"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/tests/*.py"]
+find = '''\.removeprefix\("agent_"\)'''
+to = '.partition("_")[2]'
+done = '\.partition\("_"\)\[2\]'
+[[pattern]]
+id = "worker-prefix-text"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''(match=|assert )"agent_"'''
+to = '\1"worker_"'
+done = 'match="worker_"'
+
+[[edit]]
+id = "guest-order-grow"
+# compute guest-up LEASE ACTION is now compute guest ACTION LEASE.
+file = "scripts/dot_bridge/src/dot_bridge/compute_grow.py"
+find = 'compute guest-up {name} restart, then compute up'
+to = 'compute guest restart {name}, then compute up'
+done = 'compute guest restart {name}, then compute up'
+[[edit]]
+id = "guest-order-grow-argv"
+file = "scripts/dot_bridge/src/dot_bridge/compute_grow.py"
+find = '[*pre, "guest-up", worker, "restart"]'
+to = '[*pre, "guest", "restart", worker]'
+done = '[*pre, "guest", "restart", worker]'
+[[edit]]
+id = "guest-order-unsaved"
+file = "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py"
+find = '(compute guest-up NAME up starts it)'
+to = '(compute guest up NAME starts it)'
+done = '(compute guest up NAME starts it)'
+[[edit]]
+id = "guest-reply-manual"
+file = "scripts/dot_bridge/src/dot_bridge/reference.py"
+find = 'The guest-up reply lists each skipped route'
+to = 'The reply of `compute guest` lists each skipped route'
+done = 'The reply of `compute guest` lists each skipped route'
+[[edit]]
+id = "listing-bytes"
+# Each of the eight names is one byte longer, and the list is at its limit.
+file = "scripts/dot_bridge/src/dot_bridge/agents.py"
+find = 'told(OUTPUTS, "Files the worker must return.")'
+to = 'told(OUTPUTS, "Files it must return.")'
+done = '"Files it must return."'
+[[edit]]
+id = "listing-bytes-compute"
+# The new key compute_configuration says it already.
+file = "scripts/dot_bridge/src/dot_bridge/mcp_compute.py"
+find = '{"type": "string", "description": "Configuration name."}'
+to = '{"type": "string", "description": "Name."}'
+done = '{"type": "string", "description": "Name."}'
+[[edit]]
+id = "instructions-bytes"
+# The same eight bytes in the server instructions, which have their own limit of 540 characters.
+file = "scripts/dot_bridge/src/dot_bridge/agent_spec.py"
+find = '"Dot worker delegation or opt-in Codex workers.'
+to = '"Dot delegation or opt-in Codex workers.'
+done = '"Dot delegation or opt-in Codex workers.'
+[[edit]]
+id = "instructions-bytes-verify"
+file = "scripts/dot_bridge/src/dot_bridge/agent_spec.py"
+find = '"Verify route, fallback and settings. '
+to = '"Verify route, fallback, settings. '
+done = '"Verify route, fallback, settings. '
+
+# Prose about the family. The word rules below handle the single names.
+[[pattern]]
+id = "article"
+files = ["*"]
+find = '''\b([Aa])n (`?)agent_(?=(?:adopt|close|list|result|send|spawn|wait|\*)\b|\*)'''
+to = '\1 \2agent_'
+optional = true
+[[edit]]
+id = "toolset-count"
+file = "scripts/dot_bridge/src/dot_bridge/docs.py"
+find = '''{known['tools.full_agent']} `agent_*` tools, '''
+to = '''{known['tools.full_agent']} worker tools (`worker_*` and `bridge_capabilities`), '''
+done = "worker tools (`worker_*`"
+[[pattern]]
+id = "toolset-help-default"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\bagents \(agent_\* only, default'''
+to = 'workers (worker_* and bridge_capabilities, default'
+done = 'workers \(worker_\* and bridge_capabilities, default'
+[[pattern]]
+id = "toolset-help-full"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''full \(agent_\*(?:,| plus the) dot_\*'''
+to = 'full (workers plus dot_*'
+done = 'full \(workers plus dot_\*'
+[[pattern]]
+id = "family-glob"
+files = ["*"]
+find = '''\bagent_\*'''
+to = 'worker_*'
+optional = true
+
+# The tool set. `agents` stays the name of a state folder, of a client target and of a list in worker answers.
+[[pattern]]
+id = "toolset-value"
+files = ["scripts/dot_bridge/*.py"]
+find = '''(\b(?:mcp_)?tool_set(?:\"\])?(?:: str)?(?: ?={1,2} ?| or ))"agents"'''
+to = '\1"workers"'
+done = 'tool_set: str = "workers"'
+[[pattern]]
+id = "toolset-choices"
+files = ["scripts/dot_bridge/*.py"]
+find = '''([\[(])"agents", "full"'''
+to = '\1"workers", "full"'
+done = '\("workers", "full"'
+[[pattern]]
+id = "toolset-parser-default"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\bdefault="agents"'''
+to = 'default="workers"'
+done = 'default="workers"'
+[[pattern]]
+id = "toolset-configured"
+files = ["scripts/dot_bridge/*.py"]
+find = '''(_configured_tool_set\([^\n]*, )"agents"\)'''
+to = '\1"workers")'
+done = '_configured_tool_set\([^\n]*, "workers"\)'
+[[pattern]]
+id = "toolset-option"
+files = ["*"]
+find = '''(--(?:mcp-)?tool-set(?:["'],\s*["']|[ =]))agents\b'''
+to = '\1workers'
+done = '--(?:mcp-)?tool-set[ =]workers'
+[[pattern]]
+id = "toolset-mode"
+files = ["scripts/dot_bridge/*.py"]
+find = '''(\b(?:stdio|http)|")/agents(?="| \+)'''
+to = '\1/workers'
+done = 'stdio/workers'
+[[pattern]]
+id = "toolset-mode-pair"
+files = ["scripts/dot_bridge/src/dot_bridge/doc_spec.py"]
+find = '''\("(stdio|http)", "agents"\)'''
+to = '("\1", "workers")'
+done = '"stdio", "workers"'
+[[pattern]]
+id = "toolset-refusal"
+files = ["scripts/dot_bridge/src/dot_bridge/install_mcp.py"]
+find = '''Expected (--tool-set|tool_set) (?:agents|workers), full'''
+to = 'Expected \1 workers, full'
+done = 'Expected tool_set workers, full'
+[[pattern]]
+id = "toolset-prose"
+files = ["scripts/dot_bridge/src/dot_bridge/*", "scripts/dot_bridge/tests/*.py"]
+find = '''(New entries use |defaults to `)agents\b'''
+to = '\1workers'
+done = 'defaults to `workers`'
+[[pattern]]
+id = "toolset-cases"
+files = ["scripts/dot_bridge/tests/test_mcp_privacy_defaults.py"]
+find = '''(\[[^\n\]]*\], )"agents"\)'''
+to = '\1"workers")'
+done = '\], "workers"\)'
+[[pattern]]
+id = "toolset-test-arguments"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''(\(\("mcp", |\("setup-profile", |\b_served\(|\bclaude_entry\([^\n"]*, |"user", |"local", |\bmode == )"agents"'''
+to = '\1"workers"'
+done = '_served\("workers"\)'
+[[pattern]]
+id = "toolset-test-docstring"
+files = ["scripts/dot_bridge/tests/test_doc_facts.py"]
+find = '''--tool-set full and agents against'''
+to = '--tool-set full and workers against'
+optional = true
+[[pattern]]
+id = "worker-prefix-regex"
+files = ["scripts/dot_bridge/*.py"]
+find = '''\(\?:agent\|dot\|'''
+to = '(?:worker|bridge|dot|'
+done = '\(\?:worker\|bridge\|dot\|'
+[[edit]]
+id = "toolset-status"
+file = "scripts/dot_bridge/src/dot_bridge/status.py"
+find = '''        selection = "agents"
+'''
+to = '''        selection = "workers"
+'''
+done = 'selection = "workers"'
+[[edit]]
+id = "toolset-status-check"
+file = "scripts/dot_bridge/src/dot_bridge/status.py"
+find = '''        if selection not in ("agents", "full"):
+'''
+to = '''        selection = TOOL_SETS.get(selection, selection)
+        if selection not in ("workers", "full", "compute"):
+'''
+done = "TOOL_SETS.get(selection, selection)"
+import = "from .new_names import TOOL_SETS"
+# A new entry leaves the default set out (see "A saved client entry" below).
+[[pattern]]
+id = "toolset-test-entry-tail"
+files = ["scripts/dot_bridge/tests/test_host_targets.py"]
+find = '''args\[-5:\] == \["--codex-home", str\(tmp_path\), "mcp", "--tool-set", "workers"\]'''
+to = 'args[-3:] == ["--codex-home", str(tmp_path), "mcp"]'
+done = 'args\[-3:\] == \["--codex-home", str\(tmp_path\), "mcp"\]'
+[[pattern]]
+id = "toolset-test-entry"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''(\["args"\] == \[[^\]\n]*"mcp"), "--tool-set", "workers"\]'''
+to = '\1]'
+done = '\["args"\] == \[[^\]\n]*"mcp"\]'
+[[pattern]]
+id = "toolset-test-entry-lines"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''^(\s+"mcp",\n)\s+"--tool-set",\n\s+"workers",\n'''
+to = '\1'
+done = 'str\(home\.resolve\(\)\),\s+"mcp",?\s+\]'
+[[pattern]]
+id = "toolset-test-entry-migrated"
+files = ["scripts/dot_bridge/tests/test_mcp_privacy_defaults.py"]
+find = '''^(\s+)"--tool-set",\n\s+expected,\n'''
+to = '\1*([] if expected == "workers" else ["--tool-set", expected]),\n'
+done = 'else \["--tool-set", expected\]'
+[[pattern]]
+id = "toolset-test-entry-selected"
+files = ["scripts/dot_bridge/tests/test_mcp_privacy_defaults.py"]
+find = '''entry\["args"\]\[-3:\] == \["mcp", "--tool-set", selection\]'''
+to = 'entry["args"][2:] == (["mcp", "--tool-set", "full"] if selection == "full" else ["mcp"])'
+done = 'if selection == "full" else \["mcp"\]'
+[[pattern]]
+id = "toolset-test-refusal"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''match="agents, full or compute"'''
+to = 'match="workers, full or compute"'
+done = 'match="workers, full or compute"'
+[[pattern]]
+id = "toolset-kept-reason"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''Keeping agents from'''
+to = 'Keeping workers from'
+optional = true
+
+# A saved client entry. The default set is left out, so the entry means the same to the release before and after an
+# update; a saved `agents` is rewritten by install and update.
+[[edit]]
+id = "entry-read"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''            default = value if sep else next(words, "")
+            if default not in MCP_TOOL_SETS:
+'''
+to = '''            default = value if sep else next(words, "")
+            # An entry written by 0.1.x. The next write leaves the default set out.
+            default = TOOL_SETS.get(default, default)
+            if default not in MCP_TOOL_SETS:
+'''
+done = "TOOL_SETS.get(default, default)"
+import = "from .new_names import TOOL_SETS"
+[[edit]]
+id = "entry-helpers"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''def validate_worker_effort(effort: str) -> str:
+'''
+to = '''def _tool_set_args(tool_set: str) -> list[str]:
+    """The default set is never written: a saved entry then means the same to every release."""
+    return [] if tool_set == MCP_TOOL_SETS[0] else ["--tool-set", tool_set]
+
+
+def names_old_tool_set(args: list[str]) -> bool:
+    """A saved entry that still selects a tool set by its 0.1.x name. The server refuses to start with it."""
+    pairs = zip(args, [*args[1:], ""], strict=False)
+    values = (word[11:] if word.startswith("--tool-set=") else after for word, after in pairs if word[:10] == "--tool-set")
+    return any(value in TOOL_SETS for value in values)
+
+
+def without_old_tool_set(args: list[str]) -> list[str]:
+    """The same arguments with every tool set selection replaced by the last one, in its current spelling."""
+    if not names_old_tool_set(args):
+        return args
+    selected = _tool_set_args(_configured_tool_set(args, MCP_TOOL_SETS[0]))
+    out, words = [], iter(args)
+    for word in words:
+        key, sep, _ = word.partition("=")
+        if key == "--tool-set":
+            if not sep:
+                next(words, None)
+            out.extend(selected)
+            selected = []
+        else:
+            out.append(word)
+    return out
+
+
+def validate_worker_effort(effort: str) -> str:
+'''
+done = "def without_old_tool_set("
+[[edit]]
+id = "entry-build"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''    args.extend(["--tool-set", tool_set])
+'''
+to = '''    args.extend(_tool_set_args(tool_set))
+'''
+done = "args.extend(_tool_set_args(tool_set))"
+[[edit]]
+id = "entry-merge-read"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''    selection = defaults.index("--tool-set")
+    tool_set = _configured_tool_set(args, defaults[selection + 1])
+'''
+to = '''    wanted = defaults[defaults.index("mcp") + 1 :]
+    tool_set = _configured_tool_set(args, _configured_tool_set(wanted, MCP_TOOL_SETS[0]))
+    wanted = wanted[2:] if wanted[:1] == ["--tool-set"] else wanted
+'''
+done = "    wanted = wanted[2:]"
+[[edit]]
+id = "entry-merge-write"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''            options.extend(["mcp", "--tool-set", tool_set])
+'''
+to = '''            options.extend(["mcp", *_tool_set_args(tool_set)])
+'''
+done = '["mcp", *_tool_set_args(tool_set)]'
+[[edit]]
+id = "entry-merge-rest"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''[*defaults[:2], *options, *defaults[selection + 2 :]]'''
+to = '''[*defaults[:2], *options, *wanted]'''
+done = "*options, *wanted]"
+[[edit]]
+id = "entry-probe-patterns"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''        # Pre-migration launchers use the same default. Never admit other flags to a probe.
+        patterns.append(expected["args"][:3] + expected["args"][5:])
+'''
+to = '''        # An entry may name the default set. Never admit other flags to a probe.
+        patterns.append([*expected["args"][:3], "--tool-set", tool_set, *expected["args"][3:]])
+'''
+done = "An entry may name the default set."
+[[edit]]
+id = "entry-inspect"
+file = "scripts/dot_bridge/src/dot_bridge/install_mcp.py"
+find = '''    status["tool_set"] = tool_set
+'''
+to = '''    status["tool_set"] = tool_set
+    if names_old_tool_set(options):
+        # The server refuses this value at startup. `repair` names the command that rewrites the entry.
+        status.update(reachable=False, probe_skipped="The entry selects its tool set by a name from 0.1.x.")
+        probe = False
+'''
+done = "if names_old_tool_set(options):"
+[[edit]]
+id = "entry-claude"
+file = "scripts/dot_bridge/src/dot_bridge/hosts.py"
+find = '''            entry = {**current, **entry, "args": args}
+'''
+to = '''            entry = {**current, **entry, "args": without_old_tool_set(args)}
+'''
+done = "without_old_tool_set(args)}"
+[[edit]]
+id = "entry-claude-import"
+file = "scripts/dot_bridge/src/dot_bridge/hosts.py"
+find = '''    _configured_tool_set,
+'''
+to = '''    _configured_tool_set,
+    without_old_tool_set,
+'''
+done = "    without_old_tool_set,\n"
+[[edit]]
+id = "profile-manager-default"
+file = "scripts/cg_profile/cg_profile.ps1"
+find = "'setup-profile', '--tool-set', 'agents', '--default-effort'"
+to = "'setup-profile', '--default-effort'"
+done = "'setup-profile', '--default-effort'"
+[[pattern]]
+id = "profile-manager-default-tests"
+files = ["scripts/cg_profile/tests/*.ps1"]
+find = """setup-profile\\\\\\|--tool-set\\\\\\|agents\\\\\\|--default-effort"""
+to = """setup-profile\\\\|--default-effort"""
+done = """setup-profile\\\\\\|--default-effort"""
+[[pattern]]
+id = "profile-manager-default-tests-port"
+files = ["scripts/cg_profile/tests/*.ps1"]
+find = """'--tool-set\\\\\\|agents\\\\\\|--default-effort"""
+to = """'setup-profile\\\\|--default-effort"""
+done = """'setup-profile\\\\\\|--default-effort"""
+[[edit]]
+id = "profile-manager-readme"
+file = "scripts/cg_profile/README.md"
+find = "Entries without a tool selection get `--tool-set agents`."
+to = "Entries without a tool selection use the default tool set, `workers`."
+done = "use the default tool set, `workers`"
+
+# Installed guidance and the renamed skill.
+[[edit]]
+id = "unmanaged-guidance"
+file = "scripts/dot_bridge/src/dot_bridge/documentation.py"
+find = '''if "agent_spawn" in text and re.search('''
+to = '''if any(n in text for n in ("worker_spawn", "agent_spawn")) and re.search('''
+done = '''("worker_spawn", "agent_spawn")'''
+[[edit]]
+id = "retired-skill"
+file = "scripts/dot_bridge/src/dot_bridge/documentation.py"
+find = '''        plans = {key: plan(key, value, remove or (omit and key == "AGENTS.md")) for key, value in documents.items()}
+'''
+to = '''        plans = {key: plan(key, value, remove or (omit and key == "AGENTS.md")) for key, value in documents.items()}
+        # This skill has a new name since 0.2.0. Remove the installed copy with its receipt; keep one that was edited.
+        # An edited block keeps its text, so it can still name the old skill. Then both stay until the block is resolved.
+        retired = "skills/dot-bridge-cloud/SKILL.md"
+        if retired in receipts[0] and any(key.startswith("skills/") for key in documents):
+            problems = [plans[key][0]["problem"] for key in documents if "/" not in key]
+            if any(p and p != "unmanaged guidance" for p in problems):
+                next_manifest[retired] = receipts[0][retired]
+            else:
+                plans[retired] = plan(retired, next(v for k, v in documents.items() if k.startswith("skills/")), True)
+'''
+done = "This skill has a new name since 0.2.0."
+[[edit]]
+id = "capabilities-cloud"
+file = "scripts/dot_bridge/src/dot_bridge/capabilities.py"
+find = '''"Managed slots, env start, transfers, cloudenv. Use tailnet'''
+to = '''"Leases, slots, env access, transfers, configurations. Use tailnet'''
+done = "Leases, slots, env access, transfers"
+
+# ---- the dot command group ----------------------------------------------------------------------------------------------
+
+[[edit]]
+id = "dot-parser"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''    p_list = _add("list", '''
+to = '''    dot = _add("dot", "Read and act on this profile's Dots: messages, threads, computers, automations and runtime.")
+    dot_actions = dot.add_subparsers(dest="dot_action", required=True)
+
+    def _dot(name: str, help_text: str) -> argparse.ArgumentParser:
+        return dot_actions.add_parser(name, help=help_text, parents=[sub_globals])
+
+    p_list = _dot("list", '''
+done = 'dest="dot_action"'
+[[pattern]]
+id = "dot-parser-commands"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\b_add\(\s*"(send|read|react|mark-read|upload|download|elicitation|threads|computers|runtime|automations|activity|plugins|watch)"'''
+to = '_dot("\1"'
+done = '_dot\("watch"'
+expect = 14
+[[edit]]
+id = "dot-parser-cloud-computer"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''_add("environment", '''
+to = '''_dot("cloud-computer", '''
+done = '_dot("cloud-computer"'
+[[edit]]
+id = "dot-cloud-computer-action"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''p_env.add_argument("--action", choices=["status", "wake", "recreate"], default="status")'''
+to = '''p_env.add_argument("action", nargs="?", choices=["status", "wake", "recreate"], default="status")'''
+done = 'p_env.add_argument("action", nargs="?"'
+[[edit]]
+id = "dot-dispatch"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''    from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
+
+    resources = vars(args)
+'''
+to = '''    if args.command == "dot":
+        args.command = f"dot {args.dot_action}"
+
+    from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
+
+    resources = vars(args)
+'''
+done = 'args.command = f"dot {args.dot_action}"'
+[[pattern]]
+id = "dot-dispatch-names"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\bargs\.command == "(list|send|read|react|mark-read|upload|download|elicitation|threads|computers|runtime|automations|activity|plugins|watch)"'''
+to = 'args.command == "dot \1"'
+done = 'args\.command == "dot watch"'
+[[edit]]
+id = "dot-dispatch-cloud-computer"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''args.command == "environment"'''
+to = '''args.command == "dot cloud-computer"'''
+done = 'args.command == "dot cloud-computer"'
+[[edit]]
+id = "dot-path-arguments"
+file = "scripts/dot_bridge/src/dot_bridge/msys_paths.py"
+find = '''LOCAL_PATH_POSITIONALS = {"upload": ("path",), "download": ("dest",)}'''
+to = '''LOCAL_PATH_POSITIONALS = {"dot upload": ("path",), "dot download": ("dest",)}'''
+done = '"dot upload": ("path",)'
+[[edit]]
+id = "dot-path-command"
+file = "scripts/dot_bridge/src/dot_bridge/msys_paths.py"
+find = '''    wanted = set(LOCAL_PATH_DESTS) | set(LOCAL_PATH_POSITIONALS.get(getattr(ns, "command", None) or "", ()))
+'''
+to = '''    command = " ".join(filter(None, (getattr(ns, "command", None), getattr(ns, "dot_action", None))))
+    wanted = set(LOCAL_PATH_DESTS) | set(LOCAL_PATH_POSITIONALS.get(command, ()))
+'''
+done = 'getattr(ns, "dot_action", None)'
+[[pattern]]
+id = "dot-recipes"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py"]
+find = '''^(\s+)"(list|send|read|react|mark-read|upload|download|elicitation|threads|computers|runtime|automations|activity|plugins|watch)": "\2( [^"]*)?",$'''
+to = '\1"dot \2": "dot \2\3",'
+done = '"dot watch": "dot watch"'
+expect = 15
+[[edit]]
+id = "dot-recipe-cloud-computer"
+file = "scripts/dot_bridge/src/dot_bridge/recipes.py"
+find = '''"environment": "environment",'''
+to = '''"dot cloud-computer": "dot cloud-computer",'''
+done = '"dot cloud-computer": "dot cloud-computer"'
+[[pattern]]
+id = "dot-recipe-family"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py"]
+find = '''^(\s+)"dot list": "dot list",$'''
+to = '''\1"dot": "dot --help",\1"dot list": "dot list",'''
+unless = '"dot": "dot --help"'
+done = '"dot": "dot --help"'
+[[pattern]]
+id = "dot-fixture-commands"
+files = ["scripts/dot_bridge/tools/naming_fixtures.py"]
+find = '''^(list|read|elicitation|threads|computers|automations|activity|plugins|watch)(?=$| )'''
+to = 'dot \1'
+done = '^dot threads$'
+[[pattern]]
+id = "dot-fixture-stream"
+files = ["scripts/dot_bridge/tools/naming_fixtures.py"]
+find = '''"watch --"'''
+to = '"dot watch --"'
+done = '"dot watch --"'
+[[pattern]]
+id = "dot-fixture-cloud-computer"
+files = ["scripts/dot_bridge/tools/naming_fixtures.py"]
+find = '''^environment --action status$'''
+to = 'dot cloud-computer status'
+done = '^dot cloud-computer status$'
+
+[[pattern]]
+id = "dot-test-action"
+files = ["scripts/dot_bridge/tests/test_fix34_h3b.py"]
+find = '''\(\["dot", "cloud-computer", "--action", "typo"\], "--action", "typo"\)'''
+to = '(["dot", "cloud-computer", "typo"], "action", "typo")'
+done = '"cloud-computer", "typo"\]'
+[[pattern]]
+id = "dot-test-conversion"
+files = ["scripts/dot_bridge/tests/test_platform_portability.py"]
+find = '''(convert_argv\(\["dot", "upload", [^\n]*\) == \[)"upload"'''
+to = '\1"dot", "upload"'
+done = '== \["dot", "upload"'
+[[pattern]]
+id = "dot-test-network"
+files = ["scripts/dot_bridge/tests/test_network_json.py"]
+find = '''command = \["list"\] if stage'''
+to = 'command = ["dot", "list"] if stage'
+done = 'command = \["dot", "list"\]'
+[[pattern]]
+id = "dot-test-connector"
+files = ["scripts/dot_bridge/tests/test_network_json.py"]
+find = '''(@pytest\.mark\.parametrize\("command", \[)"list"'''
+to = '\1"dot list"'
+done = '\["dot list"'
+[[pattern]]
+id = "dot-test-connector-argv"
+files = ["scripts/dot_bridge/tests/test_network_json.py"]
+within = 'def test_blocked_http_connector.*'
+find = '''(cli\.main\(\[[^\n]*, )command\b'''
+to = '\1*command.split()'
+done = '\*command\.split\(\)'
+[[pattern]]
+id = "dot-test-connector-condition"
+files = ["scripts/dot_bridge/tests/test_network_json.py"]
+within = 'def test_blocked_http_connector.*'
+find = '''command == "list"'''
+to = 'command == "dot list"'
+optional = true
+[[pattern]]
+id = "dot-test-top-level"
+files = ["scripts/dot_bridge/tests/test_install_plans.py"]
+within = '^NOT_OFFLINE = \{.*?^\}'
+find = '''"(?:list|send|read|react|mark-read|upload|download|elicitation|threads|computers|environment|runtime|automations|activity|plugins|watch)",[ ]?'''
+to = ''
+done = '"dot-worker"'
+[[pattern]]
+id = "dot-test-top-level-families"
+files = ["scripts/dot_bridge/tests/test_install_plans.py"]
+within = '^NOT_OFFLINE = \{.*?^\}'
+find = '''"computer",'''
+to = '"dot", "local-work",'
+done = '"dot", "local-work",'
+[[pattern]]
+id = "dot-test-top-level-workers"
+files = ["scripts/dot_bridge/tests/test_install_plans.py"]
+within = '^NOT_OFFLINE = \{.*?^\}'
+find = '''"workers",'''
+to = '"dot-worker",'
+done = '"dot-worker",'
+[[pattern]]
+id = "workers-test-help"
+files = ["scripts/dot_bridge/tests/test_fix34_h3b.py"]
+find = '''\["delegate", "workers"\]'''
+to = '["delegate", "dot-worker"]'
+done = '\["delegate", "dot-worker"\]'
+
+# ---- compute ------------------------------------------------------------------------------------------------------------
+
+[[pattern]]
+id = "compute-list-parser"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''^(\s+)"ls",\n(?:\s+aliases=\["list"\],\n)?(?=\s+parents=)'''
+to = '\1"list",\n'
+done = '^\s+"list",\n\s+parents='
+[[pattern]]
+id = "compute-list-dispatch"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''args\.compute_action not in \("ls", "list"\)|args\.compute_action != "ls"'''
+to = 'args.compute_action != "list"'
+done = 'args\.compute_action != "list"'
+[[edit]]
+id = "compute-list-parser-error"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''                listing = "ls" if issue["argument"] == "compute_action" else "list"
+                text += f". Run {self.prog} {listing} to inspect saved entries"
+'''
+to = '''                text += f". Run {self.prog} list to inspect saved entries"
+'''
+done = 'Run {self.prog} list to inspect saved entries'
+[[pattern]]
+id = "compute-list-next-step"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_*.py", "scripts/dot_bridge/src/dot_bridge/mcp_compute.py", "scripts/dot_bridge/tests/test_*compute*.py", "scripts/dot_bridge/tests/test_lease*.py"]
+find = '''\["ls"\]'''
+to = '["list"]'
+done = '\["list"\]'
+[[pattern]]
+id = "compute-list-next-tool"
+files = ["scripts/dot_bridge/src/dot_bridge/mcp_compute.py"]
+find = '''^    "ls": "compute_list",\n'''
+to = ''
+done = '^    "list": "compute_list",$'
+[[pattern]]
+id = "compute-list-recipe"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py"]
+find = '''^\s+"compute ls": "compute ls --json",\n(?=(?s:.)*"compute list")|^\s+"compute list": "compute list --offline",\n(?=\s+"compute ls")'''
+to = ''
+done = '"compute list": "compute list'
+[[pattern]]
+id = "compute-list-mention"
+files = ["*"]
+find = '''\bcompute ls\b'''
+to = 'compute list'
+done = 'compute list'
+[[pattern]]
+id = "compute-list-tests"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''(\["next_argv"\]\[-1\] == |"compute", |\.compute_action == )"ls"'''
+to = '\1"list"'
+done = '\["next_argv"\]\[-1\] == "list"'
+
+[[edit]]
+id = "guest-parser"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+regex = true
+find = '''^    guest\.add_argument\("handle"[^\n]*\)\n(    guest\.add_argument\("guest_action"[^\n]*\)\n)'''
+to = '''\1    guest.add_argument("handle", metavar="LEASE", help=lease_help)
+'''
+done = '    guest\.add_argument\("handle", metavar="LEASE"'
+[[pattern]]
+id = "guest-name"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''(compute_action == |^\s+)"guest-up"'''
+to = '\1"guest"'
+done = 'compute_action == "guest"'
+[[pattern]]
+id = "guest-help"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''Manage the UML guest of an owned draft\.'''
+to = 'Start, stop or inspect the guest of a lease.'
+optional = true
+[[pattern]]
+id = "guest-command"
+files = ["*"]
+find = '''\bcompute guest-up (?:HANDLE|LEASE) (up|stop|restart|kill|status|ident)\b'''
+to = 'compute guest \1 LEASE'
+done = 'compute guest ident LEASE'
+[[pattern]]
+id = "guest-command-vector"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''\["guest-up", (\w+), ("\w+")\]'''
+to = '["guest", \2, \1]'
+done = '\["guest", "ident", HANDLE\]'
+[[pattern]]
+id = "guest-command-fixture"
+files = ["scripts/dot_bridge/tools/naming_fixtures.py", "scripts/dot_bridge/tests/*.py"]
+find = '''(["f ])compute guest-up (\{\w+\}|\S+) (up|stop|restart|kill|status|ident)\b'''
+to = '\1compute guest \3 \2'
+optional = true
+[[pattern]]
+id = "guest-command-family"
+files = ["*"]
+find = '''\bcompute guest-up\b'''
+to = 'compute guest'
+done = 'compute guest\b'
+[[pattern]]
+id = "guest-command-drill"
+files = ["scripts/dot_bridge/tests/live_guest_drill.py"]
+find = '''cli\("guest-up", handle, ("\w+")'''
+to = 'cli("guest", \1, handle'
+done = 'cli\("guest", "'
+[[edit]]
+id = "lease-argument-help"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''    lease_help = "The name or the handle of a compute lease."
+'''
+to = '''    lease_help = "The name or the handle of a compute lease."
+    target_help = "The SSH server to reach: the guest (default), or the container that runs it."
+'''
+done = "    target_help = "
+[[pattern]]
+id = "lease-argument"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\.add_argument\("handle", help="[^"\n]*"\)'''
+to = '.add_argument("handle", metavar="LEASE", help=lease_help)'
+done = '\("handle", metavar="LEASE", help=lease_help\)'
+[[pattern]]
+id = "lease-command"
+files = ["scripts/dot_bridge/src/dot_bridge/*", "skills/*", "scripts/cg_profile/README.md", "scripts/dot_bridge/tests/test_docs.py"]
+find = '''(\bcompute (?:up --resume|ssh|attach|proxy|known-host|status|checkpoint|down|reap|extend|keep|repair) )HANDLE\b'''
+to = '\1LEASE'
+done = 'compute status LEASE'
+[[pattern]]
+id = "lease-resume"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''"--resume", metavar="HANDLE"'''
+to = '"--resume", metavar="LEASE"'
+done = '"--resume", metavar="LEASE"'
+[[pattern]]
+id = "lease-alias"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py", "scripts/dot_bridge/src/dot_bridge/reference.py"]
+find = '''\bHANDLE\.dbr\b'''
+to = 'LEASE.dbr'
+done = 'LEASE\.dbr'
+[[pattern]]
+id = "lease-recipe"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py", "scripts/dot_bridge/src/dot_bridge/reference.py"]
+find = '''\blease="HANDLE"'''
+to = 'lease="LEASE"'
+done = 'lease="LEASE"'
+[[edit]]
+id = "lease-placeholder"
+file = "scripts/dot_bridge/src/dot_bridge/docs.py"
+find = '''"Replace HANDLE with the worker value from env_start."'''
+to = '''"Replace HANDLE with the worker value from env_start and LEASE with a lease from compute_list."'''
+done = "LEASE with a lease from compute_list"
+[[pattern]]
+id = "lease-placeholder-reference"
+files = ["scripts/dot_bridge/src/dot_bridge/reference.py"]
+find = '''(Save the returned `handle` as |replace )HANDLE\b'''
+to = '\1LEASE'
+optional = true
+
+[[pattern]]
+id = "ssh-target-parser"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\.add_argument\(\s*"--host", action="store_true", help="[^"\n]*",?\s*\)'''
+to = '.add_argument("--ssh-target", choices=("guest", "container"), default="guest", help=target_help)'
+done = '"--ssh-target", choices='
+[[pattern]]
+id = "ssh-target-proxy"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''\belif args\.host:'''
+to = 'elif args.ssh_target == "container":'
+done = 'elif args\.ssh_target == "container":'
+[[pattern]]
+id = "ssh-target-read-positive"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_*.py"]
+find = '''getattr\(args, "host", False\)'''
+to = 'getattr(args, "ssh_target", "guest") == "container"'
+done = 'getattr\(args, "ssh_target", "guest"\) == "container"'
+[[pattern]]
+id = "ssh-target-namespace-guest"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_calls.py", "scripts/dot_bridge/tests/*.py"]
+find = '''(SimpleNamespace\(handle=[^\n]*)\bhost=False\b'''
+to = '\1ssh_target="guest"'
+done = 'ssh_target="guest"'
+[[pattern]]
+id = "ssh-target-namespace-container"
+files = ["scripts/dot_bridge/tests/*.py"]
+find = '''(SimpleNamespace\(handle=[^\n]*)\bhost=True\b'''
+to = '\1ssh_target="container"'
+done = 'ssh_target="container"'
+[[pattern]]
+id = "ssh-target-argv"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_*.py", "scripts/dot_bridge/tests/test_*compute*.py", "scripts/dot_bridge/tests/test_cmp*.py"]
+find = '''("(?:ssh|proxy)", [^\n]*)"--host"'''
+to = '\1"--ssh-target", "container"'
+done = '"--ssh-target", "container"'
+[[pattern]]
+id = "ssh-target-parsed-test"
+files = ["scripts/dot_bridge/tests/test_compute_guest_review.py"]
+find = '''("--ssh-target", "container"\]\))\.host\b'''
+to = '\1.ssh_target == "container"'
+done = '\.ssh_target == "container"'
+[[pattern]]
+id = "ssh-target-proxy-test"
+files = ["scripts/dot_bridge/tests/test_compute_guest_review.py"]
+find = '''and "--host" in s'''
+to = 'and "--ssh-target container" in s'
+done = '--ssh-target container" in s'
+[[pattern]]
+id = "ssh-target-next-step"
+files = ["scripts/dot_bridge/src/dot_bridge/mcp_compute.py"]
+find = '''"--host" not in rest'''
+to = '"--ssh-target" not in rest'
+done = '"--ssh-target" not in rest'
+[[pattern]]
+id = "ssh-target-command"
+files = ["*"]
+find = '''(\bcompute (?:ssh|proxy) (?:HANDLE|LEASE)(?:\.dbr)? )--host\b'''
+to = '\1--ssh-target container'
+done = 'compute ssh LEASE --ssh-target container'
+
+[[edit]]
+id = "compute-configuration-up"
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''    up.add_argument(
+        "--config",
+        "--config-name",
+        dest="config_name",
+        help="Exact owned configuration name. '''
+to = '''    up.add_argument(
+        "--compute-configuration",
+        dest="config_name",
+        metavar="NAME",
+        help="Exact owned configuration name. '''
+done = '"--compute-configuration",'
+[[edit]]
+id = "compute-configuration-old-option"
+# The global --config names the profiles file. Without this, an old command line would start the default configuration.
+file = "scripts/dot_bridge/src/dot_bridge/cli.py"
+find = '''                elif parsed.command is None:
+                    self.error("the following arguments are required: command")
+'''
+to = '''                elif parsed.command is None:
+                    self.error("the following arguments are required: command")
+                if getattr(parsed, "compute_action", None) == "up" and str(parsed.cg_config).startswith("dot-bridge "):
+                    self.error("--config names the profiles file. Name the configuration with --compute-configuration")
+'''
+done = "Name the configuration with --compute-configuration"
+[[pattern]]
+id = "compute-configuration-parser"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''"--config-name",(?=\s+(?:help|metavar)=|\s*\n)'''
+to = '"--compute-configuration", dest="config_name", metavar="NAME",'
+done = '"--compute-configuration", ?\s*dest="config_name"'
+[[pattern]]
+id = "compute-configuration-test"
+files = ["scripts/dot_bridge/tests/test_compute_routes.py"]
+find = '''("compute", "up", )"--config"'''
+to = '\1"--compute-configuration"'
+done = '"compute", "up", "--compute-configuration"'
+[[pattern]]
+id = "compute-configuration-tool"
+files = ["scripts/dot_bridge/src/dot_bridge/mcp_compute.py"]
+find = '''(args\.get\(|^\s+)"config"(?=\)|: \{"type")'''
+to = '\1"compute_configuration"'
+done = '"compute_configuration": \{"type"'
+expect = 2
+
+[[pattern]]
+id = "lease-class-schema"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py"]
+find = '''^        "class": None,\n        "backend": None,\n'''
+to = '        "lease_class": None,\n'
+done = '"lease_class": None'
+[[pattern]]
+id = "lease-class-report"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py"]
+find = '''out\.update\(\{"class": "dot_draft", "backend": "cloud", "observed_at": ([^\n]*)\}\)'''
+to = 'out.update(lease_class="draft", observed_at=\1)'
+done = 'out\.update\(lease_class="draft"'
+[[pattern]]
+id = "lease-class-line"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_admission.py"]
+find = '''out\.get\("class"\) or "dot_draft"'''
+to = 'out.get("lease_class") or "draft"'
+done = 'out\.get\("lease_class"\) or "draft"'
+[[pattern]]
+id = "lease-class-http"
+files = ["scripts/dot_bridge/src/dot_bridge/mcp_compute.py"]
+find = '''^    "class",\n    "backend",\n'''
+to = '    "lease_class",\n'
+done = '^    "lease_class",$'
+[[pattern]]
+id = "lease-class-http-rows"
+files = ["scripts/dot_bridge/src/dot_bridge/mcp_compute.py"]
+find = '''(HTTP_ROW_FIELDS = \("kind", "name", "state", )"mode"'''
+to = '\1"lease_class"'
+done = '"state", "lease_class"'
+[[pattern]]
+id = "lease-class-rows"
+files = ["scripts/dot_bridge/src/dot_bridge/owned_compute.py"]
+find = '''(entry\("lease", handle, state, command, )mode=lease\["mode"\]'''
+to = '\1lease_class="build_draft" if lease.get("snapshot") else lease["mode"]'
+done = 'lease_class="build_draft" if'
+[[pattern]]
+id = "lease-class-tests"
+files = ["scripts/dot_bridge/tests/test_compute_routes.py"]
+find = '''"class": "dot_draft",'''
+to = '"lease_class": "draft",'
+done = '"lease_class": "draft"'
+[[pattern]]
+id = "lease-class-tests-line"
+files = ["scripts/dot_bridge/tests/test_compute_routes.py"]
+find = '''(READY \{HANDLE\} )dot_draft'''
+to = '\1draft'
+done = 'READY \{HANDLE\} draft'
+[[pattern]]
+id = "compute-configuration-text"
+# The option of `compute up` in messages, comments and the guide. The global --config is another one.
+files = ["scripts/dot_bridge/src/dot_bridge/compute_admission.py", "scripts/dot_bridge/src/dot_bridge/compute_configurations.py", "scripts/dot_bridge/src/dot_bridge/reference.py"]
+find = '''(is not None else "|bound\), "|[Ww]ithout `?)--config(?![\w-])'''
+to = '\1--compute-configuration'
+done = '[Ww]ithout `?--compute-configuration'
+expect = 4
+[[pattern]]
+id = "lease-in-test-of-repair"
+files = ["scripts/dot_bridge/tests/test_direct_tailnet.py"]
+find = '''repair HANDLE --restart'''
+to = 'repair LEASE --restart'
+done = 'repair LEASE --restart'
+[[pattern]]
+id = "dot-computers-in-test-of-sign-in"
+files = ["scripts/dot_bridge/tests/test_revoked_signin.py"]
+find = '''\brun\("computers"\)'''
+to = 'run("dot", "computers")'
+done = 'run\("dot", "computers"\)'
+[[pattern]]
+id = "dot-computers-in-list-of-sign-in"
+files = ["scripts/dot_bridge/tests/test_revoked_signin.py"]
+find = '''\("computers",\)'''
+to = '("dot", "computers")'
+done = '\("dot", "computers"\),'
+[[pattern]]
+id = "compute-list-in-test-of-way-back"
+files = ["scripts/dot_bridge/tests/test_side_by_side.py"]
+find = '''compute\\W\+ls'''
+to = 'compute\\W+list'
+done = 'compute\\W\+list'
+[[pattern]]
+id = "compute-configuration-tests"
+files = ["scripts/dot_bridge/tests/test_*.py"]
+find = '''"--config"(?=, (?:BASE\b|f"\{BASE|"dot-bridge compute))'''
+to = '"--compute-configuration"'
+done = '"--compute-configuration", (?:BASE|f"|"dot-bridge)'
+[[pattern]]
+id = "lease-class-contract-row"
+files = ["scripts/dot_bridge/tests/test_command_contract.py"]
+find = '''"mode": TEXT'''
+to = '"lease_class": TEXT'
+done = '"lease_class": TEXT'
+[[pattern]]
+id = "lease-class-contract-read"
+files = ["scripts/dot_bridge/tests/test_command_contract.py"]
+find = '''row\["mode"\]'''
+to = 'row["lease_class"]'
+done = 'row\["lease_class"\]'
+[[pattern]]
+id = "lease-class-contract-keys"
+files = ["scripts/dot_bridge/tests/test_command_contract.py"]
+find = '''condition class backend route_requested'''
+to = 'condition lease_class route_requested'
+done = 'condition lease_class route_requested'
+[[pattern]]
+id = "recorded-guest-names"
+# `finish` writes these answers under the new names.
+files = ["tools/check/internal/checks/secrets.go"]
+find = '''compute-guest-up-env-(0+2)-(ident|status)\.json'''
+to = 'compute-guest-\2-env-\1.json'
+done = 'compute-guest-ident-env-0+2\.json'
+[[pattern]]
+id = "ssh-target-report"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py"]
+find = '''out\["execution_target"\] = "uml"'''
+to = 'out["ssh_target"] = "guest"'
+done = 'out\["ssh_target"\] = "guest"'
+
+[[pattern]]
+id = "guest-name-recognizer"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_session.py"]
+find = '''^GUEST_NAME = re\.compile\((.*?)d-dots-draft-'''
+to = '# A guest that 0.1.x or an early 0.2.0 build named has a `dots` segment. It keeps that name while it runs.\nGUEST_NAME = re.compile(\1d-(?:dots-)?draft-'
+done = 'd-\(\?:dots-\)\?draft-'
+[[pattern]]
+id = "guest-name-plan"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_guest.py", "scripts/dot_bridge/tests/*.py"]
+find = '''\bd-dots-draft-'''
+to = 'd-draft-'
+optional = true
+[[pattern]]
+id = "guest-name-literal"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/tests/*.py"]
+skip = ["scripts/dot_bridge/src/dot_bridge/compute_session.py"]
+find = '''(\}|[0-9])d-dots-draft-'''
+to = '\1d-draft-'
+done = '[0-9]d-draft-'
+[[pattern]]
+id = "guest-name-kinds"
+files = ["scripts/dot_bridge/src/dot_bridge/guest_kit/sizing.py"]
+find = '''payer not in \{"dots", "codex"\} or kind not in \{"draft", "fork", "cloud", "wsl"\}'''
+to = 'kind not in {"draft", "fork", "codex-cloud-task", "local-wsl"}'
+done = '"codex-cloud-task", "local-wsl"\}'
+[[pattern]]
+id = "guest-name-payer"
+files = ["scripts/dot_bridge/src/dot_bridge/guest_kit/sizing.py"]
+find = '''size=None, payer="dots", kind="draft"'''
+to = 'size=None, kind="draft"'
+done = 'size=None, kind="draft"'
+[[pattern]]
+id = "guest-name-format"
+files = ["scripts/dot_bridge/src/dot_bridge/guest_kit/sizing.py"]
+find = '''d-\{payer\}-\{kind\}-'''
+to = 'd-{kind}-'
+done = 'd-\{kind\}-'
+[[pattern]]
+id = "guest-name-option"
+files = ["scripts/dot_bridge/src/dot_bridge/guest_kit/sizing.py"]
+find = '''choices=\("draft", "fork", "cloud", "wsl"\), default="draft"\)\n    parser\.add_argument\("--payer"[^\n]*\n'''
+to = 'choices=("draft", "fork", "codex-cloud-task", "local-wsl"), default="draft")\n'
+done = '"codex-cloud-task", "local-wsl"\), default="draft"\)'
+
+# ---- other command families ---------------------------------------------------------------------------------------------
+
+[[pattern]]
+id = "workers-parser"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''(\b_add\(\s*|args\.command == )"workers"'''
+to = '\1"dot-worker"'
+done = 'args\.command == "dot-worker"'
+expect = 2
+[[pattern]]
+id = "workers-names"
+files = ["scripts/dot_bridge/src/dot_bridge/docs.py", "scripts/dot_bridge/src/dot_bridge/doc_spec.py"]
+find = '''(\bkey == |ns\.command == )"workers"'''
+to = '\1"dot-worker"'
+done = '(key|ns\.command) == "dot-worker"'
+[[pattern]]
+id = "workers-program"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''"dot_bridge workers"'''
+to = '"dot_bridge dot-worker"'
+done = '"dot_bridge dot-worker"'
+[[pattern]]
+id = "workers-recipe"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py"]
+find = '''"workers": "workers list"'''
+to = '"dot-worker": "dot-worker list"'
+done = '"dot-worker": "dot-worker list"'
+[[pattern]]
+id = "workers-mention"
+files = ["*"]
+find = '''\bworkers (list|probe|gc|close)\b(?=[`".,) ]|$)(?! their| its)'''
+to = 'dot-worker \1'
+done = 'dot-worker list'
+[[pattern]]
+id = "workers-action-argument"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/tests/*.py"]
+find = '''\bworkers_action\b'''
+to = 'dot_worker_action'
+done = '\bdot_worker_action\b'
+[[pattern]]
+id = "workers-management-command"
+files = ["scripts/dot_bridge/src/dot_bridge/owned_compute.py"]
+find = '''\["workers", "close", '''
+to = '["dot-worker", "close", '
+done = '\["dot-worker", "close", '
+
+[[pattern]]
+id = "computer-parser"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+find = '''(\b_add\(\s*|args\.command == )"computer"'''
+to = '\1"local-work"'
+done = 'args\.command == "local-work"'
+expect = 2
+[[pattern]]
+id = "computer-doc-key"
+files = ["scripts/dot_bridge/src/dot_bridge/docs.py"]
+find = '''(\bkey == |in \{)"computer"'''
+to = '\1"local-work"'
+done = 'key == "local-work"'
+[[pattern]]
+id = "computer-recipe"
+files = ["scripts/dot_bridge/src/dot_bridge/recipes.py"]
+find = '''^(\s+)"computer( \w+)?": "computer\b'''
+to = '\1"local-work\2": "local-work'
+done = '"local-work serve": "local-work serve"'
+[[pattern]]
+id = "computer-fixture"
+files = ["scripts/dot_bridge/tools/naming_fixtures.py"]
+find = '''^computer status$'''
+to = 'local-work status'
+done = '^local-work status$'
+[[pattern]]
+id = "computer-mention"
+files = ["scripts/dot_bridge/*"]
+find = '''\bcomputer (register|serve|attach|detach)\b'''
+to = 'local-work \1'
+done = 'local-work register'
+[[pattern]]
+id = "computer-tests"
+files = ["scripts/dot_bridge/tests/test_fix21_k5.py"]
+find = '''"computer", (\*args|"--help")'''
+to = '"local-work", \1'
+done = '"local-work", \*args'
+[[pattern]]
+id = "family-anchor"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/src/dot_bridge/*.in", "scripts/dot_bridge/README.md", "skills/*"]
+find = '''\]\(#computer\)'''
+to = '](#local-work)'
+done = '\]\(#local-work\)'
+[[pattern]]
+id = "heading-dot-worker"
+# The generator checks links before it writes the new headings.
+files = ["scripts/dot_bridge/README.md"]
+find = '''^### workers$'''
+to = '### dot-worker'
+done = '^### dot-worker$'
+[[pattern]]
+id = "link-dot-worker"
+files = ["scripts/dot_bridge/README.md"]
+find = '''\]\(#workers\)'''
+to = '](#dot-worker)'
+done = '\]\(#dot-worker\)'
+[[pattern]]
+id = "family-mention"
+files = ["scripts/dot_bridge/src/dot_bridge/reference.py", "scripts/dot_bridge/src/dot_bridge/worker_plane.py"]
+find = '''(`models`, |\(CLI )`workers`'''
+to = '\1`dot-worker`'
+done = '`models`, `dot-worker`'
+[[pattern]]
+id = "family-manual-row"
+files = ["scripts/dot_bridge/README.md"]
+find = '''`list`, `send`, `read`, (`delegate`[^\n]*?)`workers`([^\n]*?)`computer`'''
+to = '`dot`, \1`dot-worker`\2`local-work`'
+done = '`dot`, `delegate`'
+[[pattern]]
+id = "family-heading"
+# The generator checks links before it writes the new headings.
+files = ["scripts/dot_bridge/README.md", "skills/*", "scripts/dot_bridge/tests/*.py"]
+find = '''### computer(?=$| |\\n)'''
+to = '### local-work'
+done = '### local-work'
+[[pattern]]
+id = "dot-manual-watch"
+files = ["scripts/dot_bridge/README.md"]
+find = '''`watch` opens no listening port'''
+to = '`dot watch` opens no listening port'
+done = '`dot watch` opens no listening port'
+[[pattern]]
+id = "family-mention-local-work"
+files = ["scripts/dot_bridge/src/dot_bridge/reference.py"]
+find = '''`computer`(?=, `replay`| commands)'''
+to = '`local-work`'
+done = '`local-work`, `replay`'
+[[pattern]]
+id = "configuration-action-argument"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/tests/*.py", "scripts/dot_bridge/tools/*.py"]
+find = '''\bcloudenv_verb\b'''
+to = 'configuration_action'
+done = '\bconfiguration_action\b'
+
+# ---- command paths, by context ------------------------------------------------------------------------------------------
+
+[cli]
+launchers = ["dot_bridge", "dot-bridge"]
+flag_options = ["--json", "--allow-cross-profile", "--allow-direct-refresh"]
+value_options = ["--profile", "--codex-home", "--config", "--address-family", "--log-level", "--log-file", "--base-url", "--asb-url"]
+argv_calls = ["main", "parse_args", "parse_known_args", "invoke", "convert_argv", "_run", "run_cli"]
+argv_names = "argv|args|command|cmd"
+# A list outside such a call whose first word is a command and that holds an option. In these files it is a dot_bridge
+# command line, respectively one of another program or of a command family. Anywhere else the run stops and names it.
+argv_files = ["scripts/dot_bridge/tests/test_fix19_fd.py", "scripts/dot_bridge/tests/test_fix34_h3b.py", "scripts/dot_bridge/tests/test_network_json.py",
+]
+argv_other = [
+    "scripts/dot_bridge/tests/test_compute_group.py",
+    "scripts/dot_bridge/tests/test_compute_share.py",
+    "scripts/dot_bridge/tests/test_compute_top.py",
+    "scripts/dot_bridge/tests/test_fix22_g5.py",
+    "scripts/dot_bridge/tests/test_round6_core.py",
+]
+skip = ["scripts/dot_bridge/src/dot_bridge/new_names.py"]
+
+[[command]]
+old = "environment --action status"
+new = "dot cloud-computer status"
+[[command]]
+old = "environment --action wake"
+new = "dot cloud-computer wake"
+[[command]]
+old = "environment --action recreate"
+new = "dot cloud-computer recreate"
+[[command]]
+old = "environment"
+new = "dot cloud-computer"
+[[command]]
+old = "runtime"
+new = "dot runtime"
+[[command]]
+old = "list"
+new = "dot list"
+[[command]]
+old = "send"
+new = "dot send"
+[[command]]
+old = "read"
+new = "dot read"
+[[command]]
+old = "react"
+new = "dot react"
+[[command]]
+old = "mark-read"
+new = "dot mark-read"
+[[command]]
+old = "upload"
+new = "dot upload"
+[[command]]
+old = "download"
+new = "dot download"
+[[command]]
+old = "elicitation"
+new = "dot elicitation"
+[[command]]
+old = "threads"
+new = "dot threads"
+[[command]]
+old = "computers"
+new = "dot computers"
+[[command]]
+old = "automations"
+new = "dot automations"
+[[command]]
+old = "activity"
+new = "dot activity"
+[[command]]
+old = "plugins"
+new = "dot plugins"
+[[command]]
+old = "watch"
+new = "dot watch"
+[[command]]
+old = "computer"
+new = "local-work"
+[[command]]
+old = "workers"
+new = "dot-worker"
+[[command]]
+old = "compute ls"
+new = "compute list"
+
+# ---- names with one meaning ---------------------------------------------------------------------------------------------
+
+[[word]]
+old = "agent_adopt"
+new = "worker_adopt"
+[[word]]
+old = "agent_capabilities"
+new = "bridge_capabilities"
+[[word]]
+old = "agent_close"
+new = "worker_close"
+[[word]]
+old = "agent_list"
+new = "worker_list"
+[[word]]
+old = "agent_result"
+new = "worker_result"
+[[word]]
+old = "agent_send"
+new = "worker_send"
+[[word]]
+old = "agent_spawn"
+new = "worker_spawn"
+[[word]]
+old = "agent_wait"
+new = "worker_wait"
+[[word]]
+old = "dot_environment_status"
+new = "dot_cloud_computer_status"
+# Keys of the backend path table in wire.py. A saved wire.json can override them, so they keep their names.
+skip = ["scripts/dot_bridge/src/dot_bridge/wire.py", "scripts/dot_bridge/src/dot_bridge/backend.py"]
+[[word]]
+old = "dot_environment_action"
+new = "dot_cloud_computer_action"
+skip = ["scripts/dot_bridge/src/dot_bridge/wire.py", "scripts/dot_bridge/src/dot_bridge/backend.py"]
+[[word]]
+old = "cloudenv"
+new = "configuration"
+[[word]]
+old = "--config-name"
+new = "--compute-configuration"
+[[word]]
+old = "execution_target"
+new = "ssh_target"
+[[word]]
+old = "dot-bridge-cloud"
+new = "dot-bridge-compute"
+
+[[move]]
+old = "skills/dot-bridge-cloud"
+new = "skills/dot-bridge-compute"
+
+# ---- what must not be left ------------------------------------------------------------------------------------------------
+
+[[suspect]]
+id = "tool-name"
+files = ["*"]
+find = '''agent_(?:adopt|capabilities|close|list|result|send|spawn|wait)\b|"agent_"|\bagent_\*|agent_\{|\(\?:agent\|'''
+[[keep]]
+suspect = "tool-name"
+files = ["scripts/dot_bridge/src/dot_bridge/documentation.py"]
+line = 'its agent_spawn tool|\("worker_spawn", "agent_spawn"\)'
+why = "Old installed guidance, protected above."
+[[keep]]
+suspect = "tool-name"
+files = ["scripts/dot_bridge/tests/*.py"]
+line = '^\s*def test_\w*agent_'
+why = "Names of tests."
+
+[[suspect]]
+id = "toolset"
+files = ["scripts/dot_bridge/*.py", "scripts/cg_profile/*.ps1"]
+find = '''["']agents["']|tool.set[^\n]{0,30}\bagents\b|/agents\b'''
+[[keep]]
+suspect = "toolset"
+files = ["scripts/dot_bridge/*"]
+line = '/ "agents"|\.dot_bridge/agents|D/agents|\.agents|\.dot_bridge", "agents"'
+why = "The state folder, or the shared skills folder of other clients."
+[[keep]]
+suspect = "toolset"
+files = ["scripts/cg_profile/*"]
+line = "'agents', ?'supervise'"
+why = "The state folder that a profile copy leaves out."
+[[keep]]
+suspect = "toolset"
+files = ["scripts/dot_bridge/src/dot_bridge/cli.py"]
+line = 'add_parser\("agents"|ecmd == "agents"'
+why = "The command exec agents: threads that the recorder saw."
+[[keep]]
+suspect = "toolset"
+files = ["scripts/dot_bridge/*"]
+line = '\["agents"\]|"agents": |\.get\("agents"|"agents" (?:not )?in|\("unknown", "closed", "agents"\)|\("ready", "agents"\)|for group in|\(?"agents",? ?"|^\s+"agents",$'
+why = "The list of workers in an answer of worker_list and worker_wait."
+[[keep]]
+suspect = "toolset"
+files = ["scripts/dot_bridge/*"]
+line = 'target|"claude-code"|bundle|inspect_docs'
+why = "A client target: the shared skills folder."
+[[keep]]
+suspect = "toolset"
+files = ["scripts/dot_bridge/src/dot_bridge/reference.py", "scripts/dot_bridge/src/dot_bridge/registry.py", "scripts/dot_bridge/src/dot_bridge/doc_audit.py", "scripts/dot_bridge/tests/*.py"]
+line = '"MCP and worker|"Visibility|"Managed cloud|"Workers and cloud"|"agents": \{|"tools\.agents"|^\s+"agents",'
+why = "The Python module agents.py."
+
+[[suspect]]
+id = "command-text"
+files = ["*"]
+find = '''(?<![\w-])dot_bridge (?:--\S+ (?:\S+ )?)*(?:cloudenv|computer|workers|environment|runtime|list|send|read|react|mark-read|upload|download|elicitation|threads|computers|automations|activity|plugins|watch)(?![\w-]| (?:active|sandbox))|\bcompute (?:ls|guest-up)\b|\bcompute guest (?:HANDLE|LEASE)\b'''
+
+[[suspect]]
+id = "command-mention"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/src/dot_bridge/*.in", "scripts/cg_profile/README.md"]
+find = '''`(?:list|send|read|react|mark-read|upload|download|elicitation|threads|computers|computer|automations|activity|plugins|watch|environment|runtime|workers)(?: --?[^`\n]*)?`|\]\(#(?:list|send|read|react|mark-read|upload|download|elicitation|threads|computers|computer|automations|activity|plugins|watch|environment|runtime|workers|compute-ls|compute-guest-up|configuration-)[a-z-]*\)'''
+[[keep]]
+suspect = "command-mention"
+files = ["scripts/dot_bridge/src/dot_bridge/*"]
+line = 'usage --view|`read`(?: or|,|:| \| |\s*may)|than `read`|explicit `read`|`environment`(?:, `allow_writes`| a Dot worker| other than)|`off`, `read`|defaults to `workers`|output on `watch`'
+why = "A field, a value or a choice with the same spelling, or the new name of the default tool set."
+[[keep]]
+suspect = "command-text"
+files = ["scripts/dot_bridge/cloud_worker/install.sh"]
+line = 'renders it: the payload marker line'
+why = "Part of the setup, protected above."
+[[keep]]
+suspect = "command-mention"
+files = ["scripts/cg_profile/README.md"]
+line = 'default tool set, `workers`'
+why = "The new name of the default tool set."
+
+[[suspect]]
+id = "command-manual"
+files = ["scripts/dot_bridge/README.md", "skills/*"]
+find = '''^(?!\| `)[^\n]*(?:`(?:list|send|react|mark-read|upload|download|elicitation|threads|computers|computer|automations|activity|plugins|watch|runtime|workers)(?: --?[^`\n]*)?`|\]\(#computer\))'''
+[[keep]]
+suspect = "command-manual"
+files = ["scripts/dot_bridge/README.md", "skills/*"]
+line = 'defaults to `workers`|usage --view|`overview`|\| `[^`]*` \|'
+why = "The default tool set, or a value in a generated table."
+
+[[suspect]]
+id = "compute-option"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_*.py", "scripts/dot_bridge/src/dot_bridge/env_access.py", "scripts/dot_bridge/src/dot_bridge/owned_compute.py", "scripts/dot_bridge/src/dot_bridge/guest_kit/*.py", "scripts/dot_bridge/src/dot_bridge/mcp_compute.py", "scripts/dot_bridge/src/dot_bridge/reference.py", "scripts/dot_bridge/src/dot_bridge/recipes.py", "scripts/dot_bridge/tests/test_*compute*.py", "scripts/dot_bridge/tests/test_cmp*.py"]
+find = '''["' ]--host\b|"host", False|"ls"|dots-draft|\{payer\}|"dot_draft"|"backend": "cloud"'''
+[[keep]]
+suspect = "compute-option"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_draft.py", "scripts/dot_bridge/src/dot_bridge/compute_top.py", "scripts/dot_bridge/src/dot_bridge/env_access.py", "scripts/dot_bridge/src/dot_bridge/owned_compute.py", "scripts/dot_bridge/tests/test_compute_draft.py", "scripts/dot_bridge/tests/test_compute_proxy_contract.py", "scripts/dot_bridge/tests/test_two_computers.py"]
+line = '"class"'
+why = "The class in a stored lease record keeps its key and value."
+[[keep]]
+suspect = "compute-option"
+files = ["scripts/dot_bridge/src/dot_bridge/env_access.py"]
+line = 'VERBS|_allow\("ls"\)|_audited\("ls"'
+why = "env ls lists a folder."
+[[keep]]
+suspect = "compute-option"
+files = ["scripts/dot_bridge/tests/test_compute_spare.py"]
+line = '\("export", False\), \("host", False\)'
+why = "The kind of a pass, not the option."
+
+[[suspect]]
+id = "guest-order"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/README.md", "skills/*"]
+find = '''compute guest (?!up\b|stop\b|restart\b|kill\b|status\b|ident\b|--|ACTION)|pre, "guest-up"'''
+
+[[suspect]]
+id = "desktop-name"
+files = ["scripts/dot_bridge/src/dot_bridge/*.py", "scripts/dot_bridge/src/dot_bridge/*.in", "scripts/cg_profile/cg_profile.ps1", "scripts/cg_profile/README.md"]
+find = '''\bCodex app\b|\bDot Desktop\b|\bCodex Desktop\b'''
+[[keep]]
+suspect = "desktop-name"
+files = ["scripts/dot_bridge/src/dot_bridge/asb.py", "scripts/dot_bridge/src/dot_bridge/contract.py", "scripts/dot_bridge/src/dot_bridge/runtime_env.py", "scripts/dot_bridge/src/dot_bridge/wire.py"]
+line = 'Codex Desktop'
+why = "The client name in requests to the service."
+
+# ---- the naming registry and its checker --------------------------------------------------------------------------------
+
+[[edit]]
+id = "registry-configuration-from"
+# Two actions keep their names: `build` and `pool add N` say what they do.
+file = "scripts/dot_bridge/naming/terms.toml"
+find = '''"cloudenv update", "cloudenv build", "cloudenv verify", "cloudenv offline", "cloudenv select", "cloudenv pool add N"], to'''
+to = '''"cloudenv update", "cloudenv build", "cloudenv verify", "cloudenv offline", "cloudenv select"], to'''
+done = '''"cloudenv offline", "cloudenv select"], to'''
+[[edit]]
+id = "registry-configuration-to"
+file = "scripts/dot_bridge/naming/terms.toml"
+find = '''"configuration update", "configuration bake", "configuration verify", "configuration offline", "configuration select", "configuration add --count N"]'''
+to = '''"configuration update", "configuration build", "configuration verify", "configuration offline", "configuration select"]'''
+done = '''"configuration update", "configuration build", "configuration verify"'''
+[[edit]]
+id = "registry-RN-0201"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0201", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0201", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0202"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0202", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0202", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0203"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0203", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0203", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0211"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0211", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0211", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0601"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0601", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0601", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0602"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0602", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0602", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0603"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0603", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0603", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0803"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0803", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0803", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0807"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0807", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0807", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0902"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0902", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0902", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0904"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0904", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0904", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0905"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0905", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0905", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0907"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0907", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0907", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0908"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0908", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0908", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0915"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0915", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0915", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-0916"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-0916", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-0916", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1001"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1001", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1001", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1002"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1002", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1002", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1003"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1003", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1003", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1004"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1004", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1004", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1006"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1006", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1006", [^\n]*?status = "applied"'
+[[edit]]
+id = "registry-RN-1701"
+file = "scripts/dot_bridge/naming/terms.toml"
+regex = true
+find = '''^(  \{ id = "RN-1701", [^\n]*?)status = "(?:proposed|confirmed)"'''
+to = '\1status = "applied", applied_in = "0.2.0 (tools/rename_020.py)"'
+done = '^  \{ id = "RN-1701", [^\n]*?status = "applied"'
+[[pattern]]
+id = "registry-skill-path"
+files = ["scripts/dot_bridge/naming/terms.toml", "scripts/dot_bridge/naming/spec/RENAME-PLAN.md"]
+find = '''(["`])skills/dot-bridge-cloud/SKILL\.md'''
+to = '\1skills/dot-bridge-compute/SKILL.md'
+done = 'skills/dot-bridge-compute/SKILL\.md'
+[[edit]]
+id = "registry-readme"
+file = "scripts/dot_bridge/naming/README.md"
+find = '''
+The checker is `scripts/dot_bridge/tools/naming_check.py`.'''
+to = '''| `renames-020.json` | Each command, option, tool, field and recorded answer that has a new name in 0.2.0. The checker reads records with older names through it. Written by `scripts/dot_bridge/tools/rename_020.py`. |
+
+The checker is `scripts/dot_bridge/tools/naming_check.py`.'''
+done = "| `renames-020.json` |"
+[[edit]]
+id = "checker-older-fixtures"
+file = "scripts/dot_bridge/tools/naming_check.py"
+find = '''def compare_fixtures(folder, outputs, reg, write=False, committed=()):
+'''
+to = '''def renamed_fixture(name, document):
+    """A fixture captured with the names of 0.1.x, in the names of 0.2.0. tools/rename_020.py writes the table."""
+    path = NAMING / "renames-020.json"
+    table = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    names, commands = table.get("names", {}), table.get("commands", {})
+    fields, arguments = table.get("lease_fields", {}), table.get("arguments", {})
+
+    def walk(value):
+        if isinstance(value, dict):
+            keys = fields if value.get("schema") == "compute/1" or value.get("kind") == "lease" else {}
+            out = {keys.get(k, names.get(k, k)): walk(v) for k, v in value.items()}
+            out.pop("", None)
+            properties = (value.get("inputSchema") or {}).get("properties") if str(value.get("name")) in arguments else None
+            if properties:
+                moved = arguments[value["name"]]
+                out["inputSchema"]["properties"] = {moved.get(k, k): walk(v) for k, v in properties.items()}
+            return out
+        if isinstance(value, list):
+            words = [walk(v) for v in value]
+            for old, new in ((k.split(), v.split()) for k, v in commands.items()):
+                for i in range(len(words) - len(old), -1, -1):
+                    if words[i : i + len(old)] == old:
+                        words[i : i + len(old)] = new
+            return words
+        return names.get(value, value) if isinstance(value, str) else value
+
+    # The table writes the long number of a lease handle as a star.
+    handle = re.search(r"env-\d{32}", name)
+    stem = name.replace(handle[0], "*") if handle else name
+    return table.get("fixtures", {}).get(stem, stem).replace("*", handle[0] if handle else "*"), walk(document)
+
+
+def compare_fixtures(folder, outputs, reg, write=False, committed=()):
+'''
+done = "def renamed_fixture("
+[[edit]]
+id = "checker-older-fixtures-folder"
+file = "scripts/dot_bridge/tools/naming_check.py"
+find = '''missing_fixture_fields({k: v for k, v in old.items() if k != "_fixture"}, document, reg)'''
+to = '''missing_fixture_fields(
+                {k: v for k, v in renamed_fixture(name, old)[1].items() if k != "_fixture"}, document, reg
+            )'''
+done = "renamed_fixture(name, old)[1].items()"
+[[edit]]
+id = "checker-older-fixtures-use"
+file = "scripts/dot_bridge/tools/naming_check.py"
+find = '''    for name, prior in committed:
+'''
+to = '''    for name, prior in (renamed_fixture(*row) for row in committed):
+'''
+done = "(renamed_fixture(*row) for row in committed)"
+
+[[edit]]
+id = "checker-rename-words"
+file = "scripts/dot_bridge/tools/naming_scan.py"
+find = '''            if rn.get("status") == "applied":
+'''
+to = '''            # The rows of tools/rename_020.py have a guard that knows the contexts: tests/test_names_020.py.
+            if rn.get("status") == "applied" and "rename_020" not in rn.get("applied_in", ""):
+'''
+done = '''"rename_020" not in rn.get'''
+[[edit]]
+id = "checker-tests-before"
+file = "scripts/dot_bridge/tests/test_naming_check.py"
+find = '''REG = R.load(C.REGISTRY)
+'''
+to = '''REG = R.load(C.REGISTRY)
+
+
+def before_020():
+    """The registry without the rows that tools/rename_020.py applied, for tests that need a rename still to come."""
+    reg = copy.deepcopy(REG)
+    for row in reg["renames"]["items"]:
+        if "rename_020" in row.pop("applied_in", ""):
+            row["status"] = "proposed"
+    return reg
+
+'''
+done = "def before_020("
+[[pattern]]
+id = "checker-tests-1"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_after_rules_are_pending\(.*?(?=^(?:def |@)|\Z)'
+find = '''scan_tree\(tree\)'''
+to = '''scan_tree(tree, before_020())'''
+done = '''scan_tree\(tree, before_020\(\)\)'''
+[[pattern]]
+id = "checker-tests-2"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_applied_rename_becomes_strict\(.*?(?=^(?:def |@)|\Z)'
+find = '''copy\.deepcopy\(REG\)'''
+to = '''before_020()'''
+done = '''before_020\(\)'''
+[[pattern]]
+id = "checker-tests-3"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_inventory_accepts_an_applied_rename\(.*?(?=^(?:def |@)|\Z)'
+find = '''(def test_inventory_accepts_an_applied_rename\(tree, tmp_path)\):\n'''
+to = '''\1, monkeypatch):\n    monkeypatch.setattr(C, "load_registry", lambda path: before_020())\n'''
+done = '''lambda path: before_020\(\)'''
+[[pattern]]
+id = "checker-tests-4"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_inventory_accepts_an_applied_rename\(.*?(?=^(?:def |@)|\Z)'
+find = '''copy\.deepcopy\(REG\)'''
+to = '''before_020()'''
+done = '''reg = before_020\(\)'''
+[[pattern]]
+id = "checker-tests-5"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_h6_shared_options_per_path_and_exact_renames\(.*?(?=^(?:def |@)|\Z)'
+find = '''copy\.deepcopy\(REG\)'''
+to = '''before_020()'''
+done = '''before_020\(\)'''
+[[pattern]]
+id = "checker-tests-6"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_v3_rename_target_in_the_parser_dump\(.*?(?=^(?:def |@)|\Z)'
+find = '''copy\.deepcopy\(REG\)'''
+to = '''before_020()'''
+done = '''before_020\(\)'''
+[[pattern]]
+id = "checker-tests-7"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_v3_help_requires\(.*?(?=^(?:def |@)|\Z)'
+find = '''v3_errors\(REG, audit\)'''
+to = '''v3_errors(before_020(), audit)'''
+done = '''v3_errors\(before_020\(\), audit\)'''
+[[pattern]]
+id = "checker-tests-8"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_rel020_capabilities_include_every_earlier_line\(.*?(?=^(?:def |@)|\Z)'
+find = '''^(    merged = [^\n]*\n)'''
+to = '''\1    table = json.loads((C.NAMING / "renames-020.json").read_text(encoding="utf-8"))["capabilities"]\n'''
+unless = '"renames-020.json"'
+done = '''"renames-020.json"'''
+[[pattern]]
+id = "checker-tests-9"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_rel020_capabilities_include_every_earlier_line\(.*?(?=^(?:def |@)|\Z)'
+find = '''assert not set\(items\) - set\(merged\.get\(kind, \[\]\)\) - retired, \(name, kind\)'''
+to = '''now = {table.get(kind, {}).get(item, item) for item in items} - {""}\n            assert not now - set(merged.get(kind, [])) - retired, (name, kind)'''
+done = '''now - set\(merged'''
+[[pattern]]
+id = "checker-tests-golden"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_released_golden_outputs\(.*?(?=^(?:def |@)|\Z)'
+find = '''\bagent_(list|wait|result)\b'''
+to = 'worker_\1'
+done = 'worker_(list|wait|result)'
+[[pattern]]
+id = "checker-tests-stem"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+find = '''"compute-ls-offline"'''
+to = '"compute-list-offline"'
+done = '"compute-list-offline"'
+[[pattern]]
+id = "checker-tests-guest"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_compute_line_fixtures_cover_the_deferred_read_commands\(.*?(?=^(?:def |@)|\Z)'
+find = '''(["{])(?:compute )?guest-up"'''
+to = '''\1compute guest"'''
+done = '"compute guest"'
+[[pattern]]
+id = "checker-tests-guest-words"
+files = ["scripts/dot_bridge/tests/test_naming_check.py"]
+within = '^def test_compute_line_fixtures_cover_the_deferred_read_commands\(.*?(?=^(?:def |@)|\Z)'
+find = '''\{"compute guest", "status", "ident"\}'''
+to = '{"guest", "status", "ident"}'
+done = '\{"guest", "status", "ident"\}'
+
+# What the proof of `finish` needs beyond the rules above. Every other command, option, choice, tool and field must be
+# there after the rename, under its old or its mapped name.
+[capabilities.commands]
+"cloudenv" = "configuration"
+"compute guest-up" = "compute guest"
+[capabilities.options]
+"compute ssh --host" = "compute ssh --ssh-target"
+"compute proxy --host" = "compute proxy --ssh-target"
+"compute up --config-name" = "compute up --compute-configuration"
+"configuration create --config-name" = "configuration create --compute-configuration"
+"configuration update --config-name" = "configuration update --compute-configuration"
+"configuration verify --config-name" = "configuration verify --compute-configuration"
+"mcp --tool-set=agents" = "mcp --tool-set=workers"
+"install-mcp --tool-set=agents" = "install-mcp --tool-set=workers"
+"setup-profile --tool-set=agents" = "setup-profile --tool-set=workers"
+"serve --mcp-tool-set=agents" = "serve --mcp-tool-set=workers"
+"dot-worker workers_action" = "dot-worker dot_worker_action"
+[capabilities.properties]
+"compute_up.config" = "compute_up.compute_configuration"
+[capabilities.gone]
+"dot cloud-computer --action" = "The action is now the argument after the command, as in `dot runtime pause`."
+"dot cloud-computer --action=recreate" = "See above."
+"dot cloud-computer --action=status" = "See above."
+"dot cloud-computer --action=wake" = "See above."
+# Older recorded answers, in the names of 0.2.0.
+[recorded]
+names = { "skills/dot-bridge-cloud/SKILL.md" = "skills/dot-bridge-compute/SKILL.md" }
+arguments = { compute_up = { config = "compute_configuration" } }
+[recorded.commands]
+"compute ls" = "compute list"
+"compute guest-up" = "compute guest"
+"workers close" = "dot-worker close"
+"cloudenv" = "configuration"
+"--config-name" = "--compute-configuration"
+"--host" = "--ssh-target container"
+[recorded.lease_fields]
+"class" = "lease_class"
+"backend" = ""
+"mode" = "lease_class"
+"execution_target" = "ssh_target"
+
+# ---- the steps of `finish` ------------------------------------------------------------------------------------------------
+
+[finish]
+steps = [
+  # The names change files of the guest kit, and the program knows the kit by its digest.
+  ["kit pins", ["-I", "-B", "tools/kit_pins.py", "settle"]],
+  ["registry", ["-I", "-B", "tools/naming_check.py", "validate"]],
+  ["docs", ["-m", "dot_bridge.docs", "--write"]],
+  ["docs check", ["-m", "dot_bridge.docs", "--check"]],
+]
+
+[[pattern]]
+id = "compute-list-in-tests-of-0-2-0"
+files = ["scripts/dot_bridge/tests/test_compute_share.py", "scripts/dot_bridge/tests/test_compute_group.py", "scripts/dot_bridge/tests/test_compute_top.py"]
+find = '''"ls",(\s+)"--offline"'''
+to = '"list",\1"--offline"'
+done = '"list", "--offline"'
+[[pattern]]
+id = "compute-list-after-an-unknown-look"
+files = ["scripts/dot_bridge/src/dot_bridge/compute_unsaved.py"]
+find = '''UNKNOWN, detail, "ls", cause'''
+to = 'UNKNOWN, detail, "list", cause'
+done = 'UNKNOWN, detail, "list", cause'
+[[pattern]]
+id = "ssh-target-short-way"
+files = ["scripts/dot_bridge/tests/test_compute_proxy_contract.py"]
+find = '''\[\*plain, "--host"\]'''
+to = '[*plain, "--ssh-target", "container"]'
+done = '\[\*plain, "--ssh-target", "container"\]'
