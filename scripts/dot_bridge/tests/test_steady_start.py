@@ -13,6 +13,7 @@ from test_lease_repair import machine  # noqa: F401
 from dot_bridge import cloud_worker_env, compute_repeat, env_access, worker_plane
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
+from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError
 
@@ -218,6 +219,30 @@ def test_a_check_that_fails_for_good_is_not_repeated(first):
     first.failing = ("R6",)
     out, code = first.up()
     assert code == 1 and out["reason"] == "admission_incomplete" and first.passes == 1, out
+
+
+def test_a_start_names_the_foreign_timer_and_goes_on_after_its_end(first, monkeypatch):
+    """Seen live: the timer of an old build held the lock. The start said only `timer_unobserved`."""
+    ticks = admission.wait_for_timer
+    monkeypatch.setattr(admission, "wait_for_timer", lambda manager, worker, timer: manager.record(worker))
+    monkeypatch.setattr(admission, "R8_WAIT_S", 0)
+    row = first.m.record(HANDLE)
+    del row["compute"]["timer"]
+    first.m._store(HANDLE, row)
+    out, code = first.up()
+    assert code == 1 and out["reason"] == "admission_incomplete", out
+    assert "timer_unobserved: Another program holds the lease timer" in out["detail"]
+    assert "Its process number is unknown. This command shows it: " in out["warning"]
+    assert out["warning"].endswith(f"End that process, then run dot_bridge compute up --resume {HANDLE}.")
+    # That process has ended and the timer of this build runs. It never admits or renews a start on its own.
+    monkeypatch.setattr(admission, "R8_WAIT_S", 75)
+    first.visit()
+    row = first.m.record(HANDLE)
+    assert row["compute"]["timer"]["last_tick"] and row["compute"]["admission"] == "incomplete"
+    assert not lifecycle.renewal_due(row, first.grant, first.grant - 60)
+    monkeypatch.setattr(admission, "wait_for_timer", ticks)
+    out, code = first.up()
+    assert code == 0 and out["state"] == "ready" and "warning" not in out, out
 
 
 def test_the_checks_end_within_the_bound(first, monkeypatch):

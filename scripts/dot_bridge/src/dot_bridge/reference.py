@@ -2330,6 +2330,10 @@ of the start says when.
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
+Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
+does not, `compute up`, `status`, `list` and `doctor` say so. They name its process if it is known, or a command that
+shows it. End that process, and then run `compute up --resume NAME`.
+
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint LEASE --json`. The guest checks
 available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts. The result
 gives the verified ZIP path and SHA-256. Publish finished guest files before copying.

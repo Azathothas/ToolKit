@@ -550,10 +550,12 @@ def timer_check(member, row, now=None, *, leases=1, work=None):
 def lease_timer_check(manager, worker, row):
     """R8 with what this PC knows about the timer: its other leases and the visit that runs now."""
     r8 = timer_check(row["compute"], row)
-    if r8["reason"] != "timer_stale":
-        return r8
-    work = manager.work_holder(worker)
-    return timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] == "timer_stale":
+        work = manager.work_holder(worker)
+        r8 = timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] in ("timer_unobserved", "timer_stale") and compute_maintenance.held(manager.home, row, worker):
+        r8["detail"] = f"{r8['reason']}: {compute_maintenance.HELD}"  # What helps is the warning of the report.
+    return r8
 
 
 def guest_checks_pass(member, checks):

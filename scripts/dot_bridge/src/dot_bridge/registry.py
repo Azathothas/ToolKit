@@ -1025,6 +1025,12 @@ FILES = {
         "compute_autostart",
         "The user turned the start of the lease timer off; one registration at a time",
     ),
+    "D/env/compute-timer.{lock|work}": FileFamily(
+        "D/env/compute-timer.{lock|work}",
+        "Workers and cloud",
+        "compute_maintenance",
+        "The one lease timer of a profile; which process it is and which records it reads",
+    ),
     "D/env/compute-configuration.lock": FileFamily(
         "D/env/compute-configuration.lock",
         "Workers and cloud",

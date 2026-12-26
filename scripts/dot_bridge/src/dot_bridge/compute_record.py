@@ -283,20 +283,21 @@ def note_path(path):
 
 
 @contextmanager
-def noted(path, action):
+def noted(path, action, **facts):
     """Beside a lock that this process holds: who holds it and since when, for `holder`. Never decides anything."""
     from .fileio import atomic_write_text
     from .worker_plane import _process_start
 
     pid = os.getpid()
-    note = dict(action=action, pid=pid, birth=_process_start(pid), since=time.time())
+    note = dict(action=action, pid=pid, birth=_process_start(pid), since=time.time(), **facts)
     with suppress(OSError):
         atomic_write_text(note_path(path), json.dumps(note), private=True)
     try:
         yield
     finally:
-        with suppress(OSError):
-            note_path(path).unlink(missing_ok=True)
+        with suppress(OSError, ValueError, TypeError, KeyError):
+            if json.loads(note_path(path).read_text(encoding="utf8"))["pid"] == pid:  # Not that of a successor.
+                note_path(path).unlink()
 
 
 def holder(path):
@@ -311,7 +312,8 @@ def holder(path):
         started = _process_start(note["pid"])
         if started == "" or (started and note.get("birth") and started != note["birth"]):
             return None
-        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing", "build", "timer") if k in note}
+        known = ("action", "pid", "since", "step", "repairing", "build", "timer", "schema")
+        found = {k: note[k] for k in known if k in note}
     except (OSError, ValueError, KeyError, TypeError):
         return None
     try:

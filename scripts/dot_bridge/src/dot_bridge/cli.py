@@ -2562,6 +2562,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "
             f"Start it: {hint(pctx.codex_home, 'check')}"
         )
+    elif timer.get("held"):
+        issues.append(timer["held"])
     from .analytics import start_failure_advisory
     from .diagnostic_state import gateway_log_path, log_path, reported_log_path
 

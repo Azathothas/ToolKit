@@ -937,6 +937,7 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_maintenance import held
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
     from .compute_session import alias_of
@@ -994,6 +995,8 @@ def projection(home, worker, row):
     out["routes"] = shown_routes(member)
     if compute_switch.is_off(home):
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
+    if text := held(home, row, out["name"] or worker):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
