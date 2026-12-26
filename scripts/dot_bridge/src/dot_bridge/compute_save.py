@@ -257,7 +257,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 verify_repos(manifest, objects, deadline)
                 check_machine(manager, worker, row)
                 seconds(deadline)
-                data = prepare_restore(dest, manifest, data, atomic)
+                data, snapshot = prepare_restore(dest, manifest, data, atomic)
                 seconds(deadline)
                 unchanged = run_in_target(
                     manager,
@@ -287,7 +287,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             handle=worker,
             path=str(dest),
             manifest=str(dest / "manifest.json"),
-            restore_argv=[str(dest / "restore.sh"), "EMPTY_DIRECTORY"],
+            restore_argv=[str(dest / "restore.sh"), "EMPTY_DIRECTORY", snapshot],
+            snapshot_manifest=str(dest / "recipes" / snapshot / "manifest.json"),
             skipped=len(manifest["skipped"]),
         ), 2 if partial else 0
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:

@@ -14,7 +14,7 @@ import tempfile
 START = """#!/bin/sh
 set -eu
 umask 077
-[ "$#" = 1 ] || { echo 'Usage: restore.sh EMPTY_DIRECTORY' >&2; exit 2; }
+[ "$#" = 1 ] || [ "$#" = 2 ] || { echo 'Usage: restore.sh EMPTY_DIRECTORY [SNAPSHOT]' >&2; exit 2; }
 case "$0" in */*) source_dir=${0%/*} ;; *) source_dir=. ;; esac
 backup=$(CDPATH= cd -P "$source_dir" && pwd -P)
 CDPATH= cd -P "$1"
@@ -23,7 +23,14 @@ for entry in ./* ./.[!.]* ./..?*; do
         echo 'Restore needs an empty destination directory.' >&2; exit 1
     fi
 done
-IFS='"' read -r unused field unused snapshot unused a unused archive_hash unused s unused steps_hash unused < "$backup/manifest.json"
+manifest="$backup/manifest.json"
+if [ "$#" = 2 ]; then
+    case "$2" in *[!a-f0-9]*) exit 1 ;; esac
+    [ "${#2}" = 64 ] || exit 1
+    manifest="$backup/recipes/$2/manifest.json"
+fi
+IFS='"' read -r unused field unused snapshot unused a unused archive_hash unused s unused steps_hash unused < "$manifest"
+[ "$#" = 1 ] || [ "$snapshot" = "$2" ] || exit 1
 [ "$field" = snapshot ] && [ "${#snapshot}" = 64 ] || exit 1
 case "$snapshot" in *[!a-f0-9]*) exit 1 ;; esac
 recipe="$backup/recipes/$snapshot"
@@ -156,16 +163,24 @@ def prepare_restore(dest, manifest, data, atomic):
         snapshot = hashlib.sha256(
             data + bytes.fromhex(hashes["archive_sha256"]) + bytes.fromhex(hashes["steps_sha256"])
         ).hexdigest()
+        header = json.dumps(dict(snapshot=snapshot, **hashes), separators=(",", ":")).encode()
+        published = header[:-1] + b",\n" + data[1:]
         recipe = recipes / snapshot
         if recipe.exists():
+            pinned = recipe / "manifest.json"
+            if not pinned.exists():  # Upgrade an existing recipe without invalidating its current launcher.
+                atomic(pinned, published)
+                sync_directory(recipe)
+            elif pinned.read_bytes() != published:
+                raise ValueError("Damaged snapshot manifest. Choose a new save directory.")
             for name, field in (("files.tar", "archive_sha256"), ("steps", "steps_sha256")):
                 with (recipe / name).open("rb") as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != hashes[field]:
                         raise ValueError("Damaged recovery recipe. Choose a new save directory.")
         else:
+            atomic(directory / "manifest.json", published)
             sync_directory(directory)
             directory.rename(recipe)
         sync_directory(recipes)
     atomic(dest / "restore.sh", START.encode(), 0o700)
-    header = json.dumps(dict(snapshot=snapshot, **hashes), separators=(",", ":")).encode()
-    return header[:-1] + b",\n" + data[1:]
+    return published, snapshot

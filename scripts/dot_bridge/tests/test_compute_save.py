@@ -825,3 +825,20 @@ def test_credential_named_ancestor_of_home(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", dest], check=True)
     assert (dest / "home/notes").read_bytes() == note.read_bytes()
     assert git_bytes(dest / "workspace/project", "log", "--all") == git_bytes(repo, "log", "--all")
+
+
+def test_previous_receipt_restores_after_a_new_save(machine, tmp_path):
+    note = machine.work / "note"
+    receipts = []
+    for value in ("first", "second"):
+        note.write_text(value)
+        code, receipt = machine.save()
+        assert code == 0
+        receipts.append(receipt)
+    for value, receipt in zip(("first", "second"), receipts):
+        target = tmp_path / value
+        target.mkdir()
+        subprocess.run(
+            [str(target) if arg == "EMPTY_DIRECTORY" else arg for arg in receipt["restore_argv"]], check=True
+        )
+        assert (target / "workspace/note").read_text() == value
