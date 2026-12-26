@@ -145,16 +145,54 @@ class TransferError(OSError):
         self.retryable = 75 in codes and all(code in (0, 75) for code in codes)
 
 
+IDLE_TIMEOUT = 180
+
+
+@contextlib.contextmanager
+def progress_deadline(processes):
+    stopped = threading.Event()
+    deadline = time.monotonic() + IDLE_TIMEOUT
+    expired = False
+
+    def progress():
+        nonlocal deadline
+        if expired:
+            raise TimeoutError("Copy stopped making progress")
+        deadline = time.monotonic() + IDLE_TIMEOUT
+
+    def watch():
+        nonlocal expired
+        while not stopped.wait(max(0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                expired = True
+                for process in processes.copy():
+                    with contextlib.suppress(OSError):
+                        process.kill()
+                return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield progress
+    finally:
+        stopped.set()
+        watcher.join()
+        if expired:
+            raise TimeoutError("Copy stopped making progress. Repeat the command to resume.")
+
+
 def transfer(ends, commands, forward, grant, streams):
     server = next(i for i, e in enumerate(ends) if e.kind == "lease")
     secret = secrets.token_hex(32)
     payload = bundle(grant is not None)
     with contextlib.ExitStack() as stack:
         processes = []
+        progress = stack.enter_context(progress_deadline(processes))
         for i, (end, argv) in enumerate(zip(ends, commands)):
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             stack.callback(shutdown, process)
             processes.append(process)
+            progress()
             if end.kind != "local":
                 process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
             cfg = dict(
@@ -177,6 +215,7 @@ def transfer(ends, commands, forward, grant, streams):
             if not line:
                 raise TransferError("Endpoint ended during setup", [proc.wait()])
             ready.append(json.loads(line))
+            progress()
         for i, proc in enumerate(processes):
             send(proc, ready[1 - i])
 
@@ -192,6 +231,7 @@ def transfer(ends, commands, forward, grant, streams):
         last = None
         for line in processes[1].stdout:
             last = json.loads(line)
+            progress()
             print(
                 f"\rcopy {last['bytes']}/{last['total']} bytes  {last['rate'] / 1e6:.1f} MB/s",
                 end="",

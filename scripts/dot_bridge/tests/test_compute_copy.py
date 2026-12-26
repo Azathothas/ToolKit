@@ -321,3 +321,12 @@ def test_copy_without_operator_credentials(tmp_path, monkeypatch, capsys, store)
     assert code != 0
     message = capsys.readouterr().err
     assert "operator store" in message and "local path" in message
+
+
+def test_silent_helper_times_out(folders, monkeypatch):
+    # The stand-in's own exit also bounds this test on versions without a deadline.
+    monkeypatch.setattr(copy, "IDLE_TIMEOUT", 0.4, raising=False)
+    ends = [copy.Endpoint(kind, str(path)) for kind, path in zip(("lease", "local"), folders)]
+    sleepy = [sys.executable, "-c", "import time; time.sleep(4)"]
+    with pytest.raises(TimeoutError, match="progress"):
+        copy.transfer(ends, [sleepy, sleepy], None, None, 1)
