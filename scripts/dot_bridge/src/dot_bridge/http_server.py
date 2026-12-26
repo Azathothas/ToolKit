@@ -5230,8 +5230,6 @@ def create_http_server(
         code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
         if code == "skipped":
             return
-        if code == PolicyRefusal.code:
-            bundle.ledger.record_turn(profile=ctx.name, plane="worker", status="failed", error_code=code, probe=True)
         row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}
         if code != "completed":
             row["error_code"] = code

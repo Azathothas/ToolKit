@@ -6196,6 +6196,7 @@ def probe_worker(
     marker = "PROBE-" + secrets.token_hex(4).upper()
     key = "probe:" + secrets.token_hex(8)
     report = ProbeReport(ok=False, requested={"model": model, "effort": effort, "context_window": context_window})
+    handle = turn_started = None
     phase = "acquire"
     t0 = time.monotonic()
     try:
@@ -6228,22 +6229,6 @@ def probe_worker(
             handle.interrupt()
             handle.wait(15)
         report.timings_ms["turn"] = int((time.monotonic() - t1) * 1000)
-        try:
-            from .analytics import AnalyticsLedger
-            from .profiles import resolve_profile
-
-            AnalyticsLedger(pool.home).record_turn(
-                profile=resolve_profile(codex_home=pool.home).name,
-                plane="worker",
-                probe=True,
-                status=handle.status,
-                error_code=handle.error_code,
-                model=model,
-                usage=handle.usage,
-                turn_started=turn_started,
-            )
-        except Exception:
-            _log.debug("Could not record the probe turn", exc_info=True)
         report.confirmed = dict(session.confirmed)
         evidence = session.confirmed.get("effort_evidence")
         report.checks = {
@@ -6270,6 +6255,23 @@ def probe_worker(
             report.confirmed = {"reasons": exc.reasons}
         report.network_failure = network.failure(exc, phase)
     finally:
+        if handle is not None or report.error_code == PolicyRefusal.code:
+            try:
+                from .analytics import AnalyticsLedger
+                from .profiles import resolve_profile
+
+                AnalyticsLedger(pool.home).record_turn(
+                    profile=resolve_profile(codex_home=pool.home).name,
+                    plane="worker",
+                    probe=True,
+                    status=handle.status if handle else "failed",
+                    error_code=report.error_code,
+                    model=model,
+                    usage=handle.usage if handle else {},
+                    turn_started=turn_started,
+                )
+            except Exception:
+                _log.debug("Could not record the probe turn", exc_info=True)
         try:
             report.remote_archive = pool.release(key)["remote_archive"]
         except BridgeError as exc:

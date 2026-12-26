@@ -867,3 +867,28 @@ def test_policy_refusal_keeps_the_pool_member_and_never_waits(h, clock, monkeypa
 
     assert calls == [1] and len(served) <= 1
     assert not waits(h).get("waiting")
+
+
+@pytest.mark.parametrize("admission", [True, False])
+def test_refused_limit_probe_is_counted_once(h, monkeypatch, admission):
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.errors import PolicyRefusal
+
+    h.bundle.ledger = AnalyticsLedger(h.home)
+    monkeypatch.setattr(dot_limits, "member_evidence", lambda *_: {"probe_due": True})
+    calls = []
+    submit = h.asb.add_user_message
+
+    def service(*args, **kwargs):
+        calls.append(1)
+        if admission:
+            raise PolicyRefusal()
+        return submit(*args, **kwargs)
+
+    h.asb.add_user_message = service
+    h.asb.script = lambda t, u, _: [
+        notif("error", threadId=t, turnId=u, error={"code": "cyber_policy"}, willRetry=False)
+    ]
+    h.server.state.limit_waits._probe(h.dispatcher.profile_ctx)
+    assert calls == [1]
+    assert dot_limits.snapshot(h.home, now=time.time())["policy_refusals"]["count"] == 1
