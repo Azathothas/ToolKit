@@ -2691,7 +2691,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 If a concurrent start reserves the configuration, `compute_slot_held` means to wait or choose another configuration.
-Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user saw seven drafts and a fork together on one account.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. On one account seven drafts and a fork ran together.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 

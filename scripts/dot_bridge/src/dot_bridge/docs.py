@@ -880,7 +880,7 @@ def mcp_text(spec, owner=None):
         out.append(
             "Text clients get the refusal code, stage and correlation. "
             "A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. "
-            "Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. "
+            "Its outcome is `refused` and `retry_safe` is false. Stop retrying the request.\n\n"
             "For worker calls, `isError=true` means the call failed without a usable result. "
             "Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), "
             f"`{agent_spec.CANCELLED_BY_REQUEST}` (caller stopped work) "
