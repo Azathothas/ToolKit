@@ -5,6 +5,7 @@ Every configuration holds one lease. Without --compute-configuration a start tak
 profile that has
 none. Only --add-configuration makes another one, because it stays until somebody deletes it."""
 
+import math
 import re
 from dataclasses import replace
 
@@ -54,7 +55,7 @@ def published(manager):
     return {name: names[name] for name in sorted(names, key=number)}
 
 
-def free(manager, names):
+def free(manager, names, blocked):
     """The names without a lease, a reservation or a pause on this PC. An expired lease counts as free: the start ends
     it first."""
     from .compute_draft import grant_ended
@@ -66,20 +67,35 @@ def free(manager, names):
     for name, ident in names.items():
         slot = ContainerLock.compute(root, ident)
         owner = (slot.holder() or {}).get("worker")
-        lease = rows.get(owner) or next(
-            (r for r in rows.values() if r.get("environment_config_id") == ident and not r.get("reservation_released")),
-            None,
+        handle = (
+            owner
+            if owner in rows
+            else next(
+                (
+                    w
+                    for w, r in rows.items()
+                    if r.get("environment_config_id") == ident and not r.get("reservation_released")
+                ),
+                None,
+            )
         )
-        if lease and grant_ended(lease, 0) or not owner and not lease and not slot.cooldown_left():
+        lease = rows.get(handle)
+        if lease and not grant_ended(lease, 0):
+            blocked[name] = f"held by {handle}" if owner == handle else f"lease record conflict with {handle}"
+        elif not lease and owner:
+            blocked[name] = "local reservation held"
+        elif not lease and (left := slot.cooldown_left()):
+            blocked[name] = f"local cooldown, {math.ceil(left)} s remaining"
+        else:
             found.append(name)
     return found
 
 
-def candidates(manager, default):
+def candidates(manager, default, blocked):
     """The free configurations of this profile, or the default one, whose own refusal then says what is wrong."""
     try:
         names = published(manager)
-        return free(manager, names) or [default], len(names)
+        return free(manager, names, blocked) or [default], len(names)
     except Exception:  # noqa: BLE001 - the start itself reports what is wrong with the profile or its account
         return [default], 0
 
@@ -176,6 +192,8 @@ def allocate(manager, start, *, name, named, adding, say):
 
     `start(name)` is one attempt. It refuses a configuration that another start took in the meantime."""
 
+    blocked = {}
+
     def attempt(names):
         refused = None
         for candidate in names:
@@ -185,18 +203,21 @@ def allocate(manager, start, *, name, named, adding, say):
                 exc.compute_config = candidate
                 if named or not (is_taken(exc) or is_gone(exc)):
                     raise
+                blocked.setdefault(candidate, str(exc))
                 if refused is None or is_taken(exc) or is_gone(refused):
                     refused = exc
         return None, refused
 
-    names, count = ([name], 1) if named else candidates(manager, name)
+    names, count = ([name], 1) if named else candidates(manager, name, blocked)
     if not named:
         tell_unconfirmed(manager, say)
     done, refused = attempt(names)
     if done:
         return done
     if not adding:
-        raise none_free(refused, max(count, len(names)))
+        error = none_free(refused, max(count, len(names)))
+        error.configurations = blocked
+        raise error
     (manager.home / ".dot_bridge" / "env").mkdir(parents=True, exist_ok=True)
     try:
         alone = take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S)
@@ -204,7 +225,7 @@ def allocate(manager, start, *, name, named, adding, say):
         raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
     with alone:
         # Another start can have added one, or a lease can have ended, while this one waited.
-        names, count = candidates(manager, name)
+        names, count = candidates(manager, name, blocked)
         done, refused = attempt(names)
         if done:
             return done

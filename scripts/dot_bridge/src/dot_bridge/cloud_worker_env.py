@@ -1252,7 +1252,7 @@ def draft_refusal(configs, home, retry, busy_until):
             named |= bool(re.search(r"\benv-[0-9a-f]{32}\b", held or ""))
         elif not held:
             unused.append(f"{name!r} ({reason})")
-    text = "No free compute slot."
+    text = "Local compute reservations are busy."
     if busy:
         text += f" Busy: {', '.join(busy)}."
     text += f" Retry in {math.ceil(retry)} s" + (", or stop a lease named here that nobody needs." if named else ".")

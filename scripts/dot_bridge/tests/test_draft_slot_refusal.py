@@ -66,7 +66,7 @@ def busy(home, *configs, usable="vm-pool 2", **kw):
 def test_normal_step_comes_first(tmp_path):
     manager, lease = busy(tmp_path, config("dot-bridge compute", "compute1", install_script="other"))
     text = refused(manager)
-    assert text.startswith("No free compute slot. Busy: 'vm-pool 2' ")
+    assert text.startswith("Local compute reservations are busy. Busy: 'vm-pool 2' ")
     assert text.index(f"dot_bridge env stop --worker {lease}") < text.index("Retry in") < text.index("'dot-bridge comp")
 
 
@@ -175,9 +175,15 @@ def test_stopping_is_offered_only_with_a_named_lease(tmp_path):
     slot = ContainerLock.compute(compute_root(tmp_path, asb), "asenvcfg_usable")
     slot.acquire(client="env", session="other", worker="other")
     text = refused(env.Environments(tmp_path, FakeBackend(), asb))
-    assert text == "No free compute slot. Busy: 'vm-pool 2' (until another profile releases it). Retry in 120 s."
+    assert (
+        text
+        == "Local compute reservations are busy. Busy: 'vm-pool 2' (until another profile releases it). Retry in 120 s."
+    )
     # A snapshot build passes no configurations.
-    assert cloud.draft_refusal((), tmp_path, 120, lambda config: None) == "No free compute slot. Retry in 120 s."
+    assert (
+        cloud.draft_refusal((), tmp_path, 120, lambda config: None)
+        == "Local compute reservations are busy. Retry in 120 s."
+    )
 
 
 def test_held_configurations_are_not_called_free(tmp_path):

@@ -1960,7 +1960,7 @@ class Environments:
             else:
                 # A fork or a snapshot build has one slot. A session is not told whose lease holds it.
                 local = row.get("owner") is None and "setup_owner" not in row
-                text = " ".join(["No free compute slot.", *(map(str, blocked) if local else ())])
+                text = " ".join(["Local compute reservations are busy.", *(map(str, blocked) if local else ())])
             raise CloudEnvBusyError(text, retry_after=retry)
 
     def _busy_until(self, config, rows, root, caller):

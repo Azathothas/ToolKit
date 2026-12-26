@@ -2177,6 +2177,8 @@ def launched(manager, args):
             attach_argv=None,
         )
         cause = (getattr(exc, "details", None) or {}).get("reason")
+        if not getattr(args, "session_bound", False) and (configurations := getattr(exc, "configurations", None)):
+            out["configurations"] = configurations
         if cause and cause != reason:
             out["cause"] = cause  # A code that tells this fault from others with the same reason.
         if tries := getattr(exc, "compute_tries", None):

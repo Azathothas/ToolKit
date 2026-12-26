@@ -184,7 +184,7 @@ def test_a_failed_start_says_what_stays_and_how_to_end_it(account, monkeypatch):
 def test_a_failed_start_with_a_new_configuration_names_that_too(account, monkeypatch):
     account.publish(BASE)
     account.lease(BASE)
-    monkeypatch.setattr(configurations, "candidates", lambda manager, default: ([], 1))
+    monkeypatch.setattr(configurations, "candidates", lambda manager, default, blocked: ([], 1))
     failing_checks(account, monkeypatch, AsbRpcError("Something went wrong.", rpc_code="13", status_code=500))
     out, _ = account.up("--add-configuration")
     assert f"occupies the configuration '{BASE} 2'" in out["detail"]
@@ -596,3 +596,18 @@ def test_a_configuration_that_the_user_deleted_is_passed_over(account):
     account.refuse[f"{BASE} 2"] = cwe.CloudEnvConfigError("found 0", details={"count": 0})
     out, code = account.up()
     assert code == 1 and out["next_argv"] == ["configuration", f"{BASE} 2"]
+
+
+def test_refusal_includes_the_local_observation_for_each_configuration(account):
+    account.publish(BASE, f"{BASE} 2", f"{BASE} 3")
+    account.lease(BASE)
+    account.lease(f"{BASE} 2")
+    slot = container_lock.ContainerLock.compute(account.root, account.names[f"{BASE} 3"])
+    slot.dir.mkdir(parents=True)
+    slot.note_refused(60)
+    account.refuse[BASE] = held(BASE)
+    out, code = account.up()
+    assert code == 1 and account.starts == [BASE]
+    assert out["configurations"][BASE] == f"held by {HANDLES[0]}"
+    assert out["configurations"][f"{BASE} 2"] == f"held by {HANDLES[1]}"
+    assert out["configurations"][f"{BASE} 3"].startswith("local cooldown, ")
