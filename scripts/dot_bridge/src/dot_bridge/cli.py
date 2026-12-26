@@ -2868,9 +2868,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "update":
+            from .compute_unsaved import terminal_question
             from .updater import update_release
 
-            result = update_release(args)
+            ask = None if args.as_json or args.unattended else terminal_question()
+            result = update_release(args, ask=ask)
             _emit(result, as_json=args.as_json)
             return int("error" in result)
 

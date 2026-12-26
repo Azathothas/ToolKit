@@ -27,6 +27,8 @@ from .upgrade_install import EARLIER, NAMES, check_handles, process_users, remov
 
 REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
+# An earlier release does not know leased machines: it renews none and copies no outputs.
+MACHINES_SINCE = (0, 2, 0)
 LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 
 
@@ -500,7 +502,23 @@ def leftovers(tools, launcher):
         print(f"Could not check what still uses the previous version: {exc}")
 
 
-def update_release(args):
+def left_behind(tag, homes, launcher):
+    """The leased machines that the release `tag` would leave without anybody, each with the command that ends it."""
+    from .env_access import Environments
+
+    if tuple(map(int, TAG.fullmatch(tag)[1].split("."))) >= MACHINES_SINCE:
+        return []
+    found = []
+    for home in homes:
+        for handle, row in Environments(home, None, None).records(errors={}).items():
+            if isinstance(row.get("compute"), dict) and not row.get("reservation_released"):
+                name = row["compute"].get("alias") or handle
+                end = command_line([launcher, "--codex-home", home, "compute", "down", name])
+                found.append({"name": name, "home": str(home), "end": end})
+    return found
+
+
+def update_release(args, *, ask=None):
     report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
     try:
         tag = release(args.to)
@@ -547,6 +565,16 @@ def update_release(args):
             previous_version=active or base_tag,
             mode="dry_run" if args.dry_run else "apply",
         )
+        if machines := left_behind(tag, homes, launcher):
+            report["leased_machines"] = machines
+            names = ", ".join(row["name"] for row in machines)
+            text = (
+                f"{tag} does not know leased machines. After the next restart of this computer nobody renews {names} "
+                "and nobody copies the outputs, so they end within about 6 hours and their files are lost."
+            )
+            report["warning"] = text
+            if not args.dry_run and not (ask and ask(f"{text} Go back all the same?")):
+                raise ValueError(f"{text} Nothing was changed. End them first: {'; '.join(m['end'] for m in machines)}")
         if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
             # A running installation cannot move its own folder.
             report["install_folder"] = (
