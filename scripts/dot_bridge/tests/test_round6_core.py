@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from filelock import FileLock
 from test_cloud_env import MANAGED, EnvAsb, run_turn
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import FakeBuildAsb, ready_config
@@ -554,6 +555,35 @@ def test_dead_owner_managed_history(tmp_path, managed, monkeypatch, stage):
             answer = tool(second, "wait", names=["test"], timeout=2)["structuredContent"]["ready"][0]
             assert answer["turn"] == 2 and answer["error_code"] == ("worker_lost" if stage == "lost" else None)
             assert len(managed.asb.forks) == 1
+    finally:
+        second.close()
+        first.close()
+
+
+@pytest.mark.parametrize("action", ["adopt", "close"])
+@pytest.mark.parametrize("met", [1, 2], ids=["first look", "second look"])
+def test_another_look_at_the_lock_of_a_dead_owner_is_no_owner(tmp_path, monkeypatch, action, met):
+    """A background check looks at the same lock at the moment of the takeover. Only a living owner keeps it."""
+    first, second = server(tmp_path, codex_bundle()), server(tmp_path, codex_bundle())
+    try:
+        tool(first, "spawn", name="test", backend="codex", prompt="run")
+        wait_ready(first, ["test"])
+        assert tool(second, action, name="test")["structuredContent"]["code"] == "not_owner"
+        owner, look, looks = first.team.session, second.team._absent, []
+        first.team.lease.release()
+
+        def meets_another(row, *wait):
+            if row["owner"] == owner:
+                looks.append(row)
+                if len(looks) == met:
+                    other = FileLock(str(second.team.root / (owner + ".owner")), thread_local=False)
+                    other.acquire(timeout=5)
+                    threading.Timer(0.2, other.release).start()
+            return look(row, *wait)
+
+        monkeypatch.setattr(second.team, "_absent", meets_another)
+        view = tool(second, action, name="test")["structuredContent"]
+        assert looks and view.get("status") == dict(adopt="completed", close="closed")[action], view
     finally:
         second.close()
         first.close()
