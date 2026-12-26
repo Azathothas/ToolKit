@@ -1453,10 +1453,22 @@ class Environments:
                     return rows
                 break
             except FileNotFoundError:
-                return {}
+                if self._no_map():
+                    return {}
             except (ValueError, OSError):
                 continue
         raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    def _no_map(self):
+        """No lease was stored yet. On Windows the file can also be missing for a moment while a writer replaces it,
+        and every writer holds the lock. Without the lock file there was none."""
+        if not os.path.exists(self.lock.lock_file):
+            return True
+        try:
+            with self.lock.acquire(timeout=0):
+                return not self.path.exists()
+        except Timeout:
+            return False
 
     @staticmethod
     def _validate_record(worker, row):
@@ -1544,6 +1556,8 @@ class Environments:
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
         from .worker_plane import _check_fork_publication, registry_publication
 
+        if "compute" in (row or {}):
+            row.setdefault("identity_conflict", OTHER_RELEASES)  # Also for a machine that a test build made.
         root = self.home / ".dot_bridge" / "workers"
         tid = (row or {}).get("thread_id")
         # 0.1.13: a thread publication is fenced against fork archival. Branch: validate only the rows this
@@ -2137,7 +2151,6 @@ class Environments:
             ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
             cfg = steady("Reading the configuration", lambda: service.read(ident))
             require(cfg.get("name") == compute_config, "Compute configuration name changed.")
-            row["identity_conflict"] = OTHER_RELEASES
             row["compute"] = {
                 "schema": SCHEMA,
                 "generation": worker,
