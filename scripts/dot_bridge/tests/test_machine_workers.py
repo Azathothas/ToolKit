@@ -329,3 +329,15 @@ def test_machine_reservation_receipt_is_scoped_to_its_custody(farm):
     finally:
         with workers.edit("w") as box:
             box["row"]["custody"] = original
+
+
+@pytest.mark.parametrize("contents", ['{"version": 0}', '{"version": 1,'])
+def test_spawn_preserves_an_unreadable_reservation(farm, contents):
+    farm.add("m1")
+    workers = machine_workers.MachineWorkers.of(farm.session.team)
+    workers.root.mkdir(exist_ok=True)
+    reservation = workers._path("w")
+    reservation.write_text(contents)
+    receipt = farm.tool("spawn", environment="machine", machine="m1", name="w", prompt=farm.count("w"))
+    assert receipt.get("code") == "invalid_registry"
+    assert reservation.read_text() == contents and farm.runs("w") == 0

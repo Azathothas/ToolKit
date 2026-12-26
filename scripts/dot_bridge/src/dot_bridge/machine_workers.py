@@ -92,12 +92,21 @@ def _root(home):
     return home / ".dot_bridge" / "machines" / "workers"
 
 
-def _read(path):
+def _read(path, *, strict=False):
     try:
         row = json.loads(path.read_text(encoding="utf8"))
-        return row if isinstance(row, dict) and row.get("version") == 1 else None
-    except (OSError, ValueError):
+        if isinstance(row, dict) and row.get("version") == 1:
+            return row
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError):
+        pass
+    if strict:
+        raise BridgeError(
+            f"Cannot read this machine worker record. Preserve {path} and check its format and permissions.",
+            code="invalid_registry",
+        )
+    return None
 
 
 def _rows(home):
@@ -166,7 +175,7 @@ class MachineWorkers:
         return [row for row in _rows(self.home) if row["custody"] == self._custody()]
 
     def find(self, name):
-        row = _read(self._path(name)) if self.root.is_dir() else None
+        row = _read(self._path(name), strict=True) if self.root.is_dir() else None
         return row if row and not row.get("closed_at") and row["custody"] == self._custody() else None
 
     @contextmanager
@@ -176,7 +185,7 @@ class MachineWorkers:
         self.root.mkdir(mode=0o700, exist_ok=True)
         path = self._path(name)
         with FileLock(str(path) + ".lock", timeout=15):
-            box = {"row": _read(path)}
+            box = {"row": _read(path, strict=True)}
             if generation and (not box["row"] or box["row"]["id"] != generation):
                 raise BridgeError(agent_spec.error_text("generation_mismatch"), code="generation_mismatch")
             before = json.dumps(box["row"])
