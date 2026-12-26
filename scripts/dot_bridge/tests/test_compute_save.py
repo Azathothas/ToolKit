@@ -582,3 +582,18 @@ def test_resume_after_kill_at_first_rename(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/only").read_text() == "first save"
+
+
+def test_old_credentials_cannot_hide_in_a_new_save(machine, tmp_path):
+    secret = machine.work / ".env"
+    secret.write_text("private fixture")
+    assert machine.save("--include-credentials")[0] == 0
+    previous = (machine.dest / "manifest.json").read_bytes()
+    secret.unlink()
+    code, receipt = machine.save()
+    assert code == 1 and "credentials" in receipt["detail"]
+    assert (machine.dest / "manifest.json").read_bytes() == previous
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/.env").read_text() == "private fixture"

@@ -179,6 +179,13 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
                 require(restrict_to_owner(dest), "Cannot protect save directory.")
                 identity_dir.mkdir(mode=0o700)
+            private_history = dest / ".includes-credentials"
+            require(
+                credentials or not (private_history.exists() or marker.exists()),
+                "This directory may already contain credentials. Choose a new directory for an excluded save.",
+            )
+            if credentials:
+                private_history.touch(mode=0o600, exist_ok=True)
             check_machine(manager, worker, row)
             objects = dest / "objects"
             objects.mkdir(mode=0o700, exist_ok=True)
