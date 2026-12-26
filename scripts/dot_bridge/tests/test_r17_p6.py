@@ -227,7 +227,7 @@ def test_p12_deadline_and_release(config):
     def slow(m, s):
         seen.append(s)
         try:
-            time.sleep(0.4)
+            time.sleep(2)
             return ProbeResult("completed")
         finally:
             finished.set()
@@ -237,11 +237,11 @@ def test_p12_deadline_and_release(config):
     try:
         with pytest.raises(PoolError):
             run(pool, request(), deadline=start + 0.1, submit=unexpected)
-        assert time.monotonic() - start < 0.30
+        assert time.monotonic() - start < 1.5  # Long before the probe ends, also on a busy PC.
         assert seen[0]["deadline"] == start + 0.1 and seen[0]["cancel"].is_set()
         assert pool._load[config.members[0].account].running == 0
     finally:
-        assert finished.wait(2)
+        assert finished.wait(10)
     assert not pool._store.health(config.members[0].account).success
 
 

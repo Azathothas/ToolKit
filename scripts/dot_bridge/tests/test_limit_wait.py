@@ -310,7 +310,7 @@ def test_time_over_is_one_final_error(tmp_path, monkeypatch, clock):
             reply = pool.submit(h.post, PATH, CAP["body"], person(1))
             held(h, reply)
             clock.return_value = START + 899
-            until(lambda: dot_limits.health(h.home)["count"] == 2)
+            until(lambda: dot_limits.health(h.home).get("count") == 2)  # A replace on Windows can hide the file.
             assert h.service.count("test") == 1 and not reply.done()
             clock.return_value = START + 901
             response = reply.result(15)
