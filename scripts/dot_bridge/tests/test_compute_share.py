@@ -215,6 +215,19 @@ def test_taking_it_back_works_at_once_also_while_the_machine_is_away(owner):
     assert owner.run("dev", "--off")[0]["reason"] == "lease_not_shared"
 
 
+def test_after_the_last_share_ended_the_same_command_opens_a_new_one(owner):
+    """The folder stays with its key, and for a moment it has no machine at all."""
+    owner.run("dev", "--to", "bob")
+    old = owner.entry()
+    for _ in range(2):
+        assert owner.run("dev", "--off")[1] == 0 and "Host " not in (owner.folder / "ssh_config").read_text()
+        assert share_folder.blocks(owner.folder) == {}
+        out, code = owner.run("dev", "--to", "bob")
+        assert code == 0 and out["reason"] == "lease_shared", out
+        assert "\nHost dev\n" in (owner.folder / "ssh_config").read_text()
+    assert owner.entry()["key"] == old["key"] and owner.entry()["id"] != old["id"]
+
+
 def test_a_share_is_over_at_its_end_without_a_command(owner):
     owner.run("dev", "--to", "bob", "--for", "1h")
     row = owner.m.record(HANDLE)

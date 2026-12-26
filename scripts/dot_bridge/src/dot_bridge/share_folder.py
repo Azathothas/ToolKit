@@ -120,8 +120,8 @@ def blocks(folder):
         text = (folder / "ssh_config").read_text(encoding="utf8")
     except FileNotFoundError:
         return {}
-    starts = list(BLOCK.finditer(text))
-    ends = [m.start() for m in starts[1:]] + [len(text)]
+    starts = list(BLOCK.finditer(text))  # None after the last machine was taken back: the folder and its key stay.
+    ends = [m.start() for m in starts[1:]] + [len(text)] * bool(starts)
     return {m[1]: (m[2], text[m.start() : end].rstrip() + "\n") for m, end in zip(starts, ends, strict=True)}
 
 
