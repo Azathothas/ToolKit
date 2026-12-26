@@ -1658,6 +1658,7 @@ Supervisor checkpoints under `$CODEX_HOME/supervise`, and agent and delegation r
 - Room route: the model picker is cosmetic, cancellation does not interrupt the Dot, and messages from other triggers can appear in a reply.
 - Forks cannot use the Dot's own workspace. The bridge shares the account fork slot across profiles. Each owned configuration has a draft slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
 - Online containers use an egress proxy. Verify installed tools on the selected image.
+- A start whose request got no answer can leave a machine that nobody can find or end. It ends by itself at most about 6 hours later. The start says so with the time.
 - Check recent refusals in `agent_capabilities.quota.limits`. They give no account balance.
 - The Codex-credit quota gate uses a cached preflight. After the credit reset time shown by `doctor`, the cache may still refuse until it expires. Recheck with `doctor --live`.
 - Each spawn accepts up to <!--fact:agents.assignments-->4<!--/fact--> assignments. Each MCP session can run up to <!--fact:agents.running_workers-->8<!--/fact--> workers.
