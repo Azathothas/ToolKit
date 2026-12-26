@@ -348,6 +348,19 @@ def same_machine(member, seen):
         )
 
 
+def late_key(member, seen):
+    """`Restarted` if this boot was admitted while the platform still showed the key of the boot before: that key may
+    change once more. The caller has compared our host key and the boot (`same_machine`)."""
+    boot, workspace = member.get("platform_key_of_last_boot"), member.get("workspace_id")
+    if not boot or not workspace or (boot, workspace) != (seen.get("boot_id"), seen.get("workspace")):
+        return None
+    return Restarted(
+        "The platform wrote its new SSH key after this lease was admitted. The lease timer admits it again.",
+        code="lease_restarted",
+        details={"reason": "restarted", "changed": ["platform_key"]},
+    )
+
+
 def new_boot(manager, worker, row):
     """The platform's key is another one. Return `Restarted` if this is our machine in a new boot: its own host key,
     its workspace and our client key are the stored ones. Raise for anything else. It only reads, so nothing of ours
@@ -375,6 +388,8 @@ def new_boot(manager, worker, row):
         client = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
         require(known["ssh"].get("client_pin") in (None, client), "The client key of this lease changed.")
         return restarted
+    if late := late_key(member, seen):
+        return late
     raise ConfirmedRefusal(
         "The platform's SSH key of this lease changed without a restart. Somebody else can be behind it, so nothing "
         "is sent there.",
@@ -566,7 +581,11 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"][field] = {**(previous or {}), **observed}
     if not host_plane or restarted:
+        late = restarted and not host_plane and row["compute"].get("portal_host_key") == platform_key
         row["compute"]["portal_host_key"] = platform_key
+        row["compute"].pop("platform_key_of_last_boot", None)
+        if late:
+            row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:
         count_restart(row["compute"], time.time())

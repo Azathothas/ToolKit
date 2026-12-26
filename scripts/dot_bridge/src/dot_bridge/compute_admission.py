@@ -1310,8 +1310,11 @@ def live_proof(manager, worker, row):
             raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
         if "identity" in results:
             compute_session.same_machine(member, results["identity"])
-        if "pin" in results and "identity" in results:  # Without the boot, another key says nothing.
-            require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+        # Without the boot beside it, another key says nothing.
+        if "identity" in results and results.get("pin", member.get("portal_host_key")) != member.get("portal_host_key"):
+            raise compute_session.late_key(member, results["identity"]) or BridgeError(
+                "Portal SSH host key changed.", code="environment_unverified"
+            )
         if "origin" in results:
             if member.get("restart") and not (member.get("ssh") or {}).get("origin"):
                 raise compute_session.Restarted(
@@ -1596,7 +1599,8 @@ def commit(manager, worker, before):
             raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
-        if note := member.pop("restart", None):
+        note = member.pop("restart", None)
+        if note and note.get("changed") != ["platform_key"]:  # A key that came late is no restart.
             compute_session.count_restart(member, note["at"], note.get("reason"))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.

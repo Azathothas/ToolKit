@@ -463,6 +463,50 @@ def test_a_new_platform_key_is_accepted_for_nothing_but_our_machine_in_a_new_boo
     assert machine.compute()["portal_host_key"] == before["portal_host_key"]
 
 
+@pytest.mark.parametrize("back", ["the timer", "up"])
+def test_a_platform_key_that_comes_after_the_admission_is_accepted_once(machine, monkeypatch, back):
+    """Not seen on a real machine: the platform still shows the key of the boot before when the new boot answers."""
+    monkeypatch.setattr(admission, "wait_for_timer", lambda m, worker, _: machine.visit() or m.record(worker))
+    machine.platform = "platform-key-of-boot-1"
+    machine.restart("boot-2")
+    machine.visit()
+    saved = machine.compute()
+    assert saved["admission"] == "admitted" and saved["portal_host_key"] == "platform-key-of-boot-1"
+    machine.platform = None  # Now it is the one of boot 2.
+    with pytest.raises(session.Restarted, match="wrote its new SSH key"):
+        admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    row = machine.m.record(HANDLE)
+    row["compute"]["proof"]["wall"] -= 300  # The timer proves a lease again every two minutes.
+    machine.m._store(HANDLE, row)
+    machine.visit() if back == "the timer" else admission.launch(machine.m, RESUME)
+    saved = machine.compute()
+    assert saved["portal_host_key"] == "platform-key-of-boot-2" and "restart" not in saved, saved.get("restart")
+    assert saved["restarted"]["count"] == 1 and "platform_key_of_last_boot" not in saved
+    admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    machine.platform = "a-third-key"  # Once, and not again.
+    for look in (admission.live_proof, session.setup):
+        with pytest.raises(BridgeError) as refused:
+            look(machine.m, HANDLE, machine.m.record(HANDLE))
+        assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    assert machine.compute()["portal_host_key"] == "platform-key-of-boot-2"
+
+
+@pytest.mark.parametrize("change", [{"workspace": "cd" * 16}, {"workspace": None}, {"host_fingerprint": "SHA256:x"}])
+def test_a_late_platform_key_goes_only_with_our_machine(machine, change):
+    machine.platform = "platform-key-of-boot-1"
+    machine.restart("boot-2")
+    machine.visit()
+    machine.platform = None
+    machine.seen.update(change)
+    machine.ran.clear()
+    for look in (admission.live_proof, session.setup):
+        with pytest.raises(BridgeError) as refused:
+            look(machine.m, HANDLE, machine.m.record(HANDLE))
+        assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    assert all(session.GUEST_IDENTITY in argv for argv in machine.ran)
+    assert machine.compute()["portal_host_key"] == "platform-key-of-boot-1"
+
+
 def test_another_client_key_does_not_go_with_a_new_boot(machine):
     machine.restart("boot-2")
     row = machine.m.record(HANDLE)
