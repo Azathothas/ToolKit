@@ -1347,6 +1347,7 @@ class AgentTeam:
         self.fork_seed = fork_seed_policy(fork_seed)
         self.client_roots = None
         self.http = False
+        self.http_peer = None
         self.http_workspace_root = None
         self._stale_notified = False
         self.root = home / ".dot_bridge" / "agents"
@@ -10569,6 +10570,29 @@ class AgentTeam:
                     raise BridgeError("Session closed.", code="closed")
                 if original:
                     self._check_generation(original, args)
+                if (
+                    original
+                    and self.http_peer
+                    and original["owner"] != self.session
+                    and original["status"] in ("completed", "failed", "cancelled")
+                    and not any(
+                        original.get(k) for k in ("closing", "yielding", "recovering", "pending_turns", "adopting")
+                    )
+                ):
+                    peer = self.http_peer(self, original["owner"])
+                    if peer and not peer._has_collectors(original) and not peer._transfer_progress(original):
+                        # Both sessions use this registry lock. Detach only this generation's
+                        # idle bindings before the new owner can send or archive a worker.
+                        if peer._pool and original["backend"] == "dots":
+                            for helper in original["helpers"]:
+                                peer._pool.release(
+                                    worker_key(original, helper),
+                                    archive=False,
+                                    binding=original.get("workers", {}).get(helper),
+                                )
+                        self._own(original, ctx.http_client)
+                        self._save(original)
+                        self._keep_slot(original)
                 orphan = original is not None and self._absent(original, OWNER_LOOK_S)
                 if recovery and (not orphan or original.get("owner_recovery") != recovery):
                     return None

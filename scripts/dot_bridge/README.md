@@ -5070,7 +5070,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### worker_adopt
 
-`Take over a worker whose session ended`
+`Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
 
 While the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
 
@@ -5101,7 +5101,7 @@ Required inputs are `name`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker of the same HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 ### worker_close

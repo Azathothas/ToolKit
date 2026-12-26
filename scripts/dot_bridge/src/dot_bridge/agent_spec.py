@@ -542,7 +542,7 @@ QUESTION_RULE = (
 _RESULT_OPTIONS = "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof"
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof. file_output_disabled? extract_files returns the content"
-ADOPT_DESCRIPTION = "Take over a worker whose session ended"
+ADOPT_DESCRIPTION = "Take over a worker whose session ended, or a finished worker of the same HTTP bearer"
 CLOSE_DESCRIPTION = "Archive a worker and free its name"
 CAPABILITIES_DESCRIPTION = "List models, limits and file roots. refresh=true asks the service"
 

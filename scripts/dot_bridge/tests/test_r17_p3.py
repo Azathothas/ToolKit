@@ -14,12 +14,12 @@ from dot_bridge.errors import BridgeError
 pytest_plugins = ["test_fix_f"]
 
 
-def remote(d, principal, action, **args):
+def remote(d, principal, action, session="session", **args):
     return d.handle_message(
         {"id": 9, "method": "tools/call", "params": {"name": worker_tool(action), "arguments": args}},
         profile_override=d.profile_ctx,
         http_client=("client", "1"),
-        scope=json.dumps([principal, "session"]),
+        scope=json.dumps([principal, session]),
     )["result"]["structuredContent"]
 
 
@@ -47,6 +47,45 @@ def test_a01_scoped_custody(tmp_path, dots):
         assert not (tmp_path / "leak.txt").exists()
         assert remote(d, "alice", "result", name="a")["text"]
     finally:
+        d.close()
+
+
+@pytest.mark.parametrize("adopt", [True, False])
+def test_lost_http_session_can_close_finished_worker(tmp_path, dots, adopt):
+    d = server(tmp_path, dots)
+    try:
+        spawn = remote(d, "principal", "spawn", name="job", prompt="work")
+        assert "code" not in spawn, spawn
+        assert remote(d, "principal", "wait", names=["job"], timeout=2)["ready"]
+        assert remote(d, "principal", "result", session="next", name="job")["text"]
+        if adopt:
+            page = remote(d, "principal", "adopt", session="next", name="job")
+            assert page.get("status") == "completed", page
+        page = remote(d, "principal", "close", session="next", name="job")
+        assert page.get("status") == "closed", page
+    finally:
+        d.close()
+
+
+def test_new_http_session_cannot_claim_a_running_worker(tmp_path, dots):
+    started, finish = threading.Event(), threading.Event()
+    answer = dots.asb.script
+
+    def hold(*args):
+        started.set()
+        assert finish.wait(10)
+        return answer(*args)
+
+    dots.asb.script = hold
+    d = server(tmp_path, dots)
+    try:
+        remote(d, "principal", "spawn", name="job", prompt="work")
+        assert started.wait(5)
+        for action in ("adopt", "close"):
+            page = remote(d, "principal", action, session="next", name="job")
+            assert page.get("code") == "not_owner", page
+    finally:
+        finish.set()
         d.close()
 
 

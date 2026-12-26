@@ -668,6 +668,8 @@ class McpDispatcher:
                 except (ValueError, TypeError):
                     principal = ctx.scope or team.session
                 team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
+                if principal != "loopback-anon":
+                    team.http_peer = self._http_peer
                 if inspect_only:
                     self._http_diagnostics[key[:2]] = team
                 else:
@@ -675,6 +677,20 @@ class McpDispatcher:
             team.http_workspace_root = self.allowed_file_root
             team.result_root = self.team.result_root
             return team
+
+    def _http_peer(self, team, owner):
+        # Snapshot the map without taking the dispatcher lock under the registry lock.
+        return next(
+            (
+                p
+                for p in self._http_teams.copy().values()
+                if p.session == owner
+                and p.root == team.root
+                and p.http_principal == team.http_principal
+                and not p.closed
+            ),
+            None,
+        )
 
     def detach_environments(self, scope, *, ending):
         """Called under the team map lock after HTTP admission drains."""

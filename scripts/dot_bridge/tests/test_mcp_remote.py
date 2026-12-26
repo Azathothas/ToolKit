@@ -86,6 +86,9 @@ def test_remote_sessions_owners_and_defaults(remote, tmp_path):
         assert row["owner_host"] == name + "/1.2"
         assert row["effort"] == "xhigh"
         assert call(client, "wait", names=[name], timeout=4)["ready"]
+    assert call(client, "result", name="alpha")["text"]
+    assert call(client, "adopt", name="alpha")["owner_host"] == "beta/1.2"
+    assert call(client, "close", name="alpha")["status"] == "closed"
     assert dispatcher.team.host == "unknown"
     cap = call(client, "capabilities")
     assert cap["defaults"]["effort"] == {"value": "xhigh", "source": "server --default-effort"}
