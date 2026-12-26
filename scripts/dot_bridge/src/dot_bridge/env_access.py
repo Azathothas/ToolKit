@@ -3044,6 +3044,7 @@ class Environments:
             if "compute" in row:
                 from .compute_draft import (
                     has_ended,
+                    retire_ended,
                     retirement_proof,
                     service_time,
                     settle_lost_create,
@@ -3078,6 +3079,8 @@ class Environments:
                         warn_guest(self, worker, row, member["grant"], time.time)
                 _, status = retirement_proof(self, worker, row)
                 if row.get("state") != "running" or has_ended(self, worker, row, status.get("phase")):
+                    if row.get("state") == "running":
+                        retire_ended(self, worker, row)
                     self._stop(worker, row)
                     return True
                 if status.get("phase") in PHASE_STOPPED:
@@ -3102,6 +3105,7 @@ class Environments:
                         raise
                     AdmissionEvidence.partial(member, grant).apply(self, worker, row, renew_grant=True)
                     if service_time() >= grant:
+                        retire_ended(self, worker, row)
                         self._stop(worker, row)
                         return True
                 if member.get("checkpoint_required"):

@@ -395,6 +395,16 @@ def has_ended(manager, worker, row, phase, *, patience=False):
     return patience and service_time() - since >= STOPPED_PATIENCE_S
 
 
+def retire_ended(manager, worker, row):
+    """The service confirmed the end. Publish once when retirement is committed."""
+    from .compute_session import alias_of
+    from .events import publish
+
+    row["state"] = "cleanup_pending"
+    manager._store(worker, row)
+    publish(manager.home, "lease.ended", alias_of(row["compute"]) or worker)
+
+
 def grant_over(manager, row):
     """For a machine whose stored end has passed. That end can be old, because another PC can have extended the lease.
     Only the service ends it: it names an end that has passed, or it says that it knows no such machine. No answer, a

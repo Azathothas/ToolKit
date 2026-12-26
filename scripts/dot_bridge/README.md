@@ -651,7 +651,7 @@ Over HTTP, a configured `serve --mcp-result-root DIR` points to a directory on t
 
 ## Follow changes
 
-The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. Lost contact, recovery, disk above 90% and high memory use require two observations. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
+The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. After the PC wakes, a timer visit records `lease.ended` when the service confirms the machine was deleted or its grant ended. Lost contact, recovery, disk above 90% and high memory use require two observations. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
 
 Follow new changes across all configured profiles. Press Ctrl-C to finish.
 

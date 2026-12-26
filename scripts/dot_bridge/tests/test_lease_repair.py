@@ -675,6 +675,8 @@ def test_an_end_from_before_a_long_repair_ends_no_lease(machine, monkeypatch, wh
 
 @pytest.mark.parametrize("look", ["a sweep", "the timer before the first admission", "the timer at a stopped machine"])
 def test_a_stored_end_that_is_over_ends_no_lease_that_the_service_extended(lease, look):  # noqa: F811
+    from dot_bridge.events import read
+
     m = lease.m
     first = look == "the timer before the first admission"
     row = admitted_row(lease, checkpoint_required=not first, grant=time.time() - 60)
@@ -693,9 +695,11 @@ def test_a_stored_end_that_is_over_ends_no_lease_that_the_service_extended(lease
         return
     m.asb.unary.side_effect = httpx.ConnectError("no route")
     assert not m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE)["state"] == "running"
+    assert not any(r["kind"] == "lease.ended" for r in read(m.home, None))
     m.asb.unary.side_effect = None
     m.asb.unary.return_value = spec(row, int(time.time()) - 60)
     assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
+    assert [r["kind"] for r in read(m.home, None)].count("lease.ended") == 1
 
 
 def test_a_clock_that_jumps_does_not_end_a_machine_that_is_stopped_for_a_moment(lease, monkeypatch):  # noqa: F811

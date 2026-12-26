@@ -25,6 +25,7 @@ from .compute_draft import (
     operation,
     other_build,
     proof,
+    retire_ended,
     reply_lost,
     require,
     service_time,
@@ -790,8 +791,7 @@ def maintain(manager, worker, row, *, now=None):
             AdmissionEvidence.partial(member, deadline).apply(manager, worker, row, renew_grant=True)
         now = time.time() if clock_override is None else clock_override
     if service_time(now) >= deadline:
-        row["state"] = "cleanup_pending"
-        manager._store(worker, row)
+        retire_ended(manager, worker, row)
         manager._stop(worker, row)
         return True
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
@@ -939,8 +939,7 @@ def reap_running(manager, worker, *, dry_run):
             # A stop can last minutes, and the machine comes back with its files: the rule of the timer applies.
             if has_ended(manager, worker, row, status.get("phase")):
                 if not dry_run:
-                    row["state"] = "cleanup_pending"
-                    manager._store(worker, row)
+                    retire_ended(manager, worker, row)
                 return True
             deadline = grant_deadline(manager, row)
         if "admission" in row["compute"]:
@@ -949,8 +948,7 @@ def reap_running(manager, worker, *, dry_run):
         if service_time() < deadline:
             return False
         if not dry_run:
-            row["state"] = "cleanup_pending"
-            manager._store(worker, row)
+            retire_ended(manager, worker, row)
         return True
 
 

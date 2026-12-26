@@ -29,6 +29,7 @@ MESSAGES = {
     "machine.replaced": "machine was replaced",
     "lease.renewed": "lease was renewed",
     "lease.renewal_failed": "lease could not be renewed",
+    "lease.ended": "the service confirmed the lease ended",
     "lease.ending": "lease ends within 30 minutes",
     "disk.high": "disk is {}% full",
     "memory.high": "memory is {}% in use",
