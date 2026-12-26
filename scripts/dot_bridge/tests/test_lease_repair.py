@@ -1900,3 +1900,12 @@ def test_temporarily_stopped_replacement_preserves_unread_outputs(lease):  # noq
     out, code = lifecycle.command(m, "reap", HANDLE)
     assert code and m.record(HANDLE) and not discards(lease), out
     assert "--skip-copy" in out["detail"]
+
+
+@pytest.mark.parametrize("host", ["-missing", "two words", "two\nlines", "build.dbr"])
+def test_failed_ssh_never_suggests_retiring_a_reusable_or_invalid_name(tmp_path, host):
+    err = session.Replaced("Lease was replaced.", code="environment_replaced")
+    line = session.failure_line("proxy", err, tmp_path, host)
+    assert "compute down" not in line and len(line.splitlines()) == 1
+    if host == "build.dbr":
+        assert "compute status build" in line

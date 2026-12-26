@@ -918,13 +918,15 @@ def failure_line(verb, exc, home=None, host=None):
 
         advice = "Trying again does not help."
         if home is not None and host:
-            action = "down" if code == "environment_replaced" else "status"
+            name = host.removesuffix(SUFFIX)
+            stable = re.fullmatch(r"env-[a-f0-9]{32}", name)
+            action = "down" if stable and code == "environment_replaced" else "status"
             if code == "cloud_env_config_error" and (getattr(exc, "details", None) or {}).get("repairable"):
                 action = "repair"
-            name = host.removesuffix(SUFFIX)
-            advice += " Next: " + command_text(
-                [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
-            )
+            if (stable or valid_alias(name) or GUEST_NAME.fullmatch(name)) and str(home.resolve()).isprintable():
+                advice += " Next: " + command_text(
+                    [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
+                )
     return f"dot_bridge compute {verb}: {code}: {' '.join(what.split())} {advice}"
 
 
