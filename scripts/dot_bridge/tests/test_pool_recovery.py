@@ -1019,7 +1019,7 @@ def test_member_without_a_login_is_not_free(h, clock):
     (h.members[1].profile.codex_home / "auth.json").unlink()
     clock.return_value += 601
     assert Client(h, stream=False).say().work() == "finished after 0"
-    assert h.where() == ["a"] and not h.asb.added[0]["test"]
+    assert h.where() == ["a", "a"] and [row["test"] for row in h.asb.added] == [True, False]
 
 
 # --- the wait, its end and the way out ---

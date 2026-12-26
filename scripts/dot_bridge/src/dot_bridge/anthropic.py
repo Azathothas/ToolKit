@@ -558,7 +558,7 @@ class MessagesEncoder:
 
     def _fail(self, code: str | None) -> Obj:
         self.error_code = code or "worker_failed"
-        if code in ("dot_worker_limit", "rate_limit_exceeded", "busy", "usage_limit_exceeded"):
+        if code in ("dot_worker_limit", "pool_limited", "rate_limit_exceeded", "busy", "usage_limit_exceeded"):
             status = 429
         elif code in ("pool_unavailable", "overloaded"):
             status = 529

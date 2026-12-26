@@ -1779,7 +1779,7 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member and
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`serve --pool-slots N`) and
 one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.

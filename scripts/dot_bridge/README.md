@@ -3947,6 +3947,7 @@ dot_bridge serve --token-file FILE
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
+| `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
 | `--dot-pool DOT_POOL` | `optional` | `Profile pool this gateway may use to create Dot workers.` |
 | `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
@@ -5757,7 +5758,7 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member and
+Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`serve --pool-slots N`) and
 one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
@@ -7527,6 +7528,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_refused` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_required` | `cloud_env` | `Correct the input or enable the required server feature.` |
+| `pool_limited` | `pool` | `Retry after the indicated delay.` |
 | `pool_replay_required` | `pool` | `Send the full history and portable media without previous_response_id.` |
 | `pool_unavailable` | `pool` | `Check member capacity and retry after the indicated delay.` |
 | `pool_uncertain` | `pool` | `Retry the same request. The gateway ends this state by itself.` |

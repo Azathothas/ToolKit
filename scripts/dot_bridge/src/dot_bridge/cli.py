@@ -1763,6 +1763,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
+    p_serve.add_argument("--pool-slots", type=int, default=8, help="Concurrent requests per Dot pool member.")
     p_serve.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
     p_serve.add_argument(
         "--hedge-first-output",
@@ -3528,6 +3529,7 @@ def main(argv: list[str] | None = None) -> int:
                 default_plane=args.default_plane,
                 force_plane=force_plane,
                 dot_pool=args.dot_pool,
+                pool_slots=args.pool_slots,
                 hedge_first_output=args.hedge_first_output or 0,
                 confirm_wait_seconds=args.confirm_wait_seconds,
                 limit_wait_seconds=args.limit_wait,

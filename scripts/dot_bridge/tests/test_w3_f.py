@@ -324,6 +324,17 @@ def test_load_lru_deadline_and_congestion(config):
         run(p, request("past"), deadline=time.monotonic() - 1)
 
 
+def test_one_saturated_member_and_one_limited_member_is_congestion(config):
+    pool = DotPool(config, capacity=1, queue_s=0)
+    with dispatch(pool, request("running")) as turn:
+        other = next(m for m in config.members if m != turn.member)
+        pool._store.note(other.account, code="dot_worker_limit", retry_after=60)
+        with pytest.raises(PoolError) as busy:
+            run(pool, request("waiting"))
+        assert (busy.value.code, busy.value.status_code) == ("pool_unavailable", 503)
+        turn.finish()
+
+
 def test_probe_singleflight_and_sticky_cache(config):
     config = replace(config, members=config.members[:1], probe=True)
     started, release = threading.Event(), threading.Event()
@@ -363,7 +374,7 @@ def test_repeated_limit_until_completed_canary(config, monkeypatch):
         now += delay
         with pytest.raises(PoolError) as info:
             run(pool, request())
-        assert info.value.status_code == 429
+        assert (info.value.status_code, info.value.code) == (429, "pool_limited")
     assert len(probes) == 3
     now += 5000
     run(pool, request())

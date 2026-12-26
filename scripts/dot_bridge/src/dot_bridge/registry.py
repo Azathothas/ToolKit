@@ -1354,6 +1354,7 @@ FAILURES = {
     "file_purpose": Failure("other", "artifacts", "Use user_data or vision for images."),
     "file_store_full": Failure("other", "artifacts", "Delete unused files or wait for expiry."),
     "invalid_file_upload": Failure("other", "artifacts", "Check multipart fields and file size."),
+    "pool_limited": Failure("other", "pool", "Retry after the indicated delay."),
     "pool_unavailable": Failure("other", "pool", "Check member capacity and retry after the indicated delay."),
     "pool_replay_required": Failure(
         "other", "pool", "Send the full history and portable media without previous_response_id."

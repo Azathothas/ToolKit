@@ -488,6 +488,7 @@ class HttpGatewayConfig:
     # Operator opt-in for the subagent plane (Codex credits): default/force plane, header and /mcp tools.
     allow_codex_credits: bool = False
     dot_pool: str | None = None
+    pool_slots: int = 8
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
     limit_wait_seconds: float = DEFAULT_LIMIT_WAIT
@@ -3036,7 +3037,7 @@ def create_http_server(
             if not self._limit_request or dot_limits.forced():
                 return
             req, contexts, _ = self._limit_request
-            crossed = exc.code == "pool_unavailable"
+            crossed = exc.code in ("pool_unavailable", "pool_limited")
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
@@ -5002,6 +5003,7 @@ def create_http_server(
             raise ValidationError("Canaries require environment-free Dot workers.")
         state.dot_pool = pool.DotPool(
             pool_config,
+            capacity=config.pool_slots,
             probe=probe,
             verify_login=verify_login,
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),

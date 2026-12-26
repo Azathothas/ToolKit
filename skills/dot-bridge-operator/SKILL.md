@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=c98232733156ff6f277b148d11cdc7eb7bb04677872664202f7e2d78e209c219 -->
+<!-- bridge-sha256: PinnedSha256=8f3e8affc2bb618b37f909c1de74c7820a51c549d6dd801a9c8e0778552c8223 -->
 
 # dot-bridge-operator
 
@@ -3050,6 +3050,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_refused` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
 | `pc_root_required` | `cloud_env` | `Correct the input or enable the required server feature.` |
+| `pool_limited` | `pool` | `Retry after the indicated delay.` |
 | `pool_replay_required` | `pool` | `Send the full history and portable media without previous_response_id.` |
 | `pool_unavailable` | `pool` | `Check member capacity and retry after the indicated delay.` |
 | `pool_uncertain` | `pool` | `Retry the same request. The gateway ends this state by itself.` |
