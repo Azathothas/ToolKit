@@ -248,7 +248,7 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
     local = git_bytes(repo, "rev-parse", "HEAD").strip().decode()
     git(repo, "reset", "--hard", "origin/main")
     code, report = machine.save()
-    assert code == 0, report
+    assert code == 2 and report["omissions"]["local Git settings"] == 1, report
     (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
     assert row["refs"]["refs/rescue/" + local] == local and len(row["bundles"]) == 2
 
@@ -345,3 +345,33 @@ def test_complete_git_refs_and_unborn_head(machine, tmp_path):
         target = restored / "workspace" / source.name
         for args in (("fsck", "--full"), ("log", "--all"), ("stash", "list"), ("status", "--porcelain", "-b")):
             assert git_bytes(target, *args) == git_bytes(source, *args)
+
+
+def test_local_repository_state_is_named(machine, tmp_path):
+    project = repository(machine.work / "app")
+    git(project, "config", "test.local", "private config fixture")
+    hook = project / ".git/hooks/pre-commit"
+    hook.write_text("private hook fixture")
+    git(project, "checkout", "-qb", "side")
+    (project / "other").touch()
+    git(project, "add", ".")
+    git(project, "commit", "-qm", "side")
+    git(project, "checkout", "main")
+    git(project, "merge", "--no-ff", "--no-commit", "side")
+    code, receipt = machine.save()
+    assert code == 2
+    rows = json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]
+    for path, reason in (
+        (hook, "Git hook"),
+        (project / ".git/config", "local Git settings"),
+        (project / ".git/MERGE_HEAD", "unfinished Git operation"),
+    ):
+        assert any(row["path"] == str(path) and row["reason"] == reason for row in rows)
+        assert receipt["omissions"][reason] >= 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/app"
+    for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
+        assert git_bytes(after, *args) == git_bytes(project, *args)
+    assert not (after / ".git/hooks/pre-commit").exists()

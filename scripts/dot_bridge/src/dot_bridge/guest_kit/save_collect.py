@@ -239,6 +239,39 @@ class Collection:
                 raise ValueError("bundle size limit")
             row["bundles"].append(dict(kind=kind, **self.artifact(bundle.read_bytes())))
 
+    def metadata(self, repo):
+        common = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
+        private = Path(os.fsdecode(self.git(repo, "rev-parse", "--absolute-git-dir")[:-1]))
+        keys = self.git(repo, "config", "--local", "--name-only", "--list", "-z").split(b"\0")
+        defaults = {
+            b"",
+            b"core.repositoryformatversion",
+            b"core.filemode",
+            b"core.bare",
+            b"core.logallrefupdates",
+            b"extensions.objectformat",
+        }
+        if set(keys) - defaults:
+            # Config may contain credentials. Never include its values in the inventory.
+            self.omit(common / "config", "local Git settings", True)
+        for hook in (common / "hooks").glob("*"):
+            if not hook.name.endswith(".sample"):
+                self.omit(hook, "Git hook", True)
+        for name in (
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "BISECT_START",
+            "rebase-merge",
+            "rebase-apply",
+            "sequencer",
+        ):
+            if (private / name).exists():
+                self.omit(private / name, "unfinished Git operation", True)
+        for ref in self.git(repo, "for-each-ref", "--format=%(refname)").splitlines():
+            if ref != b"refs/stash" and not ref.startswith((b"refs/heads/", b"refs/tags/", b"refs/remotes/")):
+                self.omit(str(repo) + " " + os.fsdecode(ref), "uncollected Git ref", True)
+
     def changes(self, repo, scratch, row):
         index = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index")[:-1]))
         env = dict(os.environ, GIT_INDEX_FILE=str(scratch / "index"), GIT_LITERAL_PATHSPECS="1")
@@ -321,6 +354,7 @@ class Collection:
                     path=self.location(repo),
                     bare=self.git(repo, "rev-parse", "--is-bare-repository").strip() == b"true",
                 )
+                self.metadata(repo)
                 with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
                     scratch = Path(temporary)
                     history = True
