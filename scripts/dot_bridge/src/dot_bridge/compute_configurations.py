@@ -70,6 +70,8 @@ def free(manager, names, blocked):
         handle = (
             owner
             if owner in rows
+            and rows[owner].get("environment_config_id") == ident
+            and not rows[owner].get("reservation_released")
             else next(
                 (
                     w

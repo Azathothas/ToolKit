@@ -629,3 +629,15 @@ def test_a_temporary_cooldown_does_not_recommend_a_permanent_configuration(accou
     out, code = account.up()
     assert code == 1 and not account.created and "10 seconds" in out["detail"]
     assert "--add-configuration" not in out["detail"]
+
+
+def test_stale_reservation_does_not_name_a_lease_on_another_configuration(account):
+    other = f"{BASE} 2"
+    account.publish(BASE, other)
+    account.lease(other)
+    slot = container_lock.ContainerLock.compute(account.root, account.names[BASE])
+    slot.acquire(client="env", worker=HANDLES[0], session=HANDLES[0])
+    account.refuse[BASE] = held(BASE)
+    out, code = account.up()
+    assert code and HANDLES[0] not in out["configurations"][BASE]
+    assert HANDLES[0] in out["configurations"][other]
