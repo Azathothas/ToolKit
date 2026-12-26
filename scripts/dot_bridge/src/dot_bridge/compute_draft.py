@@ -892,4 +892,9 @@ def stop(manager, worker, row):
         status = {**status, "incomplete_copy": row["compute"]["incomplete_copy"]}
     if unproven:
         status = {**status, "left_alone": unproven_text(row["compute"].get("grant"))}
-    return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
+    return {
+        **status,
+        "checkpoint": row["compute"].get("checkpoint"),
+        "worker": worker,
+        "lifecycle": lifecycle(row["created"], "released", "draft"),
+    }

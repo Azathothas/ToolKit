@@ -1106,6 +1106,7 @@ def copy_loss_text(receipt):
 
 def retired_report(manager, worker, retired):
     out = result(manager.home, worker, state="released", reason="lease_reconciled")
+    out["checkpoint"] = retired.get("checkpoint")
     out["retirement"] = {"phase": retired.get("phase"), "lease_absent": manager.record(worker) is None}
     if loss := retired.get("incomplete_copy"):
         out["retirement"]["incomplete_copy"] = loss
@@ -1199,9 +1200,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                     return out, 0
                 out = projection(manager.home, worker, row)
                 retired = manager._stop(worker, row)
-                out = retired_report(manager, worker, retired)
-                out["checkpoint"] = row["compute"].get("checkpoint")
-                return out, 0
+                return retired_report(manager, worker, retired), 0
         if action == "reap":
             if row.get("state") != "cleanup_pending" and not undispatched(row) and not create_unconfirmed(row):
                 if not reap_running(manager, worker, dry_run=dry_run):

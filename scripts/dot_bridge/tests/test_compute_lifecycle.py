@@ -126,6 +126,7 @@ def test_checkpoint_then_failed_final_copy_and_scoped_retry(lease):  # noqa: F81
     lease.m._wait = Mock(return_value={"phase": "deleted"})
     retired, code = lifecycle.command(lease.m, "reap", HANDLE)
     assert code == 0 and retired["state"] == "released"
+    assert Path(retired["checkpoint"]["path"]).read_bytes() == original
     assert lease.m.record(HANDLE) is None and path.read_bytes() == original
     assert lifecycle.command(lease.m, "down", HANDLE)[0]["reason"] == "no_active_record"
 
