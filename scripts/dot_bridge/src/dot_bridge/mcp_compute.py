@@ -223,8 +223,8 @@ def visible_leases(dispatcher, ctx, *, home=None):
 
 NAME_TAKEN = "The name belongs to a lease that this session does not manage. Choose another name."
 SLOT_TAKEN = (
-    "The configuration already has a lease that this session does not manage. Name another configuration, or end "
-    "that lease with the compute CLI on the gateway host."
+    "The configuration already has a lease that this session does not manage. "
+    "Name another configuration or wait for the reservation to clear."
 )
 
 

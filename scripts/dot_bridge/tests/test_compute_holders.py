@@ -481,3 +481,24 @@ def test_an_unverified_label_cannot_authorize_the_refusal_detail(tmp_path):
     mcp_compute.scope_slot_refusal(None, None, SimpleNamespace(home=tmp_path), report)
     assert HANDLE not in json.dumps(report)
     assert "another name" in report["detail"]
+
+
+def test_a_reservation_refusal_allows_the_holder_to_keep_working(tmp_path):
+    from dot_bridge import env_access
+    from dot_bridge.errors import CloudEnvBusyError
+
+    manager = Environments(tmp_path, None, None)
+    root = compute_root(tmp_path, None)
+    slot = ContainerLock.compute(root, "cfg")
+    slot.acquire(client="env", session=HANDLE, worker=HANDLE)
+    row = dict(TAKEN, account=root.name, compute={"alias": "busy"})
+    manager._save({HANDLE: row})
+    for error in (
+        env_access.held_slot(tmp_path, row, HANDLE, row),
+        env_access.taken_name(tmp_path, "busy", {HANDLE: row}),
+        env_access.paused_slot(tmp_path, root, row, slot, CloudEnvBusyError("Busy.")),
+        mcp_compute.SLOT_TAKEN,
+    ):
+        assert error is not None
+        text = str(error).lower()
+        assert "another" in text and all(word not in text for word in ("compute down", "end it", "end that lease"))

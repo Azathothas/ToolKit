@@ -1328,9 +1328,9 @@ def held_by(owner, lease):
     member = lease.get("compute") or {}
     alias = alias_of(member)
     who = owner + (f" ({alias})" if alias else "")
-    command = f"dot_bridge compute down {owner}" if member else f"dot_bridge env stop --worker {owner}"
+    command = None
     if member and other_build(lease):
-        state, command = "made by another build of dot_bridge", "the build that created it"
+        state = "made by another build of dot_bridge"
     elif reply_lost(lease):
         due = clock_text(lease.get("create_at", lease.get("created", 0)) + DRAFT_SETTLE_S)
         state = f"a start that the service did not confirm, which the lease timer settles from {due} on"
@@ -1362,8 +1362,9 @@ def taken_name(home, name, rows):
     if owner is None:
         return None
     _, state, command = held_by(owner, rows[owner])
+    advice = f" To finish cleanup, run {command}." if command else ""
     return ConfirmedRefusal(
-        f"The name {name} belongs to {owner}, {state}. Choose another name, or free this one with {command}.",
+        f"The name {name} belongs to {owner}, {state}. Choose another name.{advice}",
         code="compute_name_taken",
         details={
             "reason": "compute_name_taken",
@@ -1381,9 +1382,14 @@ def held_slot(home, row, owner, lease):
     from .slot_holders import holder as slot_holder
 
     who, state, command = held_by(owner, lease)
+    advice = (
+        f"Free it with {command}, or name another configuration."
+        if command
+        else "Name another configuration or wait for this lease to end."
+    )
     return ConfirmedRefusal(
         f"{_slot_name(row)} already has a lease: {who}, {state}. This is a rule of the bridge (one lease for each "
-        f"configuration), not a limit of the service. Free it with {command}, or name another configuration.",
+        f"configuration), not a limit of the service. {advice}",
         code="compute_slot_held",
         details={"reason": "compute_slot_held", "holder": owner, "label": slot_holder(home, owner, lease["mode"])},
     )
@@ -1403,7 +1409,7 @@ def paused_slot(home, root, row, slot, exc):
         )
         return ConfirmedRefusal(
             f"{_slot_name(row)} is reserved by {who} since {held.get('acquired_at')}. "
-            "End it in its profile, or name another configuration.",
+            "Name another configuration or wait for the reservation to clear.",
             code="compute_slot_held",
             details={"reason": "compute_slot_held", "label": label},
         )
