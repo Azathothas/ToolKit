@@ -195,6 +195,13 @@ def test_both_access_and_gc_refuse(lease, bad):
     f.m.asb.archive_thread.assert_not_called()
 
 
+def publish(f, revision="11"):
+    """What the service shows after another computer updated the configuration. The lease's own draft stays."""
+    new = dict(version_id="asenvcfgv_new", latest_ready_version_id="asenvcfgv_new", version_revision=revision)
+    f.live.update(new)
+    f.cfg.update(new, install_script="the installer of a later release")
+
+
 CHANGES = {
     "updated": lambda f: [cfg.update(version_id="v9", latest_ready_version_id="v9") for cfg in (f.cfg, f.live)],
     "revision": lambda f: [cfg.update(version_revision="9") for cfg in (f.cfg, f.live)],
@@ -203,21 +210,26 @@ CHANGES = {
     "renamed": lambda f: f.cfg.update(name="another name"),
     "shared": lambda f: [cfg.pop("share_settings") for cfg in (f.cfg, f.live)],
     "other draft": lambda f: f.cfg.update(draft={"id": "somebody's", "environment_id": "another"}),
+    "new release": publish,
 }
 
 
 @pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])
 @pytest.mark.parametrize("change", CHANGES)
-def test_a_changed_configuration_ends_the_use_but_never_the_stop(lease, monkeypatch, change, guest):
+def test_a_running_machine_does_not_depend_on_what_its_configuration_became(lease, monkeypatch, change, guest):
     """Another computer updated the configuration under a running machine. Its owner could not even stop it."""
     f = lease
     if guest:
         f.row["compute"]["guest_options"] = {"net": "passt"}
         f.m._store(HANDLE, f.row)
     CHANGES[change](f)
-    with pytest.raises(BridgeError):
-        f.m.target(HANDLE)
-    f.m.service.execute.assert_not_called()
+    if change == "shared":
+        with pytest.raises(BridgeError, match="sharing changed"):
+            f.m.target(HANDLE)
+        f.m.service.execute.assert_not_called()
+    else:
+        assert f.m.target(HANDLE).env_id == "env-id"
+    f.service.read.assert_not_called()
     assert f.m.gc()["active"] == [HANDLE]  # The timer still sees a machine that runs.
     ended = []
 
@@ -235,11 +247,26 @@ def test_a_changed_configuration_ends_the_use_but_never_the_stop(lease, monkeypa
     assert ended == [dict(environment_config_id=f.cfg["id"], draft_id="draft", expected_revision=1)]
 
 
+def test_a_machine_that_was_not_made_from_the_checked_version_is_refused(lease):
+    """This is what the version of the start protects: the setup that was checked is the one that runs."""
+    lease.live["draft"]["base_version_id"] = "asenvcfgv_new"
+    with pytest.raises(BridgeError, match="Draft allocation changed"):
+        lease.m.target(HANDLE)
+    lease.m.service.execute.assert_not_called()
+
+
+def test_a_setup_that_this_build_does_not_know_is_refused(lease):
+    lease.row["compute"]["publication"]["recipe"] = "9" * 64
+    lease.m._store(HANDLE, lease.row)
+    with pytest.raises(BridgeError, match="does not know the setup"):
+        lease.m.target(HANDLE)
+
+
 def test_the_last_copy_needs_the_machine_and_not_the_configuration(lease):
     from dot_bridge import compute_checkpoint as checkpoint
 
     f = lease
-    CHANGES["updated"](f)
+    CHANGES["shared"](f)
     with pytest.raises(BridgeError):
         checkpoint.check_machine(f.m, HANDLE, f.row)
     f.row["state"] = "cleanup_pending"
@@ -759,13 +786,11 @@ def test_failed_response_write_does_not_authorize_cleanup(lease, monkeypatch):
     f.slot.release.assert_not_called()
 
 
-def test_another_configs_build_does_not_block_this_lease(lease):
+@pytest.mark.parametrize("built", ["another", "its own"])
+def test_an_unfinished_build_does_not_block_a_running_lease(lease, built):
     marker = cloud._snapshot_pending(lease.m.home)
-    marker.write_text(json.dumps({"config": "asenvcfg_other"}))
+    marker.write_text(json.dumps({"config": lease.cfg["id"] if built == "its own" else "asenvcfg_other"}))
     assert lease.m.target(HANDLE).env_id == "env-id"
-    marker.write_text(json.dumps({"config": lease.cfg["id"]}))
-    with pytest.raises(BridgeError):
-        lease.m.target(HANDLE)
 
 
 def test_legacy_worker_setup_receipt_remains_usable():
@@ -1000,8 +1025,7 @@ def test_claim_never_reaps_live_undispatched_creator(lease, monkeypatch):
     assert slot.owns(HANDLE) and f.m.records()[HANDLE] == row
 
 
-@pytest.mark.parametrize("at_allocation", [True, False])
-def test_compute_publication_uses_named_journal(lease, at_allocation):
+def test_a_start_waits_for_an_unfinished_build_of_its_configuration(lease):
     receipt = lease.row["compute"]["publication"]
     cfg = lease.cfg
     cfg["name"] = receipt["name"] = cloud.COMPUTE_CONFIG_NAME
@@ -1012,9 +1036,7 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
     lease.m._store(HANDLE, lease.row)
 
     def verify():
-        if at_allocation:
-            return compute.publication(lease.m, cfg["id"], cfg)
-        return compute.proof(lease.m, HANDLE, lease.row, running=True)
+        return compute.publication(lease.m, cfg["id"], cfg)
 
     shared = cloud._snapshot_pending(lease.m.home)
     for record in ({}, {"config": cfg["id"]}, {"name": cfg["name"], "config": "asenvcfg_other"}):
@@ -1211,7 +1233,9 @@ def test_bound_environment_read_refusal(lease, code, invalidates):
     assert ("proof" in member) == ("tickets" in member) == (not invalidates)
 
 
-@pytest.mark.parametrize("observation", ["deleted", "foreign", "draft", "absent"])
+@pytest.mark.parametrize(
+    "observation", ["deleted", "foreign", "draft", "absent", "another draft", "new revision", "being built"]
+)
 def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, observation):
     from dot_bridge import owned_compute
 
@@ -1227,12 +1251,19 @@ def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, 
     elif observation == "foreign":
         config["is_owner"] = False
     elif observation == "draft":
+        config["draft"] = {"id": "draft", "base_version_id": "another"}
+    elif observation == "another draft":
         config["draft"] = {"id": "another-draft"}
+    elif observation == "new revision":
+        config.update(version_id="new", latest_ready_version_id="new", version_revision="99", name="new")
+    elif observation == "being built":
+        config["status"] = "building"
     lease.service.list.return_value = [] if observation == "absent" else [config]
     owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=observation != "deleted")
     member = lease.m.record(HANDLE)["compute"]
-    assert member.get("admission_revision", 0) == int(observation != "absent")
-    assert ("proof" in member) == ("tickets" in member) == (observation == "absent")
+    ours = observation not in ("deleted", "foreign", "draft")
+    assert member.get("admission_revision", 0) == int(not ours)
+    assert ("proof" in member) == ("tickets" in member) == ours
 
 
 def _sample_admission(lease):
@@ -1277,7 +1308,7 @@ def test_target_computer_timeout_preserves_admission(lease):
 
 @pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize(
-    "conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}, {"is_owner": 1}]
+    "conflict", [{"shareSettings": "other"}, {"draft": {"id": "draft", "baseVersionId": "other"}}, {"is_owner": 1}]
 )
 def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
     from dot_bridge import owned_compute

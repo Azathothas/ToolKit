@@ -3,7 +3,6 @@
 import hashlib
 import re
 import time
-from dataclasses import replace
 
 from .cloud_env import PHASE_STOPPED
 from .cloud_worker_env import (
@@ -391,29 +390,33 @@ def surviving_configuration(service, config):
         return None
 
 
-def published_configuration(manager, row, receipt, cfg):
-    """The publication that this lease was started with. The configuration must still be the same."""
-    spec = build_spec()
-    published = receipt.get("publication")
-    require(isinstance(published, dict) and isinstance(published.get("recipe"), str), "Invalid compute publication.")
-    previous = BOUND_RECIPES.get(published["recipe"])
-    if previous:
-        script = field(cfg, "install_script")
-        require(isinstance(script, str), "Missing bound install script.")
-        spec = replace(spec, install_script=script)
-        require(spec.fingerprint == previous[0], "Stale or foreign compute publication.")
-    elif prior_recipe(receipt):
-        spec = replace(spec, install_script=field(cfg, "install_script") or "")
-    return verify_publication(manager, row["environment_config_id"], cfg, published, spec)
+def start_publication(receipt, config):
+    """The publication that this lease was started from, as its record holds it. The start compared it with the
+    configuration at the service (publication)."""
+    started = receipt.get("publication")
+    require(
+        isinstance(started, dict)
+        and started.get("config") == config
+        and identity(started.get("version"))
+        and re.fullmatch("[0-9a-f]{64}", str(started.get("manifest", ""))),
+        "Invalid compute publication.",
+    )
+    known = started.get("recipe") in BOUND_RECIPES or prior_recipe(receipt)
+    require(
+        known or started.get("recipe") == hashlib.sha256(build_spec().install_script.encode()).hexdigest(),
+        "This build does not know the setup of this lease.",
+    )
+    return started
 
 
 def proof(manager, worker, row, *, running=False, ending=None):
     """Prove that the machine of this lease is ours. Returns the draft revision, or None, and the machine's status.
 
-    Another computer of the account can update or delete the configuration while the machine runs. Then the lease may
-    not be used any more. `ending`, the rule unless the machine has to be `running`: the lease is only brought to its
-    end. For that the original draft, its machine and the owner are proof enough, so that its owner can always stop it.
-    The revision is None if the draft is gone, or if the configuration was deleted under a machine that still runs."""
+    The machine is what the start made: its own draft names the published version that it was made from. What the
+    configuration holds today says nothing about it, because another computer can publish a new revision at any time.
+    `ending`, the rule unless the machine has to be `running`: the lease is only brought to its end. For that the
+    original draft, its machine and the owner are proof enough, so that its owner can always stop it. The revision is
+    None if the draft is gone, or if the configuration was deleted under a machine that still runs."""
     from .env_access import _verified_computers
 
     ending = not running if ending is None else ending
@@ -425,35 +428,7 @@ def proof(manager, worker, row, *, running=False, ending=None):
         "Create response differs from lease identities.",
     )
     service = ConfigService(manager.asb)
-    cfg = None if ending else service.read(config)
-    approved = None if ending else published_configuration(manager, row, receipt, cfg)
-
-    def check_owner(obj):
-        require(
-            field(obj, "is_owner") is True
-            and obj.get("id") == config
-            and (
-                ending
-                or field(obj, "share_settings") == SHARE_PRIVATE
-                and field(obj, "version_id") == approved["version"]
-                and obj.get("status") == "ready"
-                and field(obj, "latest_ready_version_id") == approved["version"]
-                and str(field(obj, "version_revision")) == str(approved["revision"])
-            ),
-            "Draft owner, config or version changed.",
-        )
-
-    if not ending:
-        check_owner(cfg)
-        check_binding(cfg, config, env, draft)
-        current = cfg.get("draft")
-        if current is not None:
-            check_binding(current, config, env, draft)
-            require(
-                field(current, "id") == draft
-                and field(current, "base_version_id", approved["version"]) == approved["version"],
-                "The current config points to a replacement draft.",
-            )
+    started = None if ending else start_publication(receipt, config)
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = environment_status(manager, row, env, running=running)
     if running:
@@ -492,11 +467,16 @@ def proof(manager, worker, row, *, running=False, ending=None):
         return None, status
     live = field(reply, "config")
     info = field(live, "draft")
-    check_owner(live)
+    require(
+        field(live, "is_owner") is True
+        and live.get("id") == config
+        and (ending or field(live, "share_settings") == SHARE_PRIVATE),
+        "Draft owner or sharing changed.",
+    )
     require(
         field(live, "environment_id") == env
         and field(info, "id") == draft
-        and (ending or field(info, "base_version_id") == approved["version"]),
+        and (ending or field(info, "base_version_id") == started["version"]),
         "Draft allocation changed.",
     )
     for obj in (reply, live, info):
