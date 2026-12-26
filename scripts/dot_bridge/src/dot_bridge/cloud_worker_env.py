@@ -2730,6 +2730,12 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         if len(existing) > 1:
             raise CloudEnvConfigError("Several configurations share the compute name. Keep one.")
         created = not existing
+        if created and hasattr(asb, "auth"):
+            from .backend import DotsBackendClient
+            from .env_access import _verified_computers
+
+            with DotsBackendClient(asb.auth) as backend:
+                _verified_computers(backend)
         cfg = _create_here(service, home, spec) if created else existing[0]
         config_id = cfg.get("id")
         if not _valid_id(config_id) or cfg.get("name") != spec.name or _field(cfg, "is_owner") is False:

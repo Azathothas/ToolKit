@@ -56,3 +56,30 @@ def test_other_rows_without_an_id_still_refuse(rows, top):
     with pytest.raises(BridgeError) as err:
         env_access._verified_computers(_backend(rows, **top))
     assert err.value.code == "environment_unverified"
+
+
+def test_new_configuration_checks_inventory_before_creating(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from dot_bridge import backend, cloud_worker_env as cloud
+
+    class Service:
+        def find_named(self, name):
+            return []
+
+    monkeypatch.setattr(
+        backend,
+        "DotsBackendClient",
+        lambda auth: nullcontext(_backend([_unprovisioned()], cloud_environment_id="env-existing")),
+    )
+    monkeypatch.setattr(cloud, "_create_here", lambda *args: pytest.fail("created before inventory check"))
+    with pytest.raises(BridgeError, match="environment"):
+        cloud._create_compute(
+            SimpleNamespace(auth=object()),
+            Service(),
+            tmp_path,
+            replace(cloud.build_spec(), name=cloud.COMPUTE_CONFIG_NAME),
+            True,
+            60,
+            False,
+        )
