@@ -1,0 +1,240 @@
+# SPDX-License-Identifier: 0BSD
+"""File protocol shared by the two copy endpoints. Each channel carries one outstanding piece."""
+
+import contextlib
+import errno
+import functools
+import hashlib
+import json
+import os
+import stat
+import struct
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+PIECE = 1 << 20
+REQUEST = struct.Struct("!IQ32s")
+VERIFY = (1 << 64) - 1
+
+
+def stamp(st):
+    return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def inventory(root):
+    rows = []
+
+    def visit(path, parts):
+        info = path.lstat()
+        directory = stat.S_ISDIR(info.st_mode)
+        if not directory and not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
+        rows.append((parts, None if directory else info.st_size, stamp(info)))
+        if directory:
+            for child in sorted(path.iterdir()):
+                visit(child, [*parts, child.name])
+
+    visit(root, [])
+    return rows
+
+
+@functools.lru_cache(maxsize=8)
+def zero_hash(size):
+    return hashlib.sha256(bytes(size)).digest()
+
+
+def piece(file, offset, size):
+    # A cached digest for a filesystem hole avoids reading gigabytes of zeros.
+    if hasattr(os, "SEEK_DATA"):
+        try:
+            if os.lseek(file.fileno(), offset, os.SEEK_DATA) >= offset + size:
+                return zero_hash(size), b""
+        except OSError as exc:
+            if exc.errno == errno.ENXIO:
+                return zero_hash(size), b""
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
+    file.seek(offset)
+    data = file.read(size)
+    if len(data) != size:
+        raise OSError("Short read during copy")
+    digest = hashlib.sha256(data).digest()
+    return digest, b"" if digest == zero_hash(size) else data
+
+
+def serve(channel, root, rows):
+    with contextlib.ExitStack() as opened:
+        current = None
+        while request := channel.recv():
+            index, offset, previous = REQUEST.unpack(request)
+            parts, size, expected = rows[index]
+            path = root.joinpath(*parts)
+            if stamp(path.lstat()) != expected:
+                raise OSError(f"Source changed during copy: {str(path)!r}")
+            if offset == VERIFY:
+                channel.send(b"verified")
+                continue
+            if current != index:
+                opened.close()
+                file = opened.enter_context(path.open("rb", buffering=0))
+                current = index
+            if size is None or offset >= size or offset % PIECE:
+                raise ValueError("Invalid piece request")
+            digest, data = piece(file, offset, min(PIECE, size - offset))
+            if stamp(os.fstat(file.fileno())) != expected:
+                raise OSError(f"Source changed during read: {str(path)!r}")
+            channel.send(digest + (b"" if digest == previous else data))
+
+
+def lock(file):
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextlib.contextmanager
+def staging(target):
+    tag = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:32]
+    folder = target.parent / (".dot-bridge-copy-" + tag)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077)):
+        raise OSError("Unsafe copy staging directory")
+    guard, part = folder / "lock", folder / "data"
+
+    def private(path):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+        file = os.fdopen(fd, "r+b", buffering=0)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not os.path.samestat(st, path.lstat()):
+            file.close()
+            raise OSError("Unsafe copy staging file")
+        return file
+
+    with private(guard) as held:
+        lock(held)
+        if not os.path.samestat(guard.lstat(), os.fstat(held.fileno())):
+            raise OSError("Concurrent copy to destination")
+        marker = b"dot_bridge compute copy v1\n" + os.fsencode(target.name)
+        stored = held.read(len(marker) + 1)
+        if stored != marker:
+            if stored or part.exists():
+                raise OSError("Destination staging name is already in use")
+            held.write(marker)
+            os.fsync(held.fileno())
+        with private(part) as file:
+            yield file
+            os.fsync(file.fileno())
+        os.replace(part, target)
+        if os.name != "nt":
+            guard.unlink()
+    if os.name == "nt":
+        with contextlib.suppress(PermissionError, FileNotFoundError):
+            guard.unlink()
+    with contextlib.suppress(OSError):
+        folder.rmdir()
+
+
+def windows_reserved(name):
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(name)
+    return Path(name).is_reserved()
+
+
+def child(root, parts):
+    path = root
+    for name in parts:
+        if not isinstance(name, str) or name in ("", ".", "..") or Path(name).name != name or "\x00" in name:
+            raise ValueError("Invalid source path component")
+        if os.name == "nt" and (name.endswith((" ", ".")) or ":" in name or windows_reserved(name)):
+            raise ValueError("Source name cannot be represented on Windows")
+        if path.is_symlink():
+            raise OSError("Symlink in destination tree")
+        path = path / name
+    return path
+
+
+def receive(channels, target, manifest, event):
+    rows = manifest["entries"]
+    if target.is_dir() and rows[0][1] is not None:
+        target = child(target, [manifest["name"]])
+    total = sum(size or 0 for _, size in rows)
+    done = moved = 0
+    started = last = time.monotonic()
+    mutex = threading.Lock()
+
+    def progress(final=False):
+        nonlocal last
+        now = time.monotonic()
+        if final or now - last >= 0.4:
+            event({"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)})
+            last = now
+
+    with ThreadPoolExecutor(max_workers=len(channels)) as pool:
+        for index, (parts, size) in enumerate(rows):
+            path = child(target, parts)
+            if size is None:
+                if path.is_symlink():
+                    raise OSError("Symlink in destination tree")
+                path.mkdir(exist_ok=True)
+                continue
+            with contextlib.ExitStack() as stack:
+                file = stack.enter_context(staging(path))
+                # Already-published files of an interrupted tree can supply
+                # matching pieces too. Never follow a destination symlink.
+                basis = None
+                if not path.is_symlink() and path.is_file() and path.stat().st_size == size:
+                    basis = stack.enter_context(path.open("rb", buffering=0))
+                file.truncate(size)
+                offsets = iter(range(0, size, PIECE))
+
+                def stripe(channel):
+                    nonlocal done, moved
+                    while True:
+                        with mutex:
+                            offset = next(offsets, None)
+                            if offset is None:
+                                return
+                            length = min(PIECE, size - offset)
+                            staged, _ = piece(file, offset, length)
+                            prior, saved = staged, b""
+                            if basis is not None and staged == zero_hash(length):
+                                prior, saved = piece(basis, offset, length)
+                        channel.send(REQUEST.pack(index, offset, prior))
+                        reply = channel.recv()
+                        digest, data = reply[:32], reply[32:]
+                        if len(digest) != 32:
+                            raise OSError("Incomplete piece digest")
+                        if data:
+                            if len(data) != length or hashlib.sha256(data).digest() != digest:
+                                raise OSError("Piece SHA-256 mismatch")
+                        elif digest != prior and digest != zero_hash(length):
+                            raise OSError("Missing piece data")
+                        with mutex:
+                            if digest != staged:
+                                file.seek(offset)
+                                content = data or (saved if digest == prior else b"") or bytes(length)
+                                if file.write(content) != length:
+                                    raise OSError("Short write during copy")
+                            done += length
+                            moved += len(data)
+                            progress()
+
+                list(pool.map(stripe, channels))
+                channels[0].send(REQUEST.pack(index, VERIFY, bytes(32)))
+                if channels[0].recv() != b"verified":
+                    raise OSError("Source verification failed")
+    for channel in channels:
+        channel.send(b"")
+    progress(True)
+
+
+def message(value):
+    print(json.dumps(value), flush=True)

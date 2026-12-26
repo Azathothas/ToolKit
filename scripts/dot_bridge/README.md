@@ -2702,6 +2702,20 @@ dot_bridge compute known-host LEASE.dbr
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
+### compute copy
+
+`Copy a file or tree over concurrent verified streams.`
+
+```sh
+dot_bridge compute copy dev:/workspace/file ./file
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `SRC` | `required` | `source` |
+| `DST` | `required` | `destination` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 8` | `streams` |
+
 ### compute ssh-config
 
 `Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough: later leases need no new stanza.`

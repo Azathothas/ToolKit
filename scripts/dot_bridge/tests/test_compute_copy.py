@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: 0BSD
+import contextlib
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from dot_bridge import cli, compute_copy as copy, msys_paths
+from dot_bridge.cli import _build_parser
+from dot_bridge.copy_files import PIECE
+
+
+def test_copy_parser():
+    args = _build_parser().parse_args(["compute", "copy", "dev:/file", "./file"])
+    assert (args.source, args.destination, args.streams) == ("dev:/file", "./file", 8)
+
+
+@contextlib.contextmanager
+def relay(delay=0):
+    script = Path(__file__).parent / "fixtures/copy_relay.py"
+    proc = subprocess.Popen([sys.executable, script, str(delay)], stdout=subprocess.PIPE)
+    try:
+        port = int(proc.stdout.readline())
+        url = f"ws://127.0.0.1:{port}/v1/"
+        yield (
+            proc,
+            {
+                "urls": {"container": url + "c/copy", "client": url + "p/copy"},
+                "container_token": "c",
+                "client_token": "p",
+            },
+        )
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def run_pair(src, dst, grant, streams=4, kinds=("lease", "ssh")):
+    ends = [copy.Endpoint(k, str(p)) for k, p in zip(kinds, (src, dst))]
+    # Execute the bytes a remote SSH session receives. Isolated Python has no bridge installed via PYTHONPATH.
+    argv = [sys.executable, "-IB", "-c", copy.BOOT]
+    return copy.transfer(ends, [argv, argv], None, grant, streams)
+
+
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    src, dst = tmp_path / "from", tmp_path / "to"
+    src.mkdir()
+    dst.mkdir()
+    return src, dst
+
+
+@pytest.mark.parametrize("kinds", [("lease", "ssh"), ("ssh", "lease"), ("lease", "lease")])
+def test_remote_tree(folders, kinds):
+    src, dst = folders
+    (src / "empty").touch()
+    (src / "sub dir").mkdir()
+    odd = Path("sub dir", "two words\nand a line")
+    (src / odd).write_bytes(os.urandom(3 * PIECE + 21))
+    with relay() as (_, grant):
+        result = run_pair(src, dst, grant, kinds=kinds)
+    assert result["bytes"] == result["sent"] == (src / odd).stat().st_size
+    assert (dst / odd).read_bytes() == (src / odd).read_bytes()
+    assert sorted(f.relative_to(dst) for f in dst.rglob("*")) == sorted(f.relative_to(src) for f in src.rglob("*"))
+
+
+def test_large_sparse(folders):
+    a, b = (path / "sparse" for path in folders)
+    size = 3 << 30
+    with a.open("wb") as file:
+        file.seek(size - 1)
+        file.write(b"!")
+    with relay() as (_, grant):
+        result = run_pair(a, b, grant)
+    assert result["bytes"] == size and result["sent"] == PIECE
+    assert b.stat().st_size == size and b.stat().st_blocks * 512 < 4 * PIECE
+    with b.open("rb") as file:
+        file.seek(size - 2)
+        assert file.read() == b"\0!"
+    with a.open("rb") as source, b.open("rb") as target:
+        assert hashlib.file_digest(source, "sha256").digest() == hashlib.file_digest(target, "sha256").digest()
+
+
+@pytest.mark.parametrize("change", [False, True])
+def test_interrupted_or_changed(folders, change):
+    a, b = (path / "large" for path in folders)
+    a.write_bytes(os.urandom(20 * PIECE))
+    b.write_bytes(b"old")
+    with relay(0.015) as (server, grant), ThreadPoolExecutor(1) as pool:
+        attempt = pool.submit(run_pair, a, b, grant, 2)
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            parts = list(b.parent.glob(".dot-bridge-copy-*/data"))
+            if parts and parts[0].stat().st_blocks >= 4 * PIECE // 512:
+                break
+            if attempt.done():
+                attempt.result()
+            time.sleep(0.01)
+        else:
+            pytest.fail("no partial transfer")
+        if change:
+            with a.open("r+b") as file:
+                file.write(b"changed")
+        else:
+            server.kill()
+        with pytest.raises(OSError):
+            attempt.result(timeout=30)
+    assert b.read_bytes() == b"old"
+    with relay() as (_, grant):
+        second = run_pair(a, b, grant)
+    assert 0 < second["sent"] < a.stat().st_size
+    with a.open("rb") as src, b.open("rb") as dst:
+        assert hashlib.file_digest(src, "sha256").digest() == hashlib.file_digest(dst, "sha256").digest()
+    assert list(b.parent.iterdir()) == [b]
+
+
+@pytest.fixture
+def ssh_config(tmp_path):
+    if not Path("/usr/sbin/sshd").is_file():
+        pytest.skip("needs OpenSSH server")
+    for key in ("host", "client"):
+        subprocess.run(["ssh-keygen", "-qt", "ed25519", "-C", "", "-N", "", "-f", tmp_path / key], check=True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    cfg = tmp_path / "sshd"
+    cfg.write_text(
+        f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {tmp_path}/host\nAuthorizedKeysFile {tmp_path}/client.pub\nStrictModes no\nPidFile none\nPasswordAuthentication no\n"
+    )
+    (tmp_path / "known").write_text("copy-test " + (tmp_path / "host.pub").read_text())
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        f"Host copy-test copy-test.dbr\n HostName 127.0.0.1\n Port {port}\n HostKeyAlias copy-test\n IdentityFile {tmp_path}/client\n UserKnownHostsFile {tmp_path}/known\n BatchMode yes\n IdentitiesOnly yes\n StrictHostKeyChecking yes\n"
+    )
+    daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", cfg])
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        yield ["ssh", "-F", str(ssh)]
+    finally:
+        daemon.terminate()
+        daemon.wait()
+
+
+@pytest.mark.parametrize("pull", [False, True])
+def test_pc_ssh(folders, ssh_config, pull, monkeypatch, capsys):
+    src, dst = (p / "a file\nwith lines" for p in folders)
+    src.write_bytes(os.urandom(4 * PIECE + 11))
+    conf = Path(ssh_config[-1]).read_text()
+    monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: conf)
+    operands = [f"copy-test:{src}", str(dst)] if pull else [str(src), f"copy-test:{dst}"]
+    code = cli.main(["--codex-home", str(src.parent), "compute", "copy", "--streams", "4", "--json", *operands])
+    assert code == 0
+    out, err = capsys.readouterr()
+    result = json.loads(out)
+    assert "MB/s" in err
+    assert result["bytes"] == result["sent"] == src.stat().st_size
+    assert src.read_bytes() == dst.read_bytes()
+
+
+def test_endpoint_paths():
+    remote = "ssh://alias:2345/space here\nand%0Amore"
+    assert copy.endpoint(remote) == copy.Endpoint("ssh", "/space here\nand\nmore", "alias", 2345)
+    assert copy.endpoint("dev:/space here\nand more").path == "/space here\nand more"
+    assert copy.endpoint("4v4g4d-draft-00000000000000000:/x").kind == "lease"
+    argv = ["compute", "copy", remote, "/c/folder/out"]
+    assert msys_paths.convert_argv(argv, _build_parser()) == [*argv[:-1], r"C:\folder\out"]
+
+
+def test_checksum_mismatch_preserves_old_file(folders):
+    from dot_bridge import copy_files
+
+    class Corrupt:
+        def send(self, data):
+            pass
+
+        def recv(self):
+            return hashlib.sha256(b"right").digest() + b"wrong"
+
+    dst = folders[1] / "out"
+    dst.write_bytes(b"original")
+    with pytest.raises(OSError, match="SHA-256"):
+        copy_files.receive([Corrupt()], dst, {"entries": [([], 5)]}, lambda event: None)
+    assert dst.read_bytes() == b"original"
+
+
+def test_cli_reconnects_after_a_relay_cut(folders, ssh_config, monkeypatch, capsys):
+    from urllib.parse import quote
+    import threading
+    import shutil
+
+    src, dst = (folder / "bulk file\n" for folder in folders)
+    src.write_bytes(os.urandom(16 * PIECE))
+    cfg = Path(ssh_config[-1])
+    monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: cfg.read_text())
+    # Give stock SSH the test's outside-host config where the command would
+    # normally read the user's. Lease connections already have their own -F.
+    ssh = cfg.with_name("ssh-test")
+    ssh.write_text(
+        f"#!{sys.executable}\nimport sys, os\n"
+        f"options = [] if '-F' in sys.argv else ['-F',{str(cfg)!r}]\n"
+        f"os.execv({shutil.which('ssh')!r}, ['ssh', *options, *sys.argv[1:]])\n"
+    )
+    ssh.chmod(0o700)
+    monkeypatch.setattr(copy.compute_keys, "binary", lambda _: str(ssh))
+    calls = []
+
+    @contextlib.contextmanager
+    def minted(streams):
+        calls.append(streams)
+        with relay(0.02) as (proc, grant):
+
+            def cut():
+                while proc.poll() is None:
+                    part = next(dst.parent.glob(".dot-bridge-copy-*/data"), None)
+                    if part and part.stat().st_blocks * 512 >= 2 * PIECE:
+                        proc.kill()
+                        return
+                    time.sleep(0.01)
+
+            if len(calls) == 1:
+                threading.Thread(target=cut, daemon=True).start()
+            yield grant
+
+    monkeypatch.setattr(copy, "pairing", minted)
+    code = cli.main(
+        [
+            "--codex-home",
+            str(src.parent),
+            "compute",
+            "copy",
+            "--streams",
+            "2",
+            "--json",
+            f"copy-test:{src}",
+            "ssh://copy-test" + quote(str(dst)),
+        ]
+    )
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert calls == [2, 2] and json.loads(out)["sent"] < src.stat().st_size
+    assert src.read_bytes() == dst.read_bytes() and list(dst.parent.iterdir()) == [dst]
+
+
+def test_mint_is_scoped_and_revoked_after_failure(monkeypatch):
+    from unittest.mock import Mock
+
+    lease = "a" * 32 + ".b." + "c" * 32
+    origin = "https://relay.invalid"
+    monkeypatch.setattr(copy.rdvlib, "base_url", lambda: origin)
+    mint = Mock(return_value=dict(lease=lease, client_token="p", container_token="c"))
+    revoke = Mock(return_value=(200, None))
+    monkeypatch.setattr(copy.rdvlib, "mint", mint)
+    monkeypatch.setattr(copy.rdvlib, "revoke", revoke)
+    with pytest.raises(OSError, match="interrupted"), copy.pairing(16) as result:
+        assert result["urls"]["client"] == "wss://relay.invalid/v1/p/" + lease
+        raise OSError("interrupted")
+    mint.assert_called_once_with(origin=origin, ttl_s=3600, max_clients=16, max_legs=16)
+    revoke.assert_called_once_with(lease, "p", origin=origin)

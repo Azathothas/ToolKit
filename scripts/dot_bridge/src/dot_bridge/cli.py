@@ -745,6 +745,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.",
     )
     known.add_argument("handle", help=f"{lease_help} LEASE.dbr and NAME.dbr work too.")
+    copy_parser = compute_actions.add_parser(
+        "copy", parents=[sub_globals], help="Copy a file or tree over concurrent verified streams."
+    )
+    copy_parser.add_argument("source", metavar="SRC")
+    copy_parser.add_argument("destination", metavar="DST")
+    copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=8)
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],
@@ -3831,6 +3837,10 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_autostart import settle_quietly
 
                         settle_quietly(manager.home)
+                elif args.compute_action == "copy":
+                    from .compute_copy import command as copy_command
+
+                    report, code = copy_command(manager, args)
                 elif args.compute_action == "share":
                     from .compute_machine import wants_table
                     from .compute_share import command as share_command
