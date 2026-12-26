@@ -309,3 +309,20 @@ def test_receipt_counts_every_exclusion_and_credentials_block_retirement(machine
     (machine.work / ".env").unlink()
     code, receipt = machine.save()
     assert code == 0 and receipt["state"] == "saved_with_exclusions"
+
+
+def test_bare_repository_uses_inspected_history(machine, tmp_path):
+    src = repository(tmp_path / "before")
+    bare = machine.work / "archive"
+    git(src, "clone", "--bare", ".", str(bare))
+    git(bare, "config", "test.private", "private config fixture")
+    code, receipt = machine.save()
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert not manifest["files"] and manifest["repositories"][0]["bare"], receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/archive"
+    assert git_bytes(after, "log", "--all") == git_bytes(bare, "log", "--all")
+    git(after, "fsck", "--full")
+    assert all(b"private config fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())

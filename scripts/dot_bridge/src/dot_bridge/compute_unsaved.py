@@ -127,6 +127,9 @@ def walk(root,omit):
         try: entries=list(os.scandir(folder))
         except FileNotFoundError: missed(folder,"disappeared during scan"); continue
         except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
+        names={entry.name for entry in entries}
+        if {"HEAD","objects","refs"} <= names:
+            check(folder,bare=True); continue
         if any(entry.name==".git" for entry in entries): check(folder); count=False
         for entry in entries:
             path=folder/entry.name
