@@ -2079,3 +2079,17 @@ def test_timer_reports_failure_before_a_new_resume(cut_off):
         cut_off.now[0] += 60
     assert cut_off.m.record(HANDLE)["compute"]["timer"]["failed"]["step"] == "renewal"
     assert [r["kind"] for r in read(cut_off.m.home, None)].count("lease.renewal_failed") == 1
+
+
+def test_damaged_event_state_cannot_change_renewal(cut_off):
+    from dot_bridge.events import read
+
+    row = cut_off.wake(4500, None)
+    saved = cut_off.m._read_lease_map()
+    saved[HANDLE]["compute"]["event_state"] = 1
+    cut_off.m._save(saved)
+    cut_off.m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    cut_off.visit()
+    assert cut_off.visits.renewals[HANDLE].failed is None
+    assert cut_off.seen == [31_600]
+    assert read(cut_off.m.home, None)[-1]["kind"] == "lease.renewed"

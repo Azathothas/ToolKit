@@ -9,7 +9,8 @@ def lease_changes(worker, old, new, now):
     from .compute_session import LISTENER_ENDED, alias_of
 
     subject = alias_of(new) or worker
-    state = dict(old.get("event_state") or {})
+    saved = old.get("event_state")
+    state = saved.copy() if isinstance(saved, dict) else {}
     changes = []
 
     def add(kind, value=None):

@@ -1637,7 +1637,12 @@ class Environments:
                 from .compute_draft import service_time
                 from .event_sources import lease_changes
 
-                changes = lease_changes(worker, previous, row["compute"], service_time())
+                # Historical observations can be malformed. Only the lease store decides
+                # whether the actual renewal or worker operation can be committed.
+                try:
+                    changes = lease_changes(worker, previous, row["compute"], service_time())
+                except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
+                    pass
             self._save(rows)
             if changes:
                 from .events import publish
