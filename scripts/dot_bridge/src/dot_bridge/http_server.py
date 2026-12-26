@@ -143,6 +143,7 @@ from .provider_bridge import (
     chat_to_responses,
     parse_request,
     parse_turn_metadata,
+    picture_scope,
     room_idempotency_key,
     worker_timeout_message,
 )
@@ -2486,12 +2487,14 @@ def create_http_server(
                     raise ValidationError("Expected a Messages object.")
                 self._check_pool(principal, body)
                 count = self._route == _Route.COUNT
+                files = self._input_files(principal)
                 request = anthropic.parse_messages(
                     body,
                     self.headers,
                     principal_id=principal.principal_id,
                     count_only=count,
-                    files=self._input_files(principal),
+                    files=files,
+                    cache_scope=picture_scope(self.headers, files),
                 )
             except BridgeError as exc:
                 self._send_bridge_error(exc)
@@ -3281,8 +3284,15 @@ def create_http_server(
                 if wire == "responses":
                     self._check_pool(principal, body)
                 headers = self._messages.headers if self._messages else self.headers
+                files = self._input_files(principal)
                 req = parse_request(
-                    body, headers, wire=wire, defaults=state.defaults, files=self._input_files(principal)
+                    body,
+                    headers,
+                    wire=wire,
+                    defaults=state.defaults,
+                    files=files,
+                    # The headers of a converted Messages request have no credential any more.
+                    cache_scope=picture_scope(self.headers, files),
                 )
                 # Resolve developer-supplied additional tools before considering local generation.
                 title = None

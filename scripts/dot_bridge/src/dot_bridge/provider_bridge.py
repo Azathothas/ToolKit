@@ -988,6 +988,18 @@ def _developer_policy(content: Any) -> ClientToolPolicy | None:
     return policy
 
 
+def picture_scope(headers: Any, files: FileScope | None) -> Any:
+    """Whose verified attachments a request may use again. None: nobody proved who asks, so nothing is shared.
+
+    The HTTP resolver is issued only after authentication. Keep credentials out of the cache.
+    A concrete file scope also distinguishes the account of a library caller."""
+    if isinstance(files, FileScope):
+        return files._owner
+    hdrs = _lower_headers(headers)
+    credential = hdrs.get("authorization") or hdrs.get("x-api-key")
+    return _sha(credential) if files is not None and credential else None
+
+
 def parse_request(
     body: dict[str, Any],
     headers: Any,
@@ -996,19 +1008,11 @@ def parse_request(
     defaults: RequestDefaults,
     title: str | None = None,
     files: FileScope | None = None,
+    cache_scope: Any = None,
 ) -> ProviderRequest:
     """Validate a Responses-shaped body (Chat bodies go through chat_to_responses first)."""
     hdrs = _lower_headers(headers)
-    # The HTTP resolver is issued only after authentication. Keep credentials out of the cache.
-    # A concrete file scope also distinguishes the account of a library caller.
-    credential = hdrs.get("authorization")
-    cache_scope = (
-        files._owner
-        if isinstance(files, FileScope)
-        else _sha(credential)
-        if files is not None and credential
-        else object()
-    )
+    cache_scope = cache_scope or picture_scope(headers, files) or object()
     meta = parse_turn_metadata(hdrs.get("x-codex-turn-metadata"))
     # The room plane needs no model; the worker planes refuse an empty one at admission.
     model = str(body.get("model") or defaults.model or "").strip()

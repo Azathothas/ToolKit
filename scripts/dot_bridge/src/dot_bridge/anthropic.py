@@ -237,6 +237,8 @@ class _History:
     def convert(self, messages: list) -> list[Obj]:
         items = []
         for raw in messages:
+            # As in parse_request: the limits hold for one message. The thread of the worker has the earlier ones.
+            self.budget = MediaBudget()
             message = _object(raw)
             role = message.get("role")
             # Claude Code can append a text system reminder after a user message.
@@ -306,6 +308,7 @@ def parse_messages(
     count_only: bool = False,
     signing_key: bytes | None = None,
     files: FileScope | None = None,
+    cache_scope: Any = None,
 ) -> MessagesRequest:
     """Convert after gateway authentication. Leave explicit profile aliases and effort for catalog validation."""
     _object(body)
@@ -345,8 +348,14 @@ def parse_messages(
     scope = _json(["dot-bridge/messages/v1", principal_id, hdr.get("thread-id"), model]).encode()
     key = hmac.digest(signing_key if signing_key is not None else _PROCESS_KEY, scope, "sha256")
     request = MessagesRequest(converted, hdr, maximum, tuple(stops), thinking, key)
+    from .documents import image_cache_scope
+
     history = _History(request, files)
-    converted["input"] = history.convert(_list(body.get("messages")))
+    token = image_cache_scope.set(cache_scope)
+    try:
+        converted["input"] = history.convert(_list(body.get("messages")))
+    finally:
+        image_cache_scope.reset(token)
     if not converted["input"] or history.pending:
         raise ValidationError("Expected messages with all tool results.")
     request._input_tokens = _estimate_input(converted, history.media_tokens)

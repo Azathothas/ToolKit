@@ -249,6 +249,86 @@ def test_conversation_goes_on_past_the_picture_limit(tmp_path, monkeypatch):
         h.stop()
 
 
+def test_a_messages_conversation_goes_on_past_the_picture_limit(tmp_path, monkeypatch):
+    """Claude Code repeats its whole history. One counter ran over all of it, and each request decoded all of it twice."""
+    from dot_bridge import documents
+
+    monkeypatch.setattr(media, "MAX_PARTS", 3)
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    runs, run, history = [], documents.subprocess.run, []
+
+    def counted(argv, *args, **kwargs):
+        if "documents.py" in str(argv):
+            runs.append(argv)
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(documents.subprocess, "run", counted)
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    headers = {"anthropic-version": "2023-06-01", "X-Claude-Code-Session-Id": "11111111-1111-4111-8111-111111111111"}
+
+    def shot(name):
+        data = base64.b64encode(png(name)).decode()
+        return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+    def say(*blocks):
+        history.append({"role": "user", "content": list(blocks)})
+        reply = h.post("/v1/messages", {"model": MODEL, "max_tokens": 64, "messages": history}, headers)
+        assert reply.status_code == 200, reply.text[:300]
+        history.append({"role": "assistant", "content": [{"type": "text", "text": "seen"}]})
+        return h.asb.added[-1]["text"]
+
+    try:
+        colors = ["red", "blue", "green", "white", "black", "gray"]
+        for count, name in enumerate(colors, 1):
+            say({"type": "text", "text": f"look at {name}"}, shot(name))
+            assert len(runs) == count  # Only the new picture, and only once.
+        # A tool result with a picture in the middle of the history counts for its own message, too.
+        history[1]["content"] = [{"type": "tool_use", "id": "t1", "name": "shot", "input": {}}]
+        history[2]["content"] = [{"type": "tool_result", "tool_use_id": "t1", "content": [shot("blue"), shot("red")]}]
+        say({"type": "text", "text": "and now"}, shot("violet"))
+        assert len(runs) == len(colors) + 1
+        too_many = {"role": "user", "content": [shot(name) for name in colors[:4]]}
+        body = {"model": MODEL, "max_tokens": 64, "messages": [*history, too_many]}
+        refused = h.post("/v1/messages", body, headers)
+        assert refused.status_code == 413 and "4 (limit 3)" in refused.text and len(runs) == len(colors) + 1
+    finally:
+        h.stop()
+
+
+def test_a_document_in_the_history_is_rendered_once(tmp_path, monkeypatch):
+    from dot_bridge import documents
+
+    store = ArtifactStore()
+    first, second = store.scope("principal", "one"), store.scope("principal", "two")
+    rendered = json.dumps({"rows": [["text/plain", base64.b64encode(b"page").decode(), 0, 0]]}).encode()
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv)
+        return SimpleNamespace(returncode=0, stdout=rendered)
+
+    monkeypatch.setattr(documents.subprocess, "run", run)
+    monkeypatch.setattr(documents, "_KNOWN_PAGES", type(documents._KNOWN_PAGES)())
+    try:
+        with monkeypatch.context() as patch:
+            token = documents.image_cache_scope.set(first._owner)
+            for _ in range(2):
+                assert documents.inspect_media(b"%PDF-1", "application/pdf", convert=True)["rows"]
+            assert len(runs) == 1
+            documents.image_cache_scope.set(second._owner)
+            documents.inspect_media(b"%PDF-1", "application/pdf", convert=True)
+            assert len(runs) == 2 and len(documents._KNOWN_PAGES) == 2
+            patch.setattr(documents, "MAX_KNOWN_PAGE_BYTES", len(rendered))
+            documents.inspect_media(b"%PDF-2", "application/pdf", convert=True)
+            assert len(documents._KNOWN_PAGES) == 1  # The oldest ones go first.
+            documents.image_cache_scope.reset(token)
+            documents.inspect_media(b"%PDF-2", "application/pdf", convert=True)
+            assert len(runs) == 4  # Without a proven owner nothing is remembered.
+    finally:
+        store.close()
+
+
 def test_too_many_pictures_in_one_message_take_no_decoder(monkeypatch):
     monkeypatch.setattr(media, "MAX_PARTS", 3)
     monkeypatch.setattr("dot_bridge.documents.inspect_media", lambda *_, **__: pytest.fail("decoded"))
