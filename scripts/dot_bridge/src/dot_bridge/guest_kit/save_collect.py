@@ -445,6 +445,12 @@ class Collection:
                 if history:
                     self.manifest["repositories"].append(row)
                 else:
+                    if not row["bare"]:
+                        captured = {item["path"] for item in self.manifest["files"]}
+                        for name in filter(None, self.git(repo, "ls-files", "-z", "--deduplicate").split(b"\0")):
+                            path = repo / os.fsdecode(name)
+                            if self.location(path) not in captured and os.path.lexists(path) and not path.is_dir():
+                                self.file(path)
                     for kind in ("staged", "unstaged"):
                         if kind in row:
                             path = "patches/" + row["path"] + "/" + kind + ".patch"

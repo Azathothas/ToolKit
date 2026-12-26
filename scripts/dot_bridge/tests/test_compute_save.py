@@ -98,7 +98,11 @@ def test_history_with_a_deleted_credential_is_withheld(machine):
     assert code == 2, report
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
     assert not manifest["repositories"]
-    assert {f["path"] for f in manifest["files"]} == {"workspace/repo/notes", "patches/workspace/repo/unstaged.patch"}
+    assert {f["path"] for f in manifest["files"]} == {
+        "workspace/repo/a",
+        "workspace/repo/notes",
+        "patches/workspace/repo/unstaged.patch",
+    }
     assert any(item["path"].endswith("/.env") for item in manifest["skipped"])
 
 
@@ -780,4 +784,18 @@ def test_filtered_bytes_restore_without_history(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/project/a").read_bytes() == b"both\r\n"
+    assert not (restored / "workspace/project/.env").exists()
+
+
+def test_withheld_history_keeps_safe_working_files(machine, tmp_path):
+    repo = repository(machine.work / "project")
+    (repo / ".env").write_text("private")
+    git(repo, "add", ".env")
+    git(repo, "commit", "-qm", "private")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/project/a").read_bytes() == (repo / "a").read_bytes()
     assert not (restored / "workspace/project/.env").exists()
