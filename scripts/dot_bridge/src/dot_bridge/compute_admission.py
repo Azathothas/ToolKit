@@ -28,6 +28,7 @@ from . import (
     compute_checkpoint,
     compute_keys,
     compute_lifecycle,
+    compute_machine,
     compute_maintenance,
     compute_platform,
     compute_repeat,
@@ -1370,6 +1371,7 @@ def admit(manager, worker, row):
                 [
                     "sh",
                     "-c",
+                    f"{compute_machine.OWN_WORKSPACE}; "
                     "{ test -w /workspace/outputs || sudo install -d -o agent -g agent /workspace/outputs; } && "
                     'mkdir -p "$HOME/$1" && { ! command -v tmux >/dev/null || tmux has-session -t =main 2>/dev/null || '
                     "tmux new-session -d -s main || true; } && sync",

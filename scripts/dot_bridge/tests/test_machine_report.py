@@ -1,9 +1,13 @@
 """`compute ls` and status tell the size, disk, processes, kernel and restarts of a machine without a login."""
 
+import contextlib
 import json
+import os
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +16,7 @@ from test_lease_locks import live  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 
 from dot_bridge import cli, compute_checkpoint, compute_guest, mcp_compute, owned_compute
+from dot_bridge import compute_admission as admission
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import BridgeError
@@ -121,9 +126,71 @@ def test_a_guest_is_observed_inside_with_the_limit_of_its_kernel(live, monkeypat
     direct = Mock(return_value=reply)
     monkeypatch.setattr(compute_guest, "direct", direct)
     compute_machine.observe(live.m, HANDLE, row)
-    assert direct.call_args.args[2][0] == "/usr/bin/python3" and not live.m.service.execute.called
+    assert direct.call_args.args[2][4:] == ["/usr/bin/python3", "-IB", "-c", compute_machine.OBSERVE]
+    assert not live.m.service.execute.called
     out = listing(live.m)[1]["compute"]
     assert out["machine"]["process_limit"] == 32_768 and "20000 of about 32768" in out["warning"]
+
+
+FOLDERS = {
+    "as delivered": ("0:755", True),
+    "not there": ("", True),
+    "of the user": ("1000:755", False),
+    "closed by somebody": ("0:700", False),
+    "open for all": ("0:1777", False),
+    "of another user": ("1001:755", False),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the line runs in a guest")
+@pytest.mark.parametrize("kind", FOLDERS)
+@pytest.mark.parametrize("when", ["admission", "visit"])
+def test_the_folder_that_every_text_names_belongs_to_the_user_of_a_guest(live, monkeypatch, tmp_path, kind, when):  # noqa: F811
+    """The real line with stand-ins for stat and sudo. Only the folder changes hands, never what is in it."""
+    from dot_bridge import compute_machine
+
+    rights, taken = FOLDERS[kind]
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, body in {
+        "stat": f'[ -n "{rights}" ] || exit 1; echo {rights}',
+        "sudo": f'printf "%s\\n" "$*" >> {tmp_path}/asked; exit 1',
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    ran = []
+
+    def direct(manager, row, argv, **options):
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(tmp_path)}
+        ran.append(subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30))
+        return {"exit_code": ran[-1].returncode, "stdout": ran[-1].stdout}
+
+    row = live.m.record(HANDLE)
+    row["compute"]["guest_options"] = {}
+    live.m._store(HANDLE, row)
+    monkeypatch.setattr(compute_guest, "direct", direct)
+    if when == "visit":
+        assert compute_machine.look(live.m, row)["cpus"] >= 1 and ran[0].stderr == ""
+    else:
+        monkeypatch.setattr(admission.compute_session, "setup", lambda *a: None)
+        monkeypatch.setattr(admission, "certification", lambda *a: True)
+        with contextlib.suppress(BridgeError):  # /workspace/outputs cannot be made here.
+            admission.admit(live.m, HANDLE, row)
+    asked = (tmp_path / "asked").read_text().splitlines() if (tmp_path / "asked").exists() else []
+    line = "-n install -d -o agent -g agent /workspace"
+    assert (line in asked) == taken and not any("chown" in one or "-R" in one for one in asked), asked
+
+
+def test_every_folder_that_the_texts_name_for_a_copy_is_the_one_of_the_user():
+    """The place that is writable is /workspace. A text that names another one would fail for its reader."""
+    from dot_bridge import compute_group, compute_machine, compute_share, reference, share_folder
+
+    copies = re.compile(r"(?:scp|rsync)\b[^\n`]*?[\w}]:(/[^\s`'\"]*)")
+    for module in (reference, share_folder, compute_share, compute_group):
+        found = copies.findall(Path(module.__file__).read_text(encoding="utf8"))
+        assert all(place.startswith("/workspace/") for place in found), (module.__name__, found)
+        assert found or module in (compute_share, compute_group)
+    assert compute_machine.OWN_WORKSPACE.count("/workspace") == 2
 
 
 def test_a_dead_relay_of_a_plain_machine_starts_again_without_a_command(machine, monkeypatch):  # noqa: F811

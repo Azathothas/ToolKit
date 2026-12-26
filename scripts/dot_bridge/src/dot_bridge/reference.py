@@ -2190,7 +2190,8 @@ overrides. The same `DIR` can also supply pinned podnet, setup.sh and kit.pin.
 A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned kernel,
 image and alternate engines. The packaged inventory identifies the stock disk by SHA-256.
 
-A guest belongs to its user: install, upgrade or remove any program in it. Guest READY needs its host key and system
+A guest belongs to its user: install, upgrade or remove any program in it. Its /workspace is the folder of the user
+`agent`, as on a plain lease. Guest READY needs its host key and system
 identity, an SSH login and the profile timer, and the tailnet node when the lease was created with one. Everything
 else is reported and never refuses: `advice` in status has one line for each part that does not work as delivered,
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and

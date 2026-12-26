@@ -85,6 +85,12 @@ NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_b
 # What a look can also have. A report leaves out what it does not know.
 COUNTS = ("memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
 ROOM = ("host_free_bytes", "image_bytes", "image_used_bytes")
+# A guest comes without /workspace, and `install` and `mkdir` gave a new one to root. The documents name exactly this
+# folder for scp. So the folder as it was delivered goes to the user, at the admission and at each look at a guest
+# that runs. What is in it keeps its owner, and a folder whose owner or rights somebody chose stays as it is.
+OWN_WORKSPACE = (
+    "case $(stat -c %u:%a /workspace 2>&-) in 0:755|'') sudo -n install -d -o agent -g agent /workspace 2>&-;; esac"
+)
 
 
 def number(value, least=0):
@@ -102,6 +108,7 @@ def look(manager, row):
     if guest:
         from .compute_guest import direct
 
+        argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
         reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
     else:
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
