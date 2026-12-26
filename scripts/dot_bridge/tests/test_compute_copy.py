@@ -379,3 +379,20 @@ def test_destination_edited_during_copy(tmp_path):
         partial.write(b"source content")
         target.write_bytes(b"new local edit")
     assert target.read_bytes() == b"new local edit"
+
+
+def test_empty_tree_entries_report_progress(tmp_path, monkeypatch):
+    from dot_bridge import copy_files
+
+    class Verify:
+        def send(self, request):
+            pass
+
+        def recv(self):
+            return b"verified"
+
+    ticks = iter(range(100))
+    monkeypatch.setattr(copy_files.time, "monotonic", lambda: next(ticks))
+    events = []
+    copy_files.receive([Verify()], tmp_path, {"entries": [([], None), (["empty"], 0)]}, events.append)
+    assert len(events) >= 2

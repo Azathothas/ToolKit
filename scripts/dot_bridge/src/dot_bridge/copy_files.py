@@ -230,6 +230,7 @@ def receive(channels, target, manifest, event):
                     raise OSError("Symlink in destination tree")
                 path.mkdir(exist_ok=True)
                 published.add(identity(path))
+                progress()
                 continue
             with contextlib.ExitStack() as stack:
                 file = stack.enter_context(staging(path))
@@ -278,6 +279,7 @@ def receive(channels, target, manifest, event):
                 if channels[0].recv() != b"verified":
                     raise OSError("Source verification failed")
             published.add(identity(path))
+            progress()
     if rows[0][1] is None:
         channels[0].send(REQUEST.pack(0, VERIFY, bytes(32)))
         if channels[0].recv() != b"verified":
