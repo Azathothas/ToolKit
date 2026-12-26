@@ -17,7 +17,7 @@ from dot_bridge.asb import ADMISSION_OUTCOMES, worker_startup
 from dot_bridge.errors import AsbRpcError, BridgeError
 
 
-@pytest.mark.parametrize("history", ["refused", "running", "completed", "offline", "foreign", "empty"])
+@pytest.mark.parametrize("history", ["refused", "policy", "running", "completed", "offline", "foreign", "empty"])
 def test_lost_start(dispatcher, history):
     d, bundle = dispatcher
     rpc = bundle.asb
@@ -40,9 +40,12 @@ def test_lost_start(dispatcher, history):
             raise OSError
         if history == "empty":
             return {"turns": []}
-        if history == "refused":
+        if history in ("refused", "policy"):
             refused = next(k for k, v in ADMISSION_OUTCOMES.items() if v == "refused")
-            return {"turns": [dict(admissionOutcome=refused, clientUserMessageId=sent[0][1])]}
+            row = dict(admissionOutcome=refused, clientUserMessageId=sent[0][1])
+            if history == "policy":
+                row["error"] = {"code": "cyberpolicy", "message": "service reason"}
+            return {"turns": [row]}
         return {"turns": [dict(id="actual", status="completed" if history == "completed" else "in_progress")]}
 
     def items(thread, *, turn_id, **kwargs):
@@ -70,6 +73,9 @@ def test_lost_start(dispatcher, history):
         assert page["status"] == "completed"
         if history == "completed":
             assert call(d, "result", name="job")["text"] == "Recovered"
+    elif history == "policy":
+        assert page["error_code"] == "cyber_policy" and not page["retry_safe"]
+        assert "service reason" in page["error"]
     elif history == "refused":
         assert page["error_code"] == "not_submitted" and page["request_key_reusable"]
         assert page["terminal_state"] == "not_submitted"

@@ -51,7 +51,7 @@ import httpx
 from filelock import FileLock, Timeout
 
 from .distribution import resource
-from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError, redact_text
+from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, PolicyRefusal, ValidationError, redact_text
 from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, retry_sharing_violation
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
@@ -577,6 +577,8 @@ def resolve_offline(
                     )
                 ):
                     raise refuse("the selected config changed")
+    except PolicyRefusal:
+        raise
     except (AsbRpcError, CloudEnvConfigError) as exc:
         raise refuse(f"lookup failed: {exc.code}") from exc
     if error := _identity_error(cfg, choice if _by_id(choice) else None):
@@ -1021,6 +1023,8 @@ class ConfigService:
             if require_receipt and not isinstance(out, dict):
                 raise CloudEnvConfigError("Missing config approval response. Verify for a fresh --if-release.")
             return out if isinstance(out, dict) else self.read(config_id)
+        except PolicyRefusal:
+            raise
         except AsbRpcError as exc:
             if (
                 exc.__cause__
@@ -1033,6 +1037,8 @@ class ConfigService:
             first = exc
         try:
             begin = self._call("BEGIN_APPROVAL", {**req, "idempotency_key": str(uuid.uuid4())}, timeout=120.0)
+        except PolicyRefusal:
+            raise
         except AsbRpcError as exc:
             raise CloudEnvConfigError(
                 "API approval failed. In ChatGPT Desktop settings, approve the edit to 'dot-bridge cloud worker'.",
@@ -1440,7 +1446,7 @@ def resolve(
             )
         if not use_cache and (res.detail or "").startswith("lookup failed:"):
             raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
-    except (CancelledError, CloudEnvConfigError):
+    except (CancelledError, CloudEnvConfigError, PolicyRefusal):
         raise
     except Exception as exc:
         # A failed fresh read must never turn into permission to fork on the base config.
@@ -1493,6 +1499,8 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
                     creates=CONFIG_NAME if choice == CONFIG_NAME else None,
                 )
             cfg = matches[0]
+    except PolicyRefusal:
+        raise
     except (AsbRpcError, CloudEnvConfigError) as exc:
         return Resolution(BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", f"lookup failed: {exc.code}")
     if error := _identity_error(cfg, choice if _by_id(choice) else None):
@@ -1913,7 +1921,7 @@ def ensure_config(
             clear_resolution_cache()
             _offline_cache.clear()
             return cfg, out
-    except (CloudEnvBusyError, CloudEnvConfigError):
+    except (CloudEnvBusyError, CloudEnvConfigError, PolicyRefusal):
         raise
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
         cause = setup_cause(exc)

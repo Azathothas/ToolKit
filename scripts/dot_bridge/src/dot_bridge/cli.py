@@ -1828,7 +1828,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_serve.add_argument(
         "--hedge-first-output",
         type=float,
-        help="Race one eligible spare after N silent seconds. Can cost extra Dot usage.",
+        help="Share matching live worker streams. The gateway submits each turn once while awaiting the service decision.",
     )
     p_serve.add_argument(
         "--echo-fixture",

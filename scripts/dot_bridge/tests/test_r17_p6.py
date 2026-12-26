@@ -217,6 +217,24 @@ def test_p11_bad_probe_configuration_not_health(config):
     assert run(DotPool(config, probe=lambda m, s: ProbeResult("completed")), request()).member == config.members[0]
 
 
+@pytest.mark.parametrize("admission", [False, True])
+def test_canary_policy_stops_before_another_member(config, admission):
+    from dot_bridge.errors import PolicyRefusal
+    from dot_bridge.pool import ProbeResult
+
+    calls = []
+
+    def probe(member, settings):
+        calls.append(member.account)
+        if admission:
+            raise PolicyRefusal("service reason")
+        return ProbeResult("failed", "cyber_policy")
+
+    with pytest.raises(PolicyRefusal):
+        run(DotPool(replace(config, probe=True), probe=probe, queue_s=0), request(), submit=unexpected)
+    assert len(calls) == 1
+
+
 def test_p12_deadline_and_release(config):
     import threading
 

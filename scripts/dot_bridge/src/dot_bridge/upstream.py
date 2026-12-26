@@ -96,6 +96,11 @@ def classify_403(response) -> str:
     if isinstance(payload, dict):
         structured = True
         fields = [part for part in (payload, payload.get("error"), payload.get("detail")) if isinstance(part, dict)]
+        from .asb import _policy_refusal
+
+        for field in fields:
+            if refusal := _policy_refusal(field):
+                raise refusal
         sources = {item["source"].lower() for item in fields if isinstance(item.get("source"), str)}
         codes = {
             item[key].lower() for item in fields for key in ("code", "type", "error") if isinstance(item.get(key), str)

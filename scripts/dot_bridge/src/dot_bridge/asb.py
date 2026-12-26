@@ -56,6 +56,7 @@ from .errors import (
     BridgeError,
     CloudEnvBusyError,
     ModelUnavailableError,
+    PolicyRefusal,
     ObservationConflict,
     RpcUnavailableError,
     ThreadNotFoundError,
@@ -715,6 +716,34 @@ def _service_details(info: Any, text: str) -> dict[str, Any]:
     }
 
 
+def _policy_refusal(error, *, method=None):
+    """Read only explicit service error fields. A model's output is never evidence."""
+    if not isinstance(error, dict):
+        return None
+    for value in (
+        _extract_codex_error_info(error),
+        error.get("code"),
+        error.get("type"),
+        str(error.get("additionalDetails", "")).removeprefix("Original Codex error code: "),
+    ):
+        if not isinstance(value, str):
+            continue
+        name = value.casefold().replace("_", "").replace("-", "").removeprefix("codexerrorinfostring")
+        if name in {
+            "cyberpolicy",
+            "policyrefusal",
+            "policyviolation",
+            "contentpolicyviolation",
+            "safetypolicyviolation",
+            "policydenied",
+            "contentfilter",
+        }:
+            message = error.get("message")
+            reason = redact_text(message)[:500] if isinstance(message, str) else value
+            return PolicyRefusal(reason, method=method, codex_error_info=value)
+    return None
+
+
 def _turn_failure(method: str, error: dict[str, Any]) -> BridgeError:
     """The cause of a turn that the service reports as failed. Specific refusals keep their own type."""
     cause = _unwrap_asb_error(method, None, error)
@@ -756,6 +785,8 @@ def _unwrap_asb_error(
     limit_message = None
     if parsed is not None:
         err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        if refusal := _policy_refusal(err_obj, method=method) or _policy_refusal(parsed, method=method):
+            return refusal
         rpc_code = _rpc_code(err_obj.get("code"), parsed.get("code"), err_obj.get("status"), parsed.get("status"))
         if dot_limits.daily_notice(parsed, err_obj):
             daily = AsbRpcError(dot_limits.DAILY_MESSAGE, method=method, status_code=status_code, rpc_code=rpc_code)
@@ -789,6 +820,8 @@ def _unwrap_asb_error(
                     inner = json.loads(stripped)
                     if isinstance(inner, dict):
                         inner_err = inner.get("error") if isinstance(inner.get("error"), dict) else inner
+                        if refusal := _policy_refusal(inner_err, method=method):
+                            return refusal
                         msg = str(inner_err.get("message") or inner.get("detail") or msg)
                         rpc_code = _rpc_code(
                             rpc_code,
@@ -1284,7 +1317,7 @@ class _TurnText:
             # after a pre-text disconnect can still finish on its own terminal.
             if (
                 self.last_confirmed
-                and not isinstance(exc, GenerationError)
+                and not isinstance(exc, (GenerationError, PolicyRefusal))
                 and not self.pending.strip()
                 and not self.fragments.strip()
                 and not (images.pending or images.incomplete or images.history)
@@ -1359,6 +1392,8 @@ def execution_state(client, thread_id: str, turn_id: str) -> str | None:
     """`running`, `ended` or None (this source does not know). Idle after another turn proves nothing."""
     try:
         reply = client.get_thread_execution_state(thread_id)
+    except PolicyRefusal:
+        raise
     except Exception:
         return None
     state = reply.get("state") if isinstance(reply, dict) else None
@@ -1396,6 +1431,8 @@ def recover_without_turns(client, thread_id: str, turn_id: str, images: Generate
     items = []
     try:
         items = scoped_items(client, thread_id, turn_id)
+    except PolicyRefusal:
+        raise
     except Exception as exc:
         failure = exc
     text, final = _last_message(items)
@@ -1444,6 +1481,8 @@ def _finish_images(client, thread_id: str, turn_id: str | None, images: Generate
     if images.pending and turn_id and images.files is not None:
         try:
             _recover_items(client, thread_id, turn_id, images)
+        except PolicyRefusal:
+            raise
         except (BridgeError, OSError):
             raise GenerationError() from None
     images.finish(emit_text)
@@ -1463,6 +1502,8 @@ def _finish_attached_turn(client, thread_id, turn_id, images):
             with request_deadline(time.monotonic() + 3):
                 items = scoped_items(client, thread_id, turn_id)
             text = _extract_text_from_turn_items({"items": items})
+        except PolicyRefusal:
+            raise
         except (BridgeError, OSError, httpx.TransportError):
             outcome = "history unavailable"
         else:
@@ -1491,7 +1532,7 @@ def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedIma
     if images.incomplete or images.pending or not images.history:
         try:
             _recover_items(client, thread_id, turn_id, images)
-        except GenerationError:
+        except (GenerationError, PolicyRefusal):
             raise
         except Exception as exc:
             # Dot workers share this path and refuse ephemeral=false. The caller adds advice for its own route.
@@ -1874,6 +1915,9 @@ class AsbClient:
 
             retry_reason = f"HTTP {resp.status_code}"
             if resp.status_code == 401:
+                refusal = _unwrap_asb_error(full_method, 401, diagnostic)
+                if isinstance(refusal, PolicyRefusal):
+                    raise refusal
                 with request_deadline(budget.deadline):
                     recover_unauthorized(self.auth, error_code(diagnostic), used_token, refreshed=refreshed)
                 refreshed = True
@@ -2312,7 +2356,11 @@ class AsbClient:
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)
                 if resp.status_code == 401:
-                    code = error_code(_diagnostic_text(resp))
+                    diagnostic = _diagnostic_text(resp)
+                    refusal = _unwrap_asb_error(full_method, 401, diagnostic)
+                    if isinstance(refusal, PolicyRefusal):
+                        raise refusal
+                    code = error_code(diagnostic)
                     budget.remaining()
                     with request_deadline(budget.deadline):
                         recover_unauthorized(self.auth, code, used_token, refreshed=refreshed)
@@ -2925,6 +2973,8 @@ class AsbClient:
                             status = "cancelled"
                             self._safe_interrupt(active_thread_id, expected_turn_id)
                             break
+                        except PolicyRefusal:
+                            raise
                         except Exception as exc:
                             success = False
                             content = input_values(f"Tool error: {redact_text(str(exc))}", tool=True)
@@ -2937,6 +2987,8 @@ class AsbClient:
                                 success=success,
                                 content_items=content,
                             )
+                        except PolicyRefusal:
+                            raise
                         except (BridgeError, httpx.TransportError, OSError) as exc:
                             raise BridgeError(
                                 "Tool ran but result delivery is unconfirmed. Inspect the original turn.",
@@ -2952,7 +3004,7 @@ class AsbClient:
                             ],
                         )
                 elif ev_type == "notificationError":
-                    if not ev_body.get("willRetry"):
+                    if not ev_body.get("willRetry") or _policy_refusal(ev_body.get("error", ev_body)):
                         raise _turn_failure(RPC_METHODS["ATTACH"], ev_body)
                 elif ev_type in ("turnCompleted", "turn/completed", "completed"):
                     turn_meta = ev_body.get("turn") if isinstance(ev_body.get("turn"), dict) else ev_body
@@ -3155,6 +3207,8 @@ def _submit_turn(client, thread_id, text, *, client_user_message_id=None, known_
         if not isinstance(reply, dict):
             reply = {}
         _check_receipt(reply, message_id, thread_id)
+        if refusal := _policy_refusal(reply.get("error"), method=RPC_METHODS["ADD_USER_MESSAGE"]):
+            raise refusal
         if "admission_outcome" in reply and "admissionOutcome" not in reply:
             reply = dict(reply, admissionOutcome=reply["admission_outcome"])
         turn = _scope_id("turn", reply)
@@ -3466,9 +3520,9 @@ def _reports_failure(key: str, body: dict[str, Any]) -> bool:
     """Whether a notification ends a turn as failed."""
     handler = NOTIFICATION_HANDLERS.get(key)
     turn = body.get("turn") if isinstance(body.get("turn"), dict) else body
-    return (handler == "error" and body.get("willRetry") is not True) or (
-        handler == "turn_completed" and turn_status_class(turn.get("status")) == "failed"
-    )
+    return (
+        handler == "error" and (body.get("willRetry") is not True or bool(_policy_refusal(body.get("error", body))))
+    ) or (handler == "turn_completed" and turn_status_class(turn.get("status")) == "failed")
 
 
 def _is_model_output(family: str, key: str, body: dict[str, Any]) -> bool:
@@ -4110,6 +4164,9 @@ class AsbTurnDriver:
                 success=bool(success),
                 content_items=input_values(output, tool=True),
             )
+        except PolicyRefusal as exc:
+            self._finish_refused(exc)
+            raise
         except BaseException:
             with self._lock:
                 self._submitting.discard(request_id)
@@ -4303,7 +4360,7 @@ class AsbTurnDriver:
         with self._cond:
             if self._status in TERMINAL_TURN_STATES:
                 return
-            if self._interrupt_reason == "turn_timeout":
+            if self._interrupt_reason == "turn_timeout" and code != PolicyRefusal.code:
                 status, code = TURN_INTERRUPTED, "turn_timeout"
                 self.upstream_error = None
                 message = "The configured turn time limit ended this turn."
@@ -4348,6 +4405,8 @@ class AsbTurnDriver:
     def _run_pump(self) -> None:
         try:
             self._pump_loop()
+        except PolicyRefusal as exc:
+            self._finish_refused(exc)
         except Exception as exc:
             self.upstream_error = exc
             code, message = classify_turn_error(exc)
@@ -4385,6 +4444,8 @@ class AsbTurnDriver:
             if self._cancel_event is not None and self._cancel_event.is_set():
                 self.interrupt("cancelled")
             self._check_tool_deadlines(now)
+            if self._reader_cancel.is_set():
+                return
             if self._interrupt_reason and self._interrupt_at is not None:
                 if now - self._interrupt_at >= self.interrupt_grace_s:
                     self._finish(TURN_INTERRUPTED, code=self._interrupt_reason, message="Turn interrupted.")
@@ -4500,6 +4561,9 @@ class AsbTurnDriver:
                     success=False,
                     content_items=[{"inputText": {"text": f"Tool call timed out after {int(self.tool_deadline_s)}s."}}],
                 )
+            except PolicyRefusal as exc:
+                self._finish_refused(exc)
+                return
             except Exception as exc:
                 self.signals["tool_timeout_response_error"] = classify_turn_error(exc)[0]
             with self._cond:
@@ -4511,7 +4575,14 @@ class AsbTurnDriver:
         if expired:
             self.interrupt("tool_timeout")
 
+    def _finish_refused(self, exc: PolicyRefusal) -> None:
+        self.upstream_error = exc
+        self._finish(TURN_FAILED, code=exc.code, message=str(exc))
+
     def _on_stream_end(self, exc: BaseException | None) -> None:
+        if isinstance(exc, PolicyRefusal):
+            self._finish_refused(exc)
+            return
         self._continuity_losses += 1
         self.signals.setdefault("recovery", {"checks": 0, "last": "Attach ended"})
         # A replacement that fails at once adds nothing to the reading that preceded it.
@@ -4676,6 +4747,9 @@ class AsbTurnDriver:
         except GenerationError as exc:
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
             return True
+        except PolicyRefusal as exc:
+            self._finish_refused(exc)
+            return True
         except Exception as exc:
             self._lookup_failed = True
             if isinstance(exc, AnswerUnreadableError):
@@ -4736,6 +4810,9 @@ class AsbTurnDriver:
                     self._messages.verify(self.generated)
         except GenerationError as exc:
             self._finish(TURN_FAILED, code=exc.code, message=str(exc))
+            return True
+        except PolicyRefusal as exc:
+            self._finish_refused(exc)
             return True
         except Exception as exc:
             return self._history_failure(exc)
@@ -5076,7 +5153,7 @@ class AsbTurnDriver:
             self._finish(TURN_FAILED, code=code, message=message)
 
     def _on_error(self, body: dict[str, Any]) -> None:
-        if body.get("willRetry") is True:
+        if body.get("willRetry") is True and not _policy_refusal(body.get("error", body)):
             self.signals["retries"] = self.signals.get("retries", 0) + 1
             return
         err = body.get("error") if isinstance(body.get("error"), dict) else body
@@ -5103,6 +5180,8 @@ class AsbTurnDriver:
             self.asb.respond_server_request(
                 self.thread_id, request_id, success=False, content_items=[{"inputText": {"text": payload}}]
             )
+        except PolicyRefusal as err:
+            self._finish_refused(err)
         except Exception as err:  # noqa: BLE001 - an unanswered refusal would stall the turn: stop it instead
             self.signals["tool_refusal_error"] = classify_turn_error(err)[0]
             self.interrupt("tool_refusal_failed")

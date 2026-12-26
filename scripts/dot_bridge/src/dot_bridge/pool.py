@@ -22,7 +22,7 @@ from filelock import FileLock, Timeout
 from . import dot_limits, replay
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
-from .errors import BridgeError, ProfileIsolationError, ValidationError, refusal_reason
+from .errors import BridgeError, PolicyRefusal, ProfileIsolationError, ValidationError, refusal_reason
 from .profiles import Member, PoolConfig
 from .provider_bridge import (
     CALL_TYPES,
@@ -101,7 +101,7 @@ def _uncertain(cause: BaseException | None = None) -> PoolError:
 
 
 def _refused(exc: BridgeError) -> bool:
-    if closed_turn(exc):
+    if exc.code == "cyber_policy" or closed_turn(exc):
         return True
     if getattr(exc, "output_seen", False) is not False:
         return False
@@ -461,13 +461,15 @@ class DotPool:
             check_budget()
             try:
                 result = self._probe(member, request)
-            except ValidationError:
+            except (PolicyRefusal, ValidationError):
                 raise
             except (BridgeError, OSError) as exc:
                 result = ProbeResult("failed", getattr(exc, "code", None), getattr(exc, "retry_after", None))
             check_budget()
             if not isinstance(result, ProbeResult):
                 result = ProbeResult("unknown")
+            if result.code == PolicyRefusal.code:
+                raise PolicyRefusal()
             if result.code in ("validation_error", "environment_unsupported", "cloud_env_config_error"):
                 raise ValidationError("Dot canary configuration is incompatible with this worker.")
             ok = result.status == "completed" and result.code is None
@@ -886,6 +888,8 @@ class DotPool:
         try:
             return reattach(attempt)
         except (BridgeError, OSError) as exc:
+            if getattr(exc, "code", None) == "cyber_policy":
+                raise
             if how := closed_turn(exc):
                 raise _Restart(exc, how) from None
             if getattr(exc, "code", None) in AUTH_FAILURES:
@@ -905,6 +909,8 @@ class DotPool:
 
     def _still_open(self, conv, route, exc, anew, environment, *, advancing=False):
         """Nobody can say how the original turn stands. Refuse, but not for ever: always raises."""
+        if exc.code == "cyber_policy":
+            raise exc
         cause = exc.__context__ if exc.code == "pool_uncertain" else exc
         # The bridge counts its own time for a turn that it can ask about.
         counted = isinstance(cause, BridgeError) and (

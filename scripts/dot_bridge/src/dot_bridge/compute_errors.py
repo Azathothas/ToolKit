@@ -140,6 +140,8 @@ def definitive_rpc_refusal(exc):
 
 def classify_failure(exc, *, scope="proof"):
     """Classify an exception or HTTP error status for the sampled resource."""
+    if getattr(exc, "code", None) == "cyber_policy":
+        return Outcome.REFUSED
     if isinstance(exc, BridgeError) and getattr(exc, "details", {}).get("cleanup_wait") is True:
         return Outcome.TRANSIENT
     if scope == "local" or getattr(exc, "local_rendezvous_store", False) or isinstance(exc, ObservationConflict):

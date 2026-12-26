@@ -70,6 +70,7 @@ from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     UPSTREAM_GENERIC_CODES,
     AsbRpcError,
+    PolicyRefusal,
     AuthError,
     BridgeError,
     CloudEnvBusyError,
@@ -381,7 +382,7 @@ class TurnLost(BridgeError):
 
 
 # Failures that a second turn would only repeat.
-FINAL_TURN_CODES = frozenset({dot_limits.WORKER, dot_limits.DAILY, "model_unavailable"})
+FINAL_TURN_CODES = frozenset({dot_limits.WORKER, dot_limits.DAILY, "model_unavailable", PolicyRefusal.code})
 # The same for typed service errors, in lower case and without prefix and separators.
 FINAL_SERVICE_ERRORS = frozenset({"contextwindowexceeded", "badrequest", "unauthorized", "cyberpolicy"})
 # Ends of the local reader. They prove nothing about the turn at the service.
@@ -1336,6 +1337,7 @@ class Binding:
     unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
     # Turns in a row that the service ended with an error on the present thread, and the request that already
     # got a new thread for that reason.
+    refused_input: str | None = None
     failed: int = 0
     last_counted_turn: tuple[str, int, str] | None = None
     last_counted_handle: Any = field(default=None, repr=False)
@@ -1359,6 +1361,7 @@ class Binding:
             "kind": self.kind,
             "paused": self.paused,
             "answered": self.answered,
+            "refused_input": self.refused_input,
             "failed": min(self.failed, BROKEN_THREAD_TURNS),
             "restarted": self.restarted,
             "last_counted_turn": self.last_counted_turn,
@@ -1437,6 +1440,7 @@ class Binding:
         ):
             raise BridgeError("Malformed binding failure record.", code="invalid_binding")
         return cls(
+            refused_input=data.get("refused_input"),
             failed=failed,
             restarted=restarted,
             last_counted_turn=tuple(turn) if turn else None,
@@ -2203,6 +2207,8 @@ class Exchange:
                 if self.resend:
                     try:
                         sent = self.resend()
+                    except PolicyRefusal:
+                        raise
                     except BridgeError as exc:
                         log.warning("late tool result not delivered: %s", exc.code)
                         yield self._give_up("did not take a tool result")
@@ -2246,6 +2252,8 @@ class Exchange:
                 if getattr(getattr(self.handle, "_driver", None), "terminal_pending", False) is True:
                     yield Out("keepalive")
                     continue
+                if self.handle.error_code == PolicyRefusal.code:
+                    raise self.handle.upstream_error or PolicyRefusal()
                 self.final_status, self.error_code = "failed", "turn_finished"
                 yield Out("end", status="failed", code="turn_finished", message="The worker turn already ended.")
                 return
@@ -2277,6 +2285,8 @@ class Exchange:
             except ThreadNotFoundError:
                 # The service closed this call long ago. A reader that lost its stream waits for it before it attaches.
                 self.handle._driver.close_call(rid)
+            except PolicyRefusal:
+                raise
             except BridgeError:
                 continue
         for cid in [c for c, r in self.binding.calls.items() if r in request_ids]:
@@ -2300,6 +2310,10 @@ class Exchange:
                     self.binding.emitted_texts.append(text_hash(text))
             self.binding.emitted_texts = self.binding.emitted_texts[-MAX_EMITTED_TEXTS:]
             if self.handle.status in TERMINAL_TURN_STATES:
+                if self.handle.error_code == PolicyRefusal.code:
+                    self.binding.refused_input = _sha(compact(self.hashes))
+                    if self.req.receipt:
+                        self.req.receipt.refuse()
                 self.binding.calls = {}
                 self.binding.paused = {}
                 self.binding.leading_text = None
@@ -2781,6 +2795,8 @@ class WorkerBridge:
         owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
         receipt = req.receipt
         saved = receipt.data if receipt else {}
+        if saved.get("state") == "refused":
+            raise PolicyRefusal()
         if saved.get("state") == "frontier":
             if delay := receipt.delay():
                 raise replay._frontier_error(delay)
@@ -2813,6 +2829,8 @@ class WorkerBridge:
         # A failed turn is reported once. A repeat of its request then starts a new turn.
         reported = saved.get("state") == "active"
         try:
+            if binding.refused_input == _sha(compact(hashes)):
+                raise PolicyRefusal()
             evidence_start = time.time()
             if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
                 expected = saved.get("prefix", [])
@@ -2938,6 +2956,15 @@ class WorkerBridge:
                 receipt.before_publish = exchange.commit
             binding.owner = exchange
         except BaseException as exc:
+            if isinstance(exc, PolicyRefusal):
+                try:
+                    binding.refused_input = _sha(compact(hashes))
+                    st.store.save(binding, required=True)
+                    if receipt:
+                        receipt.refuse()
+                finally:
+                    binding.lock.release()
+                raise
             if pool_admission and isinstance(exc, BridgeError) and receipt and not receipt.data:
                 exc.before_dispatch = True
             binding.lock.release()
@@ -3049,6 +3076,8 @@ class WorkerBridge:
                 with request_deadline(time.monotonic() + 2):
                     if thread:
                         st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
+            except PolicyRefusal:
+                raise
             except (BridgeError, OSError) as exc:
                 log.warning("lost turn not interrupted: %s", type(exc).__name__)
         binding.handle = None
@@ -3078,6 +3107,8 @@ class WorkerBridge:
                 asb.list_turns(thread, limit=1)
         except ThreadNotFoundError:
             return True
+        except PolicyRefusal:
+            raise
         except (BridgeError, OSError):
             pass
         return False
@@ -3089,6 +3120,10 @@ class WorkerBridge:
         The history of the thread decides, and only typed answers count.
         """
         receipt = req.receipt
+        if isinstance(exc, PolicyRefusal):
+            return exc
+        if getattr(live, "error_code", None) == PolicyRefusal.code:
+            return getattr(live, "upstream_error", None) or PolicyRefusal()
         if not receipt and isinstance(exc, (AuthError, UsageLimitExceededError)):
             return exc
         paused = binding.paused
@@ -3395,6 +3430,8 @@ class WorkerBridge:
                                 update=_instruction_update(binding, req.leading_text),
                                 targets=targets,
                             )
+                        except PolicyRefusal:
+                            raise
                         except AsbRpcError as exc:
                             raise receipt.unresolved(schedule=False) from exc
                         return "partial"
@@ -3664,7 +3701,11 @@ class WorkerBridge:
                     try:
                         self._answer_open(binding, live, paused, waiting, delta, update)
                     except BridgeError as exc:
-                        if not req.receipt and isinstance(exc, (AuthError, UsageLimitExceededError)):
+                        if (
+                            isinstance(exc, PolicyRefusal)
+                            or not req.receipt
+                            and isinstance(exc, (AuthError, UsageLimitExceededError))
+                        ):
                             raise
                         raise self._delivery_unknown(st, binding) from exc
                     taken = False
@@ -4126,6 +4167,8 @@ class WorkerBridge:
                     receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
             try:
                 live.submit_tool_output((targets or calls)[call_id], output, success=success)
+            except PolicyRefusal:
+                raise
             except AsbRpcError as exc:
                 exc.method = exc.method or RPC_METHODS["RESPOND_SERVER_REQUEST"]
                 raise
@@ -4136,6 +4179,8 @@ class WorkerBridge:
             if call_id not in refused:
                 try:
                     deliver(call_id, output, success)
+                except PolicyRefusal:
+                    raise
                 except AsbRpcError as exc:
                     if not (note := _oversize_note(exc, blocks[at])):
                         raise

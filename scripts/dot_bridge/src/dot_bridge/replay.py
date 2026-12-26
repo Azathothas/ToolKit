@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import httpx
 from filelock import FileLock, Timeout
 
-from .errors import BridgeError
+from .errors import BridgeError, PolicyRefusal
 from .fileio import atomic_write_text
 
 TTL = 3600
@@ -246,9 +246,18 @@ def undispatched(saved):
     )
 
 
+def _matched_status(row):
+    from .asb import _policy_refusal, turn_status_class
+
+    status = turn_status_class(row.get("status"))
+    if refusal := _policy_refusal(row.get("error")):
+        raise refusal
+    return status
+
+
 def _find_message(asb, thread, saved):
     """Search all candidates before publishing a match. Resume by page and row, without saving item text."""
-    from .asb import ADMISSION_OUTCOMES, scoped_items, turn_status_class
+    from .asb import ADMISSION_OUTCOMES, scoped_items
     from .result_recovery import partial_view
 
     message = saved["client_message_id"]
@@ -292,6 +301,7 @@ def _find_message(asb, thread, saved):
                 if scan["match"]:
                     saved.pop("identity_scan")
                     return Lookup()
+                status = _matched_status(row)
                 refused = ADMISSION_OUTCOMES.get(row.get("admissionOutcome")) == "refused"
                 if refused:
                     if saved.get("phase") != "dispatching" or turn or row.get("status"):
@@ -299,7 +309,7 @@ def _find_message(asb, thread, saved):
                         return Lookup()
                     scan["match"] = ["not_admitted", None, None]
                 else:
-                    scan["match"] = ["admitted", turn_status_class(row.get("status")), turn]
+                    scan["match"] = ["admitted", status, turn]
             scan["seen"].append(stamp)
             seen.add(stamp)
             scan["offset"] += 1
@@ -347,7 +357,7 @@ def _lookup(asb, thread, saved):
                         ids.update(_message_ids({"items": scoped_items(asb, thread, turn)}, thread, turn))
                     if message and ids and message not in ids:
                         return Lookup()
-                    return Lookup("admitted", turn_status_class(row.get("status")), turn)
+                    return Lookup("admitted", _matched_status(row), turn)
                 continue
             if baseline and turn == baseline:
                 cursor = None
@@ -372,7 +382,7 @@ def _lookup(asb, thread, saved):
     if len(matches) != 1:
         return Lookup()
     row = matches[0]
-    status = turn_status_class(row.get("status"))
+    status = _matched_status(row)
     if ADMISSION_OUTCOMES.get(row.get("admissionOutcome")) == "refused":
         if saved.get("phase") == "dispatching" and not row.get("id") and not row.get("status"):
             return Lookup("not_admitted")
@@ -402,6 +412,8 @@ def lookup_message(asb, thread, message_id):
                 result = _lookup(asb, thread, saved)
                 if result.outcome == "admitted":
                     return result
+    except PolicyRefusal:
+        raise
     except Exception:
         return Lookup("incomplete")
     return result
@@ -420,7 +432,7 @@ def transport_failure(exc):
         ):
             return True
         if isinstance(exc, BridgeError):
-            if exc.details.get("turn_failed"):
+            if exc.code == PolicyRefusal.code or exc.details.get("turn_failed"):
                 return False  # The service answered. Only the turn failed.
             if exc.code == "timeout" or (exc.details.get("circuit") and exc.details.get("local")):
                 return True
@@ -462,6 +474,8 @@ def _pinned(asb, thread, turn):
 
     try:
         found = recover_without_turns(asb, thread, turn)
+    except PolicyRefusal:
+        raise
     except AnswerUnreadableError:
         return Lookup("admitted", "ended", turn)
     except Exception:
@@ -489,6 +503,8 @@ def lookup(asb, thread, saved):
         saved.pop("identity_scan", None)
         return Lookup()
     except Exception as exc:
+        if getattr(exc, "code", None) == "cyber_policy":
+            raise
         if transport_failure(exc):
             return Lookup("unreachable")
         return Lookup("incomplete") if "identity_scan" in saved else Lookup()
@@ -685,6 +701,9 @@ class Receipt:
         delay = 2**checks
         self.save(**(self.data | dict(checks=checks, reconcile_at=time.time() + delay)))
         return _frontier_error(delay)
+
+    def refuse(self):
+        self.save(state="refused", response_id=self.response_id)
 
     def rejected(self):
         self.path.unlink(missing_ok=True)
@@ -1093,7 +1112,7 @@ def claim(home, key, *, expire=True):
                         with owned(root, old.stem):
                             prior = Receipt(old)
                             if (
-                                prior.data.get("state") in ("complete", "frontier")
+                                prior.data.get("state") in ("complete", "frontier", "refused")
                                 and old.stat().st_mtime < time.time() - TTL
                             ):
                                 old.unlink()
@@ -1116,7 +1135,7 @@ def claim(home, key, *, expire=True):
             raise closed
         if (
             expire
-            and receipt.data.get("state") in ("complete", "frontier")
+            and receipt.data.get("state") in ("complete", "frontier", "refused")
             and path.stat().st_mtime < time.time() - TTL
         ):
             receipt.rejected()

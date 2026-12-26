@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import dot_limits
 from .agent_spec import DEFAULT_MODEL
-from .errors import BridgeError, ModelUnavailableError
+from .errors import BridgeError, ModelUnavailableError, PolicyRefusal
 
 STORE = "worker-model-health"
 TTL_S = 3600
@@ -272,6 +272,8 @@ def refused_empty_turn(client, session, handle):
         return False
     try:
         history = scoped_items(client, session.thread_id, handle.turn_id)
+    except PolicyRefusal:
+        raise
     except (BridgeError, OSError, ValueError):
         return False
     for entry in history:

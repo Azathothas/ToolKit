@@ -656,8 +656,8 @@ For a standalone listener, use --dot-pool with explicit sharing consent in .dot_
 Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-After.
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
---hedge-first-output can double Dot usage during degradation.
-Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
+--hedge-first-output shares matching live worker streams.
+Check analytics grouped by account, pool, surface or client.
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 

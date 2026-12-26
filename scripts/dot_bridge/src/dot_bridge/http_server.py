@@ -95,6 +95,7 @@ from .errors import (
     GATEWAY_SIGN_IN_TEXT,
     GRPC_NAMES,
     AsbRpcError,
+    PolicyRefusal,
     AuthError,
     BackendError,
     BridgeError,
@@ -132,7 +133,6 @@ from .provider_bridge import (
     FALLBACK_PLANES,
     PLANES,
     ROUTE_ROOM,
-    Exchange,
     Out,
     ProviderRequest,
     RequestDefaults,
@@ -1293,10 +1293,6 @@ def create_http_server(
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
     confirm_wait(config.confirm_wait_seconds)
     limit_wait_seconds(config.limit_wait_seconds)
-    if config.hedge_first_output and not all(
-        callable(getattr(Exchange, name, None)) for name in ("open_spare", "adopt_spare")
-    ):
-        raise ValidationError("First-output hedging requires exclusive spare and handoff support.")
     if not 0 <= config.hedge_first_output < math.inf:
         raise ValidationError("Invalid hedge delay.")
     if config.pool_slots < 1:
@@ -3486,7 +3482,9 @@ def create_http_server(
                 self._generation_error(exc, log, started)
 
         def _forget_limited(self, receipt, req):
-            """The service ended this turn at the limit. A new turn may take its place on the same thread."""
+            """Only a quota-limited turn may be replaced after waiting."""
+            if receipt and receipt.data.get("state") == "refused":
+                raise PolicyRefusal()
             if receipt and "terminal_limit" in receipt.data and self._continuable(req):
                 receipt.rejected()
 
@@ -3772,6 +3770,8 @@ def create_http_server(
                     saved = receipt.data
                     response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
+                    if saved.get("state") == "refused":
+                        raise PolicyRefusal()
                     if saved.get("state") == "complete" or "terminal_limit" in saved:
                         claims.enter_context(claim.pop_all())
                         return receipt
@@ -3815,6 +3815,8 @@ def create_http_server(
                             resume_only=bool(saved),
                         )
                     except BridgeError as exc:
+                        if exc.code == "cyber_policy":
+                            raise
                         if replay.undispatched(receipt.data):
                             # Nothing of this attempt went out. Free the member for another choice.
                             held[0] = SimpleNamespace(data=receipt.data)
@@ -4205,10 +4207,8 @@ def create_http_server(
                     client_home=self._client_home,
                     account=account,
                     pool=state.dot_pool.config.id if turn else None,
-                    # A key suppresses racing even on the first, primary attempt.
-                    seconds=0
-                    if keyed or dot_limits.forced() or dot_limits.health(pctx.codex_home).get("state") == "refused"
-                    else config.hedge_first_output,
+                    # An admitted turn can still be refused. A second submission would spend it twice.
+                    seconds=0,
                     started=started,
                     deadline=started + config.worker_turn_timeout_s,
                     disconnected=self._abandoned,
@@ -5037,6 +5037,8 @@ def create_http_server(
                     check_probe(settings)
                     if event.kind == "end":
                         status, code, usage = event.status, event.code, event.usage
+                        if code == PolicyRefusal.code:
+                            raise ex.handle.upstream_error or PolicyRefusal(event.message)
             finally:
                 ex.close(client_gone=status != "completed")
                 # The handle updates the attempt-relative value on observation.

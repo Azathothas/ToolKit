@@ -1797,7 +1797,7 @@ def run_dot_workers(
             for uploader in uploaders:
                 cancel_upload.set()
                 uploader.join()
-                if outcomes.get(name, {}).get("error_code") != "model_unavailable" and (
+                if outcomes.get(name, {}).get("error_code") not in ("cyber_policy", "model_unavailable") and (
                     not uploads.get(name) or uploads[name].get("error_code")
                 ):
                     outcomes[name] = {"status": "failed", "text": "", **upload_refusal(name)}
@@ -1979,7 +1979,10 @@ def run_dot_workers(
             refused.platform_refusal = not getattr(startups[helpers[0]].cause, "capacity_recorded", False)
             raise refused
         cause = startups[helpers[0]].cause
-        if first["error_code"] == "model_unavailable" and getattr(cause, "code", None) == "model_unavailable":
+        if (
+            first["error_code"] in ("cyber_policy", "model_unavailable")
+            and getattr(cause, "code", None) == first["error_code"]
+        ):
             cause.settings = settings
             cause.partial = first["text"] or ""
             raise cause

@@ -89,6 +89,7 @@ from .drift import add_drift, read_drift
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     AsbRpcError,
+    PolicyRefusal,
     AuthError,
     BridgeError,
     CloudEnvBusyError,
@@ -2754,7 +2755,7 @@ class WorkerPool:
         # must not classify a seed against another scan's errors.
         try:
             sources, scan = self._scan_sources()
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
             raise
         except BridgeError as exc:
             stale = self._load_source_cache(now, allow_stale=True)
@@ -2970,7 +2971,7 @@ class WorkerPool:
         tbo_failed = False
         try:
             seen, children = self._list_tbo_children()
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
             raise
         except BridgeError as exc:
             tbo_failed = True
@@ -2979,7 +2980,7 @@ class WorkerPool:
         if not children:
             try:
                 alt_seen, alt_children = self._list_asb_children()
-            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                 raise
             except BridgeError as exc:
                 if tbo_failed:
@@ -3002,7 +3003,7 @@ class WorkerPool:
                 return retry_rpc(fn)
             except ThreadNotFoundError:
                 code = "purged"
-            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                 raise
             except AsbRpcError as exc:
                 code = exc.code
@@ -3046,7 +3047,7 @@ class WorkerPool:
             if not found and children and lister == "tbo":
                 try:
                     alt_seen, alt_children = self._list_asb_children()
-                except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+                except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                     raise
                 except BridgeError as exc:
                     degraded.append(f"asb_list_threads_{exc.code}")
@@ -3128,7 +3129,7 @@ class WorkerPool:
         elif code == "worker_unavailable" or budget.thread_created is None or budget.turn_created is None:
             # The lost seed can leave one idle thread behind.
             wait = max(wait, 40)
-        final = isinstance(exc, (AuthError, UpstreamForbidden, UsageLimitExceededError))
+        final = isinstance(exc, (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal))
         if isinstance(exc, BridgeError) and not final and getattr(exc, "retry_after", None) is None:
             exc.retry_after = wait
         self._note_strategy("fork_seed", "failed", code, attempts, failures=failures, retry_after_s=wait, **extra)
@@ -3238,6 +3239,8 @@ class WorkerPool:
             return list(sources)
         except BaseException as exc:
             self._discard_unregistered(created.thread_id, NONE)
+            if isinstance(exc, PolicyRefusal):
+                raise
             if startup and (startup.archive == "failed" or startup.turn_created is None):
                 raise BridgeError("Seed admission or cleanup unconfirmed.", code="worker_unavailable") from exc
             raise
@@ -3262,7 +3265,7 @@ class WorkerPool:
             self._note_strategy("fork_seed", "starting", None, attempts, **kept)
             try:
                 return self._prewarm_seed(model, deadline)
-            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                 raise
             except CancelledError:
                 raise
@@ -3330,7 +3333,9 @@ class WorkerPool:
                 parent.timings.update(budget.timings)
         if failures and (
             getattr(failures[0], "code", None) == "worker_unavailable"
-            or isinstance(failures[0], (CancelledError, AuthError, UpstreamForbidden, UsageLimitExceededError))
+            or isinstance(
+                failures[0], (CancelledError, AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal)
+            )
         ):
             raise failures[0]
         return list(found)
@@ -3344,7 +3349,7 @@ class WorkerPool:
                 sources = self.discover_sources()
             finally:
                 self._scan_lock.release()
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
             raise
         except BridgeError as exc:
             if exc.code in ("worker_unavailable", "turn_timeout", "upstream_unavailable"):
@@ -3578,6 +3583,8 @@ class WorkerPool:
                     codes.append("not_found")
                     self._drop_source(source)
                     break
+                except PolicyRefusal:
+                    raise
                 except AsbRpcError as exc:
                     last_error = exc
                     if not rejected_before_commit(exc):
@@ -3657,7 +3664,7 @@ class WorkerPool:
         if value is None:
             try:
                 res = self.asb.read_thread(thread_id)
-            except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+            except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
                 raise
             except Exception as exc:  # Unknown effort only means "unverified" later; never fail the fork.
                 _log.debug("thread effort of a new fork unread: %s", getattr(exc, "code", type(exc).__name__))
@@ -3674,7 +3681,7 @@ class WorkerPool:
         """A single inherited assignment can still leak. Accept only the inert seed dialogue."""
         try:
             result = retry_rpc(lambda: self.asb.list_items(thread_id, limit=10))
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError, PolicyRefusal):
             raise
         except BridgeError:
             return False
@@ -3698,7 +3705,7 @@ class WorkerPool:
         which disqualifies a bounded fork. Never report a truncated page as an exact count."""
         try:
             res = retry_rpc(lambda: self.asb.list_turns(thread_id, limit=MAX_INHERITED_TURNS + 1))
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, CancelledError, PolicyRefusal):
             raise
         except (BridgeError, WebSocketException, ConnectionError, TimeoutError) as exc:
             raise BridgeError("Inherited turn count unverified.", code="worker_unavailable") from exc
@@ -4042,7 +4049,7 @@ class WorkerPool:
                 aeon_id = retry_rpc(self._primary_aeon_id)
         except StrategyFailed:
             raise
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
             raise
         except BridgeError as exc:
             raise StrategyFailed("The primary Dot could not be read.", code="primary_" + exc.code) from exc
@@ -4061,6 +4068,8 @@ class WorkerPool:
                 ),
                 mutation=True,
             )
+        except PolicyRefusal:
+            raise
         except (AsbRpcError, WebSocketException, ConnectionError, TimeoutError) as exc:
             if not rejected_before_commit(exc):
                 raise _unknown_creation("Prewarm outcome unknown.") from exc
@@ -4146,7 +4155,7 @@ class WorkerPool:
                     retry_after=exc.retry_after,
                     details=exc.details,
                 ) from exc
-            except (AuthError, UpstreamForbidden) as exc:
+            except (AuthError, UpstreamForbidden, PolicyRefusal) as exc:
                 self._note_strategy(name, "failed", exc.code, [])
                 raise
             except StrategyFailed as exc:
@@ -4255,7 +4264,7 @@ class WorkerPool:
         if res.needs_setup or (res.name == cloud.CONFIG_NAME and cloud._snapshot_pending(self.home).exists()):
             try:
                 _, setup = cloud.ensure_config(self.asb, self.home)
-            except (CloudEnvBusyError, cloud.CloudEnvConfigError):
+            except (PolicyRefusal, CloudEnvBusyError, cloud.CloudEnvConfigError):
                 raise
             except BridgeError as exc:
                 if exc.code in ("turn_timeout", "cancelled"):
@@ -4308,7 +4317,7 @@ class WorkerPool:
 
         try:
             return self.env_config_resolver(self.asb, self.home)
-        except cloud_worker_env.CloudEnvConfigError:
+        except (PolicyRefusal, cloud_worker_env.CloudEnvConfigError):
             raise
         except Exception as exc:  # A lookup failure must never stop a worker: the base config works.
             return cloud_worker_env.Resolution(
@@ -4345,6 +4354,8 @@ class WorkerPool:
                 self.asb.update_config(thread_id, **kwargs)
                 return attempt
             except (AsbInvalidArgumentError, ThreadNotFoundError, RpcUnavailableError, UsageLimitExceededError):
+                raise
+            except PolicyRefusal:
                 raise
             except AsbRpcError as exc:
                 if retry_owner.get() or attempt >= UPDATE_CONFIG_ATTEMPTS:
@@ -4398,6 +4409,8 @@ class WorkerPool:
             )
             return self._subagent_info(mechanism), _config_path(attempts)
         except (ThreadNotFoundError, UsageLimitExceededError):
+            raise
+        except PolicyRefusal:
             raise
         except AsbRpcError as exc:
             if specs:
@@ -4532,6 +4545,8 @@ class WorkerPool:
             self._update_config(created.thread_id, sandbox=WORKSPACE_WRITE_SANDBOX_MODE)
             return "workspace_write"
         except (ThreadNotFoundError, UsageLimitExceededError):
+            raise
+        except PolicyRefusal:
             raise
         except AsbRpcError as exc:
             return f"refused:{exc.code}"
@@ -5673,7 +5688,7 @@ class WorkerPool:
                 raise ThreadNotFoundError("spare archived")
             origin = "prewarm" if created.strategy == "prewarm_orbit" else "fork"
             subagents, path = self._bind(created.thread_id, specs, developer_instructions, origin=origin)
-        except (AuthError, UpstreamForbidden, UsageLimitExceededError):
+        except (AuthError, UpstreamForbidden, UsageLimitExceededError, PolicyRefusal):
             self._discard_spare(spare)
             raise
         except BridgeError:

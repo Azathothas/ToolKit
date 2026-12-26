@@ -22,6 +22,7 @@ from dot_bridge.errors import (
     AsbRpcError,
     BridgeError,
     CodexCreditsDisabledError,
+    PolicyRefusal,
     ThreadNotFoundError,
     UsageLimitExceededError,
 )
@@ -367,6 +368,62 @@ def test_environment_refusal_moves_to_next_source_and_seam_retries_with_empty_li
     assert [f["environments"] for f in asb.forks[2:]] == [None, []]
 
 
+@pytest.mark.parametrize("stage", ["list_threads", "fork_thread", "prewarm", "update_config"])
+def test_policy_refusal_stops_worker_acquisition(fakes, monkeypatch, stage):
+    pool, service, backend = fakes
+    if stage == "prewarm":
+        pool.strategies = ("prewarm_orbit", "fork")
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(stage)
+        raise PolicyRefusal("service reason")
+
+    monkeypatch.setattr(backend if stage == "list_threads" else service, stage, refuse)
+    with pytest.raises(PolicyRefusal):
+        pool.acquire("k", model="m", effort=None, context_window=None, tools=[], developer_instructions=None)
+    assert calls == [stage] and not service.added
+    assert not service.asb_list_threads_calls
+    assert len(service.forks) == int(stage == "update_config")
+
+
+@pytest.mark.parametrize("read,operation", [("list_items", "_clean_seed"), ("list_turns", "_inherited_turns")])
+def test_refusal_during_fork_verification(fakes, monkeypatch, read, operation):
+    pool, service, _ = fakes
+    rpc = Mock(side_effect=PolicyRefusal("service reason"))
+    monkeypatch.setattr(service, read, rpc)
+    with pytest.raises(PolicyRefusal, match="service reason"):
+        getattr(pool, operation)("fork")
+    rpc.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["resolve", "offline", "setup"])
+def test_managed_worker_refusal(fakes, monkeypatch, stage):
+    from dot_bridge import cloud_worker_env as cloud
+
+    pool, _, _ = fakes
+    rpc = Mock(side_effect=PolicyRefusal("service reason"))
+    if stage == "setup":
+        pool.env_config_resolver = lambda *_: SimpleNamespace(needs_setup=True)
+        monkeypatch.setattr(cloud, "ensure_config", rpc)
+    else:
+        monkeypatch.setattr(cloud.ConfigService, "find_named", rpc)
+    with pytest.raises(PolicyRefusal, match="service reason"):
+        pool.prepare_managed(offline=stage == "offline")
+    rpc.assert_called_once()
+
+
+def test_seed_refusal_survives_uncertain_cleanup(fakes, monkeypatch):
+    pool, service, _ = fakes
+    rpc = Mock(side_effect=PolicyRefusal("service reason"))
+    monkeypatch.setattr(service, "run_turn", rpc, raising=False)
+    startup = asb_mod.WorkerStartup(time.monotonic() + 10, threading.Event(), lambda *_: None)
+    startup.turn_created = None
+    with startup.activate(), pytest.raises(PolicyRefusal, match="service reason"):
+        pool._prewarm_seed("m", startup.deadline)
+    rpc.assert_called_once()
+
+
 def test_rejected_last_turn_falls_back_to_full_fork(fakes):
     pool, asb, _ = fakes
     bad = AsbInvalidArgumentError("ASB Fork error: lastTurnId invalid", rpc_code=3)
@@ -624,6 +681,27 @@ def test_tool_deadline_answers_failure_and_interrupts(fakes):
     assert asb.responses[0][:2] == ("r", False) and "timed out" in asb.responses[0][2]
     assert asb.interrupts
     assert not session.busy
+
+
+@pytest.mark.parametrize("advertised", [True, False])
+def test_service_policy_stops_automatic_tool_replies(fakes, advertised):
+    from dot_bridge.errors import PolicyRefusal
+
+    pool, asb, _ = fakes
+    pool.tool_deadline_s = 0.1
+    asb.script = lambda thread, turn, text: [tool_req(thread, turn, rid, "slow", {}) for rid in ("a", "b")]
+    calls = []
+
+    def refuse(*args, **kwargs):
+        calls.append(1)
+        raise PolicyRefusal("service reason")
+
+    asb.respond_server_request = refuse
+    tools = [{"type": "function", "name": "slow" if advertised else "other"}]
+    session = pool.acquire("k", model="m", effort=None, context_window=None, developer_instructions=None, tools=tools)
+    handle = session.start_turn("go", model="m", effort=None)
+    assert handle.wait(5) == "failed" and handle.error_code == "cyber_policy"
+    assert calls == [1] and len(asb.added) == 1
 
 
 def test_attach_drop_reattaches_and_dedupes_replayed_text(fakes):

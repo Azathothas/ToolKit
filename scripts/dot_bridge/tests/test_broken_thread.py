@@ -396,3 +396,25 @@ def test_restart_checks_legacy_tool_result_against_saved_prefix():
     assert restored.can_replay_answers([call, result])
     assert not restored.can_replay_answers([call, result | {"output": "changed"}])
     assert not restored.can_replay_answers([result])
+
+
+@pytest.mark.parametrize("operation", ["interrupt_turn", "list_turns"])
+def test_refusal_stops_thread_recovery(operation):
+    from unittest.mock import Mock
+
+    from dot_bridge.errors import PolicyRefusal
+    from dot_bridge.provider_bridge import WorkerBridge
+    from dot_bridge.upstream import request_deadline
+
+    state = Mock()
+    rpc = getattr(state.pool.asb, operation)
+    rpc.side_effect = PolicyRefusal("service reason")
+    binding = Mock(paused={}, worker_key="worker")
+    binding.live_handle.return_value = None
+    with pytest.raises(PolicyRefusal, match="service reason"):
+        if operation == "interrupt_turn":
+            WorkerBridge._drop_turn(None, state, binding, over=False, thread="thread")
+        else:
+            WorkerBridge._thread_gone(state.pool.asb, "thread", request_deadline)
+    rpc.assert_called_once()
+    state.store.save.assert_not_called()

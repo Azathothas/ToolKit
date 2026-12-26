@@ -612,3 +612,15 @@ def test_a_failed_snapshot_discards_the_draft_and_fails_loud(op_state, publishes
     with pytest.raises(cwe.CloudEnvConfigError, match=match):
         cwe.build_snapshot(asb, "asenvcfg_mine", sleep=lambda s: None)
     assert asb.names[-1] == "DiscardOnboardingDraft"
+
+
+@pytest.mark.parametrize("method", ["ApproveConfigDraft", "BeginConfigDraftApproval"])
+def test_setup_approval_stops_on_policy_refusal(method):
+    from dot_bridge.errors import PolicyRefusal
+
+    asb = FakeAsb()
+    asb.fail["ApproveConfigDraft"] = AsbRpcError("unimplemented")
+    asb.fail[method] = PolicyRefusal("service reason")
+    with pytest.raises(PolicyRefusal, match="service reason"):
+        cwe.ConfigService(asb).approve("config", {"id": "config", "draft": {"revision": 1}})
+    assert asb.names().count(method) == 1 and asb.names()[-1] == method

@@ -602,6 +602,18 @@ class AsbRpcError(BridgeError):
         self.retry_after = retry_after
 
 
+class PolicyRefusal(AsbRpcError):
+    """A final decision supplied by the service for this request."""
+
+    code = "cyber_policy"
+    retryable = False
+    message = "The rules of the service refused this request."
+
+    def __init__(self, reason="", **rpc):
+        message = self.message + (" Service reason: " + reason if reason else "")
+        super().__init__(message, details={"outcome": "refused", "retry_safe": False, "retryable": False}, **rpc)
+
+
 class ModelUnavailableError(AsbRpcError):
     """The service refused the model of a turn.
 
