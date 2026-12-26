@@ -185,6 +185,19 @@ def test_a_failed_start_with_a_new_configuration_names_that_too(account, monkeyp
     assert f"dot_bridge cloudenv delete '{BASE} 2'" in out["detail"]
 
 
+def test_a_refused_resume_says_once_how_to_end_the_machine(account, monkeypatch):
+    account.publish(BASE)
+    failing_checks(account, monkeypatch, BridgeError("Another key.", code="environment_unverified"))
+    first, _ = account.up()
+    assert first["next_argv"][-3:-1] == ["up", "--resume"]
+    member = account.rows[first["handle"]]["compute"]
+    for admitted in (False, True):
+        member.update({"admitted_at": 1.0} if admitted else {})
+        out, code = account.up("--resume", first["handle"])
+        assert code == 1 and out["next_argv"][-2:] == ["status", first["handle"]]
+        assert out["detail"].count("compute down") == 1 and ("exists and occupies" in out["detail"]) is not admitted
+
+
 def test_a_command_that_can_never_run_is_not_tried_again(account, monkeypatch):
     account.publish(BASE)
     fault = CommandTooLong("Argument 5 of this command has 178,239 bytes.")

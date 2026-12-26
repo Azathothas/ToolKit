@@ -42,6 +42,7 @@ from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, Valid
 from dot_bridge.upstream import current_deadline, request_deadline
 
 MARK = "ab" * 16
+RESUME = SimpleNamespace(resume=HANDLE, config_name=None)
 
 
 # --- the timer ----------------------------------------------------------------------------------------------
@@ -133,7 +134,9 @@ def test_a_repair_or_copy_has_more_time_than_a_check(monkeypatch):
         monkeypatch.setattr(maintenance, "_in_timer", True)
         with maintenance.long_work():
             assert current_deadline() > short + 1000
-        assert current_deadline() == short
+            time.sleep(0.3)
+        assert short + 0.3 <= current_deadline() < short + 3  # The check has the time that it had before.
+    assert current_deadline() is None
 
 
 def test_the_timer_process_ends_without_a_lease(tmp_path):
@@ -324,10 +327,12 @@ def test_setup_accepts_the_new_boot_and_opens_the_portal_again(live, monkeypatch
         return "256 " + seen["host_fingerprint"] if argv[2] == session.HOST else json.dumps(receipt)
 
     monkeypatch.setattr(session, "shell", shell)
-    session.setup_container(m, HANDLE, row, "platform-pin")
+    # The key was read before the machine restarted. The one that is stored is never older than the boot beside it.
+    monkeypatch.setattr(compute_portal, "host_key_pin", lambda *a: "platform-key-of-boot-2")
+    session.setup_container(m, HANDLE, row, "platform-key-of-boot-1")
     saved = m.record(HANDLE)["compute"]
     assert (saved["ssh"]["boot_id"], saved["ssh"]["pid"], saved["ssh"]["host_key"]) == ("boot-2", 9, host)
-    assert "origin" not in saved["ssh"] and saved["portal_host_key"] == "platform-pin"
+    assert "origin" not in saved["ssh"] and saved["portal_host_key"] == "platform-key-of-boot-2"
     assert saved["restart"] == {"at": 5.0} and "restarted" not in saved  # until the new boot is admitted
 
 
@@ -341,7 +346,7 @@ def machine(lease, monkeypatch):  # noqa: F811
     row["compute"]["ssh"].update(client_pin=client, pid=7, birth="1", port=20480, origin=ORIGIN)
     row["compute"].update(
         workspace_id=MARK,
-        portal_host_key="platform-pin",
+        portal_host_key="platform-key-of-boot-1",
         checkpoint_required=True,
         checkpoint={"verified_at": time.time(), "files": 1},
     )
@@ -349,7 +354,9 @@ def machine(lease, monkeypatch):  # noqa: F811
     grant = row["compute"]["grant"]
     pin = session.compute_keys.fingerprint(host)
     seen = {"boot_id": "boot-1", "host_fingerprint": pin, "workspace": MARK, "pid": 7, "birth": "1"}
-    state = SimpleNamespace(m=m, seen=seen, outages=0, passes=0, failing=(), service=lease.service)
+    state = SimpleNamespace(
+        m=m, seen=seen, outages=0, passes=0, failing=(), service=lease.service, platform=None, ran=[]
+    )
     real_proof = admission.proof
 
     def proof(*args, **options):
@@ -358,7 +365,14 @@ def machine(lease, monkeypatch):  # noqa: F811
             raise httpx.ConnectError("no route")
         return real_proof(*args, **options)
 
+    def platform_key(*_):
+        """The platform makes a new key for its own SSH server at each start of the container (measured)."""
+        return state.platform or "platform-key-of-" + seen["boot_id"]
+
     def shell(manager, sampled, argv):
+        state.ran.append(argv)
+        if session.GUEST_IDENTITY in argv:
+            return json.dumps(seen)
         if argv[2:3] == [session.HOST]:
             return "256 " + pin
         if argv[2:3] == [session.START]:
@@ -385,8 +399,7 @@ def machine(lease, monkeypatch):  # noqa: F811
         (admission, "R1_WAIT_S", 0),
         (lifecycle, "grant_deadline", lambda *a: grant),
         (draft, "lease_manifest", lambda *a: None),
-        (compute_portal, "host_key_pin", lambda *a: "platform-pin"),
-        (session, "access", lambda *a, **k: "platform-pin"),
+        (compute_portal, "host_key_pin", platform_key),
         (session, "shell", shell),
         (session, "identity", identity),
         (session, "origin", lambda *a: ORIGIN),
@@ -403,6 +416,149 @@ def machine(lease, monkeypatch):  # noqa: F811
     state.visit = lambda: m._check_lease(HANDLE, m.record(HANDLE))
     state.restart = lambda boot: seen.update(boot_id=boot, pid=seen["pid"] + 2, birth=boot)
     return state
+
+
+def test_a_machine_with_a_new_platform_key_comes_back_by_the_timer_and_by_up(machine, monkeypatch):
+    def timer(manager, worker, process):
+        machine.visit()
+        return manager.record(worker)
+
+    monkeypatch.setattr(admission, "wait_for_timer", timer)
+    for number, back in ((2, machine.visit), (3, lambda: admission.launch(machine.m, RESUME))):
+        machine.restart(f"boot-{number}")
+        with pytest.raises(session.Restarted):
+            admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+        back()
+        saved = machine.compute()
+        assert saved["admission"] == "admitted" and "restart" not in saved, saved.get("restart")
+        assert (
+            saved["portal_host_key"] == f"platform-key-of-boot-{number}" and saved["ssh"]["boot_id"] == f"boot-{number}"
+        )
+        admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+
+
+@pytest.mark.parametrize(
+    "change, code",
+    [
+        ({}, "environment_unverified"),  # Only the key of the platform: no restart, so nobody knows why.
+        ({"boot_id": "boot-2", "workspace": "cd" * 16}, "environment_replaced"),
+        ({"boot_id": "boot-2", "workspace": None}, "environment_replaced"),
+        ({"boot_id": "boot-2", "host_fingerprint": "SHA256:another"}, "environment_replaced"),
+        ({"boot_id": "boot-2", "host_fingerprint": None}, "environment_replaced"),
+    ],
+    ids=["same boot", "another workspace", "no workspace", "another host key", "no host key"],
+)
+def test_a_new_platform_key_is_accepted_for_nothing_but_our_machine_in_a_new_boot(machine, change, code):
+    m, before = machine.m, machine.compute()
+    machine.platform = "another-platform-key"
+    machine.seen.update(change)
+    machine.ran.clear()
+    row = m.record(HANDLE)
+    with pytest.raises(BridgeError) as refused:
+        session.setup(m, HANDLE, row)
+    assert refused.value.code == code and admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    # Only the look at its identity ran there: no key of ours, no server, and nothing is stored.
+    assert machine.ran and all(session.GUEST_IDENTITY in argv for argv in machine.ran)
+    assert machine.compute() == before
+    out, exit_code = admission.launch(m, RESUME)
+    assert exit_code == 1 and "--resume" not in out["next_argv"], out
+    assert machine.compute()["portal_host_key"] == before["portal_host_key"]
+
+
+@pytest.mark.parametrize("back", ["the timer", "up"])
+def test_a_platform_key_that_comes_after_the_admission_is_accepted_once(machine, monkeypatch, back):
+    """Not seen on a real machine: the platform still shows the key of the boot before when the new boot answers."""
+    monkeypatch.setattr(admission, "wait_for_timer", lambda m, worker, _: machine.visit() or m.record(worker))
+    machine.platform = "platform-key-of-boot-1"
+    machine.restart("boot-2")
+    machine.visit()
+    saved = machine.compute()
+    assert saved["admission"] == "admitted" and saved["portal_host_key"] == "platform-key-of-boot-1"
+    machine.platform = None  # Now it is the one of boot 2.
+    with pytest.raises(session.Restarted, match="wrote its new SSH key"):
+        admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    row = machine.m.record(HANDLE)
+    row["compute"]["proof"]["wall"] -= 300  # The timer proves a lease again every two minutes.
+    machine.m._store(HANDLE, row)
+    machine.visit() if back == "the timer" else admission.launch(machine.m, RESUME)
+    saved = machine.compute()
+    assert saved["portal_host_key"] == "platform-key-of-boot-2" and "restart" not in saved, saved.get("restart")
+    assert saved["restarted"]["count"] == 1 and "platform_key_of_last_boot" not in saved
+    admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    machine.platform = "a-third-key"  # Once, and not again.
+    for look in (admission.live_proof, session.setup):
+        with pytest.raises(BridgeError) as refused:
+            look(machine.m, HANDLE, machine.m.record(HANDLE))
+        assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    assert machine.compute()["portal_host_key"] == "platform-key-of-boot-2"
+
+
+@pytest.mark.parametrize("change", [{"workspace": "cd" * 16}, {"workspace": None}, {"host_fingerprint": "SHA256:x"}])
+def test_a_late_platform_key_goes_only_with_our_machine(machine, change):
+    machine.platform = "platform-key-of-boot-1"
+    machine.restart("boot-2")
+    machine.visit()
+    machine.platform = None
+    machine.seen.update(change)
+    machine.ran.clear()
+    for look in (admission.live_proof, session.setup):
+        with pytest.raises(BridgeError) as refused:
+            look(machine.m, HANDLE, machine.m.record(HANDLE))
+        assert admission.classify_failure(refused.value) == admission.Outcome.REFUSED
+    assert all(session.GUEST_IDENTITY in argv for argv in machine.ran)
+    assert machine.compute()["portal_host_key"] == "platform-key-of-boot-1"
+
+
+def test_a_command_beside_the_new_admission_of_a_guest_hears_that_it_comes_back(machine):
+    """A guest is not admitted in these minutes, and `compute ssh` said only that its admission is incomplete."""
+    row = machine.m.record(HANDLE)
+    row["compute"].update(admission="certifying", admitted_at=1.0, restart={"at": time.time(), "reason": "restarted"})
+    machine.m._store(HANDLE, row)
+    out, code = admission.connect(machine.m, args_for())
+    assert code and out["reason"] == "lease_restarted" and "timer admits it again. This takes minutes" in out["detail"]
+
+
+def test_another_client_key_does_not_go_with_a_new_boot(machine):
+    machine.restart("boot-2")
+    row = machine.m.record(HANDLE)
+    row["compute"]["ssh"]["client_pin"] = "SHA256:another"
+    machine.m._store(HANDLE, row)
+    with pytest.raises(BridgeError, match="client key"):
+        session.setup(machine.m, HANDLE, machine.m.record(HANDLE))
+    assert session.START not in [argv[2] for argv in machine.ran if len(argv) > 2]
+
+
+def test_a_new_platform_key_without_the_boot_beside_it_is_no_refusal(machine, monkeypatch):
+    """Right after a start the machine answers one question and not yet the other one."""
+    machine.restart("boot-2")
+    away = BridgeError("The lease is busy.", code="cloud_env_busy")
+    monkeypatch.setattr(session, "identity", Mock(side_effect=away))
+    with pytest.raises(BridgeError) as failed:
+        admission.live_proof(machine.m, HANDLE, machine.m.record(HANDLE))
+    assert failed.value is away
+
+
+@pytest.mark.parametrize("known", ["its own server", "only its workspace"])
+def test_the_container_of_a_guest_has_a_new_platform_key_too(machine, known):
+    m = machine.m
+    row = m.record(HANDLE)
+    member = row["compute"]
+    member.update(guest_options={"net": "podnet"}, uml_identity={"name": "g"})
+    if known == "its own server":
+        member["host_ssh"] = dict(member["ssh"])
+    m._store(HANDLE, row)
+    machine.restart("boot-2")
+    with pytest.raises(session.Restarted):  # `compute ssh --host` and `compute guest-up`, until the timer was there.
+        draft.access(m, HANDLE, m.record(HANDLE))
+    assert draft.access(m, HANDLE, m.record(HANDLE), admitting=True) == "platform-key-of-boot-2"
+    machine.seen["workspace"] = "cd" * 16
+    with pytest.raises(session.Replaced):
+        draft.access(m, HANDLE, m.record(HANDLE), admitting=True)
+    machine.seen.update(workspace=MARK, boot_id="boot-1")
+    if known == "its own server":
+        with pytest.raises(BridgeError, match="without a restart"):
+            machine.platform = "another-platform-key"
+            draft.access(m, HANDLE, m.record(HANDLE), admitting=True)
 
 
 def test_an_interrupted_admission_of_a_restarted_machine_is_repeated(machine):
@@ -530,7 +686,8 @@ def test_resume_returns_early_only_if_a_login_would_pass(machine, monkeypatch):
     assert code == 0 and out["state"] == "ready" and not certified.called
     monkeypatch.setattr(session, "origin", lambda *a: "https://other.chatgpt.site")
     out, code = admission.launch(machine.m, args)
-    assert code == 1 and out["detail"] == "certified again" and certified.called
+    assert code == 1 and out["detail"].startswith("certified again. ") and certified.called
+    assert out["next_argv"][-2:] == ["status", HANDLE] and "compute down copies the outputs" in out["detail"]
 
 
 CHANGED = CloudEnvConfigError("Changed since the bake: rootbox (content). Run compute repair.")

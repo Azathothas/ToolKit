@@ -1310,8 +1310,11 @@ def live_proof(manager, worker, row):
             raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
         if "identity" in results:
             compute_session.same_machine(member, results["identity"])
-        if "pin" in results:
-            require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+        # Without the boot beside it, another key says nothing.
+        if "identity" in results and results.get("pin", member.get("portal_host_key")) != member.get("portal_host_key"):
+            raise compute_session.late_key(member, results["identity"]) or BridgeError(
+                "Portal SSH host key changed.", code="environment_unverified"
+            )
         if "origin" in results:
             if member.get("restart") and not (member.get("ssh") or {}).get("origin"):
                 raise compute_session.Restarted(
@@ -1596,7 +1599,8 @@ def commit(manager, worker, before):
             raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
-        if note := member.pop("restart", None):
+        note = member.pop("restart", None)
+        if note and note.get("changed") != ["platform_key"]:  # A key that came late is no restart.
             compute_session.count_restart(member, note["at"], note.get("reason"))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
@@ -1614,6 +1618,7 @@ def commit(manager, worker, before):
         member["admission"] = "incomplete"
     if note := member.get("restart"):
         member["restart"] = {**note, "incomplete": note.get("incomplete", 0) + 1}
+    member.pop("recovery_certifying", None)
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
@@ -1864,6 +1869,21 @@ def what_stays(manager, worker, added):
 
 
 def launch(manager, args):
+    """`compute up`. The next step of its report is never the command that has just failed."""
+    out, code = launched(manager, args)
+    following = out.get("next_argv") or []
+    if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
+        out["next_argv"] = [*following[:-3], "status", following[-1]]
+        refused = out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused"
+        if refused and was_admitted(manager.record(following[-1]) or {}):  # For the others see what_stays.
+            out["detail"] = (
+                f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
+                "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
+            )
+    return out, code
+
+
+def launched(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
         try:
@@ -2191,7 +2211,8 @@ def connect(manager, args, *, attempt=0):
         member = row["compute"]
         if member.get("replaced"):
             raise replaced_error(member)
-        require(session_admitted(member), "Lease admission incomplete.")
+        if not session_admitted(member):
+            raise not_admitted(manager, worker, member)
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
         # `standing`: the caller of a capture has just proven the lease (compute_share.carry).

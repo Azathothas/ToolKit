@@ -4,6 +4,7 @@ import base64
 import json
 import re
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -25,6 +26,9 @@ from dot_bridge import compute_keys as keys
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
+from dot_bridge.cloud_worker_env import CloudEnvConfigTimeout
+from dot_bridge.errors import AsbRpcError
+from dot_bridge.upstream import current_deadline, request_deadline
 
 OFF = "Traceback (most recent call last):\nFileNotFoundError: [Errno 2] No such file or directory: guest.sock"
 HALTED = "Traceback (most recent call last):\nGuestStopped: guest kernel stopped"
@@ -40,6 +44,7 @@ class Guest:
 
     def __init__(self, lease, monkeypatch):  # noqa: F811
         self.m, self.now, self.why, self.passes, self.broken = lease.m, time.time(), None, 0, 0
+        self.takes, self.budget, self.lost = 60, None, []  # Seconds of a pass; of a visit; faults of the service.
         self.host = keys.identity(lease.m.home, HANDLE[:-1] + "c")
         public = keys.identity(lease.m.home, HANDLE)
         keys.pin(lease.m.home, HANDLE, HANDLE, self.host)
@@ -95,9 +100,19 @@ class Guest:
             monkeypatch.setattr(module, name, value)
         monkeypatch.delenv(session.TICKET_ENV, raising=False)
 
+    def service(self):
+        """Each call of the service needs time that is left, as in upstream.py."""
+        if self.lost:
+            raise self.lost.pop(0)
+        if (deadline := current_deadline()) is not None and compute_maintenance.time.monotonic() > deadline:
+            raise CloudEnvConfigTimeout("Cloud setup timed out.")
+
     def execute(self, env_id, argv, **kwargs):
+        self.service()
         if argv[0] == "/bin/cat":
             return {"exit_code": 0, "stdout": self.platform}
+        if session.GUEST_IDENTITY in argv:  # Of the container. Nobody set up a server of ours in this one.
+            return {"exit_code": 0, "stdout": json.dumps({"boot_id": self.platform, "workspace": None})}
         if argv[3:4] != [compute_guest.VERIFY]:
             return {"exit_code": 0, "stdout": ""}
         if argv[6] == "up" and self.why:
@@ -132,7 +147,7 @@ class Guest:
         """The longest part of a pass. The client goes on dialing meanwhile."""
         self.passes += 1
         prepare()
-        self.dial_for(60)
+        self.dial_for(self.takes)
         if self.passes <= self.broken:
             raise session.BridgeError("SSH upload verification failed.", code="environment_unverified")
 
@@ -151,8 +166,10 @@ class Guest:
         return self.codes
 
     def visit(self):
+        limit = request_deadline(compute_maintenance.time.monotonic() + self.budget) if self.budget else nullcontext()
         try:
-            self.m._check_lease(HANDLE, self.m.record(HANDLE))
+            with limit:
+                self.m._check_lease(HANDLE, self.m.record(HANDLE))
         except session.BridgeError as exc:
             self.noted.append(exc)  # The timer notes it and comes again.
 
@@ -190,6 +207,50 @@ def test_a_client_that_keeps_dialing_is_back_after_a_restart_without_help(guest,
     assert "does not help" not in said and guest.passes == 1
     assert guest.member["admission"] == "admitted" and guest.member["restarted"]["count"] == 1
     assert "restart" not in guest.member and "guest_repair_pending" not in guest.member
+
+
+@pytest.mark.parametrize("copy", [90, "fails"])
+def test_a_pass_that_takes_longer_than_a_visit_is_not_forgotten(guest, monkeypatch, copy):
+    """Seen on a real guest: a pass of 4 minutes and a copy of 90 s, in a visit of 5 minutes. Its last step came too
+    late, so the pass began again, for good."""
+    guest.takes, guest.budget = 240, compute_maintenance.VISIT_BUDGET_S
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
+    row = guest.m.record(HANDLE)
+    row["compute"]["checkpoint"]["verified_at"] = guest.now - 900
+    guest.m._store(HANDLE, row)
+    beside = []
+
+    def copy_outputs(*args):
+        beside.append(guest.member["admission"])
+        if copy == "fails":
+            raise session.BridgeError("The outputs cannot be copied.", code="environment_unverified")
+        guest.now += copy
+        return {"verified_at": guest.now, "files": 1}
+
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy_outputs)
+    container(guest)
+    codes = guest.until_back(12)
+    assert codes[-1] == 0 and guest.passes == 1 and "restart" not in guest.member, guest.noted
+    assert set(beside) == {"admitted"}  # Nobody waits for the copy with a login.
+
+
+@pytest.mark.parametrize("what, passes", [("the service", 1), ("the guest", 2)])
+def test_a_fault_at_the_last_step_costs_no_pass_unless_the_guest_is_down(guest, monkeypatch, what, passes):
+    real = admission.commit
+
+    def commit(*args):
+        monkeypatch.setattr(admission, "commit", real)
+        if what == "the service":
+            guest.lost.append(AsbRpcError("The service is down.", status_code=503))
+        else:
+            reboot(guest)
+        return real(*args)
+
+    monkeypatch.setattr(admission, "commit", commit)
+    container(guest)
+    codes = guest.until_back(20)
+    assert codes[-1] == 0 and guest.passes == passes and guest.member["admission"] == "admitted", guest.noted
+    assert not {"restart", "recovery_certifying", "guest_repair_pending"} & set(guest.member)
 
 
 def test_a_pass_that_failed_after_a_restart_is_repeated_without_help(guest, capsys):

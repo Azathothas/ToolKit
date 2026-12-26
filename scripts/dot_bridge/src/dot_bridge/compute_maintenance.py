@@ -26,7 +26,7 @@ from .compute_record import HandedOver, clock_text, describe, leaving
 from .diagnostic_state import auth_stamp, revoked_sign_in
 from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
-from .upstream import current_deadline, own_deadline, request_deadline
+from .upstream import current_deadline, extend_deadline, own_deadline, request_deadline
 
 PASS_S = 5  # Pause between two looks at the due leases.
 LOCK_WAIT_S = 20
@@ -81,12 +81,17 @@ def time_for_repair():
 
 @contextmanager
 def long_work():
-    """A repair or an output copy that a short check started gets its own deadline, in the timer only."""
+    """A repair or an output copy that a short check started gets its own deadline, in the timer only. The budget of the
+    check stands still meanwhile. Else its last step, which admits the repaired lease, would come too late each time."""
     if not _in_timer:
         yield
         return
-    with own_deadline(time.monotonic() + REPAIR_BUDGET_S):
-        yield
+    begun = time.monotonic()
+    try:
+        with own_deadline(begun + REPAIR_BUDGET_S):
+            yield
+    finally:
+        extend_deadline(time.monotonic() - begun)
 
 
 def spawn(home):
