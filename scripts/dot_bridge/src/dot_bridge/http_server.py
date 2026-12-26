@@ -4427,7 +4427,7 @@ def create_http_server(
                 usage=usage,
             )
 
-        def _outputs(self, ex, *, await_headers=False):
+        def _outputs(self, ex, *, await_headers=False, show_reasoning=True):
             opened = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
             for out in ex.stream(min(interval, replay.POLL_S)):
@@ -4444,6 +4444,9 @@ def create_http_server(
                     raise cause if isinstance(cause, PolicyRefusal) else BridgeError(out.message, code=out.code)
                 if out.kind == "end" and out.code == "turn_timeout":
                     out = replace(out, message=worker_timeout_message(config.worker_turn_timeout_s))
+                if out.kind == "reasoning" and not show_reasoning:
+                    # Hidden output leaves headers pending and the original heartbeat clock running.
+                    out = Out("keepalive")
                 if (
                     self._stream_started
                     and time.monotonic() - self._last_frame >= interval
@@ -4488,7 +4491,7 @@ def create_http_server(
             result: dict[str, Any] = {}
             failed: tuple[str, str] | None = None
             pending_headers = writer is not None and not self._held_writer
-            for out in self._outputs(ex, await_headers=pending_headers):
+            for out in self._outputs(ex, await_headers=pending_headers, show_reasoning=config.reasoning_summaries):
                 if pending_headers:
                     # A run-start refusal can arrive after prime() returned a configuration signal.
                     # Keep HTTP 400 available until the first output or the scheduled heartbeat.
@@ -4565,8 +4568,8 @@ def create_http_server(
                     self._send_json(200, result, hdrs)
             return usage
 
-        def _start_outputs(self, ex, req, hdrs, send):
-            outputs = self._outputs(ex, await_headers=req.stream)
+        def _start_outputs(self, ex, req, hdrs, send, *, show_reasoning):
+            outputs = self._outputs(ex, await_headers=req.stream, show_reasoning=show_reasoning)
             if req.stream:
                 first = next(outputs)
                 send(self._start_sse, hdrs)
@@ -4577,7 +4580,7 @@ def create_http_server(
             enc = anthropic.MessagesEncoder(self._messages, ex.response_id, reasoning=config.reasoning_summaries)
             receipt = req.receipt
             send = receipt.send if receipt else _send_direct
-            outputs = self._start_outputs(ex, req, hdrs, send)
+            outputs = self._start_outputs(ex, req, hdrs, send, show_reasoning=enc.thinking)
             try:
                 for event in enc.events(outputs):
                     if event["type"] == "error":
@@ -4644,7 +4647,7 @@ def create_http_server(
             enc = ChatEncoder(ex.response_id, req.model, artifacts=req.artifacts)
             include_usage = req.include_usage
             send = req.receipt.send if req.receipt else _send_direct
-            outputs = self._start_outputs(ex, req, hdrs, send)
+            outputs = self._start_outputs(ex, req, hdrs, send, show_reasoning=False)
             usage: dict[str, Any] = {}
             failed: tuple[str, str] | None = None
             for out in outputs:
