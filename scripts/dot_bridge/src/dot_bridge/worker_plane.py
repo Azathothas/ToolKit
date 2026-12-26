@@ -6276,7 +6276,11 @@ def probe_worker(
             report.remote_archive = pool.release(key)["remote_archive"]
         except BridgeError as exc:
             report.remote_archive = "failed:" + exc.code
-            if not report.network_failure and (fault := network.failure(exc, "release")):
+            if (
+                report.error_code != PolicyRefusal.code
+                and not report.network_failure
+                and (fault := network.failure(exc, "release"))
+            ):
                 report.ok = False
                 report.network_failure = fault
                 report.error_code, report.error = exc.code, str(exc)

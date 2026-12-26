@@ -1217,3 +1217,20 @@ def test_probe_alone_opens_an_estimated_window(fakes):
     snap = dot_limits.snapshot(pool.home)
     assert snap["worker_usage"]["since"] and snap["worker_usage"]["requests"] == 1
     assert snap["activity"]["worker_completions"] == 0
+
+
+def test_probe_cleanup_preserves_service_refusal(fakes, monkeypatch):
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.worker_plane import probe_worker
+
+    pool, asb, _ = fakes
+    asb.script = lambda t, u, _: [notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyber_policy"})]
+
+    def disconnected(*args, **kw):
+        raise BridgeError("Cleanup failed") from ConnectionRefusedError()
+
+    monkeypatch.setattr(pool, "release", disconnected)
+    result = probe_worker(pool, model="model", effort=None, context_window=None)
+    assert len(asb.added) == 1
+    assert result.error_code == "cyber_policy"
+    assert result.remote_archive.startswith("failed")
