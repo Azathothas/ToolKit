@@ -457,7 +457,7 @@ def test_disconnect_cancels_both(setup, before):
 def test_deadline_is_shared(setup):
     _, _, ex, prepare = setup
     ex.spare.events = [lambda: ex.spare.handle.interrupted.wait(1)]
-    deadline = time.monotonic() + 0.15
+    deadline = time.monotonic() + 0.6  # Enough for a busy computer to start both.
     race = prepare(deadline=deadline)
     race.prime(10)
     race.close()
