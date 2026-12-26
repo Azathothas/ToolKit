@@ -289,3 +289,23 @@ def test_close_stops_current_work_when_closure_record_cannot_be_created(farm, mo
     with pytest.raises(OSError, match="space"):
         agent.op_stop(dict(dir=str(root), worker=row["id"], close=True))
     assert not stand_ins(farm, "exec")
+
+
+def test_prepare_replaces_a_restored_machine_token_with_loose_permissions(tmp_path, monkeypatch):
+    import hashlib
+    from dot_bridge import machine_agent as agent
+
+    home = tmp_path / "client-home"
+    home.mkdir()
+    token = home / "token"
+    previous = "1" * 64
+    token.write_text(previous)
+    token.chmod(0o644)
+    (home / "catalog.json").write_text("{}")
+    monkeypatch.setattr(agent, "require_client", lambda *_: "codex")
+    monkeypatch.setattr(agent, "reach", lambda *_: (True, None))
+    req = dict(dir=str(tmp_path), ca="ca", config="config", token_sha256=hashlib.sha256(previous.encode()).hexdigest())
+    assert agent.op_prepare(req) == {"token_needed": True}
+    new = "2" * 64
+    assert agent.op_prepare(dict(req, token=new, token_sha256=hashlib.sha256(new.encode()).hexdigest()))["ready"]
+    assert token.stat().st_mode & 0o777 == 0o600 and token.read_text() == new

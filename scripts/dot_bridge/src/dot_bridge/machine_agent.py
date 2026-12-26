@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -269,6 +270,18 @@ def withdraw(root, mine):
             write(root / "tunnel.json", json.dumps(dict(port=None, generation=mine, down_since=time.time())))
 
 
+def machine_token(home):
+    fd = os.open(home / "token", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise OSError("Machine token needs replacement")
+        token = stream.read(65)
+        if not re.fullmatch(b"[0-9a-f]{64}", token):
+            raise OSError("Invalid machine token")
+        return token
+
+
 def ask(root, path, timeout=20):
     """One request through the tunnel. The certificate proves the PC before the token leaves this machine."""
     port = tunnel_state(root).get("port")
@@ -278,7 +291,7 @@ def ask(root, path, timeout=20):
     context = ssl.create_default_context(cafile=str(home / "ca.pem"))
     conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout, context=context)
     try:
-        conn.request("GET", path, headers={"Authorization": "Bearer " + (home / "token").read_text().strip()})
+        conn.request("GET", path, headers={"Authorization": "Bearer " + machine_token(home).decode("ascii")})
         reply = conn.getresponse()
         return reply.status, reply.read()
     finally:
@@ -977,7 +990,11 @@ def op_prepare(request):
             write(home / name, text)
     if request.get("token"):
         write(home / "token", request["token"])
-    if not request["token_sha256"] or digest(home / "token") != request["token_sha256"]:
+    try:
+        token_digest = hashlib.sha256(machine_token(home)).hexdigest()
+    except OSError:
+        token_digest = None
+    if not token_digest or token_digest != request["token_sha256"]:
         return dict(token_needed=True)
     client = require_client(root, request.get("client"))
     ok, reason = reach(root, request.get("wait", 20))
