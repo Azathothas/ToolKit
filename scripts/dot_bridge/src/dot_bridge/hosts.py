@@ -703,13 +703,19 @@ def claude_env(origin: str, *, api_key: str | None, model: str) -> dict[str, str
     }
 
 
-def checked_model(home, model, effort, *, explicit=True):
+def checked_model(home, model, effort, *, explicit=True, gateway_port=None):
     """Validate against the selected account before changing any client state."""
     from .catalog import base_rows, cached_models, local_catalog_path, read_local_catalog, resolve_alias
     from .dots_workers import validate_dots
     from .model_aliases import profile_aliases
 
     rows = base_rows(cached_models(home)) or base_rows(read_local_catalog(local_catalog_path(home)) or [])
+    if not rows and gateway_port:
+        from .machines import gateway_catalog
+
+        rows = base_rows(gateway_catalog(home, gateway_port) or [])
+        if not rows:
+            raise ValidationError("The machine gateway returned no model list. Check dot_bridge gateway status.")
     if not rows:
         raise ValidationError(
             "No model catalog for this profile. Run dot_bridge use dots to populate the managed catalog."

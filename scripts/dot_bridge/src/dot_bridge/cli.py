@@ -3683,7 +3683,9 @@ def main(argv: list[str] | None = None) -> int:
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()
                 if server.gateway_activity is None:
-                    stack.enter_context(serving(pctx.codex_home, server.server_port))
+                    stack.enter_context(
+                        serving(pctx.codex_home, server.server_port, config=cfg, token_files=args.token_file)
+                    )
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
                 try:

@@ -41,6 +41,8 @@ from .machine_link import (
     LINE_LIMIT,
     NO_WINDOW,
     config_conflicts,
+    foreground_gateway,
+    foreground_token,
     message,
     ours,
     outcome_path,
@@ -170,74 +172,62 @@ class Gateway:
     def __init__(self, home):
         self.home, self.root = home, home / ".dot_bridge"
         self.lock = asyncio.Lock()
-        self.proven = None
 
     def record(self):
+        if row := foreground_gateway(self.root):
+            return row
         row = read_json(self.root / "managed.json")
         settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
         if row and (row.get("mode") not in ("worker", "room") or settings.get("allow_codex_credits")):
             raise HttpError(403, "machine_payer_refused", "Machine workers use Dot credits, and this gateway does not.")
         return row if isinstance(row.get("port"), int) else None
 
-    def token(self):
+    def token(self, row):
+        if row and row.get("token_file"):
+            return foreground_token(row)
         try:
             text = (self.root / "managed-token.txt").read_text(encoding="utf8").strip()
         except OSError:
             return None
         return text if re.fullmatch("[0-9a-f]{64}", text) else None
 
-    async def prove(self, row, token):
-        """The listener on that port must know the token before it gets the token."""
-        for attempt in range(8):
-            nonce = secrets.token_hex(32)
-            reader, writer = await asyncio.open_connection("127.0.0.1", row["port"])
-            try:
-                writer.write(
-                    f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Bridge-Challenge: {nonce}\r\n"
-                    "Connection: close\r\n\r\n".encode()
-                )
-                reply = await asyncio.wait_for(reader.read(1 << 20), 5)
-                while more := await asyncio.wait_for(reader.read(1 << 20), 5):
-                    reply += more
-            finally:
-                writer.close()
-            head, _, body = reply.partition(b"\r\n\r\n")
-            if head.split(b" ")[1:2] not in ([b"503"], [b"429"]):
-                break
-            await asyncio.sleep(0.2 * (attempt + 1))
-        try:
-            health = json.loads(body)
-            key = hashlib.sha256(token.encode()).digest()
-            proof = hmac.digest(key, f"health:{row['instance']}:{nonce}".encode(), "sha256").hex()
-            return health.get("instance") == row["instance"] and hmac.compare_digest(health.get("proof", ""), proof)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return False
-
     async def connect(self):
+        from .errors import ValidationError
+        from .gateway_client import verified_connection
+        from http.client import HTTPException
+
         end = time.monotonic() + GATEWAY_WAIT_S
         while True:
-            row, token = self.record(), self.token()
+            busy = False
+            row = await asyncio.to_thread(self.record)
+            token = self.token(row)
             if row and token:
                 try:
-                    mark = (row.get("instance"), row["port"], token)
-                    async with self.lock:
-                        if not self.proven or self.proven[0] != mark or time.monotonic() - self.proven[1] > 60:
-                            if not await self.prove(row, token):
-                                raise OSError("identity")
-                            self.proven = (mark, time.monotonic())
-                    return (*await asyncio.open_connection("127.0.0.1", row["port"], limit=HEAD_LIMIT), row, token)
-                except (OSError, TimeoutError, asyncio.IncompleteReadError):
-                    self.proven = None
+                    # Keep the verified socket: a new listener could take this port between connections.
+                    conn = await asyncio.to_thread(verified_connection, row, token, 5)
+                    try:
+                        if row.get("token_file") and await asyncio.to_thread(self.record) != row:
+                            raise OSError("Foreground gateway changed")
+                        reader, writer = await asyncio.open_connection(sock=conn.sock, limit=HEAD_LIMIT)
+                        conn.sock = None  # asyncio now owns it
+                        return reader, writer, row, token
+                    finally:
+                        conn.close()
+                except ValidationError as exc:
+                    busy = exc.code == "gateway_busy"
+                except (OSError, HTTPException, ValueError):
+                    pass
             if time.monotonic() > end:
                 raise HttpError(503, "gateway_unavailable", "The gateway on the PC does not run.")
-            await self.start(row)
+            if not busy:
+                await self.start(row)
             await asyncio.sleep(1)
 
     async def start(self, seen):
         async with self.lock:
-            if self.record() != seen:
+            if await asyncio.to_thread(self.record) != seen:
                 return  # Another request has already started it.
-            argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(self.home), "gateway", "token"]
+            argv = [sys.executable, "-P", "-m", "dot_bridge.machines", str(self.home)]
             pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
             child = await asyncio.create_subprocess_exec(*argv, **pipes, **quiet())
             try:

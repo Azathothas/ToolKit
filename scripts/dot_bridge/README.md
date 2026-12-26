@@ -583,10 +583,24 @@ Add `--spawn` to spend one Dot turn and test the worker lifecycle. The probe cou
 ⚠ Read `worker.status` even after exit 0. A reply can have `status=degraded` if the worker lacks proof or uses a fallback.
 Look for `completed`, `verified=true`, `marker=true`, a fork strategy and `billing_basis=forked_dot_thread`. Check `close` and `archive` for cleanup.
 
+### Run workers on your Linux machine
+
+From a signed-in profile, register a Linux SSH host with Python 3.10 or newer and start a worker:
+
+```sh
+dot_bridge machine add HOST --install-client
+dot_bridge machine run HOST NAME prompt.md --workdir '~/project'
+```
+
+The first command installs Codex and its code-mode companion and checks the tunnel and gateway. Add `--ssh-program PROGRAM` or `--ssh-config FILE` if another OpenSSH installation knows the host. Workers share one gateway per profile and run on the machine with the SSH user's permissions. A running loopback `serve` with a single local principal and a raw `--token-file` can supply the worker gateway. Otherwise the profile can start its own managed worker gateway. The local client can keep its current provider.
+
+Use `dot_bridge machine status HOST` to see progress, `machine answer HOST NAME` to read the answer, `machine send HOST NAME next.md` to continue and `machine kill HOST NAME` to stop the current work. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
+
 ### Remote MCP over SSH
 
 The helper prints a plan. It does not run SSH or change the remote machine.
-Use a local shell with `dot_bridge`, SSH, SCP and OpenSSL 1.1.1 or later. The remote host needs a POSIX shell, Python 3.8+ and Codex.
+Use a local shell with `dot_bridge`, SSH, SCP and OpenSSL 1.1.1 or later. The remote host needs Python 3.8+ and Codex.
+For a Windows SSH host, run the plan from PowerShell 7 on the client and add `--windows-host`. The host needs Windows PowerShell and `python` in its SSH session.
 
 ```powershell
 dot_bridge remote-mcp TARGET --profile NAME
@@ -596,8 +610,8 @@ dot_bridge remote-mcp TARGET --profile NAME
 2. Run the printed `--prepare` command. It creates or reuses a private token for this home, destination and port. It also creates a private certificate authority and server certificate for this target. Prepare renews the one-year certificate before it expires.
 3. Use only the new plan. Each plan has its own transfer directory.
 4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
-5. In the second terminal, run the transfer and the TLS relay command. The transfer stages only the public `ca.pem`, the token and the skill. Leave the relay and its SSH reverse forward running.
-6. Run the remote block in the remote shell. Then run `codex exec` there.
+5. In the second terminal, run the transfer and the TLS relay command. The transfer stages the public `ca.pem`, token, skill and setup script. Leave the relay and its SSH reverse forward running.
+6. Source the printed setup path in the remote login shell. Then run `codex exec` there.
 
 SSH checks every 15 seconds and exits after three missed checks or a forwarding failure. Retries back off to 30 seconds. A tailnet SSH name also works with the same loopback forward. Remote setup and the MCP header helper retry briefly. Reconnect MCP after a longer outage.
 
@@ -609,10 +623,9 @@ The remote block verifies TLS, the skill digest, gateway challenge, catalog, mod
 It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
 It selects `gpt-6.2-astra` at `high` for Codex. Remote setup pins omitted MCP worker effort to `xhigh`.
 
-The provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
+On Windows the setup script loads the token from the ACL-protected directory into the current PowerShell session for both clients. On POSIX the provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
 `mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
-Repeat setup for the same home and port to migrate an older install. In a fresh shell, use
-`CODEX_HOME="$HOME/.dot-bridge-remote-PORT-ID" codex` with the exact directory from the plan.
+Repeat setup for the same home and port to migrate an older install. In a fresh remote shell, source the setup script again before starting Codex.
 The local `install-mcp` command uses a stdio launcher and needs no HTTP token.
 
 Compare the remote receipt with the plan digest. Repeat the transfer for updates. Setup preserves unknown edits and stops. The server stamp covers wire metadata only.

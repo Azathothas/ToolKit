@@ -846,3 +846,24 @@ def test_port_is_free_once_its_listener_is_gone(host):
             assert client.recv(1) == b""
         assert not gw._port_free(port)
     assert gw._port_free(port)
+
+
+def test_machine_gateway_cold_start_keeps_the_local_provider(tmp_path, monkeypatch):
+    from dot_bridge import machines
+
+    config = tmp_path / "config.toml"
+    config.write_text('model_provider = "openai"\n')
+    started = []
+
+    def start(argv, log, env):
+        started.append(argv)
+        return MagicMock(pid=123, poll=lambda: None), None
+
+    monkeypatch.setattr(gw, "_spawn_child", start)
+    monkeypatch.setattr(gw, "_active", lambda root: bool(started))
+    monkeypatch.setattr(gw, "_probe", lambda *args: bool(started))
+    machines.require_gateway(tmp_path)
+    first = gw._saved_settings(tmp_path)
+    assert first["mode"] == "worker"
+    assert machines.require_gateway(tmp_path)["port"] == first["port"]
+    assert len(started) == 1 and config.read_text() == 'model_provider = "openai"\n'

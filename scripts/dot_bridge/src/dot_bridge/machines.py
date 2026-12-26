@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from .machine_link import (
     NO_WINDOW,
     accept,
     config_conflicts,
+    foreground_gateway,
+    foreground_token,
     message,
     ours,
     owner_mark,
@@ -66,6 +69,10 @@ def add_parser(parser, parent):
     add.add_argument("name", metavar="NAME", help="Name for worker_spawn. Also the SSH host unless --host names one.")
     add.add_argument("--host", metavar="HOST", help="SSH host alias or [user@]hostname.")
     add.add_argument("--ssh-config", type=Path, metavar="FILE", help="OpenSSH config file that defines the host.")
+    add.add_argument("--ssh-program", metavar="PROGRAM", help="OpenSSH-compatible executable that knows this host.")
+    add.add_argument(
+        "--install-client", action="store_true", help="Install the pinned client and companion, then check readiness."
+    )
     add.add_argument("--lease", metavar="LEASE", help="Use a compute lease of this profile, by handle or guest name.")
     add.add_argument(
         "--dir",
@@ -85,6 +92,23 @@ def add_parser(parser, parent):
         help=f"Install client {CLIENT_VERSION} from its official release into the machine's worker folder, "
         "checked by digest.",
     )
+    for action, help_text in (
+        ("run", "Start a detached worker with a prompt file."),
+        ("status", "List workers on a registered machine."),
+        ("answer", "Read the latest turn of a worker."),
+        ("send", "Continue a worker with another prompt file."),
+        ("kill", "Stop a worker's current work and keep its conversation."),
+    ):
+        command = sub.add_parser(action, parents=[parent], help=help_text)
+        command.add_argument("name", metavar="MACHINE")
+        if action != "status":
+            command.add_argument("worker", metavar="WORKER")
+        if action in ("run", "send"):
+            command.add_argument("prompt_file", type=Path, metavar="PROMPT_FILE")
+        if action == "run":
+            command.add_argument("--workdir", "--dir", help="Working directory on the machine.")
+            command.add_argument("--model")
+            command.add_argument("--effort")
     remove = sub.add_parser("remove", parents=[parent], help="Revoke the machine's token and forget it. Files stay.")
     remove.add_argument("name", metavar="NAME")
     remove.add_argument("--force", action="store_true", help="Remove it even while workers run there.")
@@ -298,6 +322,7 @@ STEPS = {
 def _unreachable(name, detail):
     exc = BridgeError(
         f"Machine {name} does not answer over SSH ({detail}). Work that already runs there goes on. "
+        "The selected OpenSSH client must know the host. Use machine add with --ssh-program PROGRAM or --ssh-config FILE. "
         f"Try again, or run dot_bridge machine check {name} on the PC. If the machine is gone for good, run "
         f"dot_bridge machine remove {name} --force and close its workers.",
         code="machine_unreachable",
@@ -407,13 +432,38 @@ def client_config():
 
 def require_gateway(home):
     """Machine workers use the profile's managed gateway and Dot credits, like every worker."""
-    from .gateway import _saved_settings, _wired, require_dot_settings
+    from .gateway import _probe, _reusable_token, _saved_settings, manage, require_dot_settings
 
+    root = home / ".dot_bridge"
+    if (row := foreground_gateway(root)) and _probe(row["port"], foreground_token(row), None):
+        return dict(row["settings"], port=row["port"])
     settings = _saved_settings(home)
     require_dot_settings(settings)
-    if not settings.get("port") or not _wired(home, settings["port"]):
-        raise ValidationError("Machine workers need this profile's managed gateway. Run dot_bridge use dots.")
-    return settings
+    row = read_json(root / "managed.json")
+    if (
+        type(row.get("port")) is int
+        and row.get("instance")
+        and _probe(row["port"], _reusable_token(root / "managed-token.txt"), row["instance"])
+    ):
+        require_dot_settings(row)
+        require_dot_settings(row.get("settings") or {})
+        return {**settings, **(row.get("settings") or {}), "port": row["port"]}
+    return manage(home, "start", machine_start=True)["settings"]
+
+
+def gateway_catalog(home, port):
+    from .desktop import _gateway_catalog
+    from .gateway import _gateway_request
+
+    row = foreground_gateway(home / ".dot_bridge")
+    if row and row["port"] == port:
+        result = _gateway_request(row, foreground_token(row), "/codex/models", timeout=30)
+        if result.status_code == 200:
+            rows = result.json().get("models")
+            if isinstance(rows, list):
+                return [item for item in rows if isinstance(item, dict) and item.get("slug")]
+        return []
+    return _gateway_catalog(home, f"http://127.0.0.1:{port}/v1", False)
 
 
 def tunnel_returns(home, name, details):
@@ -454,7 +504,7 @@ def prepare(home, name, *, wait=20):
 # --- commands ----------------------------------------------------------------------------------------------------
 
 
-def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, client=None):
+def add(home, name, *, host=None, ssh_config=None, ssh_program=None, lease=None, directory=None, client=None):
     if not NAME.fullmatch(name):
         raise ValidationError("Use 1 to 64 letters, digits, dots, underscores or hyphens for a machine name.")
     if lease and (host or ssh_config):
@@ -477,9 +527,14 @@ def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, c
             raise ValidationError(f"No SSH config file at {ssh_config}.")
     if directory and not directory.startswith(("/", "~/")):
         raise ValidationError("--dir must be an absolute path on the machine, or start with ~/.")
+    ssh = shutil.which(ssh_program) if ssh_program else _ssh()
+    if not ssh:
+        raise ValidationError(
+            f"No executable found for --ssh-program {ssh_program!r}. Supply its path or a program in PATH."
+        )
     row = dict(
         host=host,
-        ssh=_ssh(),
+        ssh=str(Path(ssh).absolute()),
         ssh_config=ssh_config.as_posix() if ssh_config else None,
         lease=lease,
         client=client,
@@ -578,6 +633,7 @@ def check(home, name, *, install=False, wait=30):
     report = dict(name=name, ready=False)
     if lines := config_conflicts(machine(home, name)):
         return dict(report, reachable=True, problems=[_conflict(machine(home, name), lines)])
+    prep_error = None
     try:
         if install:
             report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
@@ -588,6 +644,7 @@ def check(home, name, *, install=False, wait=30):
         except BridgeError as exc:
             if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
                 raise
+            prep_error = str(exc)
         asked = time.time()
         facts = call(home, name, "check")
         behind = asked - facts["clock"] if facts["clock"] else 0
@@ -595,6 +652,8 @@ def check(home, name, *, install=False, wait=30):
         return dict(report, reachable=exc.code != "machine_unreachable", problems=[dict(what=str(exc), do="")])
     tunnel = supervisor(home).get("tunnels", {}).get(name, {})
     problems = _problems(name, facts, tunnel, behind)
+    if prep_error and not problems:
+        problems.append(dict(what=prep_error, do=f"Retry dot_bridge machine check {name}."))
     report.update(
         ready=not problems,
         reachable=True,
@@ -643,6 +702,8 @@ def remove(home, name, *, force=False):
 
 def _text(report):
     lines = [f"{report['name']}: {'ready' if report['ready'] else 'not ready'}"]
+    if report.get("registered"):
+        lines[0] = f"{report['name']}: registered, " + ("ready" if report["ready"] else "not ready")
     for item in report["problems"]:
         lines.append("- " + " ".join(part for part in (item["what"], item["do"]) if part))
     lines += ["  Note: " + text for text in report.get("advice", ())]
@@ -666,6 +727,15 @@ def _signin_note(home):
 
 def run(args, home, emit):
     action = args.machine_action
+    if action in ("run", "status", "answer", "send", "kill"):
+        from .machine_workers import cli_command
+
+        result = cli_command(home, args)
+        emit(
+            result["text"] if action == "answer" and not args.as_json and result.get("text") else result,
+            as_json=args.as_json,
+        )
+        return 0
     if action == "list":
         emit(listing(home), as_json=args.as_json)
         return 0
@@ -678,12 +748,20 @@ def run(args, home, emit):
             args.name,
             host=args.host,
             ssh_config=args.ssh_config,
+            ssh_program=args.ssh_program,
             lease=args.lease,
             directory=args.machine_folder,
             client=args.machine_client,
         )
     report = check(home, args.name, install=getattr(args, "install_client", False))
+    if action == "add":
+        report["registered"] = True
     if action == "add" and (note := _signin_note(home)):
         report.setdefault("advice", []).append(note)
     emit(report if args.as_json else _text(report), as_json=args.as_json)
     return 0 if report["ready"] else 1
+
+
+if __name__ == "__main__":
+    # Called by the tunnel supervisor when its gateway must come back.
+    require_gateway(Path(sys.argv[1]))

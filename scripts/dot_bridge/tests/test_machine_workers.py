@@ -246,3 +246,32 @@ def test_status_shows_tokens_and_the_last_line(farm):
     shown = farm.good("list", name="w")["agents"][0]
     assert shown["usage_total"] == dict(input_tokens=20, cached_input_tokens=8, output_tokens=4)
     assert shown["last_line"].startswith("DONE")
+
+
+def test_cli_operates_machine_without_switching_provider(farm, capsys, monkeypatch):
+    from dot_bridge import gateway
+    from dot_bridge.cli import main
+
+    farm.add("m1")
+    config = farm.home / "config.toml"
+    config.write_text('model_provider = "openai"\n')
+    (farm.home / "models_cache.json").unlink()
+    monkeypatch.setattr(gateway, "_active", lambda root: True)
+    before = config.read_bytes()
+
+    def cli(*args):
+        assert main(["--codex-home", str(farm.home), "machine", *args, "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert cli("check", "m1")["ready"]
+    file = farm.folder / "prompt.txt"
+    file.write_text("first")
+    assert cli("run", "m1", "task", str(file))["submission"] == "confirmed"
+    until(lambda: cli("status", "m1")[0]["status"] == "completed", 20)
+    assert "message 1" in cli("answer", "m1", "task")["text"]
+    marker = farm.folder / "started"
+    file.write_text(f"COUNT {marker}\nSLEEP 60")
+    assert cli("send", "m1", "task", str(file))["submission"] == "confirmed"
+    until(marker.exists)
+    assert cli("kill", "m1", "task")["stopped"]
+    assert config.read_bytes() == before

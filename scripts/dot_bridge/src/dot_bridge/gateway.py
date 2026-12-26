@@ -48,6 +48,7 @@ from .analytics import _ensure_private_dir
 from .asb import DEFAULT_TURN_TIMEOUT_S, MIN_MODEL_CONTEXT_WINDOW, known_efforts
 from .auth import load_refresh_report
 from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, require_codex_credits
+from .gateway_client import _valid_proof, verified_connection
 from .errors import AuthError, BridgeError, ValidationError
 from .fileio import atomic_replace, atomic_write_text
 from .registry import process as bridge_env
@@ -788,16 +789,6 @@ def activity_proof(key: bytes, instance: str, nonce: str, stats: dict[str, Any])
     return hmac.digest(key, f"activity:{instance}:{nonce}:{payload}".encode(), "sha256").hex()
 
 
-def _valid_proof(health: Any, token: str, instance: str | None, nonce: str) -> bool:
-    if not isinstance(health, dict) or health.get("status") != "ok" or health.get("instance") != instance:
-        return False
-    if not isinstance(health.get("proof"), str) or not re.fullmatch("[0-9a-f]{64}", health["proof"]):
-        return False
-    key = hashlib.sha256(token.encode()).digest()
-    proof = hmac.digest(key, f"health:{instance or ''}:{nonce}".encode(), "sha256").hex()
-    return hmac.compare_digest(health.get("proof", ""), proof)
-
-
 def _probe(port: int, token: str | None, instance: str | None = None) -> dict[str, Any] | bool | None:
     """None means the listener was busy. Only a failed proof permits replacement."""
     if not token:
@@ -904,21 +895,13 @@ def managed_request(
     token = _reusable_token(home / ".dot_bridge" / "managed-token.txt")
     if not token:
         raise ValidationError("No managed gateway credential.")
-    nonce = secrets.token_hex(32)
-    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=min(timeout, 3))
+    return _gateway_request(record, token, path, timeout=timeout, body=body)
+
+
+def _gateway_request(record, token, path, *, timeout, body=None):
+    conn = None
     try:
-        conn.request("GET", "/healthz", headers={"X-Bridge-Challenge": nonce})
-        health = conn.getresponse()
-        data = health.read(65537)
-        if (
-            health.status != 200
-            or len(data) > 65536
-            or conn.sock is None
-            or not _valid_proof(json.loads(data), token, record["instance"], nonce)
-        ):
-            raise ValidationError("Gateway identity check failed. Run dot_bridge gateway status.")
-        conn.auto_open = False
-        conn.sock.settimeout(timeout)
+        conn = verified_connection(record, token, timeout)
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         payload = json.dumps(body).encode() if body is not None else None
         conn.request("POST" if body is not None else "GET", "/v1" + path, payload, headers)
@@ -932,7 +915,8 @@ def managed_request(
     except (http.client.HTTPException, OSError, ValueError, TypeError) as exc:
         raise ValidationError("Managed gateway request failed.") from exc
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def passthrough_health(port: int, instance: str) -> dict[str, bool]:
@@ -1070,10 +1054,29 @@ def _serve_record(home: Path, port: int) -> Path:
 
 
 @contextmanager
-def serving(home: Path, port: int):
-    """Let `gateway status` recognise this `serve` process on its port. The record holds only the process ID."""
+def serving(home: Path, port: int, *, config=None, token_files=()):
+    """Identify this foreground listener. A single-profile worker endpoint can also serve registered machines."""
     path = _serve_record(home, port)
-    atomic_write_text(path, json.dumps({"pid": os.getpid()}))
+    row = dict(pid=os.getpid())
+    if (
+        config
+        and config.host in ("127.0.0.1", "localhost")
+        and not config.allow_codex_credits
+        and (config.force_plane or config.default_plane) in ("worker", "room")
+        and config.fallback_plane in ("none", "room")
+        and len(config.principals) == 1
+        and not config.principals[0].profile
+        and len(token_files) == 1
+    ):
+        row.update(
+            port=port,
+            mode=config.force_plane or config.default_plane,
+            instance=None,
+            token_file=str(Path(token_files[0]).expanduser().resolve()),
+            token_sha256=config.principals[0].token_sha256,
+            settings=dict(worker_max=config.worker_max),
+        )
+    atomic_write_text(path, json.dumps(row), private=True)
     try:
         yield
     finally:
@@ -1754,6 +1757,7 @@ def manage(
     rotate_token: bool = False,
     expected_owner: str | None = None,
     if_idle: int | None = None,
+    machine_start: bool = False,
     maintenance: str | None = None,
     expected_instance: str | None = None,
     **options: Any,
@@ -1845,7 +1849,29 @@ def manage(
         opted_in = not token_only and options.get("allow_codex_credits") is True
         settings_env = environ
         ignored: list[str] = []
-        if token_only:
+        if machine_start:
+            if action != "start":
+                raise ValidationError("Machine gateway startup requires the start action.")
+            saved = _saved_settings(home)
+            require_dot_settings(saved)
+            if _active(root):
+                record = _read_record(root / "managed.json")
+                require_dot_settings(record)
+                require_dot_settings(record["settings"])
+                if not _probe(record["port"], _reusable_token(root / "managed-token.txt"), record["instance"]):
+                    raise BridgeError("The profile gateway did not answer its health check.", code="gateway_unhealthy")
+                return dict(running=True, healthy=True, settings=record["settings"], port=record["port"])
+            options = dict(saved)
+            mode = options.pop("mode", DEFAULT_MODE)
+            port = options.pop("port", None)
+            if port is None:
+                port = next((p for p in range(18426, 18541) if _port_free(p)), None)
+                if port is None:
+                    raise ValidationError(
+                        "No free machine gateway port. Configure one with dot_bridge gateway configure --port PORT."
+                    )
+            settings_env = {}
+        elif token_only:
             match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/v1", profile.get("base_url") or "")
             if not match or profile["backend"] != "dots":
                 raise ValidationError("gateway token requires this home's managed loopback provider.")
@@ -2060,7 +2086,7 @@ def manage(
             return out
         if not _port_free(settings.port):
             raise _port_in_use(settings.port, home)
-        if not wired:
+        if not wired and not machine_start:
             raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
         try:
             refresh_codex, source = locate_refresh_codex(settings.codex_bin)

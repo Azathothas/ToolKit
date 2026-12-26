@@ -215,3 +215,13 @@ def test_windows_host_generates_powershell_and_preserves_local_paths(tmp_path, m
         native = json.loads(subprocess.check_output([shell, "-NoProfile", "-Command", capture]))
         assert native[:5] == ["-F", str(config), "-o", "Port=2222", "box"]
         assert native[-2:] == ["-EncodedCommand", command]
+
+
+def test_prepare_can_repeat_with_its_verified_gateway_on_the_port(tmp_path, monkeypatch):
+    plan = remote_mcp.plan(tmp_path, "box", 18444, prepare=True)
+    monkeypatch.setattr(remote_mcp, "_port_free", lambda port: False)
+    token = next(tmp_path.rglob("*.token")).read_text()
+    monkeypatch.setattr(remote_mcp, "_probe", lambda port, key, instance: key == token)
+    assert remote_mcp.plan(tmp_path, "box", 18444, prepare=True)["serve"] == plan["serve"]
+    with pytest.raises(ValidationError):
+        remote_mcp.plan(tmp_path, "other", 18444, prepare=True)

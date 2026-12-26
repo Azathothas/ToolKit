@@ -132,7 +132,12 @@ OWNERS = {
             "fleet watch": "fleet watch docs",
             "fleet stop": "fleet stop docs",
             "machine": "machine list",
-            "machine add": "machine add build1 --ssh-config FILE",
+            "machine add": "machine add HOST --install-client",
+            "machine run": "machine run HOST NAME prompt.md",
+            "machine status": "machine status HOST",
+            "machine answer": "machine answer HOST NAME",
+            "machine send": "machine send HOST NAME next.md",
+            "machine kill": "machine kill HOST NAME",
             "machine list": "machine list --json",
             "machine check": "machine check build1",
             "machine remove": "machine remove build1",
@@ -570,6 +575,13 @@ Run `dot_bridge machine add build1` for a host of your own SSH configuration.
 Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a lease of this profile.
 
 `dot_bridge machine check build1` says what is missing and what to do.
+Register and check in one step with `dot_bridge machine add HOST --install-client`.
+Use `--ssh-program PROGRAM` for another OpenSSH client or `--ssh-config FILE` for a separate host list.
+The machine reuses a verified loopback worker gateway of this profile. A foreground `serve` with a single local
+principal and a raw `--token-file` also qualifies. Otherwise the profile can start a managed worker gateway.
+The local client keeps its provider.
+Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (quote the remote path).
+Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
 
 Then ask for

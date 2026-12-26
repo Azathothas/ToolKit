@@ -22,7 +22,7 @@ from .analytics import _ensure_private_dir
 from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
 from .errors import ValidationError
 from .fileio import atomic_write_bytes
-from .gateway import _port_free, _reusable_token
+from .gateway import _port_free, _probe, _reusable_token
 from .install_mcp import (
     DEFAULT_STARTUP_TIMEOUT_SEC,
     DEFAULT_TOOL_TIMEOUT_SEC,
@@ -597,11 +597,16 @@ def plan(
     identity = "\0".join([target, *machine] + (["windows"] if windows_host else []))
     if port is None:
         port = next((p for p in range(18441, 18541) if _port_free(p)), None)
-    if port is None or not 1024 <= port <= 65535 or not _port_free(port):
+    if port is None or not 1024 <= port <= 65535:
         raise ValidationError("Choose a free loopback --port between 1024 and 65535.")
     root = home / ".dot_bridge"
     target_id = hashlib.sha256(identity.encode()).hexdigest()[:24]
     token = root / f"remote-mcp-{port}-{target_id}.token"
+    running = not _port_free(port)
+    if running and not _probe(port, _reusable_token(token), None):
+        raise ValidationError(
+            "The loopback port is occupied. Choose a free --port or the port of this target's gateway."
+        )
     profile_id = hashlib.sha256(f"{os.path.normcase(str(home.resolve()))}\0{identity}".encode()).hexdigest()[:24]
     remote = f".dot-bridge-remote-{port}-{profile_id}"
     stage = ".incoming-" + secrets.token_hex(12)
@@ -738,11 +743,14 @@ export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.p
         serve_script = directory / ("serve" + suffix)
         connect_script = directory / ("connect" + suffix)
         _atomic_write_text(serve_script, data["serve"] + "\n")
-        _atomic_write_text(
-            connect_script,
-            transfer + " &&\n" + f"scp{options} {quote(str(setup))} {target}:{remote_script} &&\n" + tunnel + "\n",
-        )
+        stage_files = transfer + " &&\n" + f"scp{options} {quote(str(setup))} {target}:{remote_script}"
+        _atomic_write_text(connect_script, stage_files + " &&\n" + tunnel + "\n")
+        if running:
+            stage_script = directory / ("stage" + suffix)
+            _atomic_write_text(stage_script, stage_files + "\n")
+            data["stage_command"] = f"{local_shell} {quote(str(stage_script))}"
         data.update(
+            gateway_running=running,
             setup_file=str(setup),
             serve_command=f"{local_shell} {quote(str(serve_script))}",
             connect_command=f"{local_shell} {quote(str(connect_script))}",
@@ -760,9 +768,16 @@ def instructions(data: dict) -> str:
         ]
     else:
         lines += [
-            "Start the loopback gateway in one local terminal.\n" + data["serve_command"],
+            "The loopback gateway is already running."
+            if data["gateway_running"]
+            else "Start the loopback gateway in one local terminal.\n" + data["serve_command"],
             "In another local terminal, transfer the setup files and keep the SSH tunnel open.\n"
-            + data["connect_command"],
+            + data["connect_command"]
+            + (
+                "\nIf the tunnel is already open, just stage the files:\n" + data["stage_command"]
+                if data["gateway_running"]
+                else ""
+            ),
             "In the remote login shell, load the dedicated Codex home and start Codex.\n"
             + data["activate"]
             + "\ncodex",

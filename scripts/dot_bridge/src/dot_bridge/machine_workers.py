@@ -204,12 +204,14 @@ class MachineWorkers:
         from .hosts import checked_model
         from .model_health import selected_default
 
-        machines.require_gateway(self.home)
+        gateway = machines.require_gateway(self.home)
         if not dot_limits.forced():
             dot_limits.admit(self.home)
         model = args.get("model") or selected_default(self.home, agent_spec.DEFAULT_MODEL)
         effort = args.get("effort") or self.team.default_effort
-        model, effort = checked_model(self.home, model, effort, explicit=bool(args.get("effort")))
+        model, effort = checked_model(
+            self.home, model, effort, explicit=bool(args.get("effort")), gateway_port=gateway["port"]
+        )
         return dict(model=model, effort=effort, preferred="model" not in args)
 
     def _check_spawn(self, args):
@@ -236,7 +238,7 @@ class MachineWorkers:
         if workdir and not workdir.startswith(("/", "~/")):
             raise ValidationError("workdir must be an absolute path on the machine, or start with ~/.")
 
-    def spawn(self, args, ctx):
+    def spawn(self, args, ctx, *, wait_for_submission=False):
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
@@ -278,7 +280,7 @@ class MachineWorkers:
             turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"))
             box["row"] = row
         self._submit(row, turn, args["prompt"], False)
-        return self._reply(row, turn, ctx, first=True)
+        return self._reply(row, turn, ctx, first=True, wait_for_submission=wait_for_submission)
 
     def _add_turn(self, row, text, key, timeout_s):
         import psutil
@@ -390,9 +392,11 @@ class MachineWorkers:
         except BridgeError:
             pass  # The worker was closed meanwhile.
 
-    def _reply(self, row, turn, ctx, *, first=False):
+    def _reply(self, row, turn, ctx, *, first=False, wait_for_submission=False):
         """Answer when the machine has the turn, or after a while with the submission still under way."""
         thread = self.jobs[turn["id"]]
+        if wait_for_submission:
+            thread.join()  # A one-shot CLI has no background sender after it exits.
         end = time.monotonic() + REPLY_S
         while thread.is_alive() and time.monotonic() < end and not ctx.cancel_event.is_set():
             thread.join(0.2)
@@ -413,7 +417,7 @@ class MachineWorkers:
         view["next_call"] = dict(tool="worker_wait", arguments=dict(names=[row["name"]]))
         return view
 
-    def send(self, args, ctx):
+    def send(self, args, ctx, *, wait_for_submission=False):
         if args.get("steer"):
             raise ValidationError("A machine worker cannot be steered. Send a follow-up, or set interrupt=true.")
         _refuse(args, SEND_FIELDS, "worker_send")
@@ -448,7 +452,7 @@ class MachineWorkers:
                     self._answer_path(old).unlink(missing_ok=True)
                     row["turns"].remove(old)
         self._submit(row, turn, args["message"], args.get("interrupt") is True)
-        return self._reply(row, turn, ctx)
+        return self._reply(row, turn, ctx, wait_for_submission=wait_for_submission)
 
     # --- what the machine says
 
@@ -1112,3 +1116,46 @@ def call(team, action, args, ctx, *, commands=True):
 def _closed(mine, team, name):
     row = _read(mine._path(name))
     return bool(row and row.get("closed_at") and row["custody"] == mine._custody() and not team._path(name).exists())
+
+
+def cli_command(home, args):
+    from types import SimpleNamespace
+
+    from .agents import AgentTeam
+    from .machine_link import ANSWER_CAP
+    from .sessions import validate_project_id
+
+    machines.machine(home, args.name)
+    team = AgentTeam(home, lambda: None, max_chars=ANSWER_CAP)
+    workers = MachineWorkers.of(team)
+    ctx = SimpleNamespace(cancel_event=threading.Event())
+    action = args.machine_action
+    try:
+        if action == "status":
+            rows = [row for row in workers.rows() if row["machine"] == args.name]
+            return [workers.view(row) for row in workers._fresh(rows)]
+        params = dict(name=validate_project_id(args.worker))
+        if action in ("run", "send"):
+            try:
+                prompt = args.prompt_file.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                raise ValidationError(f"Cannot read prompt file: {exc}") from None
+            if not prompt.strip():
+                raise ValidationError("The prompt file is empty.")
+        if action == "run":
+            params.update(environment="machine", machine=args.name, prompt=prompt)
+            params.update({key: getattr(args, key) for key in ("workdir", "model", "effort") if getattr(args, key)})
+            return workers.spawn(params, ctx, wait_for_submission=True)
+        row = workers._current(params)
+        if row["machine"] != args.name:
+            raise ValidationError(f"Worker {args.worker} belongs to another machine.")
+        params["expected_generation_id"] = row["id"]
+        if action == "send":
+            return workers.send(dict(params, message=prompt), ctx, wait_for_submission=True)
+        if action == "answer":
+            return workers.result(params, ctx)
+        if any(turn["state"] in ("preparing", "sending") for turn in _active(row)):
+            raise ValidationError("A submission is still pending. Check status before stopping it.")
+        return machines.call(home, args.name, "stop", dict(worker=row["id"]), timeout=CLOSE_S)
+    finally:
+        team.close()

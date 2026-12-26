@@ -328,7 +328,7 @@ def test_check_reads_the_ssh_server_and_logind_settings(tmp_path, monkeypatch):
 
 @linux
 @pytest.mark.parametrize("honest", [True, False])
-def test_client_install_checks_the_digest(place, monkeypatch, honest):
+def test_client_install_checks_the_digest(place, monkeypatch, honest, capsys):
     release = place.folder / "release"
     release.mkdir()
     files = []
@@ -346,11 +346,32 @@ def test_client_install_checks_the_digest(place, monkeypatch, honest):
             item["url"] = f"http://127.0.0.1:{web.server_port}/{item['name']}.tgz"
         monkeypatch.setattr(machines, "CLIENT_FILES", {os.uname().machine: files})
         ssh = make_ssh(place.folder)
-        monkeypatch.setattr(machines, "_ssh", lambda: ssh)
         host = make_host(place.folder, "m1", client=False, companion=False)
-        machines.add(place.home, "m1", ssh_config=place.folder / "ssh_config", directory="~/dir")
-        place.supervisor = LocalSupervisor(place.home)
-        report = machines.check(place.home, "m1", install=True)
+
+        def ensure(home, **kwargs):
+            if not place.supervisor:
+                place.supervisor = LocalSupervisor(home)
+
+        monkeypatch.setattr(machines, "ensure_supervisor", ensure)
+        config = place.home / "config.toml"
+        config.write_text('model_provider = "openai"\n')
+        args = [
+            "--codex-home",
+            str(place.home),
+            "machine",
+            "add",
+            "m1",
+            "--ssh-program",
+            ssh,
+            "--ssh-config",
+            str(place.folder / "ssh_config"),
+            "--install-client",
+            "--json",
+        ]
+        assert cli.main(args) == (0 if honest else 1)
+        report = json.loads(capsys.readouterr().out)
+        assert report["registered"] and machines.machine(place.home, "m1")["ssh"] == ssh
+        assert config.read_text() == 'model_provider = "openai"\n'
         if honest:
             assert report["ready"] and report["client_version"] == "7.7.7", report
             assert str(host) in report["client"]
@@ -623,3 +644,45 @@ def test_a_session_without_machines_loads_no_event_loop():
     code = "import sys, dot_bridge.machine_workers; print('asyncio' in sys.modules, 'psutil' in sys.modules)"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "False False"
+
+
+@linux
+def test_foreground_worker_gateway_serves_a_machine(place, monkeypatch):
+    from dot_bridge import gateway
+    from types import SimpleNamespace
+
+    register(place, "a", "c" * 64)
+    root = place.home / ".dot_bridge"
+    for name in ("managed.json", "managed-token.txt", "gateway-settings.json"):
+        (root / name).unlink()
+    # Standalone serve challenges have no managed instance.
+    place.gateway.instance = ""
+    token = place.folder / "gateway token"
+    token.write_text(place.gateway.token)
+    cfg = SimpleNamespace(
+        host="127.0.0.1",
+        principals=[
+            SimpleNamespace(profile=None, token_sha256=machines.hashlib.sha256(token.read_bytes()).hexdigest())
+        ],
+        force_plane=None,
+        default_plane="worker",
+        allow_codex_credits=False,
+        fallback_plane="none",
+        worker_max=4,
+    )
+    cfg.allow_codex_credits = True
+    with gateway.serving(place.home, place.gateway.port, config=cfg, token_files=[token]):
+        assert machines.foreground_gateway(root) is None
+    cfg.allow_codex_credits = False
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Started another gateway")
+
+    monkeypatch.setattr(gateway, "manage", unexpected)
+    with gateway.serving(place.home, place.gateway.port, config=cfg, token_files=[token]):
+        assert machines.require_gateway(place.home)["port"] == place.gateway.port
+        assert machines.gateway_catalog(place.home, place.gateway.port)
+        place.supervisor = LocalSupervisor(place.home)
+        status, body = ask(place, "POST", "/v1/responses", "c" * 64, b"work")
+        assert status == 200 and b"model says work" in body
+    assert not list(root.glob("serve-*.json"))

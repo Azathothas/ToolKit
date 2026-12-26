@@ -112,7 +112,9 @@ class Gateway:
                     key = hashlib.sha256(outer.token.encode()).digest()
                     text = f"health:{outer.instance}:{self.headers.get('X-Bridge-Challenge')}"
                     proof = hmac.digest(key, text.encode(), "sha256").hex()
-                    return self.send(200, dict(status="ok", instance=outer.instance, proof=proof))
+                    return self.send(
+                        200, dict(status="ok", proof=proof, **({"instance": outer.instance} if outer.instance else {}))
+                    )
                 outer.seen.append((self.path, dict(self.headers), b""))
                 return self.send(200, dict(models=CATALOG))
 

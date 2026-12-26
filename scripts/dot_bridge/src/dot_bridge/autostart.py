@@ -8,7 +8,7 @@ from . import user_scheduler as scheduler
 from .distribution import installed_command
 from .errors import ValidationError
 from .gateway import _saved_settings, _wired, manage
-from .machines import keep_supervisor
+from .machines import keep_supervisor, load as registered_machines, require_gateway
 from .updater import gateway_info
 
 
@@ -27,6 +27,8 @@ class Gateway:
         keep_supervisor(home)
         port = _saved_settings(home).get("port")
         if not port or not _wired(home, port):
+            if registered_machines(home):
+                return dict(machine_gateway=require_gateway(home))
             return {"refused": True, "reason": "Profile no longer uses its pinned gateway."}
         status = gateway_info(home, launcher)
         if status["running"]:
@@ -42,7 +44,7 @@ class Gateway:
     @staticmethod
     def require_ready(home, launcher):
         port = _saved_settings(home).get("port")
-        if not port or not _wired(home, port) or not launcher.is_file():
+        if not launcher.is_file() or not ((port and _wired(home, port)) or registered_machines(home)):
             raise ValidationError("Configure the profile's pinned gateway and installed launcher first.")
         status = gateway_info(home, launcher)
         if status["running"] and not status["owned"]:

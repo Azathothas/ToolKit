@@ -163,6 +163,39 @@ def read_json(path):
         return {}
 
 
+def foreground_token(row):
+    """Only a raw file bearer matching the serving principal can leave this PC's relay."""
+    try:
+        with Path(row["token_file"]).open(encoding="utf-8-sig") as stream:
+            text = stream.read(65537)
+        tokens = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        if len(text) <= 65536 and len(tokens) == 1 and re.fullmatch(r"[!-~]+", tokens[0]):
+            if hashlib.sha256(tokens[0].encode()).hexdigest() == row["token_sha256"]:
+                return tokens[0]
+    except (KeyError, ValueError, OSError):
+        pass
+    return None
+
+
+def foreground_gateway(root):
+    for path in sorted(root.glob("serve-*.json")):
+        row = read_json(path)
+        if not row.get("token_file") or not foreground_token(row):
+            continue
+        # A crashed foreground server can leave its record behind. Check the actual listener.
+        import psutil
+
+        try:
+            if any(
+                c.status == psutil.CONN_LISTEN and c.laddr.port == row["port"] and c.laddr.ip == "127.0.0.1"
+                for c in psutil.Process(row["pid"]).net_connections(kind="tcp4")
+            ):
+                return row
+        except (KeyError, ValueError, OSError, psutil.Error):
+            continue
+    return None
+
+
 def outcome_path(root, name, turn):
     """The last typed refusal of a turn. The machine's name is part of it, so no machine can write for another."""
     return root / "outcomes" / f"{hashlib.sha256(name.encode()).hexdigest()[:16]}-{turn}.json"
