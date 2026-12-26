@@ -203,7 +203,8 @@ REAL_DEADLINES = lifecycle.guest_deadline, lifecycle.grant_deadline
 
 
 @pytest.mark.parametrize("left", [1500, 600, 120])
-def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypatch, left):
+@pytest.mark.parametrize("before_dispatch", [False, True])
+def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypatch, left, before_dispatch):
     """The real visit of the timer. The service answers everything except the renewal."""
     end, copies = int(guest.now) + left, []
     row = guest.m.record(HANDLE)
@@ -220,12 +221,23 @@ def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypat
         copies.append(guest.now)
         return {"verified_at": guest.now, "files": 1}
 
+    if before_dispatch:
+        real_proof = lifecycle.proof
+
+        def first_look(*args, **kwargs):
+            monkeypatch.setattr(lifecycle, "proof", real_proof)
+            raise AsbRpcError("Unavailable", rpc_code="UNAVAILABLE", status_code=503)
+
+        monkeypatch.setattr(lifecycle, "proof", first_look)
     guest.m.asb.unary.side_effect = answer
     monkeypatch.setattr(lifecycle, "guest_deadline", REAL_DEADLINES[0])
     monkeypatch.setattr(lifecycle, "grant_deadline", REAL_DEADLINES[1])
     monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
     compute_maintenance.Visits(lambda: guest.m).visit(HANDLE, guest.m.record(HANDLE))
-    assert len(copies) == 1 and guest.member["timer"]["failed"]["step"] == "renewal"
+    assert len(copies) == 1 and guest.member["timer"]["failed"]["step"] == "renewal", (
+        guest.member["timer"],
+        guest.member["renewal"],
+    )
 
 
 def reboot(guest):
