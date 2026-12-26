@@ -267,7 +267,11 @@ sys.stdin.readline()
 for n in range(count):
     time.sleep(rnd.random() / 25)  # A waiting process looks for the lock every 50 ms. Without a pause one keeps it.
     rows = read()
-    out["broken"] += [h for h, row in mine.items() if plain(rows.get(h)) != row]
+    if wrong := {h: rows.get(h) for h, row in mine.items() if plain(rows.get(h)) != row}:
+        again = m.records()
+        still = sum(plain(again.get(h)) != mine[h] for h in wrong)
+        absent = sum(row is None for row in wrong.values())
+        out["broken"].append(dict(turn=n, rows=len(rows), mine=len(mine), absent=absent, wrong=len(wrong), still=still))
     others = plain({h: row for h, row in rows.items() if h not in mine})
     out["others_wrote"] += seen is not None and others != seen  # Between two writes of this process.
     seen = others
