@@ -116,6 +116,7 @@ def test_a_build_outlives_a_program_that_holds_its_journal_for_ten_seconds(tmp_p
     assert json.loads(pending.read_text(encoding="utf-8"))["fingerprint"]
     assert 10 <= sum(waited) < 60
 
+
 def test_held_worker_file_frees_the_shared_lock_before_other_sessions_give_up(tmp_path, held):
     team = agents.AgentTeam(tmp_path, lambda: None, result_root=tmp_path)
     try:
