@@ -26,7 +26,17 @@ from test_limit_wait import until
 from test_provider_bridge import fixture
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import affinity, dot_limits, http_server, pool, profiles, provider_bridge, replay, worker_plane
+from dot_bridge import (
+    affinity,
+    dot_limits,
+    http_server,
+    pool,
+    profiles,
+    provider_bridge,
+    replay,
+    runtime_env,
+    worker_plane,
+)
 from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
@@ -285,6 +295,8 @@ def h(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, "CIRCUIT_WAIT_S", 0.3)
     monkeypatch.setattr(replay, "READER_GRACE_S", 0.5)
     monkeypatch.setattr(provider_bridge, "PAUSE_WAIT_S", 0.3)
+    # A gateway that manages the model list of the client asks this at its start. On a busy Windows PC it takes seconds.
+    runtime_env.codex_package_roots()
     server = Gateway(tmp_path, monkeypatch)
     try:
         yield server
