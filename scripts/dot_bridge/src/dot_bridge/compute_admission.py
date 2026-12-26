@@ -2221,10 +2221,14 @@ def connect(manager, args, *, attempt=0):
         program = getattr(args, "as_json", False) or captured
         standing = not program and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
+        proven = member.get("admission_revision", 0)
         with state(manager, worker):
             row = manager.record(worker)
             local(manager, worker, row)
             member = row["compute"]
+            if member.get("admission_revision", 0) != proven:
+                # Somebody saw a restart or a refusal after this proof. It is no reason to let a login in any more.
+                raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
             way = selected(manager.home, args.route)
             bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
             verification_route = "auto" if bulk else args.route
