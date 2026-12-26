@@ -1641,6 +1641,15 @@ class Environments:
                         and not stored.get("discard_ack")
                     ):
                         raise BridgeError("The retirement decision has changed.", code="environment_unverified")
+                elif previous.get("saved_source") != (row.get("compute") or {}).get("saved_source"):
+                    # Only a fresh retirement request may introduce a guard. Ordinary writes preserve it.
+                    if (
+                        previous.get("saved_source") is not None
+                        or not isinstance(row, LeaseRow)
+                        or before != "running"
+                        or row.get("state") != "cleanup_pending"
+                    ):
+                        raise BridgeError("The saved retirement check has changed.", code="environment_unverified")
                 elif before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
                     row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row

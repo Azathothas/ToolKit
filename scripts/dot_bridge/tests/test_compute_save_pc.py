@@ -335,3 +335,23 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
         assert pc.manager.record(HANDLE)["state"] == "running"
         assert not pc.manager.record(HANDLE)["compute"].get("skip_final_copy")
         assert pc.manager.gc(recheck=HANDLE, compute_only=True) == {"active": [HANDLE]}
+
+
+def test_stale_registry_write_cannot_drop_a_pending_save_check(pc):
+    from dot_bridge import compute_lifecycle
+    from dot_bridge.errors import BridgeError
+
+    stale = dict(pc.manager.record(HANDLE))
+    guard = {"token": "a" * 32, "sha256": "b" * 64}
+    compute_lifecycle.request_retirement(pc.manager, HANDLE, False, saved_source=guard)
+    with pytest.raises(BridgeError):
+        pc.manager._store(HANDLE, stale)
+    pending = pc.manager.record(HANDLE)
+    assert pending["state"] == "cleanup_pending" and pending["compute"]["saved_source"] == guard
+    stale_pending = dict(pc.manager.record(HANDLE))
+    pending["state"] = "running"
+    pending["compute"].pop("saved_source")
+    pc.manager._store(HANDLE, pending, cancel_saved_retirement=guard)
+    with pytest.raises(BridgeError):
+        pc.manager._store(HANDLE, stale_pending)
+    assert pc.manager.record(HANDLE)["state"] == "running"
