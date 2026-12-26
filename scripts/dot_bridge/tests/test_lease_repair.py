@@ -873,6 +873,65 @@ def test_a_visit_renews_before_work_that_can_outlast_the_grant(running, monkeypa
     assert sum("Resume" in call.args[0] for call in m.asb.unary.call_args_list) == 1
 
 
+@pytest.fixture
+def cut_off(running, monkeypatch):
+    """The PC wakes with this much left of the grant, and its network is not there yet."""
+    m, seen = running.m, []
+    monkeypatch.setattr(m, "_check_lease", lambda *a, **k: seen.append(m.record(HANDLE)["compute"]["grant"]))
+    visits = maintenance.Visits(lambda: m)
+
+    def wake(left, fault):
+        row = m.record(HANDLE)
+        row["compute"].update(guest_options={}, ttl_seconds=30_000, grant=running.now[0] + left, renewal={})
+        m._store(HANDLE, row)
+        m.asb.unary.side_effect = fault
+        return row
+
+    def visit():
+        visits.visit(HANDLE, m.record(HANDLE))
+
+    return SimpleNamespace(m=m, seen=seen, visits=visits, wake=wake, visit=visit, now=running.now)
+
+
+@pytest.mark.parametrize("lost", ["request", "answer"])
+def test_no_long_work_begins_while_the_renewal_fails(cut_off, lost):
+    """75 minutes are left, and a repair and a copy can take 90. Nothing renews meanwhile."""
+    row = cut_off.wake(4500, None)
+    fault = httpx.ConnectError("no route")
+    cut_off.m.asb.unary.side_effect = (
+        fault
+        if lost == "request"
+        else lambda method, *a, **k: {} if "Resume" in method else (_ for _ in ()).throw(fault)
+    )
+    for pause in (10, 20, 40, 60, 60):
+        cut_off.visit()
+        assert not cut_off.seen and abs(cut_off.visits.due[HANDLE] - time.time() - pause) < 2
+        cut_off.now[0] += pause
+    timer = cut_off.m.record(HANDLE)["compute"]["timer"]
+    assert timer["failed"]["step"] == "renewal"  # `status` shows why the timer waits.
+    cut_off.m.asb.unary.side_effect = lambda method, *a, **k: {} if "Resume" in method else spec(row, 31_600)
+    cut_off.visit()
+    assert cut_off.seen == [31_600] and HANDLE not in cut_off.visits.due
+
+
+@pytest.mark.parametrize(
+    "left, fault, why",
+    [
+        (1500, httpx.ConnectError("no route"), "the outputs are copied in the last half hour"),
+        (4500, AsbRpcError("no", rpc_code="PERMISSION_DENIED", status_code=403), "another try cannot help"),
+        (4500, "stop", "its user ends it"),
+    ],
+    ids=["emergency", "refused", "stop"],
+)
+def test_the_work_goes_on_although_the_renewal_failed(cut_off, left, fault, why):
+    if fault == "stop":
+        cut_off.m._stop_request(HANDLE).write_text("1")
+        fault = httpx.ConnectError("no route")
+    cut_off.wake(left, fault)
+    cut_off.visit()
+    assert len(cut_off.seen) == 1, why
+
+
 def test_a_restarted_machine_whose_last_step_failed_is_tried_again(machine, monkeypatch):
     """The last step finds no tick of the timer (R8). The pass ends incomplete, and a later visit begins another one."""
     real = admission.lease_timer_check
