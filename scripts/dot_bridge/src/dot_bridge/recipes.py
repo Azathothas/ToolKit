@@ -532,7 +532,7 @@ Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forward
 Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.
 Keep private keys on the operator PC. Renew before the one-year certificate expires.
 
-Run the setup block on the remote host. Compare the printed bundle digest and probe the authenticated endpoint.
+Source the staged setup file in the remote login shell. The plan prints its path. Compare the printed bundle digest and probe the authenticated endpoint.
 The server stamp covers the protocol. Repeat the transfer to check current remote bytes.
 
 Keep credentials out of chat. Stop on a digest mismatch.

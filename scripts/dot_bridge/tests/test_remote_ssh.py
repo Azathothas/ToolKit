@@ -168,3 +168,14 @@ def test_transfer_repeats_only_the_first_connection(tmp_path, failures):
     subprocess.run(command, capture_output=True, timeout=60)
     calls = [line.split()[0] for line in log.read_text().splitlines()]
     assert calls == (["ssh", "ssh"] if failures == 2 else ["ssh", "ssh", "scp", "scp", "scp"])
+
+
+@pytest.mark.parametrize("prepare", [False, True])
+def test_terminal_plan_keeps_setup_in_a_file(tmp_path, capsys, prepare):
+    args = ["--codex-home", str(tmp_path), "remote-mcp", "box", "--port", "18444"]
+    assert main(args + (["--prepare"] if prepare else [])) == 0
+    out = capsys.readouterr().out
+    assert len(out) < 3000
+    script = next(tmp_path.rglob("setup.sh"))
+    assert str(script) in out and "_install_remote(" in script.read_text()
+    assert list(tmp_path.rglob("*.token")) or not prepare

@@ -3330,6 +3330,7 @@ def main(argv: list[str] | None = None) -> int:
                 ssh_port=args.ssh_port,
                 ssh_options=args.ssh_option,
                 connect_timeout=args.connect_timeout,
+                script_files=not args.as_json,
             )
             _emit(data if args.as_json else instructions(data), as_json=args.as_json)
             return 0

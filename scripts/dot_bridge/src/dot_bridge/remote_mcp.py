@@ -546,6 +546,7 @@ def plan(
     ssh_port: int | None = None,
     ssh_options=(),
     connect_timeout: int | None = None,
+    script_files: bool = False,
 ) -> dict:
     match = re.fullmatch(rf"((?:{_USER}@)?{_HOST})(?::({_PORT}))?", target)
     if not match:
@@ -651,7 +652,7 @@ BRIDGE_SETUP
 export CODEX_HOME="$HOME/{remote}" &&
 export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.pem"
 """
-    return {
+    data = {
         "port": port,
         "documentation_sha256": bundle_hash,
         "prepare": f"{bridge} remote-mcp {again} --prepare",
@@ -661,21 +662,41 @@ export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.p
         "tunnel": tunnel,
         "remote_setup": remote_setup,
     }
+    if script_files:
+        _ensure_private_dir(root)
+        directory = Path(tempfile.mkdtemp(prefix="remote-plan-", dir=root))
+        setup = directory / "setup.sh"
+        _atomic_write_text(setup, remote_setup)
+        remote_script = f"{remote}/setup-{stage.removeprefix('.incoming-')}.sh"
+        local_shell = "pwsh -NoProfile -File" if os.name == "nt" else "sh"
+        suffix = ".ps1" if os.name == "nt" else ".sh"
+        serve_script = directory / ("serve" + suffix)
+        connect_script = directory / ("connect" + suffix)
+        _atomic_write_text(serve_script, data["serve"] + "\n")
+        _atomic_write_text(
+            connect_script,
+            transfer + " &&\n" + f"scp{options} {_quote(str(setup))} {target}:{remote_script} &&\n" + tunnel + "\n",
+        )
+        data.update(
+            setup_file=str(setup),
+            serve_command=f"{local_shell} {_quote(str(serve_script))}",
+            connect_command=f"{local_shell} {_quote(str(connect_script))}",
+            activate=f". ./{remote_script}",
+        )
+    return data
 
 
 def instructions(data: dict) -> str:
-    first = "Local token: " + data["token_status"]
+    lines = ["Remote setup script: " + data["setup_file"]]
     if data["token_status"] == "preview":
-        first = "Prepare the local token and TLS certificate with OpenSSL\n" + data["prepare"]
-    return "\n\n".join(
-        [
-            first,
-            "Local terminal 1\n" + data["serve"],
-            "Local terminal 2 (stage the public CA, token and skill, then keep the TLS relay and SSH open)\n"
-            + data["transfer"]
-            + " &&\n"
-            + data["tunnel"],
-            "Alternatively use the SSH host on your tailnet and keep the forward loopback-only.",
-            "Remote POSIX shell (dedicated Codex home)\n" + data["remote_setup"],
+        lines += ["Prepare the local token and TLS certificate, then follow the printed commands.\n" + data["prepare"]]
+    else:
+        lines += [
+            "Start the loopback gateway in one local terminal.\n" + data["serve_command"],
+            "In another local terminal, transfer the setup files and keep the SSH tunnel open.\n"
+            + data["connect_command"],
+            "In the remote login shell, load the dedicated Codex home and start Codex.\n"
+            + data["activate"]
+            + "\ncodex",
         ]
-    )
+    return "\n\n".join(lines)
