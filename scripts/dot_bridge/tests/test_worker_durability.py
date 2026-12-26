@@ -788,6 +788,36 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     assert (closed["status"], closed["container"]) == ("closed", "stopped")
 
 
+@pytest.mark.parametrize("slot_taken", [False, True])
+def test_a_later_look_after_the_janitor_still_ends_the_worker(managed_client, managed, monkeypatch, slot_taken):
+    """The next look of the worker found no record of the pool. It took this for "nothing to do", wrote that over its own
+    proof of the archive, and the name and the slot stayed taken for a day."""
+    from dot_bridge.dots_workers import release_dot_workers
+
+    d = managed_client
+    monkeypatch.setattr(d.team, "_start_cleaner", lambda: None)
+    stuck_container(d, managed)
+    row = json.loads(d.team._path("ci").read_text(encoding="utf8"))
+    assert row["released"] == {"remote_archive": "confirmed", "container": "still_running"}
+    pool = d.team._pool
+    managed.asb.stopped.update(managed.asb.container_of.values())
+    pool.gc(older_than_s=0, managed_older_than_s=0)
+    assert not pool.list_registry()
+    if slot_taken:  # Then the pool says so, and that is no proof of a stop.
+        held = {"remote_archive": "pending", "reservation": "held", "reason": "reserved"}
+        monkeypatch.setattr(pool, "_unbound_archive", lambda khash: dict(held))
+        seen = release_dot_workers(pool, row)
+        assert seen == {"remote_archive": "pending", "reservation": "held"}
+        return
+    for _ in range(2):
+        seen = release_dot_workers(pool, row)
+        assert (seen["remote_archive"], seen["container"]) == ("confirmed", "stopped")
+        row["released"] = seen
+    closed = tool(d, "close", name="ci")["structuredContent"]
+    assert (closed["status"], closed["container"]) == ("closed", "stopped")
+    assert d.team._container_lock().holder() is None
+
+
 @pytest.mark.parametrize("stopped", [False, True])
 def test_a_janitor_during_the_close_keeps_the_confirmed_archive(managed_client, managed, monkeypatch, stopped):
     from dot_bridge import worker_plane

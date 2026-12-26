@@ -2137,6 +2137,7 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
     # An older close kept only the row and no record of its lost reply's source: nothing can be matched to
     # it, so it settles as unknown (final) and nothing is archived.
     trimmed = settleable and previous.get("remote_archive") == "unknown" and not earlier and not row.get("turns")
+    managed = (row.get("environment") or {}).get("mode") == "managed"
     helpers = [n for n in row.get("helpers") or [] if n not in row.get("released_names", ())]
     refs = [*earlier, *(ref for name in helpers for ref in _fork_refs(row, name))]
     settled = settle_forks(pool, refs) if settleable else None
@@ -2145,6 +2146,10 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
         res = pool.release(
             worker_key(row, name), verify_container_s=verify_container_s, binding=(row.get("workers") or {}).get(name)
         )
+        if managed and res == {"remote_archive": "not_needed"} and previous.get("remote_archive") == "confirmed":
+            # An earlier close archived it. The janitor forgets a worker only after it verified the stop and returned the
+            # slot, and a slot that is still taken would be in this answer. Without this the proof of the row got lost.
+            res = {"remote_archive": "confirmed", "container": "stopped"}
         data = row.get("_diagnostics", {}).get(name)
         if data is not None:
             data["close_ms"] = data.get("close_ms", 0) + _elapsed_ms(before)
