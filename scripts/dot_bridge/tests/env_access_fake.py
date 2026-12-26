@@ -25,9 +25,9 @@ def env_access_exec(asb: Any, fs: dict[str, bytes], argv: list[str]) -> dict[str
     """The result for an env_access command, or None when `argv` is something else."""
     dirs: set[str] = asb.__dict__.setdefault("fake_dirs", set())
     modes: dict[str, str] = asb.__dict__.setdefault("fake_modes", {})
-    if argv[:3] == ["mktemp", "-d", "--"] and argv[3].endswith("XXXXXXXXXX"):
+    if argv[:3] == ["bash", "-c", ea.PUT_STAGE_SCRIPT] and argv[-1].endswith("XXXXXXXXXX"):
         asb.tmp_seq += 1
-        path = argv[3][:-10] + f"{asb.tmp_seq:010d}"
+        path = argv[-1][:-10] + f"{asb.tmp_seq:010d}"
         dirs.add(path)
         return {**OK, "stdout": path + "\n"}
     if argv[:2] != ["bash", "-c"]:
@@ -46,6 +46,9 @@ def env_access_exec(asb: Any, fs: dict[str, bytes], argv: list[str]) -> dict[str
         if target not in fs and mode:
             modes[target] = mode
         fs[target] = fs.pop(f)
+        for part in [p for p in fs if p.startswith(stage + "/")]:
+            del fs[part]
+        dirs.discard(stage)
         return OK
     if script == ea.STAT_SCRIPT:
         (path,) = args

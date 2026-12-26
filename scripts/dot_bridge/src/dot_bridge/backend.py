@@ -843,8 +843,8 @@ class DotsBackendClient:
     def get_dot_messaging_room(self, dot_id: str) -> dict[str, Any]:
         return self.request_json("GET", BACKEND_PATHS["dot_room"].format(dot=_q(dot_id)))
 
-    def resolve_dot(self, name_or_id: str | None = None, *, use_cache: bool = True) -> tuple[dict[str, Any], str]:
-        """Resolve a Dot by display name, id, or primary default, returning (dot, room_id)."""
+    def _select_dot(self, name_or_id: str | None, *, use_cache: bool = True) -> tuple[dict[str, Any], str | None]:
+        """Select the Dot and carry through a room ID if the primary lookup supplied one."""
         dots = self.list_dots(use_cache=use_cache)
         matches: list[dict[str, Any]]
         if name_or_id:
@@ -888,7 +888,13 @@ class DotsBackendClient:
                 details={"arguments": ["dot"]},
             )
 
-        dot = matches[0]
+        return matches[0], None
+
+    def resolve_dot(self, name_or_id: str | None = None, *, use_cache: bool = True) -> tuple[dict[str, Any], str]:
+        """Resolve a Dot by display name, id, or primary default, returning (dot, room_id)."""
+        dot, primary_room = self._select_dot(name_or_id, use_cache=use_cache)
+        if primary_room:
+            return dot, primary_room
         dot_id = str(dot["id"])
         cache_key = f"dot_room:{dot_id}"
         if use_cache:
@@ -1655,7 +1661,7 @@ class DotsBackendClient:
         include_cloud: bool = False,
         include_shareable_computers: bool = True,
     ) -> dict[str, Any]:
-        dot, _ = self.resolve_dot(dot_name)
+        dot, _ = self._select_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         res = self._computer_inventory(dot_id, include_cloud, include_shareable_computers)
         return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}

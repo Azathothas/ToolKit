@@ -280,3 +280,37 @@ def test_push_and_pull_round_trip_through_the_new_protocol(tmp_path):
     dest = Path(tmp_path / "back.bin")
     assert access.pull("/workspace/deep/file.bin", dest)["parts"] == 5 and dest.read_bytes() == src.read_bytes()
     assert not staging_left(asb)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Uses the Linux container's GNU utilities.")
+def test_remote_upload_scripts_publish_and_clean_in_one_call(tmp_path):
+    import subprocess
+
+    target = tmp_path / "new directory" / "a $file"
+    prefix = str(target.parent / ".dot_bridge-partial.")
+    stage = Path(
+        subprocess.check_output(
+            ["bash", "-c", ea.PUT_STAGE_SCRIPT, "_", str(target.parent), prefix + "XXXXXXXXXX"], text=True
+        ).rstrip("\n")
+    )
+    assert stage.stat().st_mode & 0o777 == 0o700
+    (stage / "p.000000").write_bytes(b"ab")
+    (stage / "p.000001").write_bytes(b"cd")
+    target.write_bytes(b"old")
+    target.chmod(0o640)
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            ea.PUT_FINALIZE_SCRIPT,
+            "_",
+            str(stage),
+            str(target),
+            hashlib.sha256(b"abcd").hexdigest(),
+            "2",
+            "",
+        ],
+        check=True,
+    )
+    assert target.read_bytes() == b"abcd" and target.stat().st_mode & 0o777 == 0o640
+    assert not stage.exists()

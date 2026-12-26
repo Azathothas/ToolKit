@@ -75,6 +75,7 @@ _PULL_DIR_RE = re.compile(r"/tmp/dot_bridge-(?:pull|read)\.[A-Za-z0-9]{10}")
 # Upload: the bytes land in a private directory (`mktemp -d`, beside the target so the rename stays on one
 # filesystem), are verified there, and are renamed onto the target with `mv -T`, which refuses to move the
 # file into a directory. An existing target keeps its mode; a new one takes the pushed file's mode.
+PUT_STAGE_SCRIPT = 'mkdir -p -- "$1" && mktemp -d -- "$2"'
 PUT_FINALIZE_SCRIPT = r"""set -eu
 d=$1; t=$2; want=$3; n=$4; mode=$5
 f="$d/data"
@@ -85,6 +86,7 @@ if [ -d "$t" ]; then echo DOT_BRIDGE_TARGET_IS_DIR; exit 87; fi
 if [ -e "$t" ]; then chmod --reference="$t" -- "$f" 2>/dev/null || true
 elif [ -n "$mode" ]; then chmod -- "$mode" "$f"; fi
 mv -T -f -- "$f" "$t"
+rm -rf -- "$d" || true
 """
 # Size (through a symlink) and hash of a regular file. Hashing stdin keeps the file name out of the
 # output, so a backslash or newline in it cannot change the line format.
@@ -796,9 +798,10 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
         start = time.monotonic()
         digest = hashlib.sha256(data).hexdigest()
         parent = posixpath.dirname(target) or "/"
-        self._check(["mkdir", "-p", "--", parent], "mkdir")
         prefix = posixpath.join(parent, ".dot_bridge-partial.")
-        stage = self._check(["mktemp", "-d", "--", prefix + "XXXXXXXXXX"], "mktemp").strip()
+        stage = self._check(
+            ["bash", "-c", PUT_STAGE_SCRIPT, "_", parent, prefix + "XXXXXXXXXX"], "stage upload"
+        ).rstrip("\n")
         rest = stage[len(prefix) :]
         if not stage.startswith(prefix) or len(rest) != 10 or not rest.isalnum():
             raise BridgeError("mktemp returned an unexpected directory.", code="env_bad_response")
@@ -830,8 +833,9 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
                 raise BridgeError(
                     f"rename failed in the environment (exit {res['exit_code']}).", code="env_command_failed"
                 )
-        finally:
+        except BaseException:
             self._cleanup(stage)
+            raise
         out = {"target": self.target.describe(), "path": target, "bytes": len(data), "parts": parts, "sha256": digest}
         if self.timings:
             out.update(rpc_ms=round(transfer * 1000), staging_ms=round((time.monotonic() - start - transfer) * 1000))
