@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Collection on the lease. This module also runs as a standalone program."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -18,6 +19,21 @@ BLOCK = 512 * 1024
 
 def signature(info):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def parent_directory(path):
+    """Keep lookup under real directories even if a directory is replaced during the read."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open("/", flags)
+    try:
+        for part in path.parent.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
 
 
 class Collection:
@@ -69,20 +85,21 @@ class Collection:
                 self.omit(path, reason)
                 return
             self.remaining()
-            before = path.lstat()
-            if not stat.S_ISREG(before.st_mode):
-                self.omit(path, "symbolic link" if stat.S_ISLNK(before.st_mode) else "special file")
-                return
-            if before.st_size > FILE_LIMIT:
-                raise ValueError("one-file size limit")
-            if path.parent.resolve() != path.parent:
-                raise ValueError("linked parent")
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
-                if signature(before) != signature(os.fstat(source.fileno())):
-                    raise ValueError("changed during read")
-                value = source.read(before.st_size + 1)
-                if len(value) != before.st_size or signature(before) != signature(path.lstat()):
-                    raise ValueError("changed during read")
+            with parent_directory(path) as parent:
+                before = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISREG(before.st_mode):
+                    self.omit(path, "symbolic link" if stat.S_ISLNK(before.st_mode) else "special file")
+                    return
+                if before.st_size > FILE_LIMIT:
+                    raise ValueError("one-file size limit")
+                with os.fdopen(
+                    os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb"
+                ) as source:
+                    if signature(before) != signature(os.fstat(source.fileno())):
+                        raise ValueError("changed during read")
+                    value = source.read(before.st_size + 1)
+                    if len(value) != before.st_size or signature(before) != signature(path.lstat()):
+                        raise ValueError("changed during read")
             self.manifest["files"].append(
                 dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
             )

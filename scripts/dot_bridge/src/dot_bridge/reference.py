@@ -2546,6 +2546,7 @@ the outputs count as unsaved too.
 
 Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
 `dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
+Run `DIR/restore.sh EMPTY_DIRECTORY` on a machine with Git, tar and a POSIX shell to recover the files.
 The manifest names excluded files and folders. Use `--include-credentials` to include credential-like files.
 
 If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns

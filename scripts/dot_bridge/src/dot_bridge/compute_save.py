@@ -15,6 +15,7 @@ import time
 from filelock import FileLock
 
 from .guest_kit import save_collect
+from .save_restore import prepare_restore
 from .compute_checkpoint import check_machine, read_part, run_in_target
 from .compute_draft import operation, require
 from .compute_session import resolve_handle
@@ -188,6 +189,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 download(manifest, objects, fetch, deadline)
                 verify_repos(manifest, objects, deadline)
                 check_machine(manager, worker, row)
+                seconds(deadline)
+                data = prepare_restore(dest, manifest, data, atomic)
                 seconds(deadline)
                 atomic(dest / "manifest.json", data)
             finally:
