@@ -1037,6 +1037,18 @@ Choose where to run your commands.
 `managed_slot.free` reports fork capacity only. A busy fork can leave room for a draft.
 `dot_bridge configuration pool add 1` creates a persistent configuration. Stop its leases before removal.
 
+### Parallel workers on a leased machine
+
+1. Use one signed-in profile throughout. Run `dot_bridge use dots` to configure its Dot gateway. The PC needs OpenSSH. For the first lease, prepare the private image as described in [Standalone compute and checkpoints](#standalone-compute-and-checkpoints).
+2. Run `dot_bridge compute up dev --ephemeral-tailnet --json`. This makes guest tailnet enrollment optional. For persistent enrollment, supply the profile's tailnet credential instead. Save the handle. Wait for `state=ready`. If admission is incomplete, follow `next_argv` on the same lease.
+3. Run `dot_bridge machine add dev --lease dev`. This registers the lease and checks SSH, the reverse tunnel and the remote client. If it reports a missing client or companion, run `dot_bridge machine check dev --install-client` and check for `ready=true`.
+4. Use the workers or full MCP tool set. One call starts up to four independently named workers in their own default folders on the registered machine:
+
+   `worker_spawn(environment="machine", machine="dev", request_key="run-1", assignments=[{"name":"build","prompt":"Build the project"},{"name":"review","prompt":"Review the design"},{"name":"test","prompt":"Run the tests"},{"name":"docs","prompt":"Check the documentation"}])`
+
+   Stage any required inputs first. Omit the batch name and workdir. The folders share the machine user's permissions. The receipt lists each submission and a wait call for the accepted names. Repeat a lost reply with the same assignments and request key. Read, send to or close each worker by its own name.
+5. Save the files you want to keep. Checkpoints cover declared paths under `/workspace`; have workers write their deliverables there. After collecting the results, close the workers, run `dot_bridge machine remove dev` and then `dot_bridge compute down dev --json`.
+
 A forked worker normally has no environment. The client's tools are its only tools. Three modes change that, and in each the worker uses its own built-in tools, so client tools are not registered.
 
 | Mode | Where the worker's tools run | How to select it |

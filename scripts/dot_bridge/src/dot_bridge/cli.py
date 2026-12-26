@@ -4362,10 +4362,12 @@ def main(argv: list[str] | None = None) -> int:
                     if k in exc.details
                 }
             )
-        if exc.code == "cloud_env_busy" and args.command == "env" and args.env_verb == "start" and not args.draft:
-            from .agent_spec import ENV_DRAFT_HINT
+        if exc.code == "cloud_env_busy" and args.command == "env" and args.env_verb == "start":
+            from .agent_spec import ENV_DRAFT_HINT, MACHINE_HINT
 
-            payload["error"] += " " + ENV_DRAFT_HINT
+            if not args.draft:
+                payload["error"] += " " + ENV_DRAFT_HINT
+            payload["error"] += " " + MACHINE_HINT
         if exc.code == "tailnet_join_failed":
             payload["reason"] = exc.details.get("step")
         if pending and isinstance(cleanup, dict) and cleanup.get("recovery"):

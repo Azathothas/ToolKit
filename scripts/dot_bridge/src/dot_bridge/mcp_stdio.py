@@ -1321,11 +1321,10 @@ class McpDispatcher:
                 self._agent_team(ctx).advise_spawn(err_payload)
             if exc.code == "out_of_credits":
                 err_payload.update(reset_at=exc.details.get("reset_at"))
-            if exc.code == "cloud_env_busy" and (
-                name == "worker_spawn"
-                or (name == "env_start" and not arguments.get("draft") and not arguments.get("adopt_worker"))
-            ):
-                err_payload["error"] += " " + agent_spec.ENV_DRAFT_HINT
+            if exc.code == "cloud_env_busy" and name in ("worker_spawn", "env_start"):
+                if name == "worker_spawn" or not (arguments.get("draft") or arguments.get("adopt_worker")):
+                    err_payload["error"] += " " + agent_spec.ENV_DRAFT_HINT
+                err_payload["error"] += " " + agent_spec.MACHINE_HINT
             if exc.code == "cloud_env_busy" and exc.details.get("holder"):
                 err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
             if is_worker_tool(name):

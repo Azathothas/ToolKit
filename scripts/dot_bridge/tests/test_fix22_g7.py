@@ -1134,6 +1134,7 @@ def test_busy_fork_suggests_draft_only_for_fork(tmp_path, monkeypatch, draft):
         reply = server.handle_message({"id": 1, "method": "tools/call", "params": params})["result"]
         assert reply["structuredContent"]["code"] == "cloud_env_busy"
         for text in (reply["structuredContent"]["error"], reply["content"][0]["text"]):
+            assert all(step in text for step in ("compute up", "--lease", "machine add", 'environment="machine"'))
             assert ("may be free" in text) is not draft
             assert ("dot_bridge env start --draft" in text) is not draft
     finally:
@@ -1154,6 +1155,7 @@ def test_cli_busy_fork_suggests_draft_only_for_fork(tmp_path, monkeypatch, capsy
     assert refusal["code"] == "cloud_env_busy"
     assert ("dot_bridge env start --draft" in refusal["error"]) is not draft
     assert ("may be free" in refusal["error"]) is not draft
+    assert all(step in refusal["error"] for step in ("compute up", "--lease", "machine add", 'environment="machine"'))
 
 
 def test_snapshot_version_drift_while_waiting_skips_bootstrap(snapshot, monkeypatch):

@@ -10,11 +10,21 @@ if sys.platform != "linux":
     pytest.skip("The machine side is a Linux program.", allow_module_level=True)
 
 from machine_harness import farm as farm
-from machine_harness import until
+from machine_harness import LocalSupervisor, make_host, until
+
+from dot_bridge import machines
+from dot_bridge.env_access import Environments
 
 
-def test_four_machine_assignments_and_replay(farm):
-    farm.add("m1")
+def test_four_machine_assignments_and_replay(farm, monkeypatch):
+    # Start at the record returned by compute up. The SSH stand-in locates the
+    # simulated guest relative to the config file supplied by machine add --lease.
+    handle = "env-" + "a" * 32
+    monkeypatch.setattr(Environments, "records", lambda self: {handle: {"compute": {"alias": "dev"}}})
+    registered = machines.add(farm.home, "m1", lease="dev")
+    assert registered["host"] == handle + ".dbr"
+    make_host(Path(registered["ssh_config"]).parent, registered["host"])
+    farm.supervisor = LocalSupervisor(farm.home)
     farm.up()
     names = ["first", "second", "third", "fourth"]
     gate = farm.folder / "release"

@@ -150,7 +150,11 @@ MACHINE_RULE = (
 
 # --- error codes: one message each, shown in results and in the skill ---
 
-DRAFT_HINT = "Check bridge_capabilities(slot_only=true) before retrying."
+MACHINE_HINT = (
+    "For parallel workers, run dot_bridge compute up NAME and dot_bridge machine add NAME --lease NAME, "
+    'then use worker_spawn with environment="machine", machine="NAME" and named assignments.'
+)
+DRAFT_HINT = "Check bridge_capabilities(slot_only=true) before retrying. " + MACHINE_HINT
 # For callers that can start a machine themselves: the command line and the env_* tools.
 ENV_DRAFT_HINT = "A separate draft slot may be free for direct commands. Try dot_bridge env start --draft."
 

@@ -203,6 +203,9 @@ def test_managed_batch_and_another_server_queue_in_order(tmp_path, managed, monk
         # An agent has no env command. It can check the slot with its own tool.
         assert "bridge_capabilities(slot_only=true)" in another["capacity_hint"]
         assert "dot_bridge env" not in another["capacity_hint"]
+        for receipt in (view, another):
+            for step in ("compute up", "--lease", "machine add", 'environment="machine"'):
+                assert step in receipt["capacity_hint"]
         gate.set()
         assert second_started.wait(4)
         assert tool(first, "result", name="a")["structuredContent"]["status"] == "completed"

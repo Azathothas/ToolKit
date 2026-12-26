@@ -567,7 +567,7 @@ def _check_managed_budget(queue, size, *, replacing=None):
             total += item["pending_bytes"]
     if jobs > MAX_MANAGED_JOBS or total > MAX_MANAGED_BYTES:
         raise BridgeError(
-            "Managed queue full for this profile. Call worker_list before retrying.",
+            "Managed queue full for this profile. Call worker_list before retrying. " + spec_mod.MACHINE_HINT,
             code="busy",
             details=dict(retryable=True, retry_safe=True, request_key_reusable=True),
         )
@@ -5223,7 +5223,7 @@ class AgentTeam:
                     remote_archive="not_needed",
                     retry_safe=True,
                     retryable=True,
-                    suggested_action=QUEUE_ERROR,
+                    suggested_action=f"{QUEUE_ERROR} {spec_mod.MACHINE_HINT}" if managed else QUEUE_ERROR,
                 )
             if error_code == dot_limits.WORKER and diagnostics.get("retry_after"):
                 error = dot_limits.refusal_text(diagnostics)
@@ -5580,6 +5580,8 @@ class AgentTeam:
         view = self._view(row, member=member)
         for field in ("unread_turn_count", "unread_turns", "first_read"):
             view.pop(field, None)
+        if managed and kind == "spawn":
+            view.setdefault("capacity_hint", spec_mod.MACHINE_HINT)
         if dots and not managed and (row["turn"] == 1 or kind == "spawn"):
             view["fork_capacity"] = self._fork_capacity(self._rows(), {row["id"]: targets})
         if assignments and len(assignments) > 1 and dots:
