@@ -271,6 +271,19 @@ class Collection:
     def metadata(self, repo):
         common = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
         private = Path(os.fsdecode(self.git(repo, "rev-parse", "--absolute-git-dir")[:-1]))
+        observed = self.scan["observations"]
+        for root in {private, common}:
+            for name in ("HEAD", "index", "packed-refs", "shallow", "config", "refs", "logs", "reftable"):
+                path = root / name
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    observed.setdefault(str(path), None)
+                    continue
+                observed.setdefault(str(path), signature(info))
+                if stat.S_ISDIR(info.st_mode):
+                    for child in path.rglob("*"):
+                        observed.setdefault(str(child), signature(child.lstat()))
         if private != common:
             self.omit(repo / ".git", "linked worktree restored independently", True)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
@@ -477,6 +490,9 @@ for path, old in observed.items():
     try:
         st = os.lstat(path)
         if old == [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]:
+            continue
+    except FileNotFoundError:
+        if old is None:
             continue
     except OSError:
         pass
