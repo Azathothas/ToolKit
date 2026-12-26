@@ -36,7 +36,7 @@ saving=globals().get("saving",False)
 credentials=globals().get("credentials",False)
 loose,skipped=[],[]
 def skip(path,why,partial=False):
-    if saving: skipped.append(dict(path=str(path),reason=why,partial=partial))
+    if saving: skipped.append(dict(path=str(path),reason=why,partial=partial or why not in ("declared output","Git metadata","platform state","home or platform exclusion","clean repository","predates lease")))
 def exclusion(name):
     name=name.lower()
     if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"

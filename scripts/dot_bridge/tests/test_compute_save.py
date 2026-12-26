@@ -68,7 +68,7 @@ def test_verified_save_and_credential_choice(machine):
     (machine.shm / "note with spaces").write_text("shared")
     (machine.home / "notes").write_text("home")
     code, report = machine.save()
-    assert code == 0, report
+    assert code == 2, report
     manifest = json.loads((machine.dest / "manifest.json").read_text())
     (row,) = manifest["repositories"]
     assert row["bundles"] and row["staged"] and row["unstaged"]
@@ -288,3 +288,24 @@ def test_limits_and_pruned_directories_are_named(machine):
     assert reasons[".cache"] == reasons["build"] == "build or cache"
     assert "total size limit" in reasons.values()
     assert len(manifest["files"]) == 1
+
+
+def test_receipt_counts_every_exclusion_and_credentials_block_retirement(machine, live, monkeypatch, capsys):  # noqa: F811
+    from collections import Counter
+
+    (machine.work / ".env").write_text("private fixture")
+    code, receipt = machine.save()
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    counts = Counter(row["reason"] for row in manifest["skipped"])
+    assert code == 2 and receipt["state"] == "partial"
+    assert counts == receipt["omissions"] == manifest["omissions"]
+    assert counts["credential"] == 1 and sum(counts.values()) == receipt["skipped"]
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    assert (
+        cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest), "--yes"])
+        == 2
+    )
+    assert json.loads(capsys.readouterr().out)["omissions"] == counts
+    (machine.work / ".env").unlink()
+    code, receipt = machine.save()
+    assert code == 0 and receipt["state"] == "saved_with_exclusions"

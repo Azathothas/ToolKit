@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Verified, offline recovery of work found by the retirement scan."""
 
+from collections import Counter
 import hashlib
 import json
 from contextlib import suppress
@@ -212,6 +213,9 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                         "Invalid exclusion.",
                     )
                 partial = any(item["partial"] for item in manifest["skipped"])
+                omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
+                manifest["omissions"] = omissions
+                data = json.dumps(manifest, sort_keys=True).encode()
                 download(manifest, objects, fetch, deadline)
                 verify_repos(manifest, objects, deadline)
                 check_machine(manager, worker, row)
@@ -223,7 +227,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 with suppress(Exception):
                     run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=5000)
         return dict(
-            state="partial" if partial else "saved",
+            state="partial" if partial else "saved_with_exclusions" if omissions else "saved",
+            omissions=omissions,
             handle=worker,
             path=str(dest),
             manifest=str(dest / "manifest.json"),
