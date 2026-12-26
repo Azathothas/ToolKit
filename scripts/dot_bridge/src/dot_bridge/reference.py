@@ -2015,7 +2015,7 @@ keys of the lease for at most an hour, readable by you alone.
 
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
-four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
+32 connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
 lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
 reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says that the new container has none,
 and frees the configuration.
