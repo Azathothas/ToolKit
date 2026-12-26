@@ -19,6 +19,7 @@ from dot_bridge import (
     compute_draft,
     compute_guest,
     compute_guest_tailnet,
+    compute_machine,
     compute_maintenance,
     env_access,
 )
@@ -222,6 +223,11 @@ def test_a_client_that_keeps_dialing_is_back_after_a_restart_without_help(guest,
     assert guest.member["admission"] == "admitted" and guest.member["restarted"]["count"] == 1
     assert "restart" not in guest.member and "guest_repair_pending" not in guest.member
     assert guest.member["host_setup"] == {"ok": True} and guest.member["host_ssh"]["boot_id"] == guest.box
+    said = compute_machine.restarts(guest.member)["detail"]
+    if what is container:
+        assert said.startswith("The platform restarted the container, and the guest with it, at ")
+    else:
+        assert said.startswith("The guest restarted at ") and "container" not in said
 
 
 def test_a_container_that_restarts_during_two_passes_is_back_with_its_last_key(guest, monkeypatch):

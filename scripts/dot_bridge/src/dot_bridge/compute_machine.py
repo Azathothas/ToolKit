@@ -367,8 +367,9 @@ def restarts(member):
         at, count = pending["at"], count + 1  # It is not completely admitted again yet.
     if not count:
         return None
-    if "guest_options" in member:  # Its container or only its kernel. `guest_end` says more.
-        what = "The guest restarted"
+    if "guest_options" in member:  # Its container, or only its kernel. `guest_end` says more.
+        container = (pending if pending.get("at") == at else last).get("container")
+        what = "The platform restarted the container, and the guest with it," if container else "The guest restarted"
         ended = "It started again from its disk, so all its sessions and programs ended"
     else:
         what = "The platform restarted the machine"

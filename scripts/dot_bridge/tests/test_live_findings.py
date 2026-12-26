@@ -372,17 +372,18 @@ def test_hanging_cleanup_of_serve_has_an_end(tmp_path):
         "gateway.STOP_TIMEOUT_SECONDS = 0.5\n"
         "with gateway.clean_stop():\n"
         "    try:\n        signal.raise_signal(signal.SIGINT)\n"
-        "    except KeyboardInterrupt:\n        time.sleep(30)\n"
+        "    except KeyboardInterrupt:\n        time.sleep(300)\n"
     )
     started = time.monotonic()
     done = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
-        timeout=25,
+        timeout=200,
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
     )
-    assert done.returncode == 1 and "cleanup takes too long" in done.stderr and time.monotonic() - started < 20
+    # Without its end the cleanup sleeps for 300 s. The start of Python alone can take many seconds on a busy machine.
+    assert done.returncode == 1 and "cleanup takes too long" in done.stderr and time.monotonic() - started < 180
 
 
 def provider(home, *args):

@@ -417,7 +417,8 @@ Releases before this one cannot use an updated configuration.
 
 The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
 Update and delete therefore change only configurations that this computer made, and the question names the risk.
-All others stay as they are and usable. For the new setup, run `dot_bridge cloudenv pool add 1`.
+All others stay as they are and usable. You may know that no other computer runs a machine on one of them.
+Then name it with `--not-in-use` for `cloudenv pool update` or `cloudenv delete`.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.

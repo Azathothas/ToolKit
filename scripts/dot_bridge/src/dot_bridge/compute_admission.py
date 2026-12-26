@@ -1643,7 +1643,7 @@ def commit(manager, worker, before):
         member.setdefault("admitted_at", time.time())
         note = member.pop("restart", None)
         if note and note.get("changed") != ["platform_key"]:  # A key that came late is no restart.
-            compute_session.count_restart(member, note["at"], note.get("reason"))
+            compute_session.count_restart(member, note["at"], note.get("reason"), bool(note.get("container")))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
         if not checks.get("R2", {}).get("ok") and "guest_tailnet" not in checks:
@@ -1702,6 +1702,23 @@ def recovery(manager, worker, reason):
     if row.get("state") == "cleanup_pending":
         return pre + ["reap", worker]
     return pre + ["down", worker]
+
+
+def start_time(guest):
+    """How long a start usually takes, in minutes, from the request to READY (measured 2026-12-26)."""
+    return "7 to 10" if guest else "4 to 6"
+
+
+def build_recovery(manager, name):
+    """The command that goes on with an image that was not finished. The container of a build is no lease, so `compute
+    reap` refuses it, and this command ends it, too."""
+    from .cloud_worker_env import _pending_record, _snapshot_pending
+    from .install_mcp import launcher_command
+
+    journal = _snapshot_pending(manager.home, name)
+    made = _pending_record(journal).get("config") or not journal.exists()  # Bound as soon as the service has made it.
+    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
+    return [*base, "update" if made else "create", "--config-name", name, "--json"]
 
 
 def allocation_recovery(manager, name):
@@ -1934,7 +1951,8 @@ def what_stays(manager, worker, added):
 
 def launch(manager, args):
     """`compute up`. The next step of its report is never the command that has just failed."""
-    out, code = launched(manager, args)
+    with compute_repeat.minutes(getattr(args, "progress", None)):
+        out, code = launched(manager, args)
     following = out.get("next_argv") or []
     if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
         out["next_argv"] = [*following[:-3], "status", following[-1]]
@@ -2040,10 +2058,14 @@ def launched(manager, args):
             say("allocating the machine")
             from .compute_configurations import allocate
 
+            def begin(config):
+                compute_repeat.phase("starting the machine", start_time("guest_options" in request))
+                return manager.start(draft=True, compute_config=config, compute_request=request)
+
             with compute_repeat.telling(say):
                 name, allocation = allocate(
                     manager,
-                    lambda config: manager.start(draft=True, compute_config=config, compute_request=request),
+                    begin,
                     name=name,
                     named=args.config_name is not None,
                     adding=adding,
@@ -2058,6 +2080,10 @@ def launched(manager, args):
         if (hook := getattr(args, "on_lease", None)) is not None and manager.record(worker) is not None:
             hook()
         if args.resume is not None:
+            compute_repeat.phase(
+                "starting the machine",
+                start_time("guest_options" in ((manager.record(worker) or {}).get("compute") or {})),
+            )
             joined = resume(manager, worker, args, kept, say)
             if joined is not None:
                 if group and not joined[1]:
@@ -2150,6 +2176,8 @@ def launched(manager, args):
         elif worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
+        elif getattr(exc, "build_failed", False):
+            out.update(next_argv=build_recovery(manager, name))
         elif worker:
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
         elif reason in ("compute_slot_held", "compute_name_taken", "cloud_env_busy"):
