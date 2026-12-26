@@ -5,7 +5,7 @@ import json
 import os
 
 import pytest
-from provider_harness import Harness, fixture
+from provider_harness import Harness, fixture, sse_events
 from test_provider_bridge import codex_turn_script, completed, follow_up
 from test_worker_plane import notif
 
@@ -82,7 +82,10 @@ def test_exchange_sums_signals_once_and_ignores_stale_terminal(tmp_path):
         finish = h.asb.on_tool
         h.asb.on_tool = lambda *args: finish(*args)[1:]
         cap = fixture("codex_turn_request.json")
-        first = completed(h.post("/v1/responses", cap["body"], cap["headers"]))
+        reply = h.post("/v1/responses", cap["body"], cap["headers"])
+        progress = [e["response"].get("usage") for e in sse_events(reply.text) if e["type"] == "response.in_progress"]
+        assert [u["input_tokens"] for u in progress if u] == [1000, 2200]
+        first = completed(reply)
         assert first["usage"]["input_tokens"] == 2200
         body = follow_up(cap["body"], first["output"][-1], "done")
         completed(h.post("/v1/responses", body, cap["headers"]))

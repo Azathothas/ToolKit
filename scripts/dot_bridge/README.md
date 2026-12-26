@@ -2946,6 +2946,7 @@ dot_bridge quota
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--all-profiles` | `optional` | `Show Dot usage estimates and Codex windows for every discovered profile.` |
 | `--history` | `optional` | `Include plan limit history.` |
 | `--breakdown` | `optional` | `Include daily token breakdown.` |
 | `--flags` | `optional` | `Include non-PII account plan flags.` |

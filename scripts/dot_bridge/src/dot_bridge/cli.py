@@ -950,6 +950,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "locally observed Dot worker and room signals for this profile. Member or workspace "
         "scope is not measured.",
     )
+    p_quota.add_argument(
+        "--all-profiles",
+        action="store_true",
+        help="Show Dot usage estimates and Codex windows for every discovered profile.",
+    )
     p_quota.add_argument("--history", action="store_true", help="Include plan limit history.")
     p_quota.add_argument("--breakdown", action="store_true", help="Include daily token breakdown.")
     p_quota.add_argument("--flags", action="store_true", help="Include non-PII account plan flags.")
@@ -2110,6 +2115,50 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     else:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     sys.stdout.flush()
+
+
+def _profile_quotas(pctx, args):
+    from .analytics import codex_text
+
+    profiles = {p.name: p.codex_home for p in pctx.discovered}
+    profiles[pctx.name] = pctx.codex_home
+    rows = []
+    for name, home in profiles.items():
+        auth = AuthManager(home, allow_direct_refresh=args.allow_direct_refresh)
+        try:
+            with (
+                DotsBackendClient(auth, base_url=args.base_url) as backend,
+                AsbClient(auth, asb_url=args.asb_url) as asb,
+            ):
+                require_sign_in(backend, home)
+                report = QuotaInspector(backend, asb, AnalyticsLedger(home)).snapshot(
+                    include_history=args.history, include_breakdown=args.breakdown, include_flags=args.flags
+                )
+        except (BridgeError, OSError) as exc:
+            report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
+        rows.append({"profile": name, **report})
+        if not args.as_json:
+            dot = report["dot"]
+            worker, usage = dot["planes"]["worker"], dot["worker_usage"]
+            level = usage["estimated_percent"]
+            estimate = "unknown" if level is None else f"{level:g}%"
+            state = worker.get("availability") or {"refused": "used up", "served": "open"}.get(
+                worker["state"], worker["state"]
+            )
+            when = worker.get("reset_at") or worker.get("retry_after")
+            print(
+                f"{name}  Dot {state}"
+                + (f"  {'reset' if worker.get('reset_at') else 'recheck'} {when}" if when else "")
+            )
+            print(
+                f"  {usage['tokens']:,} observed tokens ({usage['basis']}, {usage['since'] or 'unknown'}), "
+                f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. "
+                f"Estimated level {estimate}" + ("  WARNING (80%)" if usage["warning"] else "")
+            )
+            print("  Codex " + (codex_text(report["codex"]) if "codex" in report else report["codex_error"]))
+    if args.as_json:
+        _emit({"profiles": rows}, as_json=True)
+    return 0
 
 
 def _emit_quota_report(report, as_json):
@@ -3654,6 +3703,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.watch is not None and not 1 <= args.watch <= 3600:
                 raise ValidationError("--watch takes 1 to 3600 seconds.")
             return show(pctx.codex_home, only=args.this_profile, as_json=args.as_json, every=args.watch)
+
+        if args.command == "quota" and args.all_profiles:
+            return _profile_quotas(pctx, args)
 
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)

@@ -368,11 +368,23 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
         # observations. A later success alone is not a recovery anchor.
         recovery = old.get("recovery")
         recovery_first = old.get("recovery_first")
+        reset = old.get("recovered_reset")
         if success:
             if old.get("count") and at > old["at"]:
                 recovery = [old["at"], at]
                 recovery_first = old.get("first")
-            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
+                hint_before = retry_hint(WORKER, old.get("hint"))
+                named = _retry_at(hint_before, old["at"]) if hint_before else None
+                reset = named if named and named <= at else None
+            return dict(
+                at=at,
+                success=at,
+                count=0,
+                seen=seen,
+                recovery=recovery,
+                recovery_first=recovery_first,
+                recovered_reset=reset,
+            )
         count = old.get("count", 0) + 1
         since, step, end = _wait(old) if old.get("count") else (at, 0, at)
         within = at < end
@@ -387,6 +399,7 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             success=old.get("success"),
             recovery=recovery,
             recovery_first=recovery_first,
+            recovered_reset=reset,
             count=count,
             source=old.get("source") if kept and not hint else source,
             hint=hint or (old.get("hint") if kept else None),
@@ -454,6 +467,9 @@ def _recovery_fields(row, now):
     bounds = row.get("recovery")
     if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
         result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+        reset = row.get("recovered_reset")
+        if type(reset) in (int, float) and bounds[0] <= reset <= bounds[1]:
+            result["last_named_reset_at"] = _stamp(reset)
         first = row.get("recovery_first")
         if type(first) in (int, float) and 0 < first <= bounds[0]:
             result["last_recovery_first_hit_at"] = _stamp(first)
@@ -938,6 +954,7 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
         provider="Dot",
         **_workspace(home, planes["worker"], now, redact_members=redact_members),
         activity=activity,
+        worker_usage=_worker_usage(rows, planes["worker"], now),
         state=overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
         first_hit_at=min((p["first_hit_at"] for p in refused), default=None),
@@ -958,6 +975,65 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
             or scope.get("malformed")
             or activity["unmeasured"]
         ),
+    )
+
+
+def _worker_usage(rows, worker, now):
+    """Measure local worker usage between observed limit episodes. A service clock
+    can identify a reset. Otherwise the first success after refusal starts the next interval."""
+    tokens = requests = unmeasured = 0
+    samples = []
+    refused = False
+    since = None
+    basis = "retained activity"
+    # The shared limit record also sees refusals before a local turn reached the ledger.
+    hits = [worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")]
+    boundaries = [
+        (datetime.fromisoformat(hit).timestamp(), {"plane": "worker", "error_code": WORKER})
+        for hit in hits
+        if hit and hit >= _stamp(now - 7 * 86400)
+    ]
+    resets = {worker.get("last_named_reset_at"), worker.get("reset_at")}
+    boundaries.extend(
+        (datetime.fromisoformat(stamp).timestamp(), None) for stamp in resets if stamp and stamp <= _stamp(now)
+    )
+    for at, row in sorted([*boundaries, *rows], key=lambda pair: pair[0]):
+        if row is None:
+            tokens = requests = unmeasured = 0
+            since, basis, refused = _stamp(at), "named reset", False
+            continue
+        if row.get("plane") not in ("worker", "dot_worker", "dot_worker_shared"):
+            continue
+        if row.get("error_code") == WORKER:
+            if not refused and tokens:
+                samples.append(tokens)
+            refused = True
+            continue
+        if row.get("status") not in ("completed", "tool_pause"):
+            continue
+        if refused:
+            tokens = requests = unmeasured = 0
+            since, basis, refused = _stamp(at), "first service after refusal", False
+        since = since or _stamp(at)
+        requests += 1
+        count = row.get("total_tokens")
+        if type(count) is int and count >= 0 and row.get("usage_known") and not row.get("estimated_tokens"):
+            tokens += count
+        else:
+            unmeasured += 1
+    level = statistics.median(samples) if samples else None
+    percent = 100 * tokens / level if level else None
+    return dict(
+        tokens=tokens,
+        requests=requests,
+        unmeasured=unmeasured,
+        since=since,
+        basis=basis,
+        tokens_at_refusals=samples,
+        estimated_limit_tokens=level,
+        estimated_percent=round(percent, 1) if percent is not None else None,
+        warning=percent is not None and percent >= 80,
+        coverage="observed worker traffic in the last 7 days",
     )
 
 

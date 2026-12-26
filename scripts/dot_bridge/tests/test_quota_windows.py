@@ -45,6 +45,63 @@ def test_windows_and_cached_display(tmp_path, capsys, services):
     assert json.loads(capsys.readouterr().out)["codex"]["window_week"]["limit_reached"]
 
 
+def test_profile_quota_estimates(tmp_path, capsys, services):
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import WORKER
+
+    config = tmp_path / "profiles.json"
+    homes = {name: tmp_path / name for name in ("default", "second")}
+    config.write_text(json.dumps({"profiles": {n: {"codexHomeDir": str(h)} for n, h in homes.items()}}))
+    for home in homes.values():
+        home.mkdir()
+        write_auth_json(home)
+    ledger = AnalyticsLedger(homes["second"])
+    for n, count in enumerate((100, None, None, 80)):
+        ledger.record_turn(
+            profile="second",
+            plane="worker",
+            model="model",
+            status="completed" if count else "failed",
+            usage={"input_tokens": count} if count else None,
+            response_id=str(n),
+            error_code=None if count else WORKER,
+        )
+    backend, asb = services
+    backend.get_usage.return_value = backend.get_rate_limit_reset_credits.return_value = {}
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    asb.read_account_rate_limits.return_value = {}
+    cmd = ["--config", str(config), "--profile", "second", "quota", "--all-profiles"]
+    assert main([*cmd, "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["profiles"]
+    assert [r["profile"] for r in rows] == ["default", "second"]
+    assert rows[0]["dot"]["worker_usage"]["estimated_percent"] is None
+    usage = rows[1]["dot"]["worker_usage"]
+    assert (usage["tokens"], usage["tokens_at_refusals"], usage["estimated_percent"]) == (80, [100], 80)
+    assert usage["requests"] == 1 and usage["warning"]
+    assert main(cmd) == 0
+    assert "Estimated level 80%  WARNING" in capsys.readouterr().out
+
+
+def test_worker_usage_keeps_named_reset_after_success(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+    from dot_bridge import dot_limits
+
+    start = datetime(2026, 12, 20, 10, tzinfo=UTC).timestamp()
+    clock = Mock(return_value=start)
+    monkeypatch.setattr(dot_limits, "time", Mock(time=clock))
+    write_auth_json(tmp_path)
+    dot_limits.remember_worker(tmp_path, typed("Try again at 10:15 AM."))
+    clock.return_value += 1000
+    dot_limits.remember_success(tmp_path, dot_limits.scope(tmp_path))
+    records = [
+        dict(ts=dot_limits._stamp(start + n), plane="worker", status="completed", usage_known=True, total_tokens=n)
+        for n in (1, 1001)
+    ]
+    usage = dot_limits.snapshot(tmp_path, now=start + 1002, records=records)["worker_usage"]
+    assert (usage["tokens"], usage["basis"], usage["since"]) == (1001, "named reset", dot_limits._stamp(start + 900))
+
+
 def test_missing_windows_are_not_zero():
     from dot_bridge.analytics import codex_summary
 

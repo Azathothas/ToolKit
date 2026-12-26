@@ -190,6 +190,12 @@ Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the n
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
+Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
+The estimated level divides measured tokens by the median observed at earlier refusals within the seven-day ledger view.
+An 80% warning uses that estimate. Unmeasured exchanges and work outside the gateway can affect it.
+Without a named reset the interval starts at the first observed success after refusal, or the start of retained activity.
+On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.
+
 A zone-less worker clock is read in UTC.
 A zone-less room clock uses this PC time zone.
 Check `reset_at`, `reset_source` and `reset_precision`.

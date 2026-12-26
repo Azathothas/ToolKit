@@ -4377,9 +4377,12 @@ def create_http_server(
                     pending_headers = False
                     self._opened = enc, writer
                 events: list[tuple[str, dict[str, Any]]] = []
-                if out.kind == "keepalive":
+                if out.kind in ("keepalive", "usage"):
                     if writer is not None:
-                        writer.emit("response.in_progress", {"response": enc.base()})
+                        progress = enc.base()
+                        if out.kind == "usage":
+                            progress["usage"] = provider_usage(out.usage)
+                        writer.emit("response.in_progress", {"response": progress})
                     continue
                 if out.kind == "text":
                     events = enc.text(out.key, out.text)

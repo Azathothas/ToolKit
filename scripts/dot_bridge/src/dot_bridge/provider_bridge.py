@@ -2179,6 +2179,8 @@ class Exchange:
                     pending.append(ev.tool_call)
                 elif ev.type == "signal":
                     self._signal(ev)
+                    if ev.kind == "usage" and self.req.wire == "responses" and self.req.stream:
+                        yield Out("usage", usage=dict(self.response_usage))
                 elif ev.terminal:
                     self.final_status = ev.type
                     if ev.type == "completed":

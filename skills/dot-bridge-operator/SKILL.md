@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9507453353650ff2fca377a2d284f235d9c5c469d6db3071f8ab243f71d45280 -->
+<!-- bridge-sha256: PinnedSha256=558b851cadaee11376d11bf44fc67e688021b685f6bf30776705415f5518a0ef -->
 
 # dot-bridge-operator
 
@@ -229,6 +229,12 @@ After the wait, a Responses stream ends with `response.failed`. Its code is `inv
 Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
+
+Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, observed tokens and Codex windows.
+The estimated level divides measured tokens by the median observed at earlier refusals within the seven-day ledger view.
+An 80% warning uses that estimate. Unmeasured exchanges and work outside the gateway can affect it.
+Without a named reset the interval starts at the first observed success after refusal, or the start of retained activity.
+On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.
 
 A zone-less worker clock is read in UTC.
 A zone-less room clock uses this PC time zone.
@@ -1236,6 +1242,7 @@ dot_bridge quota
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--all-profiles` | `optional` | `Show Dot usage estimates and Codex windows for every discovered profile.` |
 | `--history` | `optional` | `Include plan limit history.` |
 | `--breakdown` | `optional` | `Include daily token breakdown.` |
 | `--flags` | `optional` | `Include non-PII account plan flags.` |
