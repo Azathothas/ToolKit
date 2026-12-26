@@ -288,6 +288,7 @@ def test_a_login_gets_past_a_portal_that_never_answers(lab, monkeypatch):
 def test_logins_over_the_connection_that_waits(lab, monkeypatch):
     """The helper of the profile holds it. The machine's own server is reached at the first byte of the login."""
     monkeypatch.setenv("PEER_PROOF_S", "0.1")
+    monkeypatch.setenv("PEER_HOLDS", "1")
     ready(lab.home)
     portal = working_portal(lab)
     portal.lazy = True

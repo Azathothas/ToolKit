@@ -22,11 +22,24 @@ from conftest import write_auth_json
 from portal_peer import Peer, frame, read_frame
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
-from dot_bridge import cli, compute_dial, compute_draft, compute_maintenance, compute_socket, container_lock, env_access
+from dot_bridge import (
+    cli,
+    compute_ask,
+    compute_dial,
+    compute_draft,
+    compute_maintenance,
+    compute_rendezvous,
+    compute_socket,
+    compute_spare,
+    container_lock,
+    env_access,
+    renewal,
+)
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_session as session
 from dot_bridge.auth import AuthManager
+from dot_bridge.compute_spare import start as start_helper
 from dot_bridge.errors import AuthError, BridgeError, ValidationError
 
 ORIGIN = "https://lease.chatgpt.site"
@@ -190,6 +203,80 @@ def standing(tmp_path):
     m.path.write_text(json.dumps({HANDLE: row}))
     with compute_maintenance.timer_lock(home):
         yield home, HANDLE
+
+
+WATCHED = """
+import json, os, sys
+seen = set()
+def note(event, args):
+    if event in ("open", "socket.connect", "socket.bind", "subprocess.Popen", "os.fork", "os.posix_spawn", "os.exec"):
+        seen.add(event + " " + str(args[1 if event.startswith("socket.") else 0]))
+sys.addaudithook(note)
+from dot_bridge import compute_transport as t
+t.portal_socket = lambda *a, **k: type("Socket", (), {"wait_ahead": 1, "close": lambda self: None})()
+def pump(*args):
+    here = {line for line in seen if HOME in line and not line.endswith(".tmp") or not line.startswith("open ")}
+    ours = [name for name in sys.modules if name.startswith("dot_bridge.")]
+    print(json.dumps([sorted(here), sorted(ours)]), flush=True)
+    os._exit(0)
+t.pump = pump
+from dot_bridge.__main__ import run
+run()
+"""
+
+
+def watched(home, handle):
+    """What a whole login opens in its home, connects to, starts and loads, until it copies the first byte."""
+    argv = [sys.executable, "-c", WATCHED.replace("HOME", repr(str(home))), "--codex-home", str(home), "compute"]
+    env = {**os.environ, "PYTHONPATH": str(Path(compute_ask.__file__).parents[1])}
+    done = subprocess.run([*argv, "proxy", handle], capture_output=True, text=True, env=env, timeout=30)
+    assert done.returncode == 0 and done.stdout, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("thing", ["a pipe", "a folder", "the door of a program that listens"])
+def test_the_helper_that_this_release_leaves_out_changes_nothing(standing, peer, monkeypatch, thing):
+    """Whatever lies at the place of its door, and whatever the setting says: no open, no connection, no process."""
+    home, handle = standing
+    door, started = home / ".dot_bridge/env/compute-spare.door", Mock()
+    watched(home, handle)  # The first one leaves its marks.
+    (home / "config.toml").write_text("")
+    before = watched(home, handle)
+    assert any("leases.json" in line for line in before[0]) and "dot_bridge.compute_session" in before[1]
+    assert not {"compute_spare", "owner_only"} & {name.partition(".")[2] for name in before[1]}
+    (home / "config.toml").write_text("[dot_bridge.compute]\nopen_ahead = true\n")
+    server = socket.create_server(("127.0.0.1", 0))
+    if thing == "a folder":
+        door.mkdir()
+    elif thing != "a pipe":
+        door.write_text(f"{server.getsockname()[1]} {'11' * 32}")
+    elif os.name == "nt":
+        pytest.skip("Windows has no pipes in a folder.")
+    else:
+        os.mkfifo(door)
+    files = sorted(os.listdir(door.parent))
+    monkeypatch.setattr(renewal, "start_outside", started)
+    assert compute_ask.HELPER is False
+    assert watched(home, handle) == before
+    monkeypatch.setenv("PEER_HELPER", "1")  # Else the stand-in would have no start of a helper.
+    portal = peer(lambda peer, sock: sock.sendall(frame(2, read_frame(sock)[1]) + frame(8, b"\x03\xe8")))
+    portal.lazy = True
+    done = helper(home, "compute", "proxy", handle, peer=portal, stdin=b"hello")
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"hello", b"") and portal.ahead == 0
+    assert helper(home, "compute", "known-host", handle, peer=portal).stdout.split()[:2] == [
+        handle.encode(),
+        b"ssh-ed25519",
+    ]
+    for verb in ("proxy", "known-host"):
+        assert compute_ask.login(["--codex-home", str(home), "compute", verb, handle]) is None
+    start_helper(home, handle, "boot-1")
+    compute_spare.main([str(home), handle, "--by-windows"])
+    with server:
+        server.settimeout(0.5)
+        with pytest.raises(TimeoutError):
+            server.accept()
+    assert not started.called and sorted(os.listdir(door.parent)) == files
+    assert compute_rendezvous.selected(home, "auto") == "portal"  # The word in the file is no error.
 
 
 def test_the_short_way_leaves_everything_else_to_the_complete_command_line():

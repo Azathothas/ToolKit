@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """A login takes the connection that waits for it, if the helper of its profile holds one (compute_spare).
 
+HELPER is False: the helper is not part of this release. Its tests switch it on. `stdio` and `plain` serve every login.
+
 OpenSSH starts this for every connection, so it imports the standard library only, and little of it. Every answer but
 a yes, and every fault before the first byte of the machine, returns None: then the login goes on as without a helper,
 with the bytes that it took from OpenSSH meanwhile. So a connection that is dead without a sign costs FIRST_S.
@@ -16,9 +18,9 @@ import threading
 import time
 
 from . import __version__
-from .owner_only import shared
 from .registry import process as bridge_env
 
+HELPER = False  # Both ends ask this first, before any file, lock, setting or import.
 WAIT_S = 0.5  # Until the helper has proven who it is.
 ANSWER_S = 1  # Then for its answer. It asks nobody, but a busy PC takes its time: 6 to 30 ms else (MEASURED).
 FIRST_S = 1.5  # Until the first byte of the machine, one round trip away: 0.3 s in 160 logins (MEASURED).
@@ -53,6 +55,8 @@ def opens_ahead(home):
 
 def private(home):
     """Nobody else can put a door of his own into this home. Else there is no helper, and no login asks one."""
+    from .owner_only import shared
+
     try:
         return not (
             shared(os.path.realpath(home), readers=False)
@@ -190,6 +194,8 @@ def ask(home, verb, host):
     """(socket, text) of a helper that says yes."""
     import socket
 
+    from .owner_only import shared
+
     with open(os.path.join(folder(home), "compute-spare.door"), encoding="ascii") as stream:
         if not opens_ahead(home) or not private(home) or shared(stream.fileno()):
             raise PermissionError
@@ -262,7 +268,7 @@ def carry(sock):
 
 def login(argv):
     """The exit code of a login over the helper. None: there is no helper, or it holds nothing for this one."""
-    if (asked := plain(argv)) is None or os.path.isdir(os.path.join(sys.prefix, ".bridge-versions")):
+    if not HELPER or (asked := plain(argv)) is None or os.path.isdir(os.path.join(sys.prefix, ".bridge-versions")):
         return None
     try:
         try:

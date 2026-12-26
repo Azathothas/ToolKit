@@ -45,6 +45,15 @@ def ready(home, setting=ON):
     return home
 
 
+@pytest.fixture(autouse=True)
+def part_of_the_program():
+    """This release leaves the helper out (test_compute_proxy_contract)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ask, "HELPER", True)
+        patch.setenv("PEER_HOLDS", "1")
+        yield
+
+
 def wait_for(check, seconds=20):
     until = time.monotonic() + seconds
     while not (found := check()) and time.monotonic() < until:
@@ -831,7 +840,8 @@ def test_a_helper_that_is_switched_off_is_not_asked(stranger):
 def test_a_login_loads_nothing_of_a_helper_that_is_off(standing, setting, loaded):  # noqa: F811
     home, handle = ready(standing[0], setting), standing[1]
     code = (
-        "import os, subprocess, sys; from dot_bridge import compute_transport as t; subprocess.Popen = None; "
+        "import os, subprocess, sys; from dot_bridge import compute_ask, compute_transport as t; "
+        "subprocess.Popen = None; compute_ask.HELPER = True; "
         "socket = type('Socket', (), {'wait_ahead': 1, 'close': lambda self: None}); "
         "t.portal_socket = lambda *a, **k: socket(); "
         "t.pump = lambda *a: (print(*sys.modules, flush=True), os._exit(0)); "

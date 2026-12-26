@@ -74,6 +74,10 @@ def prepare_log():
 def recognize(argv):
     from .msys_paths import MARKER_ENV
 
+    # Only the complete command line converts paths of Git Bash and takes the mark away from the programs it starts.
+    converts = os.name == "nt" and bridge_env.get("MSYSTEM") and any(word.startswith("/") for word in argv)
+    if "--" in argv or bridge_env.get(MARKER_ENV) or converts:
+        return None
     if known := compute_ask.plain(argv):  # The argument parser and what it needs take 20 ms.
         home, action, handle = known
         return types.SimpleNamespace(
@@ -81,9 +85,6 @@ def recognize(argv):
         )
     from .status import add_profile_arguments
 
-    converts = os.name == "nt" and bridge_env.get("MSYSTEM") and any(word.startswith("/") for word in argv)
-    if "--" in argv or bridge_env.get(MARKER_ENV) or converts:
-        return None
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
     parser.add_argument("command", nargs="?")
     parser.add_argument("action", nargs="?")
