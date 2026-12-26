@@ -247,7 +247,11 @@ def test_new_thread_replays_the_service_decision(tmp_path):
     from provider_harness import Harness
     from test_worker_plane import notif
 
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+
     h = Harness(tmp_path)
+    h.bundle.ledger = AnalyticsLedger(h.home)
     h.asb.script = lambda t, u, _: [
         notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyberpolicy"})
     ]
@@ -255,7 +259,11 @@ def test_new_thread_replays_the_service_decision(tmp_path):
         for name in ("first", "second"):
             if name == "second":
                 h.restart()
-            r = h.post("/v1/responses", {"model": "gpt-6.2-sol", "input": "same history"}, {"thread-id": name})
+            headers = {"thread-id": name}
+            if name == "second":
+                headers["x-stainless-retry-count"] = "1"
+            model = "gpt-6.2-sol" if name == "first" else "gpt-6.3-astra"
+            r = h.post("/v1/responses", {"model": model, "input": "same history"}, headers)
             message = r.json()["error"]["message"]
             assert r.status_code == 400
             assert (
@@ -263,6 +271,7 @@ def test_new_thread_replays_the_service_decision(tmp_path):
                 == "The service declined this request under its rules. You can ask for help with a different task."
             )
         assert len(h.asb.added) == 1
+        assert snapshot(h.home)["policy_refusals"]["count"] == 1
     finally:
         h.stop()
 

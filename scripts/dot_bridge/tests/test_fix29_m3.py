@@ -76,6 +76,9 @@ def test_lost_start(dispatcher, history):
     elif history == "policy":
         assert page["error_code"] == "cyber_policy" and not page["retry_safe"]
         assert "service reason" in page["error"]
+        call(d, "spawn", **args)
+        assert call(d, "result", name="job")["error_code"] == "cyber_policy"
+        assert len(sent) == 1
     elif history == "refused":
         assert page["error_code"] == "not_submitted" and page["request_key_reusable"]
         assert page["terminal_state"] == "not_submitted"
