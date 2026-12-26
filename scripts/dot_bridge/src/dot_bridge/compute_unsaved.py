@@ -105,7 +105,10 @@ def check(path,bare=False):
         entries=run(path,"worktree","list","--porcelain","-z").split("\0\0")
         for entry in entries:
             lines=entry.split("\0")
-            if lines[0].startswith("worktree ") and Path(lines[0][9:]).exists(): queue.append((Path(lines[0][9:]),"bare" in lines))
+            if lines[0].startswith("worktree "):
+                candidate=Path(lines[0][9:])
+                if "bare" not in lines and shared and candidate==Path(os.path.realpath(path/shared[-1])): continue
+                if candidate.exists(): queue.append((candidate,"bare" in lines))
         if (path/".gitmodules").is_file():
             found=run(path,"submodule","foreach","--quiet","--recursive","pwd").splitlines()
             queue.extend((Path(line),False) for line in found)

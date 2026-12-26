@@ -428,3 +428,30 @@ def test_lfs_pointer_is_named_even_after_deletion(machine, tmp_path):
     assert git_bytes(after, "show", "HEAD~:asset") == data.encode()
     for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
         assert git_bytes(after, *args) == git_bytes(project, *args)
+
+
+def test_nested_and_external_worktrees(machine, tmp_path):
+    project = repository(machine.work / "app")
+    seed = repository(tmp_path / "seed")
+    git(project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(seed), "module")
+    git(project, "commit", "-qam", "module")
+    for target in (machine.home / "inside", tmp_path / "outside"):
+        git(project, "worktree", "add", "-q", "--detach", str(target))
+        (target / "a").write_text(target.name)
+    (project / "module/a").write_text("submodule bytes")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["linked worktree restored independently"] == 2, receipt
+    assert receipt["omissions"]["submodule restored independently"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    for src, dest in (
+        (project, "workspace/app"),
+        (project / "module", "workspace/app/module"),
+        (machine.home / "inside", "home/inside"),
+        (tmp_path / "outside", "external/" + str(tmp_path / "outside").lstrip("/")),
+    ):
+        after = restored / dest
+        assert (after / "a").read_bytes() == (src / "a").read_bytes()
+        for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
+            assert git_bytes(after, *args) == git_bytes(src, *args)

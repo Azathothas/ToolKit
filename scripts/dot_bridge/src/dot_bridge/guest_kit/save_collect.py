@@ -267,6 +267,10 @@ class Collection:
     def metadata(self, repo):
         common = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
         private = Path(os.fsdecode(self.git(repo, "rev-parse", "--absolute-git-dir")[:-1]))
+        if private != common:
+            self.omit(repo / ".git", "linked worktree restored independently", True)
+        elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
+            self.omit(repo / ".git", "submodule restored independently", True)
         keys = self.git(repo, "config", "--local", "--name-only", "--list", "-z").split(b"\0")
         defaults = {
             b"",
