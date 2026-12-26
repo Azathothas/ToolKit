@@ -100,6 +100,9 @@ def is_gone(exc):
 
 def none_free(exc, count):
     """The refusal of the last configuration, with what helps."""
+    if is_gone(exc):
+        exc.args = (f"{exc} Or let compute up --add-configuration make one.",)
+        return exc
     more = f"All {count} compute configurations of this profile are taken. " if count > 1 else ""
     text = f"{more}{exc} Or let compute up --add-configuration add one."
     if isinstance(exc, ConfirmedRefusal):
@@ -112,14 +115,14 @@ def next_name(manager, names):
     """An addition that was interrupted is finished first, so that trying again never leaves a second one behind."""
     taken = {number(name) for name in names if compute_config_name(name)}
     here = published(manager)
-    for index in range(2, MAX_NUMBER + 1):
-        name = f"{COMPUTE_CONFIG_NAME} {index}"
+    for index in range(1, MAX_NUMBER + 1):
+        name = f"{COMPUTE_CONFIG_NAME} {index}" if index > 1 else COMPUTE_CONFIG_NAME
         if name not in here and (_snapshot_pending(manager.home, name).exists() or index not in taken):
             return name
     raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
 
 
-def add(manager, count, say):
+def add(manager, count, say, *, none=False):
     """Create and publish one configuration. Returns its name."""
     from types import SimpleNamespace
 
@@ -127,10 +130,12 @@ def add(manager, count, say):
 
     service = ConfigService(manager.asb)
     name = next_name(manager, {c.get("name") for c in steady("Reading the configurations", service.list)})
-    say(
-        f"No compute configuration is free ({count} taken). Adding {name!r} and preparing its image, for at most "
-        f"{BAKE_S // 60} minutes. {STAYS}"
+    why = (
+        "This profile has no compute configuration yet."
+        if none
+        else f"No compute configuration is free ({count} taken)."
     )
+    say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
     phase("making the image", COMPUTE_IMAGE_MINUTES)
     try:
         with requested(SimpleNamespace(configuration_action="create", config_name=name)):
@@ -177,9 +182,10 @@ def allocate(manager, start, *, name, named, adding, say):
                 return (candidate, start(candidate)), None
             except BridgeError as exc:
                 exc.compute_config = candidate
-                if named or not (is_taken(exc) or (is_gone(exc) and candidate != names[-1])):
+                if named or not (is_taken(exc) or is_gone(exc)):
                     raise
-                refused = exc
+                if refused is None or is_taken(exc) or is_gone(refused):
+                    refused = exc
         return None, refused
 
     names, count = ([name], 1) if named else candidates(manager, name)
@@ -195,10 +201,10 @@ def allocate(manager, start, *, name, named, adding, say):
         with take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S):
             # Another start can have added one, or a lease can have ended, while this one waited.
             names, count = candidates(manager, name)
-            done, _ = attempt(names)
+            done, refused = attempt(names)
             if done:
                 return done
-            added = add(manager, count, say)
+            added = add(manager, count, say, none=is_gone(refused))
             try:
                 return added, {**start(added), "configuration_added": True}
             except Exception as exc:

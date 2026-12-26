@@ -235,6 +235,69 @@ def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account)
     )
 
 
+def service_has(account, monkeypatch, *names):
+    """The service has only these configurations. A receipt of another one is old: somebody deleted it."""
+    begin, there = account.start, set(names)
+    make = configurations.cloudenv_command
+
+    def start(**options):
+        name = options["compute_config"]
+        if name in there:
+            return begin(**options)
+        account.starts.append(name)
+        text = f"Expected exactly one owned config named {name!r}, found 0."
+        raise BridgeError(text, code="cloud_env_config_error", details={"count": 0})
+
+    def create(asb, home, verb, *, config_name, timeout_s):
+        there.add(config_name)
+        return make(asb, home, verb, config_name=config_name, timeout_s=timeout_s)
+
+    account.start = start
+    monkeypatch.setattr(configurations, "cloudenv_command", create)
+    listed = SimpleNamespace(list=lambda: [{"name": name} for name in there])
+    monkeypatch.setattr(configurations, "ConfigService", lambda asb: listed)
+
+
+@pytest.mark.parametrize("old", [(), (BASE,), (f"{BASE} 9",), (BASE, f"{BASE} 2")], ids=["none", "1", "9", "two"])
+def test_the_option_makes_the_first_configuration_of_a_profile(account, monkeypatch, old):
+    """Seen live: `compute up NAME --add-configuration` started nothing on a profile without a configuration."""
+    if old:
+        account.publish(*old)
+    service_has(account, monkeypatch)
+    out, _ = account.up("--add-configuration")
+    name = next(n for n in (BASE, f"{BASE} 2", f"{BASE} 3") if n not in old)
+    assert [made[:2] for made in account.created] == [("create", name)]
+    assert account.starts[-1] == name and out["reason"] == "stand_in"
+    said = " ".join(account.said)
+    assert "This profile has no compute configuration yet." in said and "taken" not in said
+
+
+def test_a_deleted_configuration_beside_a_taken_one_is_no_first_one(account, monkeypatch):
+    account.publish(BASE, f"{BASE} 2")
+    service_has(account, monkeypatch, BASE)
+    account.refuse[BASE] = held(BASE)
+    out, _ = account.up("--add-configuration")
+    assert [made[1] for made in account.created] == [f"{BASE} 3"] and out["reason"] == "stand_in"
+    assert "No compute configuration is free (2 taken)" in " ".join(account.said)
+
+
+def test_a_free_configuration_comes_before_a_new_one(account, monkeypatch):
+    account.publish(BASE, f"{BASE} 2")
+    service_has(account, monkeypatch, f"{BASE} 2")
+    out, _ = account.up("--add-configuration")
+    assert not account.created and account.starts == [BASE, f"{BASE} 2"] and out["reason"] == "stand_in"
+
+
+@pytest.mark.parametrize("old", [(), (f"{BASE} 9",)], ids=["none", "9"])
+def test_without_the_option_a_profile_without_a_configuration_is_told_what_helps(account, monkeypatch, old):
+    if old:
+        account.publish(*old)
+    service_has(account, monkeypatch)
+    out, code = account.up()
+    assert code == 1 and not account.created and out["reason"] == "cloud_env_config_error"
+    assert "Or let compute up --add-configuration make one." in out["detail"] and "taken" not in out["detail"]
+
+
 def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account, monkeypatch):
     """Seen live: 5 minutes for the image and 7 for the guest without one word."""
     monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
