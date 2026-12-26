@@ -98,7 +98,7 @@ class Collection:
             return "declared output"
         return self.scan["path_exclusion"](path)
 
-    def file(self, path):
+    def file(self, path, *, replace_tracked=False):
         try:
             reason = self.exclusion(path)
             if reason:
@@ -126,6 +126,8 @@ class Collection:
             if before.st_blocks * 512 < before.st_size:
                 self.omit(path, "sparse file restored densely", True)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
+            if replace_tracked:
+                row["replace_tracked"] = self.location(replace_tracked)
             self.manifest["files"].append(row)
             if before.st_nlink > 1:
                 self.hardlinks.setdefault((before.st_dev, before.st_ino), []).append((path, before, row))
@@ -361,13 +363,25 @@ class Collection:
                         self.omit(path, "changed during read", True)
                         raise ValueError("worktree changed while collecting patches")
                 row[kind] = self.artifact(patch.read_bytes())
+        tracked = git("ls-files", "-z", "--deduplicate")
+        attrs = git(
+            "check-attr", "--stdin", "-z", "text", "eol", "filter", "ident", "working-tree-encoding", data=tracked
+        ).split(b"\0")
+        raw = {name for name, value in zip(attrs[0::3], attrs[2::3]) if value not in (b"unset", b"unspecified")}
+        for entry in filter(None, git("ls-files", "--eol", "-z").split(b"\0")):
+            info, name = entry.split(b"\t", 1)
+            if info.split()[1] in (b"w/crlf", b"w/mixed"):
+                raw.add(name)
         row["modes"] = {}
-        for name in filter(None, git("ls-files", "-z", "--deduplicate").split(b"\0")):
+        for name in filter(None, tracked.split(b"\0")):
             path = repo / os.fsdecode(name)
             if not self.exclusion(path) and os.path.lexists(path):
                 mode = path.lstat().st_mode
                 if stat.S_ISREG(mode):
-                    row["modes"][os.fsdecode(name)] = mode & 0o777
+                    if name in raw:
+                        self.file(path, replace_tracked=repo)
+                    else:
+                        row["modes"][os.fsdecode(name)] = mode & 0o777
         if index_before != (signature(index.stat()) if index.exists() else None):
             raise ValueError("index changed during read")
         if row.get("head", "") != git("rev-parse", "-q", "--verify", "HEAD", optional=True).decode().strip():

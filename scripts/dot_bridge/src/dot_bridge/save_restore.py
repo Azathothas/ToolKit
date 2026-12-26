@@ -89,6 +89,13 @@ def commands(manifest):
             yield f"chmod {mode:o} {path}"
     for file in manifest["files"]:
         yield "safe_path " + quote(file["path"])
+        if file.get("replace_tracked"):
+            base = file["replace_tracked"]
+            name = Path(file["path"]).relative_to(base).as_posix()
+            yield "repo=" + quote(base)
+            # Clear cached checkout size before replacing a normalized file with its physical bytes.
+            yield "g --literal-pathspecs ls-files --stage -z -- " + quote(name) + " | g update-index -z --index-info"
+            yield "rm -f " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'
 
 

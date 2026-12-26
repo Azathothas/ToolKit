@@ -627,3 +627,20 @@ def test_small_files_recover_in_bounded_reads(machine, tmp_path, monkeypatch):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     for i in range(80):
         assert (restored / "workspace" / str(i)).read_bytes() == bytes([i])
+
+
+def test_worktree_line_endings_survive_git_normalization(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    (repo / ".gitattributes").write_text("a text eol=lf\n")
+    (repo / "a").write_bytes(b"one\r\ntwo\r\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "normalized")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/app"
+    assert (after / "a").read_bytes() == (repo / "a").read_bytes()
+    for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
+        assert git_bytes(after, *args) == git_bytes(repo, *args)
