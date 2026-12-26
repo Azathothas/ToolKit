@@ -15,7 +15,7 @@ import time
 from dataclasses import replace
 
 import httpx
-from filelock import Timeout
+from filelock import FileLock, Timeout
 
 from . import __version__
 from .cloud_worker_env import (
@@ -34,6 +34,7 @@ from .cloud_worker_env import (
     _update_snapshot,
     _upgrade_revision,
     _why_unusable,
+    _write_journal,
     build_spec,
     clear_resolution_cache,
     compute_config_name,
@@ -443,6 +444,18 @@ def _delete(asb, service, ident):
 
 def _forget(asb, home, name, ident):
     """Nothing local may point at a configuration that is gone."""
+    path = home / ".dot_bridge/cloud-readiness.json"
+    if path.exists():
+        with FileLock(str(path) + ".lock"):
+            history = _pending_record(path)
+            publications = history.get("publications")
+            if (
+                history.get("account") == compute_root(home, asb).name
+                and isinstance(publications, dict)
+                and ident in publications
+            ):
+                del publications[ident]
+                _write_journal(path, history)
     made_here(asb, home, ident).unlink(missing_ok=True)
     clear_resolution_cache()
     pending = _snapshot_pending(home, name)

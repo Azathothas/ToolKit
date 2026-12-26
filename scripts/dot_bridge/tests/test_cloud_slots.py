@@ -942,3 +942,14 @@ def test_fork_cannot_claim_during_delete(pool):
 
     asb._client.request = deleting
     assert slots.delete(asb, home, [f"{POOL} 2"], yes=True)[1] == 0
+
+
+def test_delete_forgets_only_the_deleted_publication(pool):
+    home, asb = pool
+    path = home / ".dot_bridge/cloud-readiness.json"
+    publications = {cfg["id"]: {"name": cfg["name"]} for cfg in asb.configs}
+    record = {"account": compute_root(home, asb).name, "publications": publications, "managed": True}
+    path.write_text(json.dumps(record))
+    assert slots.delete(asb, home, ["dot-bridge compute 2"], yes=True)[1] == 0
+    del publications["asenvcfg_compute2"]
+    assert json.loads(path.read_text()) == record
