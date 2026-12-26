@@ -3243,6 +3243,7 @@ def create_http_server(
                 # also append an effort to an already advertised cloud slug.
                 pctx = self._resolve_principal_profile(principal)
                 self._client_home = pctx.codex_home
+                log["_home"] = pctx.codex_home
                 self._limit_request = (
                     req,
                     [m.profile for m in state.dot_pool.config.members] if state.dot_pool else [pctx],
@@ -3289,7 +3290,6 @@ def create_http_server(
                 if req.cloud_alias and cloud:
                     raise ValidationError("Duplicate cloud suffix.", code="model_not_found")
                 req.cloud_alias = req.cloud_alias or cloud
-                log["_home"] = pctx.codex_home
             except BridgeError as exc:
                 self._generation_error(exc, log, started)
                 return

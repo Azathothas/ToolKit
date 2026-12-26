@@ -354,3 +354,48 @@ def test_ten_writers_and_reader_retry_windows_sharing(tmp_path, monkeypatch):
     assert path.with_suffix(".1").exists()
     assert [row["seq"] for row in rows] == list(range(1, 11))
     assert sorted(row["value"] for row in rows) == list(range(10))
+
+
+@pytest.fixture
+def limited_gateway(tmp_path, monkeypatch):
+    from provider_harness import Harness
+    from dot_bridge import dot_limits
+    from dot_bridge.errors import BridgeError
+
+    gateway = Harness(tmp_path)
+
+    def refuse(home, **kw):
+        raise BridgeError("limit", code=dot_limits.DAILY)
+
+    monkeypatch.setattr(dot_limits, "admit", refuse)
+    try:
+        yield gateway
+    finally:
+        gateway.stop()
+
+
+def limited_request(gateway):
+    return gateway.post("/v1/responses", {"model": "test", "input": "private request"})
+
+
+def test_early_gateway_refusal_belongs_to_selected_home(limited_gateway, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    gateway = limited_gateway
+    home = tmp_path / "selected"
+    home.mkdir()
+    ctx = replace(gateway.dispatcher.profile_ctx, codex_home=home, locked_codex_home=home)
+    monkeypatch.setattr(gateway.server.RequestHandlerClass, "_resolve_principal_profile", lambda *args: ctx)
+    assert limited_request(gateway).status_code == 429
+    assert [row["kind"] for row in events.read(home, None)] == ["gateway.limited"]
+    assert not events.read(gateway.home, None)
+
+
+@pytest.mark.parametrize("journal_fault", ["locked", "broken", "slow", "full"], indirect=True)
+def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fault):
+    import time
+
+    with journal_fault(limited_gateway.home):
+        start = time.monotonic()
+        assert limited_request(limited_gateway).status_code == 429
+        assert time.monotonic() - start < 1
