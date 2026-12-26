@@ -74,6 +74,9 @@ def artifacts(manifest):
         require(type(file["mode"]) is int and 0 <= file["mode"] <= 0o777, "Invalid file mode.")
         yield file
     for repo in manifest["repositories"]:
+        for name, mode in repo.get("modes", {}).items():
+            path_of({"path": repo["path"] + "/" + name})
+            require(type(mode) is int and 0 <= mode <= 0o777, "Invalid tracked file mode.")
         yield from repo["bundles"]
         for name in ("staged", "unstaged"):
             if name in repo:

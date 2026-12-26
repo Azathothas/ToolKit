@@ -70,6 +70,10 @@ def commands(manifest):
         for kind, options in (("staged", "--index"), ("unstaged", "")):
             if kind in row:
                 yield f'g apply --binary --whitespace=nowarn {options} "$objects/{row[kind]["sha256"]}"'
+        for name, mode in row.get("modes", {}).items():
+            path = quote(row["path"] + "/" + name)
+            yield "safe_path " + path
+            yield f"chmod {mode:o} {path}"
     for file in manifest["files"]:
         yield "safe_path " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'

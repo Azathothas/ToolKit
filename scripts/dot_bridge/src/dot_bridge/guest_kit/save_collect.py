@@ -361,6 +361,13 @@ class Collection:
                         self.omit(path, "changed during read", True)
                         raise ValueError("worktree changed while collecting patches")
                 row[kind] = self.artifact(patch.read_bytes())
+        row["modes"] = {}
+        for name in filter(None, git("ls-files", "-z", "--deduplicate").split(b"\0")):
+            path = repo / os.fsdecode(name)
+            if not self.exclusion(path) and os.path.lexists(path):
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode):
+                    row["modes"][os.fsdecode(name)] = mode & 0o777
         if index_before != (signature(index.stat()) if index.exists() else None):
             raise ValueError("index changed during read")
         if row.get("head", "") != git("rev-parse", "-q", "--verify", "HEAD", optional=True).decode().strip():

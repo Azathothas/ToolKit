@@ -455,3 +455,32 @@ def test_nested_and_external_worktrees(machine, tmp_path):
         assert (after / "a").read_bytes() == (src / "a").read_bytes()
         for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
             assert git_bytes(after, *args) == git_bytes(src, *args)
+
+
+def test_tracked_file_mode_and_byte_name(machine, tmp_path):
+    project = repository(machine.work / "project")
+    file = project / os.fsdecode(b"odd-\xff")
+    file.write_bytes(b"committed")
+    git(project, "add", ".")
+    git(project, "commit", "-qm", "byte path")
+    file.chmod(0o750)
+    file.write_bytes(b"index")
+    git(project, "add", ".")
+    file.write_bytes(b"worktree")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    assert (after / file.name).stat().st_mode == file.stat().st_mode
+    assert (after / file.name).read_bytes() == file.read_bytes()
+    for args in (
+        ("fsck",),
+        ("log", "--all"),
+        ("stash", "list"),
+        ("status", "--porcelain", "-z"),
+        ("diff", "--cached"),
+        ("diff",),
+    ):
+        assert git_bytes(after, *args) == git_bytes(project, *args)
