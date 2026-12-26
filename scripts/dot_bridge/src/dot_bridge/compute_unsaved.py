@@ -170,9 +170,7 @@ while queue:
         break
     check(*queue.pop())
 lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
-if saving:
-    for repo in repos:
-        if repo not in lost: skip(repo["path"],"clean repository")
+if saving: lost=repos
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
 found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))

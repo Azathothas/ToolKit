@@ -326,3 +326,22 @@ def test_bare_repository_uses_inspected_history(machine, tmp_path):
     assert git_bytes(after, "log", "--all") == git_bytes(bare, "log", "--all")
     git(after, "fsck", "--full")
     assert all(b"private config fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
+
+
+def test_complete_git_refs_and_unborn_head(machine, tmp_path):
+    empty = machine.work / "empty"
+    empty.mkdir()
+    git(empty, "init", "-q", "-b", "draft")
+    main = repository(machine.work / "app")
+    git(main, "commit", "--allow-empty", "-qm", "remote only")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(main, "reset", "--hard", "HEAD~")
+    git(main, "checkout", "--detach", "main")
+    assert machine.save()[0] == 0
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    for source in (empty, main):
+        target = restored / "workspace" / source.name
+        for args in (("fsck", "--full"), ("log", "--all"), ("stash", "list"), ("status", "--porcelain", "-b")):
+            assert git_bytes(target, *args) == git_bytes(source, *args)

@@ -176,7 +176,7 @@ class Collection:
         row["format"] = fmt
         row["head"] = git("rev-parse", "-q", "--verify", "HEAD", optional=True).decode().strip()
         row["branch"] = os.fsdecode(git("symbolic-ref", "-q", "HEAD", optional=True)).rstrip("\n")
-        refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags")
+        refs = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags", "refs/remotes")
         row["refs"] = dict(os.fsdecode(line).split(" ") for line in refs.splitlines())
         row["stashes"] = (
             git("reflog", "show", "--format=%H", "refs/stash").decode().splitlines()
