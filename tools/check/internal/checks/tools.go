@@ -404,9 +404,19 @@ func goModule(root, goBin, m string) []string {
 	return found
 }
 
+// runIn runs one command in dir and returns all it printed.
+//
+// ⛔ A MODULE MAY ASK FOR A NEWER GO THAN THE ONE ON PATH, and GOTOOLCHAIN=local
+// refuses it before anything is built. actions/setup-go sets that for the whole
+// CI job, and the golang images set it too. So beside a go.mod it reads auto:
+// go then fetches the version that this go.mod names, checked against the
+// checksum database. A module that asks for no newer one runs as before.
 func runIn(dir, bin string, args ...string) (string, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && os.Getenv("GOTOOLCHAIN") == "local" {
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=auto")
+	}
 	out, err := combined(cmd)
 	return string(out), err
 }

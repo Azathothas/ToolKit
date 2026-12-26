@@ -218,3 +218,23 @@ func TestAFailedGoTestCarriesTheCaseMessage(t *testing.T) {
 		t.Fatalf("with no failed case it said %q, want firstFinding's answer", got)
 	}
 }
+
+// CI and the golang images set GOTOOLCHAIN=local, and a module that asks for a
+// newer Go than the one on PATH must build there all the same.
+func TestAModuleMayFetchTheGoThatItAsksFor(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no Go toolchain on PATH")
+	}
+	t.Setenv("GOTOOLCHAIN", "local")
+	dir := t.TempDir()
+	for _, want := range []string{"local", "auto"} {
+		out, err := runIn(dir, goBin, "env", "GOTOOLCHAIN")
+		if err != nil || strings.TrimSpace(out) != want {
+			t.Fatalf("GOTOOLCHAIN is %q, want %q (%v)", strings.TrimSpace(out), want, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.invalid/m\n\ngo 1.21\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
