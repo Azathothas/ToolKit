@@ -826,15 +826,20 @@ def commit_recovery(manager, worker, row):
     from .compute_errors import reason_of
     from .compute_session import Restarted
 
-    if not row["compute"].get("recovery_certifying"):
+    member = row["compute"]
+    if not member.get("recovery_certifying"):
+        return
+    if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
+        # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
+        member.pop("recovery_certifying")
+        manager._store(worker, row)
         return
     try:
         commit(manager, worker, row)
     except FAILURES as exc:
         # A machine that is down or restarted again needs another pass, and that one starts it.
         down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
-        fresh = 0 <= time.time() - row["compute"].get("checks_completed_at", 0) < KEEP_PASS_S
-        if not (unavailable(exc) and fresh) or down:
+        if not unavailable(exc) or down:
             current = manager.record(worker)
             if current and current["compute"].pop("recovery_certifying", None):
                 manager._store(worker, current)
