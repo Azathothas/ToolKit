@@ -442,10 +442,11 @@ def intents(h):
 @pytest.mark.parametrize("known", ["listed", "unlisted", "silent"])
 @pytest.mark.parametrize("fault", FAULTS)
 @pytest.mark.parametrize("later", ["repeat", "new"])
-def test_lost_answer_ends_by_itself(h, fault, later, known, restart):
+def test_lost_answer_ends_by_itself(h, fault, later, known, restart, monkeypatch):
     """The service knows the turn, does not know it, or lists it as running without any progress."""
     if (fault, later, known) == ("delivery", "new", "silent"):
-        pytest.skip("The first request reads the silent turn for up to 45 s, as without a pool.")
+        # Keep the silent Attach read inside the synthetic client's six-second budget.
+        monkeypatch.setattr(provider_bridge, "DELIVERY_WAIT_S", 2.0)
     client = Client(h).say()
     FAULTS[fault](client)
     h.service.unlisted, h.service.silent = known == "unlisted", known == "silent"
