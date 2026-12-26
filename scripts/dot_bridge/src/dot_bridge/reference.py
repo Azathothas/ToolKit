@@ -181,6 +181,7 @@ When a check is due, the gateway sends one small test turn for all waiting reque
 After the limit ends, the waiting requests continue in order, one per second.
 
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
+Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
 Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 

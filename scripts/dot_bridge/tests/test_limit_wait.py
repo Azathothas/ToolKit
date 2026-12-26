@@ -345,12 +345,14 @@ def test_named_reset_decides(h, clock, clock_text, held):
     assert error["code"] == dot_limits.WORKER and error["reset_at"] == "2026-12-25T14:00:00+00:00"
 
 
-@pytest.mark.parametrize("case", ["off", "buffered", "forced"])
+@pytest.mark.parametrize("case", ["off", "buffered", "forced", "header"])
 def test_refused_at_once(tmp_path, monkeypatch, clock, case):
     h = make(tmp_path, monkeypatch, clock, limit_wait_seconds=0 if case == "off" else 4500)
     try:
         limit(h)
         headers = {"x-dot-bridge-force": "1"} if case == "forced" else {}
+        if case == "header":
+            headers["X-Dot-Bridge-Limit-Wait"] = "0"
         response = h.post(PATH, SIMPLE | {"stream": case != "buffered"}, headers)
         assert response.status_code == 400 and response.json()["error"]["code"] == dot_limits.WORKER
         assert not waits(h)

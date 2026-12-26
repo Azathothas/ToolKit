@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=8f3e8affc2bb618b37f909c1de74c7820a51c549d6dd801a9c8e0778552c8223 -->
+<!-- bridge-sha256: PinnedSha256=9507453353650ff2fca377a2d284f235d9c5c469d6db3071f8ab243f71d45280 -->
 
 # dot-bridge-operator
 
@@ -221,6 +221,7 @@ When a check is due, the gateway sends one small test turn for all waiting reque
 After the limit ends, the waiting requests continue in order, one per second.
 
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
+Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
 Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 

@@ -3032,6 +3032,9 @@ def create_http_server(
                     if not self._await_limit(held.args[0], wire):
                         return
 
+        def _wait_enabled(self, req):
+            return bool(config.limit_wait_seconds and req.stream and self.headers.get("X-Dot-Bridge-Limit-Wait") != "0")
+
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
             if not self._limit_request or dot_limits.forced():
@@ -3043,7 +3046,7 @@ def create_http_server(
                 exc = limit_wait.member_limit(contexts) or exc
             if exc.code != dot_limits.WORKER and not (crossed and self._limit):
                 return
-            if not (config.limit_wait_seconds and req.stream) or self.server.closing.is_set():
+            if not self._wait_enabled(req) or self.server.closing.is_set():
                 return
             if exc.details.get("unkeyed_submission"):
                 return
@@ -3067,11 +3070,7 @@ def create_http_server(
             """A turn that the limit ended may run again: no tools of its own, and its whole history is here.
 
             A client that does not stream keeps the final answer of its request key."""
-            return (
-                bool(config.limit_wait_seconds and req.stream)
-                and state.bridge.environment_for(req).mode == "none"
-                and _whole_history(req)
-            )
+            return self._wait_enabled(req) and state.bridge.environment_for(req).mode == "none" and _whole_history(req)
 
         def _await_limit(self, exc, wire) -> bool:
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
