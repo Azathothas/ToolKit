@@ -87,7 +87,6 @@ def test_lost_start(dispatcher, history):
         rpc.add_user_message = add
         rpc.list_items = lambda *a, **kw: {"items": []}
 
-
         rpc.list_turns, rpc.list_items = original, original_items
         call(d, "spawn", **(args | step["arguments"]))
         assert wait_ready(d, ["job"])[0]["status"] == "completed"
