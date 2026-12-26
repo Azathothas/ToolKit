@@ -190,7 +190,9 @@ def take_over(row, candidate):
     if seen.get("grant") is not None:
         member["grant"] = seen["grant"]
     elif seen.get("since"):
-        member["stopped_since"] = seen["since"]
+        from .compute_draft import service_time
+
+        member["stopped_since"] = service_time(seen["since"])
 
 
 def confirm(manager, worker, row):

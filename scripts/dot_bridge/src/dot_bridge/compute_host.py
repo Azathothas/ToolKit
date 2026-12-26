@@ -8,7 +8,7 @@ import re
 
 from filelock import Timeout
 
-from .cloud_worker_env import SOURCE_DIR, ConfigService, _read_text, manifest_argv
+from .cloud_worker_env import SOURCE_DIR, _read_text, manifest_argv
 from .compute_draft import FAILURES, field, lease_manifest, manifest_options, operation, proof, require
 from .compute_errors import NO_ACTIVE_RECORD, classify_failure
 from .compute_record import describe
@@ -82,14 +82,10 @@ def observe_processes(manager, row, out):
 
 
 def installer(manager, row):
-    """The files embedded in the exact installer that this lease was baked with: {name: text}."""
-    config = ConfigService(manager.asb).read(row["environment_config_id"])
-    script = field(config, "install_script")
-    require(
-        isinstance(script, str)
-        and hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
-        "The lease's installer changed.",
-    )
+    """The files embedded in the exact installer that this machine was made with: {name: text}."""
+    from .compute_lifecycle import machine_spec
+
+    script = field(machine_spec(manager, row), "install_script")
     files = {}
     for name, digest, body in re.findall(r"^cw_file (\S+) [0-7]+ ([0-9a-f]{64}) (\S+)$", script, re.M):
         data = base64.b64decode(body.removeprefix("gz:"))

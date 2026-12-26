@@ -13,10 +13,10 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_routes import admitted_row
 
 from dot_bridge import compute_admission as admission
+from dot_bridge import compute_checkpoint, compute_portal
 from dot_bridge import compute_guest as guest
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_lifecycle as lifecycle
-from dot_bridge import compute_portal
 from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
 from dot_bridge.compute_socket import Unreachable
@@ -166,7 +166,7 @@ class Guest:
         row = lease.m.record(HANDLE)
         self.listener = {"port": 2022, "life": "1", "boot_id": "boot-1", "host_key": row["compute"]["ssh"]["host_key"]}
         row["compute"]["ssh"].update(self.listener, **self.router)
-        row["compute"]["checkpoint"] = {"verified_at": self.now + 86400}
+        row["compute"]["checkpoint"] = {"verified_at": self.now}
         row["compute"]["checks"]["guest_tailnet"] = {"ok": False, "reason": "skipped_unconfigured"}
         lease.m._store(HANDLE, row)
 
@@ -198,6 +198,7 @@ class Guest:
         monkeypatch.setattr(transport, "portal_socket", portal)
         monkeypatch.setattr(guest, "seen", lambda *a, **k: {**self.listener, **self.router})
         monkeypatch.setattr(session, "start_portal", start)
+        monkeypatch.setattr(compute_checkpoint, "copy_outputs", lambda *a: {"verified_at": self.now})
         monkeypatch.setattr(lifecycle, "proof", lambda *a, **k: None)
         monkeypatch.setattr(lifecycle, "guest_deadline", lambda m, w, r, grant, clock: grant)
         monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: self.now + 9000)

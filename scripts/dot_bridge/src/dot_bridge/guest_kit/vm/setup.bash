@@ -98,6 +98,9 @@ pins() {
   sed -n 's/^file=//p' "$manifest" 2>/dev/null | awk -v e="$e" 'e == "inproc" || $1 !~ /^linux/ { print $2, $1, $3 }'
   [ "$e" = inproc ] || sed -n "s/^alt=$e //p" "$manifest" 2>/dev/null | awk '{ print $2, $1, $3 }'
 }
+# PID: does it run? The first process of some containers collects no children. There an ended program whose parent is gone stays as a zombie (Z)
+# for good, and its folder in /proc too. So this asks for the state, after the last ")" of /proc/PID/stat. It starts no process.
+runs() { local s=''; { read -r -d '' s < "/proc/$1/stat"; } 2>/dev/null || [ -n "$s" ] || return 1; [[ ${s##*) } != [ZX]* ]]; }
 want() { awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$1"; }      # SUMS FILE
 alive() { local p; p=$(cat "$R/$1.pid" 2>/dev/null) && case $(readlink "/proc/$p/exe" 2>/dev/null) in "$W/bin/$1"|"$W/bin/$1 (deleted)") echo "$p" ;; *) false ;; esac; }      # (deleted): `up --later` has put another one there
 super() { local p; p=$(cat "$R"/super.pid 2>/dev/null) && grep -qa '_run' "/proc/$p/cmdline" 2>/dev/null && echo "$p"; }
@@ -306,7 +309,7 @@ waits() { [ -e "$R"/waiting ] && echo "it waits for memory: the runtime has only
 mounts() { [ ! -d "$host_content" ] || echo '/content /content'; ! mountpoint -q "$W"/share/drive || echo '/drive /content/drive'; }
 watch() {                                                           # in the background: the disk; and shared storage, when the host mounts or unmounts it
   local on
-  while sleep 4 && [ -d /proc/$$ ]; do                              # $$: the supervisor; without it this has nobody to watch for
+  while sleep 4 && runs $$; do                                      # $$: the supervisor; without it this has nobody to watch for
     room; short
     [ -e "$W"/tailnet ] || [ ! -s "$W"/seed/rw/tailnet-ip ] || touch "$W"/tailnet
     if [ -e "$W"/tailnet ] && [ ! -s "$W"/seed/rw/tailnet-ip ] && [ -n "$(sign)" ] && [ "$(stat -c %s "$R"/asked 2>/dev/null || echo 0)" -lt 15 ]; then echo -n . >> "$R"/asked; gssh systemctl start "$(tailnet_unit)" >/dev/null 2>&1 || true; fi
@@ -396,11 +399,11 @@ P
 guard() {                                                           # PID: stays with one life of the machine and ends it when it hangs, writes why into $R/why
   local p=$1 net begun last limit quiet looks=0 told=0; begun=$(date +%s); net=$(cat "$R"/passt.pid)
   finish() { echo "$1" > "$R"/why; echo "$(date -u +%FT%TZ) $1: it is started again"; lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "$1" || true; kill -"$2" "$p" 2>/dev/null || true; }
-  while sleep "$LOOK" && [ -d "/proc/$p" ]; do
+  while sleep "$LOOK" && runs "$p"; do                              # it outlives a supervisor that is killed, and then nobody collects these
     if grep -qa "Kernel panic - not syncing" "$R"/console; then sleep "$LOOK"; finish "the guest kernel panicked" KILL; return 0; fi
-    if [ ! -d "/proc/$net" ] && [ ! -e "$R"/stop ]; then              # without it the kernel powers off in order on a TERM
+    if ! runs "$net" && [ ! -e "$R"/stop ]; then                      # without it the kernel powers off in order on a TERM
       if rejoin "$p"; then net=$(cat "$R"/passt.pid); continue; fi; [ ! -e "$R"/stop ] || return 0
-      finish "the network program ended" TERM; for _ in $(seq 60); do [ -d "/proc/$p" ] || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
+      finish "the network program ended" TERM; for _ in $(seq 60); do runs "$p" || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
     fi
     last=$(sign) limit=$SILENT; [ -n "$last" ] || last=$begun limit=$FIRST; [ "$(word)" != starting ] || limit=$FIRST
     quiet=$(( $(date +%s) - last ))
@@ -420,11 +423,11 @@ guard() {                                                           # PID: stays
 decoys() {                                                          # dot-bridge-guest _decoys PID-OF-THE-MACHINE: a process of its own, so that `up` can give them to a machine that runs
   local i s b a rc; two=('' '')
   trap 'for i in "${two[@]}"; do [ -z "$i" ] || kill "$i" 2>/dev/null || true; done' EXIT; trap 'exit 0' TERM
-  while [ -d "/proc/$1" ]; do
+  while runs "$1"; do
     b=0; for i in $(pgrep -u "$U" -x linux); do s=0; read -r s 2>/dev/null < "/proc/$i/oom_score" || true; [ "${s:-0}" -le "$b" ] || b=$s; done
     a=$((b * 3 / 2 - 1000 + 20)); [ $a -ge 70 ] || a=70; [ $a -le 1000 ] || a=1000      # oom_score is (1000 + thousandths of the RAM + oom_score_adj) * 2/3
     for i in 0 1; do
-      if [ -z "${two[i]}" ] || [ ! -d "/proc/${two[i]}" ]; then
+      if [ -z "${two[i]}" ] || ! runs "${two[i]}"; then
         rc=0; [ -z "${two[i]}" ] || wait "${two[i]}" || rc=$?; [ $rc != 137 ] || echo "$(date -u +%FT%TZ) the runtime ran out of RAM and ended a decoy"
         (exec -a dot-bridge-guest-decoy--ended-first-when-RAM-runs-out sleep infinity) & two[i]=$!
       fi
@@ -459,7 +462,7 @@ rejoin() {                                                          # PID: the n
   lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "the network program ended" || true
   network || return 1
   ( umask 022; echo "$(date +%s) $(cat "$R"/passt.pid)" > "$W"/seed/router.new ); mv "$W"/seed/router.new "$W"/seed/router      # a guest with an older kernel looks at it each second
-  until answers; do [ -d "/proc/$1" ] && [ ! -e "$R"/stop ] && [ $((SECONDS - rejoined)) -lt "$JOIN" ] || return 1; sleep "$LOOK"; done
+  until answers; do runs "$1" && [ ! -e "$R"/stop ] && [ $((SECONDS - rejoined)) -lt "$JOIN" ] || return 1; sleep "$LOOK"; done
   echo "$(date -u +%FT%TZ) the guest has its network again after $((SECONDS - rejoined)) s"
 }
 
@@ -498,7 +501,7 @@ machine() {                                                         # one life o
   elif [ ! -e "$R"/stop ] && [ $rc != 10 ] && [ -z "$(said)" ]; then lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "an unexpected end, exit $rc" || true; fi      # before what is left of it is ended
   kill $w 2>/dev/null || true; wait $w 2>/dev/null || true; pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
   p=$(cat "$R"/passt.pid); kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true      # these only: watch() never ends
-  for _ in $(seq 50); do [ -d "/proc/$p" ] || break; sleep 0.1; done      # one that guard() started is no child of this shell. The next life needs its port
+  for _ in $(seq 50); do runs "$p" || break; sleep 0.1; done      # one that guard() started is no child of this shell. The next life needs its port
   return $rc
 }
 ended() { local f; f=$(find "$W"/ends -name '*.txt' -newer "$W"/life 2>/dev/null | sort | tail -n 1) || true; lives end "$1" "$2" "$3" "$f" || true; rm -f "$W"/life; }

@@ -411,14 +411,19 @@ For direct commands, try `dot_bridge env start --draft`. A draft slot may be fre
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
 
 `dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
-Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
+Without `--dry-run` it names them, asks and updates one after the other. Each one usually takes 2 to 4 minutes.
 Press Ctrl+C to stop. Run it again to go on.
-
-Without a name it takes every numbered one with an older setup and no draft. It names them and asks first.
 Releases before this one cannot use an updated configuration.
+
+The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
+Update and delete therefore change only configurations that this computer made, and the question names the risk.
+All others stay as they are and usable. For the new setup, run `dot_bridge cloudenv pool add 1`.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
+
+Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
+If somebody deletes the configuration, the machine ends with its grant. The bridge settles the lease then.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.

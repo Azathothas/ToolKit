@@ -7,11 +7,13 @@
 
 A share is a folder with the public key of its receiver, a host key of its own and an end. `serve` starts OpenSSH for
 one connection, so nothing has to run while nobody is connected, and a restart of the machine changes nothing.
-Everything that a receiver starts has DOT_BRIDGE_SHARE=ID in its environment. So the end of a share finds it, also a
-job that went on in the background. The user of the machine can undo all of this: the lock against a receiver who does
-not want to go is on the owner's PC, and in the end of the machine."""
+Everything that a receiver starts has DOT_BRIDGE_SHARE=ID in its environment, and a process of the door above it as
+long as it runs (`keep`). So the end of a share finds it, also a job that went on in the background and one of sudo.
+The user of the machine can undo all of this: the lock against a receiver who does not want to go is on the owner's
+PC, and in the end of the machine."""
 
 import contextlib
+import ctypes
 import fcntl
 import json
 import os
@@ -31,6 +33,8 @@ UNKNOWN = 69  # EX_UNAVAILABLE: this machine has no such share, or its time is o
 CONNECTIONS = 32
 LARGEST = 2**20  # No file that is read here is as large.
 AHEAD = 10**6  # So far can another list of the owner be ahead. More is a number that a receiver wrote.
+SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
+LOOK_S = 30  # The owner can move the end of a share also to an earlier time.
 CONFIG = """HostKey "{folder}/host"
 AuthorizedKeysFile "{folder}/authorized_keys"
 PidFile none
@@ -141,9 +145,9 @@ def members(ident):
             argv = ["sudo", "-n", "grep", "-lszxF", "-e", mark, *closed]
             done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
-    for log in (root() / ident / "run").glob("*.log"):
-        if alive(log.stem):
-            first.add(int(log.stem.split("-")[1]))
+    for note in (root() / ident / "run").glob("*.*"):  # .log of a connection, .jobs of what outlived one
+        if alive(note.stem):
+            first.add(int(note.stem.split("-")[1]))
     listener = read(root() / ident / "listener").strip()
     if listener and alive("0-" + listener):
         first.add(int(listener.split("-")[0]))
@@ -151,17 +155,20 @@ def members(ident):
 
 
 def end(find):
-    """End all processes that `find` names, and look again until there are none."""
-    ended, mine = set(), {os.getpid(), os.getppid()}
+    """End all processes that `find` names, and look again until there are none. Returns how many ended, and how many
+    did not."""
+    seen, running, mine = set(), {}, {os.getpid(), os.getppid()}
     for attempt in range(30):
-        found = find() - mine
-        if not found:
+        # What was found once stays on the list: a keeper can end before the jobs that only it could name.
+        before = [pid for pid, born in running.items() if birth(pid) == born]
+        running = {pid: born for pid in (find() | descendants(before)) - mine if (born := birth(pid))}
+        seen.update(running.items())
+        if not running:
             break
         refused = []
-        for pid in found:
+        for pid in running:
             try:
                 os.kill(pid, signal.SIGTERM if attempt == 0 else signal.SIGKILL)
-                ended.add(pid)
             except ProcessLookupError:
                 pass
             except PermissionError:
@@ -170,7 +177,7 @@ def end(find):
             with contextlib.suppress(OSError):
                 subprocess.run(["sudo", "-n", "kill", "-KILL", *refused], capture_output=True, stdin=subprocess.DEVNULL)
         time.sleep(0.1)
-    return len(ended)
+    return len(seen) - len(running), len(running)
 
 
 # --- one connection -----------------------------------------------------------------------------------------
@@ -186,12 +193,11 @@ def seconds_left(folder):
     return float(read(folder / "until") or 0) - time.time()
 
 
-def over(*_):
-    raise TimeoutError
-
-
-def leave(*_):
-    sys.exit(0)
+def let_go(*numbers):
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for number in numbers:
+        os.dup2(nothing, number)
+    os.close(nothing)
 
 
 def serve(ident):
@@ -200,27 +206,56 @@ def serve(ident):
         print("This lease is not shared with you any more.", file=sys.stderr)
         return UNKNOWN
     os.umask(0o077)
+    told, tell = os.pipe()
+    keeper = os.fork()
+    if keeper == 0:
+        try:
+            os.close(told)
+            keep(ident, folder, tell)
+        finally:
+            os._exit(0)
+    signal.signal(signal.SIGTERM, lambda *_: os.kill(keeper, signal.SIGTERM))
+    # The connection is the server's alone, so its end is seen at once.
+    let_go(0, 1, tell)
+    return 0 if os.read(told, 1) else UNKNOWN  # The receiver's ssh has told its user how the session ended.
+
+
+def keep(ident, folder, tell):
+    """The server of one connection, and then the parent of what still runs from it, until the share is over.
+
+    A job whose parent has ended goes to the first process of the machine, and sudo takes the mark out of its
+    environment. Then nothing says any more who started it. As a subreaper this process gets such jobs instead."""
+    os.setsid()
+    ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
     pid = os.getpid()
     log = folder / "run" / f"{int(time.time())}-{pid}-{birth(pid)}.log"
     argv = [SSHD, "-i", "-f", str(folder / "sshd_config"), "-E", str(log), "-o", "SetEnv=" + environment(ident)]
     log.touch()
     server = subprocess.Popen(argv, env={**os.environ, MARK: ident})
-    # The connection is the server's alone, so its end is seen at once.
-    nothing = os.open(os.devnull, os.O_RDWR)
-    os.dup2(nothing, 0)
-    os.dup2(nothing, 1)
-    signal.signal(signal.SIGALRM, over)
-    signal.signal(signal.SIGTERM, leave)
+    let_go(0, 1)
+    signals = {signal.SIGCHLD, signal.SIGTERM}
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
     try:
-        while (left := seconds_left(folder)) > 0:  # The owner can have moved the end meanwhile.
-            signal.alarm(int(left) + 1)
-            with contextlib.suppress(TimeoutError):
-                server.wait()
-                return 0  # The receiver's ssh has told its user how the session ended.
-        return UNKNOWN
+        while (left := seconds_left(folder)) > 0:
+            while gone := os.waitpid(-1, os.WNOHANG)[0]:
+                if gone == server.pid:
+                    let_go(2)  # The login of the owner ends when nobody holds its output.
+                    log.with_suffix(".jobs").touch()
+                    with contextlib.suppress(OSError):
+                        os.write(tell, b"0")
+            heard = signal.sigtimedwait(signals, min(left, LOOK_S))
+            if heard and heard.si_signo == signal.SIGTERM:
+                break
+    except ChildProcessError:
+        pass  # Nothing of this connection runs any more.
     finally:
-        signal.alarm(0)
-        end(lambda: descendants([server.pid]) if server.poll() is None else set())
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+        end(lambda: descendants([pid]))
+        with contextlib.suppress(ChildProcessError):
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass  # A machine whose first process reaps nobody would keep them in its list.
+        log.with_suffix(".jobs").unlink(missing_ok=True)
 
 
 def listen(ident, fd):
@@ -302,7 +337,9 @@ def close(folder):
     for name in ("until", "authorized_keys"):
         clear(folder / name)
     close_listener(folder)
-    ended = end(lambda: members(folder.name))
+    ended, left = end(lambda: members(folder.name))
+    if left:  # For example a job of root on a machine where sudo asks for a password.
+        raise OSError(f"{left} of its programs did not end")
     shutil.rmtree(folder)
     return ended
 
@@ -312,7 +349,8 @@ def state(folder):
     seen = json.loads(read(folder / "seen") or '{"logins": 0, "last_login": null}')
     sessions, logins, last = 0, seen["logins"], seen["last_login"] or 0
     for log in sorted((folder / "run").glob("*.log")):
-        running, accepted = alive(log.stem), "Accepted publickey" in read(log)
+        running = alive(log.stem) and not log.with_suffix(".jobs").exists()
+        accepted = "Accepted publickey" in read(log)
         sessions += running and accepted
         if accepted:
             last = max(last, int(log.stem.split("-")[0]))
@@ -320,6 +358,9 @@ def state(folder):
         if not running:
             seen.update(logins=seen["logins"] + accepted, last_login=last or None)
             log.unlink()
+    for note in (folder / "run").glob("*.jobs"):
+        if not alive(note.stem):
+            clear(note)
     write(folder / "seen", json.dumps(seen))
     host = " ".join(read(folder / "host.pub").split()[:2])
     return {"host_key": host, "sessions": sessions, "logins": logins, "last_login": last or None}

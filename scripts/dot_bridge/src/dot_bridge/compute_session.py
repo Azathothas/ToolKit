@@ -18,7 +18,7 @@ from . import compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
 from .compute_portal import KeptSession, lease_token
-from .errors import BridgeError
+from .errors import BridgeError, ValidationError
 
 # The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
 # (MEASURED 2026-12-18). No session runs on it: the platform route only passes through it (compute_platform).
@@ -348,6 +348,54 @@ def same_machine(member, seen):
         )
 
 
+def late_key(member, seen):
+    """`Restarted` if this boot was admitted while the platform still showed the key of the boot before: that key may
+    change once more. The caller has compared our host key and the boot (`same_machine`)."""
+    boot, workspace = member.get("platform_key_of_last_boot"), member.get("workspace_id")
+    if not boot or not workspace or (boot, workspace) != (seen.get("boot_id"), seen.get("workspace")):
+        return None
+    return Restarted(
+        "The platform wrote its new SSH key after this lease was admitted. The lease timer admits it again.",
+        code="lease_restarted",
+        details={"reason": "restarted", "changed": ["platform_key"]},
+    )
+
+
+def new_boot(manager, worker, row):
+    """The platform's key is another one. Return `Restarted` if this is our machine in a new boot: its own host key,
+    its workspace and our client key are the stored ones. Raise for anything else. It only reads.
+
+    The service proves that this is the container of our draft (compute_draft.proof), but it has no name for one start
+    or one disk of it. So an older copy of the same disk looks like a restart: it has the same host key and name."""
+    member = row["compute"]
+    guest = "guest_options" in member
+    known = {"ssh": member.get("host_ssh" if guest else "ssh"), "workspace_id": member.get("workspace_id")}
+    if not known["ssh"]:
+        # A machine that never had a server of ours has nothing to compare, not even its boot.
+        whose = "this guest's container" if guest else "this machine"
+        raise ConfirmedRefusal(
+            f"The platform's SSH key of {whose} changed, and the lease has nothing on record to tell a restart from "
+            "another machine. compute down copies the outputs and ends the lease.",
+            code="environment_unverified",
+            details={"reason": "platform_key_changed"},
+        )
+    seen = read_identity(manager, row, worker)
+    try:
+        same_machine(known, seen)
+    except Restarted as restarted:
+        client = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
+        require(known["ssh"].get("client_pin") in (None, client), "The client key of this lease changed.")
+        return restarted
+    if late := late_key(member, seen):
+        return late
+    raise ConfirmedRefusal(
+        "The platform's SSH key of this lease changed without a restart. Somebody else can be behind it, so nothing "
+        "is sent there.",
+        code="environment_unverified",
+        details={"reason": "platform_key_changed"},
+    )
+
+
 def same_files(manager, worker, row):
     """Before the final copy of a lease that is being retired: this is still the machine with its files.
 
@@ -408,7 +456,7 @@ def origin(manager, row):
 
 def setup(manager, worker, row):
     if "guest_options" in row["compute"]:
-        platform_key = access(manager, worker, row, refresh_guest=True)
+        platform_key = access(manager, worker, row, admitting=True)
         from . import compute_guest
         from .compute_draft import legacy_guest_relay
 
@@ -428,7 +476,13 @@ def setup(manager, worker, row):
         row["compute"].pop("host_route", None)
         manager._store(worker, row)
         return
-    return setup_container(manager, worker, row, access(manager, worker, row))
+    platform_key = access(manager, worker, row, admitting=True)
+    if row["compute"].get("ssh"):
+        # After a restart the platform can still show its old key (late_key), and then nobody has compared the machine
+        # yet. Do it before a program of ours starts there.
+        with suppress(Restarted):
+            same_machine(row["compute"], read_identity(manager, row, worker))
+    return setup_container(manager, worker, row, platform_key)
 
 
 def mark_workspace(manager, row):
@@ -492,6 +546,12 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
         same_machine({"ssh": row["compute"].get(field), "workspace_id": row["compute"].get("workspace_id")}, seen)
     except Restarted:
         restarted = True
+    if restarted:
+        # Read after the boot was, so that it is never older than the boot that is stored with it.
+        from .compute_portal import host_key_pin
+
+        platform_key = host_key_pin(manager.service, row["environment_id"])
+        require(host_pin != platform_key, "Lease daemon identity conflicts with platform SSH.")
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker + ("-host" if host_plane else ""), host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
@@ -524,11 +584,17 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"][field] = {**(previous or {}), **observed}
-    if not host_plane:
+    if not host_plane or restarted:
+        same_key = row["compute"].get("portal_host_key") == platform_key
         row["compute"]["portal_host_key"] = platform_key
+        if restarted or not same_key:  # Another setup in the same boot goes on waiting for the late key.
+            row["compute"].pop("platform_key_of_last_boot", None)
+        if restarted and same_key and not host_plane:
+            row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:
-        count_restart(row["compute"], time.time())
+        if not row["compute"].get("restart"):  # Else the admission counts it (compute_admission.commit).
+            count_restart(row["compute"], time.time())
     elif restarted:
         # Kept until the new boot is admitted (compute_admission.commit).
         note = row["compute"].get("restart") or {}
@@ -689,10 +755,24 @@ def resolve_handle(manager, host):
 
 
 def dot_bridge_argv(home):
-    """This interpreter and package, the same profile."""
+    """This interpreter and package, the same profile. For a process that this one starts now."""
     import sys
 
     return [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home.resolve())]
+
+
+def installed_argv(home):
+    """The installed command, for a file that stays: an update of the bridge can move the Python, never the command."""
+    from .install_mcp import CHECKOUT, launcher_command
+
+    if CHECKOUT:
+        return dot_bridge_argv(home)
+    launcher = launcher_command()
+    if not os.path.isfile(launcher):
+        raise ValidationError(
+            f"A saved file needs the installed command {launcher}, which is missing. Install it again."
+        )
+    return [launcher, "--codex-home", str(home.resolve())]
 
 
 def command_text(argv):
@@ -1079,8 +1159,10 @@ def names_file(home):
 
 
 def include_line(path):
-    """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x."""
-    names = [path.as_posix()]
+    """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x.
+
+    OpenSSH 10.0 replaces %h there, 9.5 does not. The wildcard ? means a % in both."""
+    names = [path.as_posix().replace("%", "?")]
     if drive := re.fullmatch(r"([A-Za-z]):(/.*)", names[0]):
         names.append(f"/{drive[1].lower()}{drive[2]}")
     return "Include " + " ".join(f'"{name}"' for name in names)
@@ -1088,7 +1170,7 @@ def include_line(path):
 
 def ssh_names(home, rows):
     """The part of the ssh_config that changes with the leases: which key belongs to which name."""
-    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
     lines = ["# Written by dot_bridge. Every named lease of this profile."]
     for name, worker in sorted(guest_aliases(rows).items()):
         lines.extend([f"Host {name}{SUFFIX}", f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"'])
@@ -1112,11 +1194,11 @@ def ssh_config(home, route="auto"):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
-    base = dot_bridge_argv(home)
+    base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])
-    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
     return "\n".join(
         [
             f"Host *{SUFFIX}",
@@ -1244,10 +1326,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "LogLevel=ERROR",
     ]
     if enrolled:
-        from .compute_guest_tailnet import ssh_target
+        from .compute_guest_tailnet import SSH_PORT, ssh_target
 
         host = ssh_target(manager, row["compute"])
-        options[0] = "Port=2222"
+        options[0] = f"Port={SSH_PORT}"
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

@@ -166,7 +166,8 @@ def lifetime(allocated, ttl, grant, now):
         raise BridgeError("Invalid lease deadline.", code="environment_unverified") from exc
 
 
-def grant_deadline(manager, row):
+def machine_spec(manager, row):
+    """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
     reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
@@ -180,7 +181,11 @@ def grant_deadline(manager, row):
         and hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
         "Lease configuration changed.",
     )
-    return timestamp(field(spec, "lease_expires_at"))
+    return spec
+
+
+def grant_deadline(manager, row):
+    return timestamp(field(machine_spec(manager, row), "lease_expires_at"))
 
 
 def checkpoint_margin(row):
@@ -218,20 +223,26 @@ def lifetime_text(row, grant, now):
 
 
 def renewal_due(row, grant, now):
+    from .compute_admission import was_admitted
+
     member = row["compute"]
+    if "admission" in member and not was_admitted(row):
+        return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
+    left = grant - service_time(now)  # The service ends the lease by its own clock.
     if is_kept(row, now):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
-        if grant - now > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
+        if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
             return False  # There is time: ask a service that did not extend it again later.
-    retry_window = 60 if "guest_options" not in member else min(60, (grant - previous.get("attempt_at", now)) / 2)
+    since = service_time(previous.get("attempt_at", now))
+    retry_window = 60 if "guest_options" not in member else min(60, (grant - since) / 2)
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
         previous.get("dispatched", True) and 0 <= now - previous.get("attempt_at", 0) < retry_window
     )
-    return grant < requested and 0 < grant - now <= lead and not just_attempted
+    return grant < requested and 0 < left <= lead and not just_attempted
 
 
 def renew_if_due(manager, worker, row, grant, now):
@@ -658,7 +669,7 @@ def maintain(manager, worker, row, *, now=None):
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
             and (
-                now - proof_wall >= 120
+                not 0 <= now - proof_wall < 120  # A proof of the future: the clock of this PC went back.
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -723,16 +734,38 @@ def maintain(manager, worker, row, *, now=None):
     local(manager, worker, row)
     now = time.time() if clock_override is None else clock_override
     if service_time(now) >= deadline:
+        # That end can be old: a repair takes minutes, and a command or another PC extends the lease meanwhile. The
+        # clock of this PC can have jumped, too. Only the answer of this moment ends the lease, never an outage.
+        from .compute_admission import authority_check
+
+        with authority_check(manager, worker, row):
+            deadline = grant_deadline(manager, row)
+        if "admission" in member:  # The checks that admit a repaired machine read the stored end.
+            AdmissionEvidence.partial(member, deadline).apply(manager, worker, row, renew_grant=True)
+        now = time.time() if clock_override is None else clock_override
+    if service_time(now) >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
         manager._stop(worker, row)
         return True
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
+    if previous > now:
+        previous = 0  # The clock of this PC went back. Else nothing is copied until it is there again.
     due = min(previous + 300, deadline - checkpoint_margin(row))
     if member.get("replaced"):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
         manager._store(worker, row)
         return False
+    if member.get("recovery_certifying"):
+        # The login comes first: a copy of the outputs can take many minutes, and the admission does not depend on it.
+        # The copies do not depend on the admission either.
+        busy_tick(manager, worker, row)
+        with suppress(*FAILURES):
+            commit_recovery(manager, worker, row)
+        row = manager.record(worker)
+        if row is None or row.get("state") != "running":
+            return False
+        member = row["compute"]
     if member.get("admission") == "admitted":
         compute_machine.observe(manager, worker, row)
         if member.get("direct_tailnet"):
@@ -759,11 +792,6 @@ def maintain(manager, worker, row, *, now=None):
 
             if unavailable(exc):
                 busy_tick(manager, worker, row)
-            if member.get("recovery_certifying") and "guest_options" not in member:
-                # The admission of a restarted machine does not depend on outputs that cannot be copied.
-                with suppress(*FAILURES):
-                    busy_tick(manager, worker, row)
-                    commit_recovery(manager, worker, row)
             raise
     else:
         checkpoint = member.get("checkpoint")
@@ -796,12 +824,34 @@ def repeats_guest_admission(manager, member, now):
     )
 
 
-def commit_recovery(manager, worker, row):
-    from .compute_admission import commit
+KEEP_PASS_S = 600
 
-    if row["compute"].pop("recovery_certifying", False):
+
+def commit_recovery(manager, worker, row):
+    """Admit a restarted machine after a pass that is complete. A fault of the service or of the network keeps the pass
+    for the next visit: it took minutes."""
+    from .compute_admission import FAILURES, commit, unavailable
+    from .compute_errors import reason_of
+    from .compute_session import Restarted
+
+    member = row["compute"]
+    if not member.get("recovery_certifying"):
+        return
+    if not 0 <= time.time() - member.get("checks_completed_at", 0) < KEEP_PASS_S:
+        # The timer ended right after the pass, for example with the PC. The next visit starts another pass.
+        member.pop("recovery_certifying")
         manager._store(worker, row)
+        return
+    try:
         commit(manager, worker, row)
+    except FAILURES as exc:
+        # A machine that is down or restarted again needs another pass, and that one starts it.
+        down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
+        if not unavailable(exc) or down:
+            current = manager.record(worker)
+            if current and current["compute"].pop("recovery_certifying", None):
+                manager._store(worker, current)
+        raise
 
 
 def readmit(manager, worker, row):
@@ -848,7 +898,7 @@ def reap_running(manager, worker, *, dry_run):
                 return True
             deadline = grant_deadline(manager, row)
         if "admission" in row["compute"]:
-            deadline = shorten_grant(manager, worker, row, deadline)
+            shorten_grant(manager, worker, row, deadline)  # The stored end can be older than this answer.
         local(manager, worker, row)
         if service_time() < deadline:
             return False

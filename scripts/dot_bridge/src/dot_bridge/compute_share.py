@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -238,16 +239,6 @@ def described(out):
     return f"Linux, {seen['cpus']} processors, {memory} GB memory, {disk} GB disk."
 
 
-def program(home):
-    """The installed command, which stays where it is when the bridge is updated: a folder is made once."""
-    from .compute_session import dot_bridge_argv
-    from .install_mcp import CHECKOUT, launcher_command
-
-    if CHECKOUT or not Path(launcher_command()).is_file():
-        return dot_bridge_argv(home)
-    return [launcher_command(), "--codex-home", str(home.resolve())]
-
-
 def way_to(manager, row, worker, to, entry, folder, key):
     """The lines of the ssh_config that lead to the door, and how the files are named there."""
     if entry["way"] == TAILNET:
@@ -256,10 +247,10 @@ def way_to(manager, row, worker, to, entry, folder, key):
         # This folder goes to another PC, so its files are named as seen from inside it.
         own = "key" if key is None else None
         return [f"HostName {ssh_target(manager, row['compute'])}", f"Port {entry['port']}"], own, "known_hosts"
-    from .compute_session import alias_of, command_text
+    from .compute_session import alias_of, command_text, installed_argv
 
     host = alias_of(row["compute"]) or worker
-    argv = [*program(manager.home), "compute", "proxy", "--share", to, host]
+    argv = [*installed_argv(manager.home), "compute", "proxy", "--share", to, host]
     own = (folder / "key").resolve().as_posix() if key is None else share_folder.key_beside(key)
     known = (folder / "known_hosts").resolve().as_posix()
     return ["ProxyCommand " + command_text(argv).replace("%", "%%")], own, known
@@ -462,6 +453,27 @@ def listing(home, rows):
     return {"schema": "compute-share/1", "profile": str(home), "shares": found}
 
 
+def look(manager, rows):
+    """Ask these machines who is there now. The visits of the lease timer ask each OBSERVE_S, which is too old an
+    answer for a person who wants to know it. A machine that does not answer keeps the last one."""
+    from .compute_admission import FAILURES
+    from .env_access import Environments
+
+    def ask(worker):
+        with suppress(*FAILURES):
+            sync(Environments(manager.home, manager.backend, manager.asb), worker)
+
+    asked = [
+        worker
+        for worker, row in rows.items()
+        if row.get("state") == "running"
+        and not (member := row.get("compute") or {}).get("guest_stopped")
+        and any(map(is_open, shares(member).values()))
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(ask, asked))
+
+
 def table(report):
     if not report["shares"]:
         return "Nothing is shared. dot_bridge compute share NAME --to WHO hands a machine over."
@@ -487,13 +499,15 @@ def command(manager, args):
         options = dict(duration=args.share_for, key=args.key, folder=args.out, name=args.share_name)
         done = [share(manager, name, args.to, **options, tailnet=args.tailnet) for name in args.leases]
     else:
-        report = listing(manager.home, manager.records(errors={}))
-        if args.leases:
-            from .compute_session import resolve_handle
+        from .compute_session import resolve_handle
 
-            chosen = {resolve_handle(manager, name) for name in args.leases}
-            report["shares"] = [view for view in report["shares"] if view["handle"] in chosen]
-        return report, 0
+        chosen = {resolve_handle(manager, name) for name in args.leases or ()}
+
+        def rows():
+            return {k: row for k, row in manager.records(errors={}).items() if k in chosen or not chosen}
+
+        look(manager, rows())
+        return listing(manager.home, rows()), 0
     if len(done) == 1:
         return done[0]
     out = result(manager.home, reason="lease_shares")

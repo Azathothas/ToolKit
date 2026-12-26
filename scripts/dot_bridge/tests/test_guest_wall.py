@@ -1,20 +1,23 @@
-"""A guest must not reach the SSH server that the platform runs in the container and that asks for no key."""
+"""What a guest and its containers do not get: the SSH server around them that asks for no key, and trust in HTTPS."""
 
+import http.server
 import ipaddress
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_podnet_warp import ARGV, RUN
 
 from dot_bridge import compute_admission as admission
-from dot_bridge import compute_guest
+from dot_bridge import compute_guest, reference
 from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit import podnet
 
@@ -129,6 +132,67 @@ def test_the_running_guest_is_asked_and_a_hole_is_told(monkeypatch):
     (line,) = admission.advice(member, {"guest_wall": failed})
     assert line.startswith("container: A program in the guest reaches the SSH server of the container")
     assert "guest_wall" not in admission.check_groups(member, {"guest_wall": failed})[0]
+
+
+def test_https_in_containers_is_told_with_the_way_out_and_refuses_nobody():
+    """As delivered, so it is an advice for ever, and never one of the reasons why a machine has no login."""
+    known = compute_guest.containers("compute-tls-ok curl\ncompute-containers trusted\n")
+    assert known["ok"] and compute_guest.containers("compute-tls-ok curl\n") == {}
+    failed = compute_guest.containers("compute-containers stranger\ncompute-tls-ok curl\n")
+    member = {"guest_options": {}, "admitted_at": 1, "checks": {"guest_containers": failed, "R1": {"ok": False}}}
+    (line,) = admission.advice(member, {"guest_containers": failed, "guest_tls": known})
+    assert line.startswith("container_https: HTTPS inside Docker ends with a certificate error") and "README" in line
+    core, tools = admission.check_groups(member, member["checks"])
+    assert "guest_containers" not in core and tools["container_https"] == failed
+    manager = SimpleNamespace(work_holder=lambda worker: None, home=Path("."))
+    assert "Not passed: R1." in str(admission.not_admitted(manager, "h", member))
+    assert "**HTTPS in containers of a guest.**" in Path(reference.__file__).read_text(encoding="utf8")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux with openssl")
+@pytest.mark.parametrize("known, word", [(True, "trusted"), (False, "stranger"), (None, None)])
+def test_the_question_of_a_container_against_a_real_https_server(tmp_path, known, word):
+    """The lines that go to the guest, with a list that has the authority of the server, one that has another, and
+    none at all."""
+    certs = {}
+    for name in ("server", "other"):
+        certs[name] = tmp_path / f"{name}.pem"
+        argv = [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "2",
+        ]
+        argv += ["-subj", f"/CN={name}", "-addext", "subjectAltName=IP:127.0.0.1", "-out", str(certs[name])]
+        subprocess.run([*argv, "-keyout", str(tmp_path / f"{name}.key")], check=True, capture_output=True)
+    public = tmp_path / "public"
+    public.mkdir()
+    if known is not None:
+        (public / "one.crt").write_bytes(certs["server" if known else "other"].read_bytes())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certs["server"], tmp_path / "server.key")
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    drill = compute_guest.CONTAINER_DRILL.decode()
+    for old, new in {
+        "/usr/share/ca-certificates/mozilla": str(public),
+        "https://pypi.org/simple/pip/": f"https://127.0.0.1:{server.server_port}/",
+    }.items():
+        assert drill.count(old) == 1
+        drill = drill.replace(old, new)
+    env = {"PATH": os.environ["PATH"], "SSL_CERT_FILE": str(certs["server"])}  # The guest itself trusts it.
+    done = subprocess.run(
+        ["sh", "-s"], input=drill + "echo next\n", env=env, capture_output=True, text=True, timeout=60
+    )
+    server.shutdown()
+    assert done.stdout.splitlines() == ([f"compute-containers {word}"] if word else []) + ["next"], done.stderr
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc and bash")

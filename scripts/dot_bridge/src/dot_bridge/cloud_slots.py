@@ -3,6 +3,9 @@
 
 Each configuration is one draft slot. An update writes the setup of this version and builds a snapshot of it, one
 configuration after the other. A break costs only the running build: the next call finishes it and goes on.
+
+A machine can run on a configuration that another computer of the account started, and the service does not show it. So
+only a configuration that this computer made itself is changed, and only after a question that names this risk.
 """
 
 import json
@@ -32,6 +35,7 @@ from .cloud_worker_env import (
     clear_resolution_cache,
     compute_config_name,
     configured_uses,
+    made_here,
     name_update_error,
     numbered_config_name,
     read_selection,
@@ -42,7 +46,16 @@ from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .upstream import check_status, request_deadline, require_identity
 from .worker_plane import WorkerRegistry, short_hash
 
-BUILD_SECONDS = "80 to 140 seconds for each"
+BUILD_TIME = "usually 2 to 4 minutes"
+NO_RECORD = (
+    "this computer has no record that it made it, and the service does not say whether another computer runs a machine "
+    "on it"
+)
+UNSEEN = "The service does not say whether another computer runs a machine there. Such a machine"
+OLDER_ONES = (
+    "A configuration without a record stays as it is and usable. Run dot_bridge cloudenv pool add 1 for a new one with "
+    "the setup of this version."
+)
 UPDATE = "dot_bridge cloudenv pool update"
 NEEDS_CONFIRMATION = 11
 
@@ -56,19 +69,40 @@ def _order(name):
     return int(re.search(r"[0-9]+$", name)[0]) if re.search(r"[0-9]+$", name) else 0, name
 
 
+def _shown(cfg):
+    """The machine that the service itself shows. If it shows none, one can run all the same."""
+    if _field(cfg, "draft") is not None:
+        return "has a draft"
+    return "has a machine" if _field(cfg, "environment_id") or _field(cfg, "thread_id") else None
+
+
 def _decide(asb, home, cfg, spec):
     """What an update does with this configuration: (action, reason, revision that the update is bound to)."""
     pending = _snapshot_pending(home, spec.name)
     journal = _pending_record(pending)
+    # The journal is found by the name, which a later configuration can have too. Then it says nothing about this one.
+    foreign = journal.get("config") not in (None, cfg["id"])
+    if foreign:
+        journal = {}
+    current = verify(cfg, spec)["ok"]
+    # This computer has already written the new setup to this configuration. Only the end of its build is missing.
+    begun = journal.get("config") == cfg["id"] and (journal.get("generation") or current)
+    done = current and (foreign or not pending.exists())
+    if not (begun or done or made_here(asb, home, cfg["id"]).exists()):
+        return "skip", NO_RECORD, None
     if journal.get("generation"):
         return "update", "finishes a build that has begun", None
-    if _field(cfg, "draft") is not None:
-        return "skip", "has a draft", None
+    if shown := _shown(cfg):
+        return "skip", shown, None
     if _slot_busy(asb, home, cfg, cfg["id"]):
         return "skip", "a lease on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
-    current = verify(cfg, spec)["ok"]
-    if current and not pending.exists():
+    if done:
         return "current", "has the setup of this version", None
+    if foreign:
+        reason = (
+            "a build of an earlier configuration with this name is not finished. If that one is gone, delete the file"
+        )
+        return "skip", f"{reason} {pending}", None
     if revision := _upgrade_revision(cfg, spec, rebake=current):
         return "update", "repeats a build that was stopped" if current else "has an older setup", revision
     reason = _why_unusable(cfg, spec, None) or "cannot be attributed to a version"
@@ -100,8 +134,8 @@ def update(
     timeout_s=1800.0,
     say=lambda text: None,
 ):
-    """Give numbered configurations the setup of this version: the named ones, or after a question every one with an
-    older setup and no draft. Returns (report, exit code)."""
+    """Give numbered configurations the setup of this version, after a question: the named ones, or every one with an
+    older setup that this computer made and nothing uses. Returns (report, exit code)."""
     names = list(dict.fromkeys(names))
     for name in names:
         if name == CONFIG_NAME:
@@ -128,22 +162,26 @@ def update(
     report = {"dry_run": dry_run, "configurations": rows, "to_update": len(todo)}
     if todo:
         report.update(
-            build_time=BUILD_SECONDS,
-            warning=f"Releases before {__version__} cannot use a configuration after its update.",
+            build_time=f"{BUILD_TIME} for each",
+            warning=f"{UNSEEN} keeps the setup of its start. Releases before {__version__} cannot use a configuration "
+            "after its update.",
         )
+    if any(row["reason"] == NO_RECORD for row in rows):
+        report["suggested_action"] = OLDER_ONES
     if dry_run:
         return report, 0
-    if todo and not (names or yes):
+    confirmed = " ".join([UPDATE, *(json.dumps(name) for name in names), "--yes"])
+    if todo and not yes:
         if ask is None:
-            return {**report, "status": "needs_confirmation", "next_call": f"{UPDATE} --yes"}, NEEDS_CONFIRMATION
+            return {**report, "status": "needs_confirmation", "next_call": confirmed}, NEEDS_CONFIRMATION
         listed = ", ".join(repr(row["name"]) for row in todo)
-        if not ask(f"Update {listed}? It takes {BUILD_SECONDS}. {report['warning']}"):
+        if not ask(f"Update {listed}? Time: {report['build_time']}. {report['warning']}"):
             return {**report, "status": "declined", "detail": "Nothing was changed."}, 1
     by_name = {cfg["name"]: cfg["id"] for cfg in chosen}
     code = failures = 0
     for index, row in enumerate(todo, 1):
         name = row["name"]
-        say(f"{index} of {len(todo)}: {name!r}, {BUILD_SECONDS.removesuffix(' for each')}")
+        say(f"{index} of {len(todo)}: {name!r}, {BUILD_TIME}")
         started = time.monotonic()
         try:
             _update_one(asb, home, service, by_name[name], name, row, timeout_s)
@@ -165,8 +203,7 @@ def update(
             break
     report["updated"] = sum(row["action"] == "updated" for row in rows)
     if code:
-        again = [json.dumps(name) for name in names] or ["--yes"]
-        report.update(status="stopped" if code == 130 else "failed", next_call=" ".join([UPDATE, *again]))
+        report.update(status="stopped" if code == 130 else "failed", next_call=confirmed)
     elif names and any(row["action"] == "skip" for row in rows):
         code = 1
     return report, code
@@ -218,10 +255,12 @@ def _foreign_setup(cfg):
 
 
 def _in_use(manager, root, home, cfg):
-    """Why this configuration must stay, or None. Reads the records of this computer only."""
+    """Why this configuration must stay, or None if nothing that this computer or the service knows uses it."""
     ident, name = cfg["id"], cfg["name"]
-    if _field(cfg, "draft") is not None:
-        return "has a draft"
+    if shown := _shown(cfg):
+        return shown
+    if not made_here(manager.asb, home, ident).exists():
+        return NO_RECORD
     for handle, row in manager.records().items():
         if row.get("reservation_released"):
             continue
@@ -232,7 +271,8 @@ def _in_use(manager, root, home, cfg):
         return "another profile on this computer holds it"
     if not compute_config_name(name) and _container_on(manager, root, home, ident):
         return "a managed container can still run on it. Close that worker first"
-    if _pending_record(_snapshot_pending(home, name)).get("generation"):
+    journal = _pending_record(_snapshot_pending(home, name))
+    if journal.get("generation") and journal.get("config") == ident:
         return "a build of it is not finished"
     if read_selection(home) in (name, ident):
         return "this profile selected it. Run dot_bridge cloudenv select default first"
@@ -274,9 +314,14 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             targets += same
         rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
     report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
+    if any(row.get("reason") == NO_RECORD for row in rows):
+        report["suggested_action"] = OLDER_ONES
     if any(row["action"] == "keep" for row in rows):
         return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
-    warning = "A deleted configuration cannot be restored. Its snapshot and its draft slot are gone."
+    warning = (
+        f"{UNSEEN} could no longer be used or stopped. A deleted configuration cannot be restored. Its snapshot and "
+        "its draft slot are gone."
+    )
     if foreign:
         warning = (
             f"The setup of {_some(foreign)} is unknown: changed by hand, made without this program or from a later "
@@ -294,7 +339,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             return {**report, "status": "needs_confirmation", "next_call": call}, NEEDS_CONFIRMATION
         if not ask(question):
             return {**report, "status": "declined", "detail": "Nothing was deleted."}, 1
-    # The mutex keeps drafts of this computer away. The service refuses nothing, so read once more right before.
+    # The mutex keeps drafts of this computer away. The service refuses nothing, so look once more right before.
     with draft_mutex(root):
         for row, cfg in zip(rows, targets, strict=True):
             fresh = service.read(cfg["id"])
@@ -312,7 +357,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
                     raise
                 row.update(action="failed", reason=str(exc))
                 return {**report, "status": "stopped"}, 1
-            _forget(home, row["name"], cfg["id"])
+            _forget(asb, home, row["name"], cfg["id"])
             row["action"] = "deleted"
             report["deleted"] += 1
     return report, 0
@@ -344,8 +389,9 @@ def _delete(asb, service, ident):
         raise AsbRpcError(f"{method} failed (HTTP {reply.status_code}).", method=method, status_code=reply.status_code)
 
 
-def _forget(home, name, ident):
+def _forget(asb, home, name, ident):
     """Nothing local may point at a configuration that is gone."""
+    made_here(asb, home, ident).unlink(missing_ok=True)
     clear_resolution_cache()
     pending = _snapshot_pending(home, name)
     if _pending_record(pending).get("config") == ident:

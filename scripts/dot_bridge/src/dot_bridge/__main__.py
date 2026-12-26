@@ -7,14 +7,8 @@ in model output ends the process with UnicodeEncodeError.
 SPDX-License-Identifier: 0BSD
 """
 
-import json
 import os
-import subprocess
 import sys
-from datetime import UTC
-from pathlib import Path
-
-from .registry import process as bridge_env
 
 
 def _ensure_streams() -> None:
@@ -34,6 +28,10 @@ def _ensure_streams() -> None:
 
 def cg_profile() -> int:
     """Run the packaged Windows profile manager against this installation."""
+    import json
+    import subprocess
+
+    from .registry import process as bridge_env
     from .release_layout import forward
 
     forward("cg_profile")
@@ -59,9 +57,20 @@ def cg_profile() -> int:
 
 def run() -> None:
     """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
+    from .login_entry import hand_over
+
+    if (result := hand_over(sys.argv[1:])) is not None:
+        raise SystemExit(result)
+    from pathlib import Path
+
     from .release_layout import forward
 
     forward("dot_bridge")
+    if sys.argv[1:2] == ["_lease-timer"]:  # From the timer of the program before an update (compute_maintenance).
+        from .compute_maintenance import spawn
+
+        spawn(Path(sys.argv[2]))
+        raise SystemExit(0)
     _ensure_streams()
     try:
         # The local overview does not need the HTTP server or MCP runtime.
@@ -81,7 +90,7 @@ def run() -> None:
         from .msys_paths import maybe_convert
     except Exception:
         import traceback
-        from datetime import datetime
+        from datetime import UTC, datetime
 
         sys.stderr.write(
             f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} dot_bridge could not start "

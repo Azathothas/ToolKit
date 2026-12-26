@@ -85,6 +85,12 @@ NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_b
 # What a look can also have. A report leaves out what it does not know.
 COUNTS = ("memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
 ROOM = ("host_free_bytes", "image_bytes", "image_used_bytes")
+# A guest comes without /workspace, and `install` and `mkdir` gave a new one to root. The documents name exactly this
+# folder for scp. So the folder as it was delivered goes to the user, at the admission and at each look at a guest
+# that runs. What is in it keeps its owner, and a folder whose owner or rights somebody chose stays as it is.
+OWN_WORKSPACE = (
+    "case $(stat -c %u:%a /workspace 2>&-) in 0:755|'') sudo -n install -d -o agent -g agent /workspace 2>&-;; esac"
+)
 
 
 def number(value, least=0):
@@ -102,6 +108,7 @@ def look(manager, row):
     if guest:
         from .compute_guest import direct
 
+        argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
         reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
     else:
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
@@ -360,17 +367,18 @@ def restarts(member):
         at, count = pending["at"], count + 1  # It is not completely admitted again yet.
     if not count:
         return None
-    ended = (
-        "The guest started again from its disk, so all its sessions and programs ended"
-        if "guest_options" in member
-        else "Running programs, background jobs and /dev/shm are gone"
-    )
+    if "guest_options" in member:  # Its container or only its kernel. `guest_end` says more.
+        what = "The guest restarted"
+        ended = "It started again from its disk, so all its sessions and programs ended"
+    else:
+        what = "The platform restarted the machine"
+        ended = "Running programs, background jobs and /dev/shm are gone"
     often = f" (restart {count} of this lease)" if count > 1 else ""
     kept = "its files, its SSH key and the lease are unchanged"
     return {
         "at": utc(at),
         "count": count,
-        "detail": f"The platform restarted the machine at {utc(at)}{often}. {ended}; {kept}.",
+        "detail": f"{what} at {utc(at)}{often}. {ended}; {kept}.",
     }
 
 

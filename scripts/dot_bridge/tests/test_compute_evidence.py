@@ -79,6 +79,8 @@ class LeaseStore:
     def _stop_request(self, worker):
         return self.home / "no.stop"
 
+    _at_work = env_access.Environments._at_work
+
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])
 
@@ -846,7 +848,7 @@ def creation_call(site, f, patch, fail):
 def setup_call(site, f, patch, fail):
     row = f.m.record(HANDLE)
     patch.setattr(lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
-    patch.setattr(session, "access", fail if site == "access" else lambda *a: "platform")
+    patch.setattr(session, "access", fail if site == "access" else lambda *a, **k: "platform")
     patch.setattr(session.compute_keys, "identity", lambda *a: "public")
     patch.setattr(session.compute_keys, "fingerprint", lambda *a: "daemon")
     patch.setattr(session, "identity", fail)
@@ -854,6 +856,8 @@ def setup_call(site, f, patch, fail):
     def shell(manager, row, argv):
         if argv[0] == "mkdir":
             return ""
+        if session.GUEST_IDENTITY in argv:
+            return json.dumps({"boot_id": row["compute"]["ssh"].get("boot_id"), "host_fingerprint": "daemon"})
         if argv[2] == session.START:
             if site == "start":
                 fail()
@@ -927,7 +931,6 @@ def portal_setup_call(site, f, patch, fail):
 
 def ownership_call(site, f, patch, fail):
     module, attr = {
-        "config": (f.service, "read"),
         "computer": (f.backend, "list_computers"),
         "status": (f.m.service, "status"),
         "onboarding": (f.service, "_call"),
@@ -1073,7 +1076,7 @@ SITES = {
     setup_call: ("access", "start", "host", "identity"),
     certification_call: ("identity", "login", "nonce", "wrong-key", "positive", "upload", "download", "cleanup"),
     portal_setup_call: ("origin", "identity", "home", "write", "relay"),
-    ownership_call: ("config", "computer", "status", "onboarding", "manifest", "pin"),
+    ownership_call: ("computer", "status", "onboarding", "manifest", "pin"),
     proof_call: ("ownership", "manifest", "pin", "identity", "grant", "origin"),
     checkpoint_call: ("owner", "identity", "home", "collect", "read", "prepublish", "cleanup"),
     provisioning_call: ("selector", "proof", "home", "stage", "write", "start", "cleanup"),

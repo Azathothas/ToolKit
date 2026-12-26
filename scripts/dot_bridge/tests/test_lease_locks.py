@@ -104,6 +104,26 @@ def test_a_refusal_names_the_holder_and_since_when(live, monkeypatch):
     assert live.m.work_holder(HANDLE) is None
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_a_refusal_says_that_the_holder_runs_another_build(live, monkeypatch, named):
+    """The lock is held by a real process of this installation. After an update a new command has another build."""
+    from dot_bridge import distribution
+
+    real = draft.operation
+    monkeypatch.setattr(lifecycle, "operation", lambda m, w, wait=30, action="x": real(m, w, 0.2, action))
+    with work_lock_elsewhere(live.m.home, "admission") as pid:
+        path = live.m.path.with_name(HANDLE + ".work")
+        note = json.loads(path.read_text())
+        assert note["build"] == distribution.running_build() == live.m.work_holder(HANDLE)["build"]
+        assert "timer" not in note
+        if named:
+            monkeypatch.setattr(distribution, "running_build", lambda: "after-update")
+        else:  # A build from before this rule.
+            path.write_text(json.dumps({k: v for k, v in note.items() if k != "build"}))
+        detail = lifecycle.command(live.m, "down", HANDLE)[0]["detail"]
+        assert f"admission (process {pid}, another build of dot_bridge) since 20" in detail
+
+
 def test_the_repair_of_programs_names_itself_and_whoever_it_waits_for(live, monkeypatch):
     m, seen = live.m, []
     real = draft.operation

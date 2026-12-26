@@ -3,7 +3,6 @@
 import hashlib
 import re
 import time
-from dataclasses import replace
 
 from .cloud_env import PHASE_STOPPED
 from .cloud_worker_env import (
@@ -334,6 +333,15 @@ def grant_ended(row, slack=60):
 # the lease.
 STOPPED_PATIENCE_S = 900
 CONTAINER_STOPPED = "container_stopped"
+CONFIGURATION_DELETED = "configuration_deleted"
+
+
+def deleted_text(grant=None):
+    until = f"at {clock_text(grant)}" if isinstance(grant, (int, float)) else "at most 6 hours after its last renewal"
+    return (
+        "Its configuration was deleted, and without it the service does not end the machine. The machine ends with "
+        f"its grant, {until}. The bridge settles the lease then."
+    )
 
 
 def has_ended(manager, worker, row, phase):
@@ -345,13 +353,28 @@ def has_ended(manager, worker, row, phase):
         if member.pop("stopped_since", None) is not None:
             manager._store(worker, row)
         return False
-    if grant_ended(row, 0):
+    if grant_ended(row, 0) and grant_over(manager, row):
         return True
     since = member.get("stopped_since")
     if since is None:
-        since = member["stopped_since"] = time.time()
+        since = member["stopped_since"] = service_time()
         manager._store(worker, row)
-    return time.time() - since >= STOPPED_PATIENCE_S
+    return service_time() - since >= STOPPED_PATIENCE_S
+
+
+def grant_over(manager, row):
+    """For a stopped machine whose stored end has passed. That end can be old, because another PC can have extended the
+    lease: a later end at the service keeps it. So does a service that is out of reach. An answer that names no end
+    does not."""
+    from .compute_admission import FAILURES, unavailable
+    from .compute_errors import reason_of
+    from .compute_lifecycle import grant_deadline
+
+    try:
+        grant = grant_deadline(manager, row)  # Its answer also sets the clock that is used next.
+    except FAILURES as exc:
+        return not unavailable(exc) or reason_of(exc) == "unreadable_answer"
+    return service_time() >= grant
 
 
 def environment_status(manager, row, env, *, running):
@@ -367,9 +390,51 @@ def environment_status(manager, row, env, *, running):
     return status
 
 
-def proof(manager, worker, row, *, running=False):
+def absent(exc):
+    """The typed answer that the service has no such object. A lost connection is no such answer."""
+    return str(exc.rpc_code).upper() in ABSENT_RPC and exc.status_code in (None, 200, 404) and not exc.__cause__
+
+
+def surviving_configuration(service, config):
+    """The configuration, or None if somebody deleted it."""
+    try:
+        return service.read(config)
+    except AsbRpcError as exc:
+        if not absent(exc):
+            raise
+        return None
+
+
+def start_publication(receipt, config):
+    """The publication that this lease was started from, as its record holds it. The start compared it with the
+    configuration at the service (publication)."""
+    started = receipt.get("publication")
+    require(
+        isinstance(started, dict)
+        and started.get("config") == config
+        and identity(started.get("version"))
+        and re.fullmatch("[0-9a-f]{64}", str(started.get("manifest", ""))),
+        "Invalid compute publication.",
+    )
+    known = started.get("recipe") in BOUND_RECIPES or prior_recipe(receipt)
+    require(
+        known or started.get("recipe") == hashlib.sha256(build_spec().install_script.encode()).hexdigest(),
+        "This build does not know the setup of this lease.",
+    )
+    return started
+
+
+def proof(manager, worker, row, *, running=False, ending=None):
+    """Prove that the machine of this lease is ours. Returns the draft revision, or None, and the machine's status.
+
+    The machine is what the start made: its own draft names the published version that it was made from. What the
+    configuration holds today says nothing about it, because another computer can publish a new revision at any time.
+    `ending`, the rule unless the machine has to be `running`: the lease is only brought to its end. For that the
+    original draft, its machine and the owner are proof enough, so that its owner can always stop it. The revision is
+    None if the draft is gone, or if the configuration was deleted under a machine that still runs."""
     from .env_access import _verified_computers
 
+    ending = not running if ending is None else ending
     receipt = local(manager, worker, row, retiring=not running)
     draft, env = identities(row)
     config = row["environment_config_id"]
@@ -378,42 +443,7 @@ def proof(manager, worker, row, *, running=False):
         "Create response differs from lease identities.",
     )
     service = ConfigService(manager.asb)
-    cfg = service.read(config)
-    spec = build_spec()
-    published = receipt.get("publication")
-    require(isinstance(published, dict) and isinstance(published.get("recipe"), str), "Invalid compute publication.")
-    previous = BOUND_RECIPES.get(published["recipe"])
-    if previous:
-        script = field(cfg, "install_script")
-        require(isinstance(script, str), "Missing bound install script.")
-        spec = replace(spec, install_script=script)
-        require(spec.fingerprint == previous[0], "Stale or foreign compute publication.")
-    elif prior_recipe(receipt):
-        spec = replace(spec, install_script=field(cfg, "install_script") or "")
-    approved = verify_publication(manager, config, cfg, published, spec)
-
-    def check_owner(obj):
-        require(
-            field(obj, "is_owner") is True
-            and field(obj, "share_settings") == SHARE_PRIVATE
-            and obj.get("id") == config
-            and field(obj, "version_id") == approved["version"]
-            and obj.get("status") == "ready"
-            and field(obj, "latest_ready_version_id") == approved["version"]
-            and str(field(obj, "version_revision")) == str(approved["revision"]),
-            "Draft owner, config or version changed.",
-        )
-
-    check_owner(cfg)
-    check_binding(cfg, config, env, draft)
-    current = cfg.get("draft")
-    if current is not None:
-        check_binding(current, config, env, draft)
-        require(
-            field(current, "id") == draft
-            and field(current, "base_version_id", approved["version"]) == approved["version"],
-            "The current config points to a replacement draft.",
-        )
+    started = None if ending else start_publication(receipt, config)
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = environment_status(manager, row, env, running=running)
     if running:
@@ -433,32 +463,35 @@ def proof(manager, worker, row, *, running=False):
     try:
         reply = service._call("READ_ONBOARDING", req)
     except AsbRpcError as exc:
+        if not ending or not absent(exc):
+            raise
         # A stopped machine whose grant is over never comes back, whoever dropped its draft.
         gone = row.get("discard_ack") or grant_ended(row)
         ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and gone)
-        if (
-            not running
-            and ended
-            and str(exc.rpc_code).upper() in ("5", "NOT_FOUND")
-            and exc.status_code in (None, 200, 404)
-            and not exc.__cause__
-        ):
-            if "guest_options" in row["compute"] and current is not None:
-                raise BridgeError(
-                    "The configuration still references the original guest draft.",
-                    code="environment_unverified",
-                    details={"cleanup_wait": True},
-                ) from exc
-            local(manager, worker, row, retiring=not running)
-            return None, status
-        raise
+        cfg = surviving_configuration(service, config)
+        if not ended and cfg is not None:
+            raise
+        current = cfg.get("draft") if cfg else None
+        if "guest_options" in row["compute"] and current is not None and field(current, "id", draft) == draft:
+            raise BridgeError(
+                "The configuration still references the original guest draft.",
+                code="environment_unverified",
+                details={"cleanup_wait": True},
+            ) from exc
+        local(manager, worker, row, retiring=not running)
+        return None, status
     live = field(reply, "config")
     info = field(live, "draft")
-    check_owner(live)
+    require(
+        field(live, "is_owner") is True
+        and live.get("id") == config
+        and (ending or field(live, "share_settings") == SHARE_PRIVATE),
+        "Draft owner or sharing changed.",
+    )
     require(
         field(live, "environment_id") == env
         and field(info, "id") == draft
-        and field(info, "base_version_id") == approved["version"],
+        and (ending or field(info, "base_version_id") == started["version"]),
         "Draft allocation changed.",
     )
     for obj in (reply, live, info):
@@ -469,15 +502,24 @@ def proof(manager, worker, row, *, running=False):
     return int(rev), status
 
 
-def access(manager, worker, row, *, refresh_guest=False):
+def access(manager, worker, row, *, admitting=False):
+    """Ownership, snapshot and the key of the platform's own SSH server. Returns that key.
+
+    The platform makes a new one at each start of the container. So another key is accepted by an admission
+    (`admitting`), after the proof that this is our machine in a new boot. Everybody else hears that it restarted. In
+    the same boot another key is a refusal."""
     from .compute_portal import host_key_pin
 
     proof(manager, worker, row, running=True)
     lease_manifest(manager, row)
     local(manager, worker, row)
     pin = host_key_pin(manager.service, row["environment_id"])
-    if row["state"] == "running" and not (refresh_guest and "guest_options" in row["compute"]):
-        require(row["compute"].get("portal_host_key") == pin, "Portal SSH host key changed.")
+    if row["state"] == "running" and row["compute"].get("portal_host_key") != pin:
+        from .compute_session import new_boot
+
+        restarted = new_boot(manager, worker, row)
+        if not admitting:
+            raise restarted
     local(manager, worker, row)
     return pin
 
@@ -674,12 +716,21 @@ def stop(manager, worker, row):
     row["state"] = "cleanup_pending"
     if rev is None and status["phase"] in PHASE_STOPPED:
         row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
-    manager._store(worker, row)
     stopped = status["phase"] in PHASE_STOPPED
+    unreachable = rev is None and not stopped and status["phase"] != "deleted"
+    if unreachable:
+        row["cleanup_reason"] = CONFIGURATION_DELETED
+    manager._store(worker, row)
+    if unreachable:
+        raise BridgeError(
+            deleted_text(row["compute"].get("grant")),
+            code="cleanup_pending",
+            details={"cleanup_wait": True, "reason": CONFIGURATION_DELETED},
+        )
     if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
         if not row.get("discard_ack"):
             confirm(manager, worker, row)
-            # A retry reads the original config and the specific draft again before accepting a fresh revision.
+            # A retry reads the original draft again before accepting a fresh revision.
             row["discard_revision"] = rev
             manager._store(worker, row)
             local(manager, worker, row)

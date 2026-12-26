@@ -3487,7 +3487,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -3496,13 +3496,13 @@ dot_bridge cloudenv pool update --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -3546,7 +3546,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Upload the current sources as a new configuration revision and publish it.`
+`Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
 dot_bridge cloudenv update
@@ -5976,7 +5976,7 @@ starts a pass at once. `compute down` also copies the outputs of a restarted lea
 
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
-HANDLE.dbr without a known_hosts file.
+HANDLE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
 
 They get the same decision as `compute ssh`: nothing before the first full admission or after the proof is dropped.
 The KnownHostsCommand of a connection accepts the proof that its ProxyCommand used for another 60 s. While the
@@ -6022,9 +6022,9 @@ at first boot instead of reading the disk image again. For write-heavy work such
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
-An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
-fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
-separately pinned container daemon.
+An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. A login
+without `--route` takes the tailnet by itself, beside the others, when the portal and `platform` do not open. Use
+`compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 
 The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
 on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
@@ -6141,11 +6141,33 @@ overrides. The same `DIR` can also supply pinned podnet, setup.sh and kit.pin.
 A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned kernel,
 image and alternate engines. The packaged inventory identifies the stock disk by SHA-256.
 
-A guest belongs to its user: install, upgrade or remove any program in it. Guest READY needs its host key and system
+A guest belongs to its user: install, upgrade or remove any program in it. Its /workspace is the folder of the user
+`agent`, as on a plain lease. Guest READY needs its host key and system
 identity, an SSH login and the profile timer, and the tailnet node when the lease was created with one. Everything
 else is reported and never refuses: `advice` in status has one line for each part that does not work as delivered,
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
+
+**HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
+trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
+chain`, and `advice` has a line `container_https`. Image pulls and `apt` over http work. Docker has no setting that
+hands a certificate to every container and build, so give them the list of the guest:
+
+```sh
+docker run -v $SSL_CERT_FILE:$SSL_CERT_FILE:ro -e SSL_CERT_FILE -e CURL_CA_BUNDLE -e REQUESTS_CA_BUNDLE \
+  -e NODE_EXTRA_CA_CERTS IMAGE
+docker build --secret id=ca,src=$SSL_CERT_FILE .
+```
+
+In the Dockerfile each step that downloads over HTTPS names the secret. The image keeps nothing of it:
+
+```dockerfile
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 pip install -r requirements.txt
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 \
+  NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm ci
+```
+
+A step that installs or updates the package ca-certificates writes that file itself, so it goes without the secret.
 
 A guest-tools.json in the inbox replaces the packaged list of image programs. `guest_end` in status says when and
 why the guest last ended, for example a kernel fault or no sign of life. The bridge supplies a fresh lease public
@@ -6242,6 +6264,9 @@ To renew a lease without further commands, use `compute up --keep 48h` or `compu
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
+The timer does not renew a start that never passed its checks. That machine ends with its first grant, and the report
+of the start says when.
+
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
@@ -6293,7 +6318,9 @@ at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a p
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
 too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started on the lease end. If it does not answer, the lease timer repeats that part.
+programs that bob started on the lease end, also those of sudo and those in the background. Containers and services
+that bob made stay, because the machine runs them. If it does not answer, or a program does not end, the lease timer
+repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
 days.
 
@@ -6306,8 +6333,8 @@ over:
   access in your tailnet policy.
 - Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
-- While this PC is off, no way through it is open, and a session ends at its time. A program that bob left in the
-  background goes on until the lease timer looks at the lease again.
+- While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
+  bob left in the background.
 - A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
@@ -6362,6 +6389,10 @@ The lease timer also comes back by itself. The first `compute up` on the command
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
+
+After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
+between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
+in the hands of the old timer says so and waits 3 minutes at most.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.
@@ -7282,6 +7313,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
+| `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
@@ -7322,6 +7354,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |
