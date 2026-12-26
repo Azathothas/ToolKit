@@ -267,7 +267,7 @@ def _turn_items(items: list[dict]) -> list[dict]:
     return result
 
 
-def _prepare_item(item: dict, budget: MediaBudget, files: FileScope | None = None) -> dict:
+def _prepare_item(item: dict, budget: MediaBudget, files: FileScope | None = None, *, cache_scope=None) -> dict:
     if isinstance(item, _MediaItem):
         return item
     kind = item.get("type")
@@ -307,7 +307,13 @@ def _prepare_item(item: dict, budget: MediaBudget, files: FileScope | None = Non
         for p in value
     ):
         return item
-    parts = normalize_parts(value, role=role, call_id=call, budget=budget, files=files)
+    from .documents import image_cache_scope
+
+    token = image_cache_scope.set(cache_scope)
+    try:
+        parts = normalize_parts(value, role=role, call_id=call, budget=budget, files=files)
+    finally:
+        image_cache_scope.reset(token)
     if any(p.kind != "text" for p in parts):
         return _MediaItem(item, key, parts)
     return {**item, key: [p.to_input() for p in parts]}
@@ -992,6 +998,16 @@ def parse_request(
 ) -> ProviderRequest:
     """Validate a Responses-shaped body (Chat bodies go through chat_to_responses first)."""
     hdrs = _lower_headers(headers)
+    # The HTTP resolver is issued only after authentication. Keep credentials out of the cache.
+    # A concrete file scope also distinguishes the account of a library caller.
+    credential = hdrs.get("authorization")
+    cache_scope = (
+        files._owner
+        if isinstance(files, FileScope)
+        else _sha(credential)
+        if files is not None and credential
+        else object()
+    )
     meta = parse_turn_metadata(hdrs.get("x-codex-turn-metadata"))
     # The room plane needs no model; the worker planes refuse an empty one at admission.
     model = str(body.get("model") or defaults.model or "").strip()
@@ -1044,7 +1060,7 @@ def parse_request(
             }
         # The limits hold for one message to the worker. A client repeats its whole history, and the thread has it.
         budget = MediaBudget()
-        item = _prepare_item(item, budget, files)
+        item = _prepare_item(item, budget, files, cache_scope=cache_scope)
         has_media = has_media or bool(budget.source.size)
         if item.get("type") == "additional_tools":
             if item.get("role") != "developer":

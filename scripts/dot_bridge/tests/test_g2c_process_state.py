@@ -166,7 +166,11 @@ def test_twenty_workers_with_pictures_wait_for_a_decoder(monkeypatch):
     pictures = [f"picture of worker {n}".encode() for n in range(20)]
     with ThreadPoolExecutor(20) as pool:
         for _ in range(2):  # The next request of each worker carries the same picture in its history.
-            found = list(pool.map(lambda data: documents.inspect_media(data, "image/png", convert=True), pictures))
+            found = list(
+                pool.map(
+                    lambda data: documents.inspect_media(data, "image/png", convert=True, cache_scope=data), pictures
+                )
+            )
             assert found == [{"pixels": 4}] * 20
     assert sorted(runs) == sorted(pictures)
 
@@ -176,12 +180,12 @@ def test_only_good_pictures_are_remembered(monkeypatch):
     monkeypatch.setattr(documents.subprocess, "run", run)
     for _ in range(2):
         with pytest.raises(BridgeError):
-            documents.inspect_media(b"a broken picture", "image/png", convert=True)
+            documents.inspect_media(b"a broken picture", "image/png", convert=True, cache_scope="scope")
     assert run.call_count == 2
     run.return_value = SimpleNamespace(returncode=0, stdout=b'{"pixels": 1}')
     monkeypatch.setattr(documents, "MAX_KNOWN_IMAGES", 2)
     for n in range(4):
-        documents.inspect_media(b"picture %d" % n, "image/png", convert=True)
+        documents.inspect_media(b"picture %d" % n, "image/png", convert=True, cache_scope="scope")
     assert len(documents._KNOWN_IMAGES) == 2
 
 

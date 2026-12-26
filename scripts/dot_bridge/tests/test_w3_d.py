@@ -721,3 +721,22 @@ def test_live_delta_keeps_all_new_images_or_refuses(tmp_path, monkeypatch):
         assert len(h.asb.added) == 1
     finally:
         h.stop()
+
+
+def test_verified_image_cache_is_scoped(tmp_path, monkeypatch):
+    from dot_bridge import documents
+
+    store = ArtifactStore()
+    first = store.scope("principal", "one")
+    second = store.scope("principal", "two")
+    image = msg(picture("violet"))
+    try:
+        parse([image], files=first)
+        monkeypatch.setattr(documents, "_TIMEOUT", 0.01)
+        with documents._SLOTS, documents._SLOTS:
+            parse([image], files=first)
+            with pytest.raises(media.MediaError) as error:
+                parse([image], files=second)
+            assert error.value.code == "media_busy"
+    finally:
+        store.close()

@@ -15,6 +15,7 @@ import threading
 import time
 import wave
 from collections import OrderedDict
+from contextvars import ContextVar
 from fractions import Fraction
 from pathlib import Path
 
@@ -53,7 +54,8 @@ _DECODER_LOCK = threading.Lock()
 # Several workers send pictures at the same moment, and each one takes a decoder for well under a second.
 DECODER_QUEUE_S = 10
 # A client sends its whole history each time. The verdict on a picture stays the same, so it needs one decoder run.
-_KNOWN_IMAGES: OrderedDict[tuple[str, bytes], dict] = OrderedDict()
+image_cache_scope = ContextVar("image_cache_scope", default=None)
+_KNOWN_IMAGES: OrderedDict[tuple[object, str, bool, bytes], dict] = OrderedDict()
 MAX_KNOWN_IMAGES = 2048
 
 
@@ -342,10 +344,15 @@ def _worker():
         return 2
 
 
-def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
+def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) -> dict:
     from .registry import process as bridge_env
 
-    picture = (mime, hashlib.sha256(data).digest()) if mime.startswith("image/") else None
+    scope = image_cache_scope.get() if cache_scope is None else cache_scope
+    picture = (
+        (scope, mime, convert, hashlib.sha256(data).digest())
+        if scope is not None and mime.startswith("image/")
+        else None
+    )
     with _DECODER_LOCK:
         if known := _KNOWN_IMAGES.get(picture):
             _KNOWN_IMAGES.move_to_end(picture)
