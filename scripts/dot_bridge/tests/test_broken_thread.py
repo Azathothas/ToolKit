@@ -327,3 +327,13 @@ def test_reader_error_without_terminal_service_evidence(worker):
     handle._driver.error_code = "asb_rpc_error"
     handle._driver.upstream_error = asb.AsbRpcError("reader lost", method=asb.RPC_METHODS["ATTACH"])
     assert not bridge._ended_with_error(handle)
+
+
+@pytest.mark.parametrize("place", [("dot", "turn")], indirect=True)
+def test_active_receipt_on_replacement_cannot_buy_another_thread(place):
+    h, client = place
+    h.service.broken = type("All", (), {"__contains__": lambda *_: True})()
+    assert [client.say().post() for _ in range(3)] == ["asb_rpc_error"] * 3
+    assert len(set(h.service.threads())) == 2
+    assert client.post() == "asb_rpc_error"
+    assert len(set(h.service.threads())) == 2

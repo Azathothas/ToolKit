@@ -2832,6 +2832,7 @@ class WorkerBridge:
                 receipt.answered()
                 if (
                     reported
+                    and binding.restarted != saved["prefix"]
                     and receipt.safe
                     and binding.can_replay_answers(req.items)
                     and self._turn_failed(st, binding.handle, saved)
