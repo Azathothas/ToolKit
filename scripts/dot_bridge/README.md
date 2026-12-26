@@ -4379,7 +4379,9 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request.
+
+For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 
@@ -6884,7 +6886,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 If a concurrent start reserves the configuration, `compute_slot_held` means to wait or choose another configuration.
-Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user saw seven drafts and a fork together on one account.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. On one account seven drafts and a fork ran together.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 

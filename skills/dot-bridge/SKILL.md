@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=8b8f3a74b2b9be01eb60d050a22f73ca8758e3c269b6b1e1a3d68b4d6a3053b6 -->
+<!-- bridge-sha256: PinnedSha256=41336a9631e578c06c870c091ac37a9b1f7285d822bf75dc8db405f0b8110130 -->
 
 # dot-bridge
 
@@ -354,7 +354,7 @@ worker_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot per owned configuration. A user saw seven drafts and a fork together on one account. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
+| Containers | Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot per owned configuration. On one account seven drafts and a fork ran together. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
@@ -559,7 +559,9 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request.
+
+For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 
