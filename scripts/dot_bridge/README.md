@@ -919,7 +919,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 
 | Parameter | Meaning |
 | --- | --- |
-| `name` | <!--fact:agents.spawn_rule-->Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches default to the first 58 characters of the first assignment name plus `-batch`.<!--/fact--> Names match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. |
+| `name` | <!--fact:agents.spawn_rule-->Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches take the first assignment name. The bridge keeps its first 58 characters and adds `-batch`.<!--/fact--> Names match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. |
 | `prompt` | Solo workers need a prompt. Batches can use a shared preamble. |
 | `backend` | `dots` (default, Dot credits) or `codex` (Codex credits). `codex` is refused with `codex_credits_disabled` unless the MCP server was started with `--allow-codex-credits`; the refusal says how to opt in. Both backends share a result shape, error codes and paging. On `codex`, `effort_evidence` is `requested`. |
 | `assignments` | 1 to <!--fact:agents.assignments-->4<!--/fact--> items of `{name, prompt}` with optional `files`, `model`, `effort`, `context_window` and `ephemeral` (only `true`; `false` is refused). Each item gets its own worker (on `codex`, its own thread), run in parallel except for managed containers. |
@@ -4379,7 +4379,7 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
-Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`, including during fork checks or batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
+Text clients get the refusal code, stage and correlation. A service policy refusal ends the turn with `cyber_policy`. This includes fork checks and batch work. Its outcome is `refused` and `retry_safe` is false. Stop retrying the request. For worker calls, `isError=true` means the call failed without a usable result. Check `outcome` for `rpc_failure` (call failed), `worker_failure` (work failed), `cancelled_by_request` (caller stopped work) or `usable_draft` (partial answer).
 
 ### bridge_capabilities
 
@@ -5305,9 +5305,9 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 `Take over a worker whose session ended, or a finished worker on your HTTP bearer`
 
-Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
+Over HTTP, reconnect to the same gateway with the same bearer. Wait until the worker is finished and idle. Then `worker_adopt` continues with it, and `worker_close` closes it directly. Use the parent name for a batch.
 
-For stdio, while the owner lock remains held, recheck `worker_list` after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
+Over stdio, another process can still hold the owner lock. Check `worker_list` again after one second. Once orphaned, call `worker_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `worker_wait` while recovery follows active work.
 
 Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `superseded`, `unresolved` and `files_to_rescue`. Adoption verifies stored files against their hashes. It retrieves missing workspace files without a model turn. If the original bytes are missing from the workspace, check `missing_outputs`.
 
@@ -5582,7 +5582,7 @@ Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`.
 
 `worker_spawn({"context_window": 56000, "name": "review", "prompt": "Review the parser"})`
 
-Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches default to the first 58 characters of the first assignment name plus `-batch`.
+Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches take the first assignment name. The bridge keeps its first 58 characters and adds `-batch`.
 
 Dot `context_window` choices
 
@@ -5908,7 +5908,7 @@ Without a retry identity, repeated requests normally run independently.
 
 With --hedge-first-output, matching worker streams can share a live response in the same explicit conversation.
 This exception requires a conversation header, no tools and environment mode none.
-A service policy refusal on either attempt cancels its peer. A reader may already have received text.
+A service policy refusal on either worker cancels the other. A reader may already have received text.
 A saved refusal suppresses later races for matching input or conversation across restarts.
 
 Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
@@ -6884,7 +6884,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
 If a concurrent start reserves the configuration, `compute_slot_held` means to wait or choose another configuration.
-Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user observed seven drafts and a fork running together on one account.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user saw seven drafts and a fork together on one account.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
