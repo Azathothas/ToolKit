@@ -364,6 +364,9 @@ class Collection:
                 else:
                     path = repo / name
                     info = path.lstat() if os.path.lexists(path) else None
+                    if kind == "unstaged" and info and stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                        # Archive the working inode only after checking all of its aliases.
+                        continue
                     if kind == "unstaged" and info and info.st_size > FILE_LIMIT:
                         self.omit(path, "one-file size limit", True)
                         continue
@@ -405,7 +408,7 @@ class Collection:
                 self.scan["observations"].setdefault(str(path), signature(tracked_info))
                 mode = tracked_info.st_mode
                 if stat.S_ISREG(mode):
-                    if name in raw:
+                    if name in raw or tracked_info.st_nlink > 1:
                         self.file(path, replace_tracked=repo)
                     else:
                         row["modes"][os.fsdecode(name)] = mode & 0o777

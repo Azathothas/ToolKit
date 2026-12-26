@@ -842,3 +842,38 @@ def test_previous_receipt_restores_after_a_new_save(machine, tmp_path):
             [str(target) if arg == "EMPTY_DIRECTORY" else arg for arg in receipt["restore_argv"]], check=True
         )
         assert (target / "workspace/note").read_text() == value
+
+
+def test_hard_links_between_tracked_files(machine, tmp_path):
+    project = repository(machine.work / "project")
+    os.link(project / "a", project / "alias")
+    git(project, "add", "alias")
+    git(project, "commit", "-qm", "linked files")
+    (project / "a").write_bytes(b"staged")
+    git(project, "add", "a")
+    (project / "alias").write_bytes(b"working")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    assert (after / "a").samefile(after / "alias")
+    assert (after / "alias").read_bytes() == b"working"
+    assert git_bytes(after, "show", ":a") == b"staged"
+    for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain", "-z")):
+        assert git_bytes(project, *args) == git_bytes(after, *args)
+
+
+def test_unstaged_tracked_file_with_excluded_alias(machine, tmp_path):
+    project = repository(machine.work / "project")
+    private = machine.home / ".env"
+    os.link(project / "a", private)
+    private.write_bytes(b"private unstaged bytes")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"].get("hard link with uncollected or changed aliases") == 1, receipt
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/project/a").read_bytes() == git_bytes(project, "show", "HEAD:a")
+    assert all(b"private unstaged bytes" not in obj.read_bytes() for obj in (machine.dest / "objects").iterdir())
