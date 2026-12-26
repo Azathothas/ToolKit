@@ -886,6 +886,7 @@ def test_supervisor_records_abrupt_listener_exit(tmp_path, monkeypatch, listened
     def exits():
         if listened:
             gw.listener_started(tmp_path, 8111, managed=True)
+            events._flush(5)  # The simulated child lived long enough to record its start.
         (root / "stop-instance").touch()
         return -9
 
@@ -895,3 +896,33 @@ def test_supervisor_records_abrupt_listener_exit(tmp_path, monkeypatch, listened
     assert gw._supervise(root, "instance", []) == 0
     expected = ["gateway.started", "gateway.stopped"] if listened else []
     assert [r["kind"] for r in events.read(tmp_path, None)] == expected
+
+
+def test_managed_listener_starts_while_event_marker_disk_stalls(tmp_path, monkeypatch):
+    import threading
+    import time
+    from dot_bridge import events
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    release = threading.Event()
+    entered = threading.Event()
+    write = gw.atomic_write_text
+
+    def stall(path, *args, **kwargs):
+        if path.name == "gateway-listening.port":
+            entered.set()
+            release.wait(2)
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(gw, "atomic_write_text", stall)
+    try:
+        start = time.monotonic()
+        gw.listener_started(tmp_path, 8000, managed=True)
+        assert time.monotonic() - start < 1
+        assert entered.wait(1)
+    finally:
+        release.set()
+        events._flush(5)
+    gw._listener_ended(root)
+    assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.started", "gateway.stopped"]

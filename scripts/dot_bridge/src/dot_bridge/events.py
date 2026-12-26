@@ -103,7 +103,7 @@ def _tail(path, *, repair=False):
         return seq
 
 
-def _append(home, kind, subject, value=None, *, once=None, at=None):
+def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=None):
     path = journal(home)
     previous = path.with_suffix(".1")
     try:
@@ -127,6 +127,8 @@ def _append(home, kind, subject, value=None, *, once=None, at=None):
             fd = retry_sharing_violation(lambda: os.open(path, flags, 0o600))
             with os.fdopen(fd, "ab") as out:
                 out.write(line)
+            if on_recorded is not None:
+                on_recorded()
             if once is not None:
                 from .fileio import atomic_write_text
 
@@ -166,12 +168,12 @@ def _drain():
             pass
 
 
-def publish(home, kind, subject, value=None, *, once=None):
+def publish(home, kind, subject, value=None, *, once=None, on_recorded=None):
     global _writer
     with _guard:
         if len(_pending) >= 1024:
             return
-        _pending.append(((home, kind, subject, value), dict(once=once, at=time.time())))
+        _pending.append(((home, kind, subject, value), dict(once=once, at=time.time(), on_recorded=on_recorded)))
         if _writer is None:
             _writer = threading.Thread(target=_drain, daemon=True, name="event-journal")
             try:

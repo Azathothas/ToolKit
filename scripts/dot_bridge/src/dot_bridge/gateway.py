@@ -593,12 +593,11 @@ SUPERVISOR_MAX_DELAY = 30.0
 def listener_started(home, port, *, managed):
     from .events import publish
 
-    if managed:
-        # The supervisor owns this home across listener generations. It alone
-        # reports the stop, including a child that cannot run its finally block.
-        with suppress(OSError):
-            atomic_write_text(home / ".dot_bridge" / "gateway-listening.port", str(port))
-    publish(home, "gateway.started", port)
+    def mark_listening():
+        # The supervisor can now report an abrupt exit of this recorded listener.
+        atomic_write_text(home / ".dot_bridge" / "gateway-listening.port", str(port))
+
+    publish(home, "gateway.started", port, on_recorded=mark_listening if managed else None)
 
 
 def _listener_ended(root):
