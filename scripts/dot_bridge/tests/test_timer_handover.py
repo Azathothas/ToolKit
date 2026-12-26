@@ -19,7 +19,7 @@ from test_saved_ssh_config import Installation, builds  # noqa: F401
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_maintenance as maintenance
-from dot_bridge import compute_record, distribution, updater
+from dot_bridge import compute_record, distribution, docs, updater
 from dot_bridge.errors import BridgeError
 from dot_bridge.release_layout import VERSIONS
 
@@ -303,10 +303,28 @@ def test_a_direct_installation_on_windows_needs_the_timer_to_be_ended_first(pc):
     """What the guide says: end the timer, install, start it again."""
     first = pc.start()
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
-    with pytest.raises(AssertionError):
-        pc.install("7.0.2")
     ended = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "stop")
     until(lambda: first.poll() is not None, 20, lambda: (ended.out, ended.err, pc.log()[-5:]))
+    pc.install("7.0.2")
+    done = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "check", "--json")
+    assert json.loads(done.out)["timer"] == "started", (done.out, done.err)
+    until(lambda: pc.log()[-1].startswith("7.0.2"), 60, lambda: pc.log()[-3:])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cannot replace files in use")
+def test_an_installation_that_a_timer_broke_is_repaired_without_its_own_command(pc):
+    """Somebody installed beside the timer. The program is damaged, so only PowerShell can end the timer."""
+    first = pc.start()
+    until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
+    with pytest.raises(AssertionError):
+        pc.install("7.0.2")
+    # The command of the guide finds this timer. It only says so here: another test can have a timer, too.
+    argv = ["pwsh.exe", "-NoProfile", "-Command", docs.END_TIMER + " -WhatIf"]
+    found = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    assert f"({pc.log()[0].split()[1]})" in found, found
+    end_timers(pc.home, pc.log())
+    first.wait(20)
+    (pc.home / "end").unlink()
     pc.install("7.0.2")
     done = pc.builds.run(str(pc.command), "--codex-home", str(pc.home), "compute", "autostart", "check", "--json")
     assert json.loads(done.out)["timer"] == "started", (done.out, done.err)

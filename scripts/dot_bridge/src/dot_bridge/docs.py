@@ -1058,6 +1058,13 @@ def network_text(spec, *, manual=False):
     return "\n\n".join(out)
 
 
+# For an installation that a running timer broke. Its own command does not start any more.
+END_TIMER = (
+    "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
+    "Stop-Process -Id {$_.ProcessId}"
+)
+
+
 def release_install(known):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
     tag = known["bridge.tag"]
@@ -1078,7 +1085,8 @@ def release_install(known):
         "Close the programs named by a deferred update. Rerun it. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. "
-        "Close clients. Reinstall with "
+        "Close clients. On Windows, also end the timers with this PowerShell command. "
+        f"`{END_TIMER}`. Reinstall with "
         f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
         "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
         "On Windows, a direct `uv tool install --force` breaks it then. "
