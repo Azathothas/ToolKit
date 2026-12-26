@@ -2,7 +2,7 @@
 
 `setup.sh` (the runtime's side, `setup.bash` in this package) starts a kernel of the track `uml` with one disk and one network interface. The image is the disk.
 Anything not named here is the image's own business. In use is podos's (github.com/PodUtils/podos, vm/README.md and vm/SEED.md;
-kit.pin), which takes version 2 of the seed. `image/` here makes one that takes version 1, for a runtime that cannot reach the release.
+kit.pin), which takes version 3 of the seed. That is version 2 and `driver/`, which this kit does not write. The folder `image/` here makes one that takes version 1, for a runtime that cannot reach the release.
 setup.sh serves both, and disks of before: an image with a program /usr/local/sbin/NAME-firstboot takes version 1, with NAME in all its
 names (NAME-firstboot, NAME-tailnet, NAME.seed=). `dot-bridge-guest` below is the NAME of `image/`.
 

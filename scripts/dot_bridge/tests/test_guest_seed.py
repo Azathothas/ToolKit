@@ -84,7 +84,7 @@ def test_the_certificate_of_the_proxy_is_there_before_the_first_boot(folders, mo
 
 def test_a_guest_of_the_release_before_keeps_its_network_program():
     pins = verify.read_pins()
-    older = {pins["PIN_PASST_PREVIOUS"], pins["PIN_PASST_PACKAGED_V1"]}
+    older = {value for name, value in pins.items() if name.startswith("PIN_PASST_")}
     assert endpoint.passt_digests(pins) == {pins["PIN_PASST"]} | older == verify.accepted(pins, "PASST")
     assert "176b2aa3b46f7ff801189a9f696b416983bd09c132fd81b26e7e05593b977f1a" in older  # PinnedSha256
     assert endpoint.passt_digests({"PIN_PASST": "a"}) == {"a"}  # The pins of a kit that has no older one.
