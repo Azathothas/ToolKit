@@ -31,7 +31,6 @@ from .analytics import (
     ModelCapabilityResolver,
     QuotaInspector,
     _ensure_private_dir,
-    _warn_not_private,
 )
 from .arguments import TASK, check, check_dot_tier, check_model
 from .asb import (
@@ -49,7 +48,7 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .fileio import atomic_write_text
+from .fileio import _warn_not_private, atomic_write_text
 from .registry import process as bridge_env
 from .room_protocol import RoomUploads
 from .ws import DotsWsClient, TurnTiming

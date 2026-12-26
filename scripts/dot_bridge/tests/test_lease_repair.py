@@ -50,8 +50,8 @@ RESUME = SimpleNamespace(resume=HANDLE, config_name=None)
 
 
 def run_timer(monkeypatch, manager):
-    for name in ("DotsBackendClient", "AsbClient"):
-        monkeypatch.setattr(maintenance, name, lambda auth: nullcontext())
+    for name in ("backend.DotsBackendClient", "asb.AsbClient"):
+        monkeypatch.setattr("dot_bridge." + name, lambda auth: nullcontext())
     monkeypatch.setattr(maintenance, "AuthManager", lambda home: None)
     monkeypatch.setattr(maintenance, "Environments", lambda *a: manager)
     thread = threading.Thread(target=maintenance.run, args=(manager.home,), daemon=True)

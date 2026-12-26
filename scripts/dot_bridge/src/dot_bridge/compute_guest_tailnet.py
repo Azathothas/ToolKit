@@ -410,12 +410,6 @@ def ssh_target(manager, member):
     return str(address)
 
 
-def certified(member):
-    """The last admission took a login over the tailnet, and the guest still is this device."""
-    found = (member.get("routes") or {}).get("tailnet") or {}
-    return bool(found.get("ok") and (member.get("guest_node") or {}).get("node_sha"))
-
-
 SSH_PORT = 2222  # Where the node of the guest passes connections on to its SSH server.
 WIRE_OPEN_S = 10
 

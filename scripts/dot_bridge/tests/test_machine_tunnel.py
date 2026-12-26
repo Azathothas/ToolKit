@@ -546,9 +546,9 @@ def test_two_pcs_with_the_same_path_keep_apart(tmp_path, monkeypatch):
     first = machines.add(home, "m", host="h")["dir"]
     assert machines.add(home, "m", host="h")["dir"] == first  # stable for one PC
     home.rename(tmp_path / "other-pc")
-    from dot_bridge import analytics
+    from dot_bridge import fileio
 
-    analytics._private_dirs.clear()
+    fileio._private_dirs.clear()
     home.mkdir()
     assert machines.add(home, "m", host="h")["dir"] != first
     with pytest.raises(ValidationError):

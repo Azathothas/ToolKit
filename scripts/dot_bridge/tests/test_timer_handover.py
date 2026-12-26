@@ -236,7 +236,7 @@ def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp
         work["timer"] = True
     row = {"state": "running", "compute": {"schema": "x", "admission": "allocating", "publication": {}}}
     manager = SimpleNamespace(home=tmp_path, record=lambda w: row, work_holder=lambda w: work)
-    monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.compute_config_name", lambda name: True)
     monkeypatch.setattr("dot_bridge.compute_draft.other_build", lambda row: False)
     said = []
     with pytest.raises(BridgeError) as refused:

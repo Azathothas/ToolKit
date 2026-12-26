@@ -21,9 +21,8 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from .analytics import _ensure_private_dir
 from .errors import BridgeError, CloudEnvBusyError
-from .fileio import retry_sharing_violation
+from .fileio import _ensure_private_dir, retry_sharing_violation
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"

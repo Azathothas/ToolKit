@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=607f4e09b934bf046bbb97e4d0e361aebab0c3bdf55c02c6ca8fd4c73804a015 -->
+<!-- bridge-sha256: PinnedSha256=b49711755d51652fb7d6c219622a4e3d2925a11f57c9bb5b62ca477edd25573e -->
 
 # dot-bridge-operator
 
@@ -2671,6 +2671,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
+| `D/env/compute-spare.{door\|lock\|sock\|start}` | `Workers and cloud` | `compute_spare` | `Door and locks of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
@@ -2737,6 +2738,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
 | `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
+| `D/tunnel/program.json` | `Workers and cloud` | `compute_platform` | `The client program that was new enough` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |

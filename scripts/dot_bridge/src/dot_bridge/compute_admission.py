@@ -25,7 +25,6 @@ from types import SimpleNamespace
 from filelock import Timeout
 
 from . import (
-    compute_checkpoint,
     compute_keys,
     compute_lifecycle,
     compute_machine,
@@ -36,7 +35,6 @@ from . import (
     compute_transport,
 )
 from .cloud_env import EnvService
-from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import (
     DispatchAuthorityChanged,
     LeaseRowChanged,
@@ -52,7 +50,6 @@ from .compute_draft import (
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
 from .compute_record import describe, other_program, step
 from .errors import BridgeError, redact_text
-from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
 
 ORDER = compute_transport.ROUTES
@@ -81,6 +78,8 @@ def seconds(value):
 
 def selection(manager, name):
     """compute's own configuration: the default name, or an explicit compute name. Never a shared worker name."""
+    from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
+
     return require_compute_config(COMPUTE_CONFIG_NAME if name is None else name)
 
 
@@ -138,6 +137,8 @@ def advisory(observe_check, reason="guest_program"):
 
 
 def prefix(manager):
+    from .install_mcp import launcher_command
+
     return [launcher_command(), "--codex-home", str(manager.home.resolve()), "compute"]
 
 
@@ -992,7 +993,7 @@ def invalidate(manager, worker, exc):
         pass
 
 
-def authorize(manager, host, *, purpose):
+def authorize(manager, host, *, purpose, live=True):
     """The decision behind `compute proxy` and `compute known-host` (and so stock ssh, scp and rsync).
 
     - Never before the first full admission, except for the admission pass's own certification ticket.
@@ -1001,7 +1002,7 @@ def authorize(manager, host, *, purpose):
     - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
       caller then proves the lease itself if the portal does not take it, so a replaced machine is named as before.
     - known-host accepts the proof that its own connection's ProxyCommand used, FRESH_LIVE_S later.
-    - Otherwise a live proof now; a cached proof only while the authority is unavailable.
+    - Otherwise a live proof now; a cached proof only while the authority is unavailable. Without `live`: None.
 
     Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
     can hold it about a minute) the decision is retried within the caller's deadline and then reported as
@@ -1014,7 +1015,7 @@ def authorize(manager, host, *, purpose):
     while True:
         try:
             with request_deadline(retry_until) if changed else nullcontext():
-                return _authorize(manager, host, purpose)
+                return _authorize(manager, host, purpose, live)
         except LeaseRowChanged as exc:
             if time.monotonic() >= retry_until or isinstance(exc, AdmissionChanged):
                 raise
@@ -1147,7 +1148,7 @@ def enough_time(row, grant):
     )
 
 
-def _authorize(manager, host, purpose):
+def _authorize(manager, host, purpose, live):
     from .registry import process as bridge_env
 
     worker = compute_session.resolve_handle(manager, host)
@@ -1200,6 +1201,8 @@ def _authorize(manager, host, purpose):
     if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
         enough_time(row, member["grant"])
         return worker, row
+    if not live:
+        return None
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)
@@ -1361,7 +1364,9 @@ def admit(manager, worker, row):
     short = grant < row["create_at"] + member["ttl_seconds"] and not compute_lifecycle.is_kept(row, now)
     if short or grant <= now + compute_lifecycle.checkpoint_margin(row):
         if member.get("checkpoint_required"):
-            member["checkpoint"] = compute_checkpoint.copy_outputs(manager, worker, row)
+            from .compute_checkpoint import copy_outputs
+
+            member["checkpoint"] = copy_outputs(manager, worker, row)
             manager._store(worker, row)
         return False
     step("starting the lease's SSH server" if not uml else "starting the guest")
@@ -1672,8 +1677,9 @@ def recovery(manager, worker, reason):
 
 def allocation_recovery(manager, name):
     """The exact configuration action for a refused allocation (create, or the offered guarded update)."""
-    from .cloud_worker_env import cloudenv_command
+    from .cloud_worker_env import CloudEnvConfigError, cloudenv_command
     from .compute_guest_bake import requested
+    from .install_mcp import launcher_command
 
     base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
     try:
@@ -1759,6 +1765,7 @@ def login_refusal(manager, worker):
 
 def resume(manager, worker, args, kept, say):
     """`up --resume` beside other work. A report for an admitted lease or a joined repair; None to certify here."""
+    from .cloud_worker_env import compute_config_name
     from .compute_draft import other_build
     from .compute_maintenance import ensure
 
@@ -1953,12 +1960,14 @@ def launched(manager, args):
             other = "--resume" if worker is not None else "--config"
             raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
         if worker is None:
+            from .compute_checkpoint import paths
+
             name = selection(manager, args.config_name)
             request = {
                 "session_bound": getattr(args, "session_bound", False),
                 "ttl_seconds": seconds(args.ttl),
                 "route": args.route,
-                "outputs": compute_checkpoint.paths(args.output or ["outputs"]),
+                "outputs": paths(args.output or ["outputs"]),
             }
             if not getattr(args, "plain", True):
                 from .tailnet_worker import TailnetConfig
@@ -2037,6 +2046,8 @@ def launched(manager, args):
             require("admission" in row["compute"], "Lease has no compute launch request.")
             if args.resume is not None:
                 # Resume continues only a lease on compute's own configuration (legacy rows: down/reap only).
+                from .cloud_worker_env import compute_config_name, require_compute_config
+
                 bound = (row["compute"].get("publication") or {}).get("name")
                 foreign = not compute_config_name(bound)
                 require_compute_config(bound)

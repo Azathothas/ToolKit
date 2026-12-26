@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import functools
 import hashlib
 import json
 import math
@@ -38,15 +39,13 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from .analytics import _ensure_private_dir
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
-from .fileio import atomic_replace, atomic_write_text
+from .fileio import _ensure_private_dir, atomic_replace, atomic_write_text
 from .upstream import current_deadline, request_deadline
-from .worker_plane import ACTIVE_STATES, WorkerRegistry, key_hash, short_hash
 
 AUDIT_SCHEMA_VERSION = 1
 TARGET_KINDS: tuple[str, ...] = ("worker", "dot_workspace", "pc")
@@ -133,7 +132,7 @@ class Target:
 
     @property
     def label(self) -> str:
-        return short_hash(self.env_id, 12)
+        return _sha(self.env_id, 12)
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {"kind": self.kind, "environment": self.label}
@@ -225,6 +224,8 @@ def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
     """(key hash, registry row) for an agent_spawn name, a worker key, or a key-hash prefix (8+ hex)."""
     if not isinstance(token, str) or not token.strip():
         raise ValidationError("A worker name or key is required.")
+    from .worker_plane import WorkerRegistry, key_hash
+
     token = token.strip()
     registry = WorkerRegistry(home / ".dot_bridge" / "workers")
     with registry.lock:
@@ -392,6 +393,8 @@ def resolve_target(
     env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
     if env.get("mode") != "managed":
         raise ValidationError("That worker has no managed container (it was not started with environment=managed).")
+    from .worker_plane import ACTIVE_STATES
+
     if row.get("status") not in ACTIVE_STATES or not isinstance(row.get("thread_id"), str):
         raise BridgeError(
             "The managed container is unavailable. Check agent_list for the worker state.",
@@ -1083,6 +1086,8 @@ def agent_lifecycle(home, row, history=None):
     )
     activity = {}
     if started:
+        from .worker_plane import key_hash
+
         keys = {_sha(key_hash(f"agent:{row['id']}:{h}")[:12]) for h in row["helpers"]}
         for event in history if history is not None else AuditLog(home).tail(4096):
             if event.get("worker_hash") in keys and event.get("ok") and event.get("ts") and event.get("verb"):
@@ -1408,14 +1413,17 @@ class Environments:
     """Direct EnvironmentService leases. Never acquire a worker or submit a model turn."""
 
     def __init__(self, home, backend, asb):
-        from .worker_plane import _registry_directory
-
         self.home, self.backend, self.asb = home, backend, asb
-        self.registry_directory = _registry_directory()
         self.path = home / ".dot_bridge" / "env" / "leases.json"
         self.lock = FileLock(str(self.path) + ".lock", timeout=15)
         self.legacy_slot = ContainerLock(home)
         self.service = EnvService(asb)
+
+    @functools.cached_property
+    def registry_directory(self):
+        from .worker_plane import _registry_directory
+
+        return _registry_directory()
 
     @property
     def slot(self):
@@ -3750,6 +3758,8 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
                     **result("cloud_env_config_error"),
                     "next_call": "dot_bridge cloudenv create" if selection.needs_setup else "dot_bridge cloudenv show",
                 }
+            from .worker_plane import WorkerRegistry
+
             registry = WorkerRegistry(home / ".dot_bridge" / "workers")
             try:
                 rows = _parse_registry(registry.path.read_text(encoding="utf-8"))

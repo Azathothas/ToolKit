@@ -57,9 +57,11 @@ def cg_profile() -> int:
 
 def run() -> None:
     """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
+    from .compute_ask import login
     from .login_entry import hand_over
 
-    if (result := hand_over(sys.argv[1:])) is not None:
+    # First the selected release: a helper that is asked by another version ends.
+    if (result := hand_over(sys.argv[1:])) is not None or (result := login(sys.argv[1:])) is not None:
         raise SystemExit(result)
     from pathlib import Path
 

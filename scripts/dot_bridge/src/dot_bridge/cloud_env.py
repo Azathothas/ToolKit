@@ -32,11 +32,10 @@ from pathlib import Path
 from typing import Any
 
 from . import wire
-from .agent_spec import TOOL_OUTPUT_NOTE
-from .asb import RPC_METHODS
 from .errors import AsbRpcError, BridgeError, CommandTooLong, ValidationError
 from .input_staging import stage_write, staging_step, staging_target
 from .registry import process as bridge_env
+from .wire import RPC_METHODS
 
 ENVIRONMENT_MODES: tuple[str, ...] = ("none", "managed", "pc_readonly", "dot_workspace")
 # Modes a worker can actually run in; dot_workspace is refused with a typed error.
@@ -55,6 +54,11 @@ def managed_cwd() -> str:
     return str(wire.value("cloud.managed_cwd"))
 
 
+# Managed worker visibility, distinct from the size of a saved history entry.
+TOOL_OUTPUT_NOTE = (
+    "Read up to about 512 KB at a time, less to save tokens. Check the middle of larger reads. "
+    "MEASURED (2026-12-16, managed cat): 1 MiB arrived intact, one byte more silently lost the middle"
+)
 PHASE_STOPPED = frozenset({"stopped", "deleted", "snapshotted"})
 STATUS_PREFIX = "ENVIRONMENT_REGISTRY_STATUS_"
 

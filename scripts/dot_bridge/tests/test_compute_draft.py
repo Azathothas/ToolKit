@@ -27,6 +27,7 @@ HANDLE = "env-" + "a" * 32
 # later tests of other files would fail.
 for name in ("owned_compute", "worker_plane"):
     importlib.import_module("dot_bridge." + name)
+CONFIG_SERVICE = cloud.ConfigService  # `lease` puts a stand-in in its place.
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ def lease(tmp_path, monkeypatch):
     sample = json.loads((Path(__file__).parent / "fixtures/compute-draft.json").read_text())
     cfg = ready_config(**sample["config"])
     service = Mock()
-    monkeypatch.setattr(compute, "ConfigService", lambda _: service)
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.ConfigService", lambda _: service)
     service.read.return_value = cfg
     reply = sample["specific"]
     live = reply["config"]
@@ -719,7 +720,7 @@ def test_existing_lease_keeps_publication_after_history_refresh(lease):
 
 
 def test_existing_portals_survive_manual_update(lease, monkeypatch):
-    service = cloud.ConfigService(lease.m.asb)
+    service = CONFIG_SERVICE(lease.m.asb)
     cfg = {**lease.cfg, "portals": {"ssh": True, "http_ports": {"values": [9000]}}}
     monkeypatch.setattr(service, "read", lambda config: cfg)
     with pytest.raises(BridgeError, match="replace existing ports"):
@@ -1196,7 +1197,7 @@ def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     assert any(digest in call.args[1] for call in lease.m.service.execute.call_args_list)
     configs = [dict(lease.cfg, name=name, draft=None) for name in (cloud.CONFIG_NAME, "dot-bridge vm-pool 2")]
     configs[1]["id"] = "asenvcfg_pool"
-    selector = cloud.ConfigService(Mock())
+    selector = CONFIG_SERVICE(Mock())
     monkeypatch.setattr(selector, "list", lambda: configs)
     assert selector.draft_candidates() == [cfg["id"] for cfg in configs]
     monkeypatch.setattr(lease.m, "_wait", lambda *a, **kw: {"phase": "deleted"})

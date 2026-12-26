@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 
 from websockets.exceptions import InvalidProxy
 
-from . import compute_keys, compute_platform, compute_transport
+from . import compute_ask, compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
 from .compute_portal import KeptSession, lease_token
@@ -801,7 +801,7 @@ def portal_token(directory):
 # A ticket scopes ProxyCommand and KnownHostsCommand to one caller: the admission pass that is certifying the
 # lease, or one `compute ssh`/`attach` invocation that has just proven it live. Stock ssh, scp and rsync carry no
 # ticket, so they get the full admission decision instead (see compute_admission.authorize).
-TICKET_ENV = "DOT_BRIDGE_COMPUTE_TICKET"
+TICKET_ENV = compute_ask.TICKET
 _TICKET = contextvars.ContextVar("compute_ticket", default=None)
 
 
@@ -847,7 +847,7 @@ def http_status(exc):
 
 
 # How `compute proxy` and `compute known-host` end, for a client that keeps its connection (README, "Connections").
-RETRY, REFUSED, UNUSABLE = 75, 77, 78
+RETRY, REFUSED, UNUSABLE = compute_ask.RETRY, 77, 78
 INTERRUPTED = 130
 # Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
 LOCAL_REASONS = {
@@ -1132,6 +1132,13 @@ def proxy(manager, host, route="auto", *, host_plane=False):
                 with suppress(LeaseRowChanged):  # Somebody else saw something newer. This refusal still says why.
                     evidence.commit_read(manager, worker, row)
         raise
+    if route == "auto" and not scoped and hasattr(ws, "wait_ahead"):  # Over the portal.
+        import threading
+
+        from . import compute_spare
+
+        spare = (manager.home, worker, info.get("boot_id"))
+        threading.Thread(target=compute_spare.start, args=spare, daemon=True).start()
     with warnings, nullcontext() if scoped else compute_switch.Watch(manager.home, ws) as watch:
         lost = compute_transport.pump(ws, *compute_transport.stdio())
     lost = getattr(watch, "lost", None) or lost

@@ -20,7 +20,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import collection, zip_bytes
 from test_compute_routes import admitted_row
 
-from dot_bridge import asb, compute_portal, compute_repeat, env_access, owned_compute
+from dot_bridge import asb, cloud_worker_env, compute_portal, compute_repeat, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_draft as draft
@@ -765,7 +765,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
 # Several entry points share one guard around multiple, differently typed adapters.
 # Inject below that guard as well, using the temporary production ledger.
 def startup_call(site, f, patch, fail):
-    from dot_bridge import cloud_worker_env, worker_plane
+    from dot_bridge import worker_plane
 
     sampled = f.m.record(HANDLE)
     config = cloud_worker_env.COMPUTE_CONFIG_NAME
@@ -934,7 +934,7 @@ def ownership_call(site, f, patch, fail):
         "computer": (f.backend, "list_computers"),
         "status": (f.m.service, "status"),
         "onboarding": (f.service, "_call"),
-        "manifest": (draft, "guest_manifest"),
+        "manifest": (cloud_worker_env, "guest_manifest"),
         "pin": (compute_portal, "host_key_pin"),
     }[site]
     patch.setattr(module, attr, fail)
@@ -946,7 +946,7 @@ def proof_call(site, f, patch, fail):
     member = row["compute"]
     reads = {
         "ownership": (admission, "proof", None),
-        "manifest": (draft, "guest_manifest", None),
+        "manifest": (cloud_worker_env, "guest_manifest", None),
         "pin": (compute_portal, "host_key_pin", member["portal_host_key"]),
         "identity": (session, "identity", member["ssh"]),
         "grant": (lifecycle, "grant_deadline", member["grant"]),

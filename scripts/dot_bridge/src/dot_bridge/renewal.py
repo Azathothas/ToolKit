@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .fileio import retry_sharing_violation
 from .registry import process as bridge_env
 
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
@@ -105,7 +106,7 @@ def official_program_runs() -> bool:
         return True
 
 
-def _python() -> str:
+def python() -> str:
     """Without a console on Windows, so that no window can appear."""
     quiet = Path(sys.executable).with_name("pythonw.exe")
     return str(quiet) if os.name == "nt" and quiet.is_file() else sys.executable
@@ -127,8 +128,8 @@ def _refused() -> bool:
 def _note_start(*, runs: bool) -> None:
     note = _open_start()
     try:
-        if runs:
-            note.unlink(missing_ok=True)
+        if runs:  # A scanner can have the new file open for a moment, and one left behind stops all starts for a day.
+            retry_sharing_violation(lambda: note.unlink(missing_ok=True))
         else:
             note.parent.mkdir(parents=True, exist_ok=True)
             note.touch()
@@ -136,13 +137,13 @@ def _note_start(*, runs: bool) -> None:
         pass  # Then the next one asks Windows again.
 
 
-def _start_by_windows(argv: list[str], *, wait: bool = True) -> int | None:
+def _start_by_windows(argv: list[str], *, env: dict[str, str] | None = None, wait: bool = True) -> int | None:
     if _refused():
         return None
     root = Path(bridge_env.get("SYSTEMROOT", r"C:\Windows"))
     shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     call = [str(shell), "-NoProfile", "-NonInteractive", "-Command", _BY_WINDOWS]
-    env = dict(bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline([*argv, "--by-windows"]))
+    env = dict(env or bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline([*argv, "--by-windows"]))
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW, "env": env}
     _note_start(runs=False)
     try:
@@ -157,19 +158,30 @@ def _start_by_windows(argv: list[str], *, wait: bool = True) -> int | None:
     return pid
 
 
+def runs_by_windows() -> None:
+    _note_start(runs=True)
+
+
 def start(
     home: Path, key: str, reason: str, *, codex_bin: str | None = None, direct: bool = False, wait: bool = True
 ) -> int | None:
     """The PID of a process that renews `key` and that the end of this one does not end. None: there is no such way.
 
     `wait=False` does not wait for the answer of Windows. Then the PID can be 0, and nobody knows if it began."""
-    argv = [_python(), "-I", "-m", "dot_bridge.renewal", str(home.resolve()), key, reason]
+    argv = [python(), "-I", "-m", "dot_bridge.renewal", str(home.resolve()), key, reason]
     if codex_bin is not None:
         argv.append(f"--codex-bin={codex_bin}")
     if direct:
         argv.append("--direct")
+    return start_outside(argv, wait=wait)
+
+
+def start_outside(argv: list[str], *, env: dict[str, str] | None = None, wait: bool = True) -> int | None:
+    """The PID of a process that the end of this one and of its job does not end. None: there is no such way.
+
+    One that Windows starts gets `--by-windows` as its last word, and calls `runs_by_windows` first."""
     if held_by_job():
-        return _start_by_windows(argv, wait=wait)
+        return _start_by_windows(argv, env=env, wait=wait)
     free = (
         {"creationflags": NO_WINDOW | NEW_GROUP | BREAKAWAY}
         if os.name == "nt"
@@ -177,7 +189,7 @@ def start(
     )
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
-        return subprocess.Popen(argv, cwd=str(Path(sys.executable).parent), **quiet, **free).pid
+        return subprocess.Popen(argv, env=env, cwd=str(Path(sys.executable).parent), **quiet, **free).pid
     except OSError:
         return None
 
@@ -232,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--by-windows", action="store_true")
     args = parser.parse_args(argv)
     if args.by_windows:
-        _note_start(runs=True)
+        runs_by_windows()
     manager = AuthManager(args.home, codex_bin=args.codex_bin, allow_direct_refresh=args.direct, in_own_process=True)
     try:
         current = load_auth_file(args.home)

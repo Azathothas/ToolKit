@@ -3,27 +3,23 @@
 
 import os
 from contextvars import ContextVar
-from dataclasses import dataclass
-from pathlib import Path
+from typing import NamedTuple
 
 
-@dataclass(frozen=True)
-class Environment:
+class Environment(NamedTuple):
     reader: str
     purpose: str
     sensitive: bool = False
 
 
-@dataclass(frozen=True)
-class FileFamily:
+class FileFamily(NamedTuple):
     location: str
     scope: str
     source: str
     purpose: str
 
 
-@dataclass(frozen=True)
-class Failure:
+class Failure(NamedTuple):
     family: str
     source: str
     recovery: str
@@ -1035,6 +1031,15 @@ FILES = {
     "D/tunnel/auth.json": FileFamily(
         "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
     ),
+    "D/tunnel/program.json": FileFamily(
+        "D/tunnel/program.json", "Workers and cloud", "compute_platform", "The client program that was new enough"
+    ),
+    "D/env/compute-spare.{door|lock|sock|start}": FileFamily(
+        "D/env/compute-spare.{door|lock|sock|start}",
+        "Workers and cloud",
+        "compute_spare",
+        "Door and locks of the helper that opens connections ahead",
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),
@@ -1695,7 +1700,7 @@ class ProcessInputs:
 process = ProcessInputs()
 
 
-def registered_path(home: Path, key: str, **parts) -> Path:
+def registered_path(home, key: str, **parts):
     scope, relative = FILES[key].location.split("/", 1)
     if scope == "D":
         home = home / ".dot_bridge"

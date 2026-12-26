@@ -8,7 +8,6 @@ import re
 
 from filelock import Timeout
 
-from .cloud_worker_env import SOURCE_DIR, _read_text, manifest_argv
 from .compute_draft import FAILURES, field, lease_manifest, manifest_options, operation, proof, require
 from .compute_errors import NO_ACTIVE_RECORD, classify_failure
 from .compute_record import describe
@@ -96,6 +95,8 @@ def installer(manager, row):
 
 
 def inspect(manager, row):
+    from .cloud_worker_env import manifest_argv
+
     argv = [
         *manifest_argv("inspect", **manifest_options(row["compute"])),
         row["compute"]["publication"]["manifest"],
@@ -146,6 +147,8 @@ def settle(rows, failures, found):
 
 
 def restore(manager, row, writes, files):
+    from .cloud_worker_env import SOURCE_DIR, _read_text, manifest_argv
+
     relay = {name: files[name] for name in RELAY_SOURCES} if any(w["text"] is None for w in writes) else {}
     request = json.dumps({"files": writes, "relay": relay}).encode()
     publication = row["compute"]["publication"]

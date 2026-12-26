@@ -290,7 +290,7 @@ def test_one_unusable_tool_does_not_hide_the_others(host, monkeypatch, capsys):
 
 @pytest.fixture
 def lease(host, monkeypatch):
-    from dot_bridge import compute_draft, compute_host
+    from dot_bridge import compute_host
 
     recipe = hashlib.sha256(host.script.encode()).hexdigest()
     row = {
@@ -305,7 +305,7 @@ def lease(host, monkeypatch):
     manager._operation = lambda handle: contextlib.nullcontext(SimpleNamespace())
     monkeypatch.setattr(compute_host, "operation", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(compute_host, "proof", lambda *a, **k: (1, {}))
-    monkeypatch.setitem(compute_draft.BOUND_RECIPES, recipe, ("0" * 16, host.pin))
+    monkeypatch.setitem(cwe.BOUND_RECIPES, recipe, ("0" * 16, host.pin))
     host.row = row
     host.repair = lambda **kw: compute_host.repair(manager, HANDLE, **kw)
     return host
@@ -399,7 +399,7 @@ def test_repair_refuses_another_installer(lease):
     assert (lease.home / ".local/bin/rootbox").read_bytes() == b"edited"
 
 
-def test_repair_reads_the_rendered_installer():
+def test_repair_reads_the_rendered_installer(monkeypatch):
     from dot_bridge import compute_host
 
     spec = cwe.build_spec()
@@ -466,7 +466,6 @@ def test_generated_ssh_config_says_how_to_forward_a_port(tmp_path):
 @pytest.fixture
 def with_podportal(lease, monkeypatch):
     """The same machine, baked by an installer whose pin of podportal is set."""
-    from dot_bridge import compute_draft
 
     lease.download = b"podportal"
     text = (cwe.SOURCE_DIR / "pins.tsv").read_text(encoding="utf8")
@@ -483,7 +482,7 @@ def with_podportal(lease, monkeypatch):
     lease.manifest = cwe.guest_manifest(lease, "env", relay_digest=lease.pin)
     recipe = hashlib.sha256(lease.script.encode()).hexdigest()
     lease.row["compute"]["publication"].update(manifest=lease.manifest, recipe=recipe)
-    monkeypatch.setitem(compute_draft.BOUND_RECIPES, recipe, ("0" * 16, lease.pin))
+    monkeypatch.setitem(cwe.BOUND_RECIPES, recipe, ("0" * 16, lease.pin))
     return lease
 
 

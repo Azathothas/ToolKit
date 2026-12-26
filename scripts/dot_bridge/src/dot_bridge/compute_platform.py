@@ -34,7 +34,7 @@ from .auth import EXPIRY_SKEW_SECONDS
 from .compute_draft import local, require, state
 from .compute_errors import Outcome, classify_failure, reason_of, stderr_detail
 from .errors import AuthError, BridgeError
-from .fileio import atomic_write_bytes
+from .fileio import atomic_write_bytes, atomic_write_text
 from .runtime_env import (
     _owned_windows_child,
     codex_candidates,
@@ -125,21 +125,35 @@ def holds(path, data):
         return False  # Not there yet, or another login replaces it at this moment.
 
 
+def mark(path):
+    """The file as it is now. An unpacked package can have an old date, but never the old time of its change."""
+    seen = os.stat(path)
+    return [path, seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns]
+
+
 def program_argv(home):
-    """The first client program of this PC that is new enough, or None."""
+    """The first client program of this PC that is new enough, or None. One that was asked before is not asked again."""
     try:
         found = codex_candidates(reject_batch_shims=True)
         tunnel_folder(home).mkdir(parents=True, exist_ok=True)
     except (AuthError, OSError):
         return None  # The program that the user selected is not there, or its folder cannot be made.
+    known = tunnel_folder(home) / "program.json"
+    for candidate in found:
+        with suppress(OSError, ValueError):
+            if json.loads(known.read_text(encoding="utf-8")) == mark(candidate.path):
+                return [candidate.path]
     env = environment(tunnel_folder(home))  # No program that this route starts ever sees the complete login.
     for candidate in found:
         with suppress(OSError, subprocess.SubprocessError):
             if windows_image_problem(candidate.path):
                 continue
+            asked = mark(candidate.path)
             shown = run_subprocess_tree_safe([candidate.path, "--version"], env=env, timeout=OPEN_S)
             version = re.match(r"codex(?:-cli)?\s+(\d+)\.(\d+)\.(\d+)", shown.stdout or "")
             if version and tuple(map(int, version.groups())) >= OLDEST:
+                with suppress(OSError):
+                    atomic_write_text(known, json.dumps(asked))
                 return [candidate.path]
     return None
 
@@ -455,12 +469,18 @@ class Lanes:
             stream.abandon()
 
 
+def tailnet_certified(member):
+    """The last admission took a login over the tailnet, and the guest still is this device."""
+    found = (member.get("routes") or {}).get("tailnet") or {}
+    return bool(found.get("ok") and (member.get("guest_node") or {}).get("node_sha"))
+
+
 def over_tailnet(manager, worker, deadline):
     """The guest itself, past the service. The other ways end where the service ended the lease, but a guest that still
     runs answers here for as long as it lives. So this way asks the service first. If that does not answer, the proof
     of the last minutes counts, as for every login."""
     from .compute_admission import LeaseRowChanged, authorize, prove
-    from .compute_guest_tailnet import Wire, ssh_target
+    from .compute_guest_tailnet import Wire, ssh_target  # The code of the workers comes with it, 0.15 s.
     from .upstream import request_deadline
 
     with request_deadline(deadline):
@@ -486,14 +506,13 @@ def race(manager, worker, row, deadline, over_portal):
     `check` before each of its tries and `stumbled` with the fault of each one.
 
     No way is tried out before: a login that only looks costs as much as the login itself, 4.4 s (MEASURED)."""
-    from . import compute_guest_tailnet
     from .compute_session import failure
 
     member = row["compute"]
     waiting = [ROUTE, PORTAL] if portal_failed(member, LATELY_S) else [PORTAL, ROUTE]
     if paused(member):
         waiting.remove(ROUTE)
-    if compute_guest_tailnet.certified(member):
+    if tailnet_certified(member):
         waiting.append(TAILNET)
     if waiting == [PORTAL]:
         found = over_portal()

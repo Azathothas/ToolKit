@@ -5964,6 +5964,11 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
+After a login over the portal a small helper of the bridge opens one connection to that machine ahead, which makes the
+next login about 1.5 seconds shorter. It ends 10 minutes after the last login. `open_ahead = false` under
+`[dot_bridge.compute]` in config.toml turns it off. Where the end of the app that starts it would end it too, there is
+no helper.
+
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
@@ -7112,6 +7117,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/autostart.{off\|lock}` | `Workers and cloud` | `compute_autostart` | `The user turned the start of the lease timer off; one registration at a time` |
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
+| `D/env/compute-spare.{door\|lock\|sock\|start}` | `Workers and cloud` | `compute_spare` | `Door and locks of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
@@ -7178,6 +7184,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
 | `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
+| `D/tunnel/program.json` | `Workers and cloud` | `compute_platform` | `The client program that was new enough` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |

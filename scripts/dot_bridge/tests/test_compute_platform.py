@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from contextlib import suppress
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -797,16 +798,25 @@ def test_a_login_into_a_pipe_of_ours_gets_no_such_note(lease, monkeypatch, token
     ],
 )
 def test_the_program_is_found_by_its_version(tmp_path, monkeypatch, said, good):
-    versions = {"old": "codex-cli 0.150.0", "this": said}
+    versions, asked = {"old": "codex-cli 0.150.0", "this": said}, []
+    for name in versions:
+        (tmp_path / name).write_text("program")
 
     def run(argv, env, timeout):
         assert argv[1:] == ["--version"] and env["CODEX_HOME"] == str(tmp_path.resolve() / ".dot_bridge" / "tunnel")
-        return SimpleNamespace(returncode=0, stdout=versions[argv[0]])
+        asked.append(Path(argv[0]).name)
+        return SimpleNamespace(returncode=0, stdout=versions[Path(argv[0]).name])
 
-    monkeypatch.setattr(platform, "codex_candidates", lambda **k: [CodexCandidate(name, "path") for name in versions])
+    found = [CodexCandidate(str(tmp_path / name), "path") for name in versions]
+    monkeypatch.setattr(platform, "codex_candidates", lambda **k: found)
     monkeypatch.setattr(platform, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(platform, "run_subprocess_tree_safe", run)
-    assert platform.program_argv(tmp_path) == (["this"] if good else None)
+    this = [str(tmp_path / "this")] if good else None
+    assert platform.program_argv(tmp_path) == this and asked == ["old", "this"]
+    # A program that was new enough is not started again to ask for its version, until its file changes.
+    assert platform.program_argv(tmp_path) == this and len(asked) == (2 if good else 4)
+    (tmp_path / "this").write_text("another program")
+    assert platform.program_argv(tmp_path) == this and len(asked) == (4 if good else 6)
 
 
 def test_an_ended_login_stops_before_the_program_starts(dialer):
@@ -1272,7 +1282,7 @@ def test_resume_checks_the_portal_again(lease, tunnel, monkeypatch, alone):  # n
         row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
     lease.m._store(HANDLE, row)
     monkeypatch.setattr("dot_bridge.compute_maintenance.ensure", lambda home: "running")
-    monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.compute_config_name", lambda name: True)
     report = {"ssh_argv": ["x"], "core_checks": {}, "reason": "ready"}
     monkeypatch.setattr(lifecycle, "command", lambda *a: (report, 0))
     seen = admission.resume(lease.m, HANDLE, arguments(), None, lambda text: None)

@@ -22,12 +22,13 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-
-import httpx
+from typing import TYPE_CHECKING, Any
 
 from .native_exe import windows_image_problem
 from .registry import process as bridge_env
+
+if TYPE_CHECKING:
+    import httpx
 
 MIN_CODEX_CLI_VERSION = "0.177.4"
 DEFAULT_CODEX_CLI_VERSION = MIN_CODEX_CLI_VERSION
@@ -129,8 +130,11 @@ def make_httpx_client(
 
     Every response's Date header feeds the server clock offset (see note_server_date).
     """
-    use_h2 = is_http2_available() if http2 is None else (http2 and is_http2_available())
+    import httpx
+
     from .rpc_log import configure_client
+
+    use_h2 = is_http2_available() if http2 is None else (http2 and is_http2_available())
 
     return configure_client(
         httpx.Client(

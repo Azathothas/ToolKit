@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 from test_cloud_worker_env import ready_config
 
+from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_draft as compute
 from dot_bridge import compute_host, owned_compute
@@ -62,8 +63,8 @@ class Service:
 @pytest.fixture
 def account(monkeypatch):
     service = Service()
-    monkeypatch.setattr(compute, "ConfigService", lambda _: service)
-    monkeypatch.setitem(compute.BOUND_RECIPES, sha(LATER), ("0" * 16, "0" * 64))
+    monkeypatch.setattr(cwe, "ConfigService", lambda _: service)
+    monkeypatch.setitem(cwe.BOUND_RECIPES, sha(LATER), ("0" * 16, "0" * 64))
     return service
 
 

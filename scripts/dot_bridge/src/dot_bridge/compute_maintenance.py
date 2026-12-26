@@ -18,10 +18,8 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import compute_record, distribution
-from .asb import AsbClient
+from . import compute_record
 from .auth import AuthManager
-from .backend import DotsBackendClient
 from .compute_record import HandedOver, clock_text, describe, leaving
 from .diagnostic_state import auth_stamp, revoked_sign_in
 from .env_access import RECHECK_S, Environments
@@ -299,12 +297,16 @@ class Program:
     """The program of this timer, and whether an update has replaced it."""
 
     def __init__(self):
+        from . import distribution
+
         self.own = self.seen = distribution.program_files()
         distribution.running_build()
         self.again = 0
 
     def replaced(self):
         """Two equal looks, because an update writes its files one after the other."""
+        from . import distribution
+
         try:
             now = distribution.program_files()
         except OSError:
@@ -348,6 +350,9 @@ def run(home):
     except Timeout:
         return
     try:
+        from .asb import AsbClient
+        from .backend import DotsBackendClient
+
         _in_timer = compute_record.in_timer = True
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:

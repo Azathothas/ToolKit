@@ -472,6 +472,8 @@ def leftovers(tools, launcher):
         gateways, clients_ = set(homes), {}
         for proc in found.values():
             words = proc.info["cmdline"] or []
+            if "dot_bridge.compute_spare" in words:
+                continue  # It ends when the next login asks it, and nobody can close and reopen it.
             if "--codex-home" in words and any("dot_bridge.gateway" in word for word in words):
                 gateways.add(Path(words[words.index("--codex-home") + 1]))
                 continue

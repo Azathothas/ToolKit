@@ -22,6 +22,7 @@ class Peer:
         self.session, self.answer, self.cookie = session, answer, cookie
         self.logins, self.upgrades, self.stop = 0, [], threading.Event()
         self.away = lambda: False  # True: whoever asks gets no answer.
+        self.lazy, self.ahead = False, 0  # podportal with `dial=lazy`, and how many asked for that.
         self.listener = socket.create_server(("127.0.0.1", port))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -50,13 +51,18 @@ class Peer:
                 rows = (line.split(b": ", 1) for line in head.split(b"\r\n")[1:] if b": " in line)
                 headers = {name.lower().decode(): value.decode() for name, value in rows}
                 self.upgrades.append(headers)
+                ahead = b"?dial=lazy" in head.split(b"\r\n")[0]
+                self.ahead += ahead
                 if self.answer and (refusal := self.answer(self, headers)):
                     sock.sendall(refusal)
                     return
                 accept = base64.b64encode(hashlib.sha1(headers["sec-websocket-key"].encode() + GUID).digest())
                 sock.sendall(
                     b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                    b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+                    b"Sec-WebSocket-Accept: "
+                    + accept
+                    + (b"\r\nX-Podportal-Dial: lazy" if ahead and self.lazy else b"")
+                    + b"\r\n\r\n"
                 )
                 self.session(self, sock)
             except OSError:
@@ -90,7 +96,8 @@ def read_frame(sock):
 def main():
     """The real command line, whose portal is the stand-in on a port of this PC: portal_peer.py PORT ARGS...
 
-    With PEER_PROOF_S the service proves the lease in so many seconds. Else no proof can be made."""
+    With PEER_PROOF_S the service proves the lease in so many seconds. Else no proof can be made. The arguments
+    `--helper HOME HANDLE` are the helper that holds connections ahead."""
     import os
     import sys
     import time
@@ -98,11 +105,16 @@ def main():
     import db_offline_guard
     import httpx
 
-    from dot_bridge import compute_admission, compute_portal, compute_socket
+    from dot_bridge import compute_admission, compute_socket, compute_spare
     from dot_bridge.__main__ import run
 
     db_offline_guard.install()  # Nothing here leaves the loopback.
     port = int(sys.argv.pop(1))
+    if os.environ.get("PEER_HELPER"):  # The real start, of a helper whose portal is this stand-in too.
+        here = [sys.executable, os.path.abspath(__file__), str(port), "--helper"]
+        compute_spare.command = lambda home, worker: [*here, str(home), worker]
+    else:
+        compute_spare.start = lambda *args: None  # Its process would ask the real service.
     dial, client = compute_socket.PortalSocket.__init__, httpx.Client
 
     class Local(httpx.HTTPTransport):
@@ -117,12 +129,12 @@ def main():
             return {"boot_id": row["compute"]["ssh"]["boot_id"]}, time.time() + 9000
 
         compute_admission.live_proof = proven
-    compute_portal.httpx = type(
-        "Local", (), {"Client": lambda **k: client(**{**k, "transport": Local()}), "Request": httpx.Request}
-    )
+    httpx.Client = lambda **k: client(**{**k, "transport": Local()})
     compute_socket.PortalSocket.__init__ = lambda self, uri, **options: dial(
-        self, f"ws://127.0.0.1:{port}/ws", **options
+        self, f"ws://127.0.0.1:{port}/" + uri.split("/", 3)[3], **options
     )
+    if sys.argv[1] == "--helper":
+        return compute_spare.main(sys.argv[2:])
     run()
 
 

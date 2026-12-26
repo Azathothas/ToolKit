@@ -473,8 +473,7 @@ def test_worker_registry_is_written_owner_only_through_fileio(tmp_path, monkeypa
         return real(path)
 
     monkeypatch.setattr(fileio, "restrict_to_owner", spy)
-    monkeypatch.setattr(analytics, "restrict_to_owner", spy)
-    monkeypatch.setattr(analytics, "_private_dirs", set())
+    monkeypatch.setattr(fileio, "_private_dirs", set())
     registry = WorkerRegistry(tmp_path / "workers")
     analytics._ensure_private_dir(registry.root)
     registry.save({"k": {"thread_id": "t"}})

@@ -289,6 +289,16 @@ def test_a_refused_start_is_not_tried_again_for_a_day(windows, wait):
     assert renewal._start_by_windows(["x"]) == 4711 and not renewal._open_start().exists()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Other systems remove an open file.")
+def test_a_scanner_on_the_new_note_forbids_no_start(windows):
+    """It has the file open for a moment. The note stayed, and nothing on this PC was started by Windows for a day."""
+    assert renewal._start_by_windows(["x"], wait=False) == 0
+    scanner = renewal._open_start().open("rb")
+    threading.Timer(0.4, scanner.close).start()
+    renewal.runs_by_windows()
+    assert not renewal._open_start().exists()
+
+
 def test_the_new_process_itself_says_that_windows_started_it(windows, case):  # noqa: F811
     case.key(DAYS // 2)
     assert renewal._start_by_windows(["x"], wait=False) == 0 and renewal._open_start().exists()

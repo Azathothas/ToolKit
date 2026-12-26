@@ -23,7 +23,9 @@ import sys
 from pathlib import Path
 
 from .capabilities import INDEX
+from .cloud_env import TOOL_OUTPUT_NOTE
 from .distribution import resource
+from .result_files import MAX_RESULT_FILE_BYTES
 
 # --- defaults ---
 
@@ -101,8 +103,6 @@ MAX_INPUT_FILE_BYTES = 8 * 1024 * 1024
 MAX_INPUT_TOTAL_BYTES = 32 * 1024 * 1024
 # Workers without a container (forks, backend=codex) get text files inlined in the prompt.
 MAX_INLINE_TOTAL_BYTES = 256 * 1024
-# Combined UTF-8 content of FILE blocks returned to an HTTP client.
-MAX_RESULT_FILE_BYTES = 1024 * 1024
 
 # --- overhead estimate (input tokens per worker turn; see README "Overhead") ---
 
@@ -140,11 +140,6 @@ WORKER_UNSUPPORTED_EFFORTS = {
 MANAGED_COOL_DOWN_S = "5 to 600"
 MANAGED_FIRST_TURN_S = "50 to 201"
 OFFLINE_CONFIG_NAME = "dot-bridge cloud worker (offline)"
-# Managed worker visibility, distinct from the size of a saved history entry.
-TOOL_OUTPUT_NOTE = (
-    "Read up to about 512 KB at a time, less to save tokens. Check the middle of larger reads. "
-    "MEASURED (2026-12-16, managed cat): 1 MiB arrived intact, one byte more silently lost the middle"
-)
 
 # --- registered Linux machines ---
 
