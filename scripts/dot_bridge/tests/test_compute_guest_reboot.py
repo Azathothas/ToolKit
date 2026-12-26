@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 from test_compute_dial import refusal
 from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_lifecycle import spec
 from test_compute_routes import ORIGIN, admitted_row, args_for
 
 from dot_bridge import compute_admission as admission
@@ -196,6 +197,35 @@ class Guest:
 @pytest.fixture
 def guest(lease, monkeypatch):  # noqa: F811
     return Guest(lease, monkeypatch)
+
+
+REAL_DEADLINES = lifecycle.guest_deadline, lifecycle.grant_deadline
+
+
+@pytest.mark.parametrize("left", [1500, 600, 120])
+def test_the_outputs_are_copied_although_the_last_renewals_fail(guest, monkeypatch, left):
+    """The real visit of the timer. The service answers everything except the renewal."""
+    end, copies = int(guest.now) + left, []
+    row = guest.m.record(HANDLE)
+    row["compute"].update(grant=end, ttl_seconds=30_000, renewal={})
+    row["compute"]["checkpoint"]["verified_at"] = guest.now - 600
+    guest.m._store(HANDLE, row)
+
+    def answer(method, *args, **options):
+        if "Resume" in method:
+            raise AsbRpcError("The service is down.", rpc_code="UNAVAILABLE", status_code=503)
+        return spec(guest.m.record(HANDLE), end)
+
+    def copy(*args):
+        copies.append(guest.now)
+        return {"verified_at": guest.now, "files": 1}
+
+    guest.m.asb.unary.side_effect = answer
+    monkeypatch.setattr(lifecycle, "guest_deadline", REAL_DEADLINES[0])
+    monkeypatch.setattr(lifecycle, "grant_deadline", REAL_DEADLINES[1])
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
+    compute_maintenance.Visits(lambda: guest.m).visit(HANDLE, guest.m.record(HANDLE))
+    assert len(copies) == 1 and guest.member["timer"]["failed"]["step"] == "renewal"
 
 
 def reboot(guest):
