@@ -7,7 +7,8 @@ import pytest
 from provider_harness import Harness, sse_events
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import asb
+from dot_bridge import asb, provider_bridge as bridge
+from dot_bridge.profiles import resolve_profile
 from dot_bridge.errors import GRPC_NAMES
 
 TOOLS = [{"type": "function", "name": "look", "parameters": {"type": "object", "properties": {}}}]
@@ -179,3 +180,49 @@ def test_failures_that_a_new_thread_cannot_help_keep_the_thread(place, reason):
     before = len(set(h.service.threads()))
     assert "ok" not in [client.post(**extra) for _ in range(4)]
     assert len(set(h.service.threads())) == before
+
+
+@pytest.fixture
+def worker(tmp_path):
+    from test_worker_plane import FakeAsb, FakeBackend, make_pool
+    from types import SimpleNamespace
+
+    transport = FakeAsb()
+    pool = make_pool(tmp_path, FakeBackend(), transport, source_originators=("orbit_cca", "orbit_cca_web"))
+    owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
+    service = Service(SimpleNamespace(asb=transport))
+    profile = resolve_profile(codex_home=tmp_path)
+
+    def start(items=("first",), **kw):
+        req = bridge.parse_request(
+            {"input": list(items), "model": "test", **kw},
+            {"thread-id": "test"},
+            wire="responses",
+            defaults=bridge.RequestDefaults(),
+        )
+        return owner.open(profile, None, req, principal_id="p", plane="worker")
+
+    try:
+        yield start, service, owner
+    finally:
+        owner.close()
+
+
+def test_retry_binding_save_counts_one_failed_turn(worker, monkeypatch):
+    start, service, _ = worker
+    service.broken = type("All", (), {"__contains__": lambda *_: True})()
+    ex = start()
+    ex.handle.wait(2)
+    assert ex.handle.status == "failed"
+    store = ex.state.store
+    save = store.save
+
+    def fail_once(*args, **kw):
+        monkeypatch.setattr(store, "save", save)
+        raise OSError("save failed")
+
+    monkeypatch.setattr(store, "save", fail_once)
+    with pytest.raises(OSError):
+        ex.commit()
+    ex.close()
+    assert ex.binding.failed == 1

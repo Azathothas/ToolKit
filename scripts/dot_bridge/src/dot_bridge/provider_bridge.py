@@ -1293,6 +1293,8 @@ class Binding:
     # Turns in a row that the service ended with an error on the present thread, and the request that already
     # got a new thread for that reason.
     failed: int = 0
+    last_counted_turn: tuple[str, int, str] | None = None
+    last_counted_handle: Any = field(default=None, repr=False)
     restarted: list[str] | None = field(default=None, repr=False)
 
     def live_handle(self) -> Any:
@@ -2227,7 +2229,20 @@ class Exchange:
                 self.binding.paused = {}
                 self.binding.leading_text = None
                 self.binding.handle = None
-                self.binding.failed = self.binding.failed + 1 if _ended_with_error(self.handle) else 0
+                turn_id = getattr(self.handle, "turn_id", None)
+                turn = (
+                    (short_hash(self.session.thread_id, 16), self.session.generation, turn_id)
+                    if isinstance(turn_id, str) and turn_id
+                    else None
+                )
+                if (
+                    turn != self.binding.last_counted_turn
+                    if turn
+                    else self.handle is not self.binding.last_counted_handle
+                ):
+                    self.binding.failed = self.binding.failed + 1 if _ended_with_error(self.handle) else 0
+                    self.binding.last_counted_turn = turn
+                    self.binding.last_counted_handle = None if turn else self.handle
             # Capture the verdict while the binding lock still excludes the next request.
             self._final_effort = self._effort()
             self._final_model = self._model_evidence()
