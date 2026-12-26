@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: 0BSD
 import json
+import os
+import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import test_h6_update
@@ -92,9 +96,34 @@ def test_failed_deletion_restores_files_and_retries(tmp_path, monkeypatch):
     assert not folder.exists() and not tomb.exists()
 
 
-def test_process_inventory_includes_working_directory(tmp_path):
-    import sys
+@pytest.mark.skipif(os.name != "nt", reason="Windows keeps loaded files")
+def test_a_library_that_another_program_loaded_does_not_keep_the_old_version(tmp_path):
+    """uv links the files of all its environments to one cache, so the bridge itself had the old files loaded."""
+    folder, cache = tmp_path / "environment", tmp_path / "cache.pyd"
+    (folder / "Lib").mkdir(parents=True)
+    shutil.copy2(next(Path(sys.base_prefix, "DLLs").glob("_queue*.pyd")), cache)
+    os.link(cache, folder / "Lib/one.pyd")
+    os.link(cache, folder / "Lib/two.pyd")
+    code = "import ctypes, sys; ctypes.WinDLL(sys.argv[1]); print('loaded', flush=True); input(); print('still here')"
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    with subprocess.Popen([sys.executable, "-c", code, str(cache)], **pipes) as program:
+        assert program.stdout.readline() == "loaded\n"
+        upgrade_install.remove_environment(folder, tmp_path / "environment.retired")
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["cache.pyd"]
+        assert program.communicate("\n", timeout=30)[0] == "still here\n"
 
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
+def test_a_file_that_a_program_holds_keeps_the_whole_environment(tmp_path):
+    folder = tmp_path / "environment"
+    folder.mkdir()
+    (folder / "module.py").write_bytes(b"source")
+    with (folder / "module.py").open("rb"), pytest.raises(PermissionError):  # Python opens without delete sharing.
+        upgrade_install.remove_environment(folder, tmp_path / "environment.retired")
+    assert (folder / "module.py").read_bytes() == b"source"
+
+
+def test_process_inventory_includes_working_directory(tmp_path):
     with subprocess.Popen(
         [sys.executable, "-c", "import os, sys; print(os.getpid(), flush=True); sys.stdin.read()"],
         cwd=tmp_path,
@@ -108,8 +137,6 @@ def test_process_inventory_includes_working_directory(tmp_path):
 
 
 def test_locked_snapshot_keeps_complete_environment(tmp_path, monkeypatch):
-    from pathlib import Path
-
     folder = tmp_path / "environment"
     tomb = tmp_path / "environment.retired"
     folder.mkdir()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Windows bootstrap transaction. Runs with a Python outside the tool being replaced."""
 
+import csv
 import filecmp
 import json
 import os
@@ -291,16 +292,18 @@ def process_users(folder):
 
 
 def folder_busy(folder, inspector):
+    """The processes that use this folder. The process 0 means that the list could not be read."""
     try:
-        return bool(process_users(folder))
+        return process_users(folder)
     except ImportError:
         # The standalone installer uses a system interpreter. The selected tool
         # supplies psutil. Keep the environment if inventory cannot be obtained.
         probe = (
             "from dot_bridge.upgrade_install import process_users; import sys; from pathlib import Path; "
-            "sys.exit(bool(process_users(Path(sys.argv[1]))))"
+            "print(*process_users(Path(sys.argv[1])))"
         )
-        return subprocess.run([inspector, "-IB", "-c", probe, folder], capture_output=True, timeout=30).returncode != 0
+        done = subprocess.run([inspector, "-IB", "-c", probe, folder], capture_output=True, text=True, timeout=30)
+        return [int(pid) for pid in done.stdout.split()] if done.returncode == 0 else [0]
 
 
 def retirement_due(marker):
@@ -310,6 +313,37 @@ def retirement_due(marker):
         atomic_text(marker, str(time.time()))
         return False
     return time.time() - since >= GRACE_SECONDS
+
+
+def unlink_loaded(path):
+    """Delete this name of a library that a running program has loaded through another name. The program keeps it.
+
+    uv links the files of all its environments to its cache. Older versions of Windows refuse the ordinary deletion of
+    such a file (error 5, seen on build 20348 and not on 26300), but not the one with POSIX semantics."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    # DELETE access, all sharing, the link itself. A handle without delete sharing still refuses this.
+    handle = kernel.CreateFileW(str(path), 0x10000, 7, None, 3, 0x200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        return False
+    try:
+        flags = wintypes.DWORD(3)  # FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS
+        return bool(kernel.SetFileInformationByHandle(wintypes.HANDLE(handle), 21, ctypes.byref(flags), 4))
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def remove_tree(path):
+    """Delete a folder that no running program uses. The caller has checked that."""
+    while True:
+        try:
+            return shutil.rmtree(path)
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 5 or not exc.filename or not unlink_loaded(exc.filename):
+                raise
 
 
 def remove_environment(path, tomb):
@@ -322,7 +356,7 @@ def remove_environment(path, tomb):
     deleting = tomb / "deleting"
     if path.exists():
         if tomb.exists():
-            shutil.rmtree(tomb)  # Leftovers from a previous, already restored attempt.
+            remove_tree(tomb)  # Leftovers from a previous, already restored attempt.
         tomb.mkdir()
 
         # A single backup file can be unlinked atomically. Even an error on
@@ -344,7 +378,7 @@ def remove_environment(path, tomb):
     if archive.is_file():
         try:
             if deleting.exists():
-                shutil.rmtree(deleting)
+                remove_tree(deleting)
             archive.unlink()
         except OSError:
             restoring = tomb / "restoring"
@@ -353,7 +387,7 @@ def remove_environment(path, tomb):
                 backup.extractall(restoring, filter="data")
             restoring.rename(path)
             raise
-    shutil.rmtree(tomb)  # Also finishes a tombstone predating the snapshot format.
+    remove_tree(tomb)  # Also finishes a tombstone predating the snapshot format.
 
 
 def leave_tools(root, name, aside, inspector):
@@ -373,6 +407,8 @@ def leave_tools(root, name, aside, inspector):
 
 
 def retire(root, bins):
+    """Remove what updates left behind. Returns (reason, processes, file) for each version that stays."""
+    kept = []
     base = store(root)
     if base != root.parent:
         # Removals that an earlier installer could not finish. They hold no working installation.
@@ -398,8 +434,12 @@ def retire(root, bins):
         try:
             folder = leave_tools(root, obsolete, aside, inspector) if obsolete else root
             if not retirement_due(stage / "inactive-since"):
+                end = float((stage / "inactive-since").read_text()) + GRACE_SECONDS
+                end = time.strftime("%Y-%m-%d %H:%M", time.localtime(end))
+                kept.append((f"The previous version stays until {end} for programs that still use it.", [], None))
                 continue
-            if folder.exists() and folder_busy(folder, inspector):
+            if folder.exists() and (users := folder_busy(folder, inspector)):
+                kept.append((f"A running program uses the previous version in {folder}.", users, None))
                 continue
             check_handles(aside)
             check_handles(folder)
@@ -409,12 +449,23 @@ def retire(root, bins):
                 if tomb.exists() and folder_busy(tomb, inspector):
                     raise BlockingIOError(f"Retired directory still in use: {tomb}")
                 remove_environment(path, tomb)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            file = getattr(exc, "filename", None)
+            why = f"{exc.strerror or exc} {file or ''}".strip() if isinstance(exc, OSError) else "a check did not end"
+            kept.append((f"The previous version could not be removed: {why}.", [], file))
             continue
         # Removing the plan is the last operation before deleting the receipt.
         done = base / (".dot-bridge-discard-" + plan["new"])
         rename(stage, done)
         discard(done)
+    return kept
+
+
+def programs(pids):
+    """The names that a person sees in the Task Manager."""
+    listed = subprocess.run(["tasklist.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
+    names = {row[1]: row[0] for row in csv.reader(listed.stdout.splitlines()) if len(row) > 1}
+    return ", ".join(f"{names.get(str(pid), 'unknown program')} (process {pid})" for pid in pids if pid)
 
 
 def holders(target):
@@ -659,7 +710,9 @@ def main(uv, tools, bin_dir, source, data):
         open_store(root, bins, data)
         recover(root, bins)
         if source == "--recover":
-            retire(root, bins)
+            for reason, users, file in retire(root, bins):
+                found = programs(users or (holders(file) if file else []))
+                print(reason + (f" Close {found}." if found else ""))
             return
 
         def install(candidate, private_bin):
