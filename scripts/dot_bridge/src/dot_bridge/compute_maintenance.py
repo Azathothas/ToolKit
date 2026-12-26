@@ -37,6 +37,7 @@ REPAIR_BUDGET_S = 2700
 BACKOFF_S = 300
 UNREADABLE_S = 600
 GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
+EMPTY_LOOKS = 2  # So many looks in a row have to find no lease before the timer ends.
 # How long the visits may take to end after an update. A guest that boots right now cannot be interrupted.
 HAND_OVER_S = 120
 SUCCESSOR_S = 60
@@ -352,7 +353,7 @@ def run(home):
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             visits = Visits(lambda: Environments(home, backend, asb))
-            readable = time.monotonic()
+            readable, empty = time.monotonic(), 0
             files, program = Home(lock), Program()
             while not files.gone():
                 if program.replaced():
@@ -360,7 +361,8 @@ def run(home):
                         return
                     files, program.again = Home(lock), time.monotonic() + HAND_OVER_AGAIN_S
                 try:
-                    if not visits.look():
+                    empty = 0 if visits.look() else empty + 1
+                    if empty >= EMPTY_LOOKS:
                         from .compute_autostart import settle_quietly
 
                         settle_quietly(home)
