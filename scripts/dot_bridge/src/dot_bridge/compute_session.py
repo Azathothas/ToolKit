@@ -501,10 +501,12 @@ def mark_workspace(manager, row):
         row["compute"]["workspace_id"] = name
 
 
-def count_restart(member, at, reason=None):
-    """A restart of the machine, or of the bridge's SSH server on it (reason LISTENER_ENDED)."""
+def count_restart(member, at, reason=None, container=False):
+    """A restart of the machine, or of the bridge's SSH server on it (reason LISTENER_ENDED). `container`: that of a
+    guest, which ends the guest, too."""
     field = "server_restarted" if reason == LISTENER_ENDED else "restarted"
-    member[field] = {"at": at, "count": (member.get(field) or {}).get("count", 0) + 1}
+    count = (member.get(field) or {}).get("count", 0) + 1
+    member[field] = {"at": at, "count": count, **({"container": True} if container else {})}
 
 
 def setup_container(manager, worker, row, platform_key, *, host_plane=False):
@@ -593,8 +595,13 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
             row["compute"]["platform_key_of_last_boot"] = boot
     mark_workspace(manager, row)
     if restarted and host_plane:
-        if not row["compute"].get("restart"):  # Else the admission counts it (compute_admission.commit).
-            count_restart(row["compute"], time.time())
+        if note := row["compute"].get("restart"):
+            row["compute"]["restart"] = {
+                **note,
+                "container": True,
+            }  # The admission counts it (compute_admission.commit).
+        else:
+            count_restart(row["compute"], time.time(), container=True)
     elif restarted:
         # Kept until the new boot is admitted (compute_admission.commit).
         note = row["compute"].get("restart") or {}

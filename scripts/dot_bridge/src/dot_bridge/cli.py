@@ -1335,7 +1335,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals, ce_timeout],
         help="Give numbered worker configurations the setup of this version, one after the other. Each one usually "
         "takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not "
-        "show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left "
+        "show the machines of other computers (see --not-in-use). One with a draft, a lease or a setup of an unknown "
+        "version is left "
         "alone. Run it again after a break. Earlier releases cannot use an updated configuration.",
     )
     ce_renew.add_argument(
@@ -1345,12 +1346,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Only these. Without a name, every one with an older setup that this computer made.",
     )
     ce_renew.add_argument("--yes", action="store_true", help="Update without a question.")
+    ce_renew.add_argument(
+        "--not-in-use",
+        action="store_true",
+        help="I know that no other computer runs a machine on the named ones. Update them although this computer has "
+        "no record that it made them. A machine that runs there all the same keeps the setup of its start.",
+    )
     ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
     ce_delete = cesub.add_parser(
         "delete",
         parents=[sub_globals],
-        help="Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a "
-        "lease or a selection stays, and then none is deleted.",
+        help="Delete worker configurations for good. Only one that this computer made can go, or any with "
+        "--not-in-use. One that has a draft, a lease or a selection stays, and then none is deleted.",
     )
     ce_delete.add_argument("names", nargs="+", metavar="NAME", help="The full name, such as 'dot-bridge vm-pool 2'.")
     ce_delete.add_argument(
@@ -1360,6 +1367,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     ce_delete.add_argument("--dry-run", action="store_true", help="Show what would be deleted. Delete nothing.")
     ce_delete.add_argument("--yes", action="store_true", help="Delete without a question.")
+    ce_delete.add_argument(
+        "--not-in-use",
+        action="store_true",
+        help="I know that no other computer runs a machine on it. Delete it although this computer has no record that "
+        "it made it. A machine that runs there all the same can no longer be used or stopped.",
+    )
     ce_wait = argparse.ArgumentParser(add_help=False, parents=[ce_timeout])
     ce_wait.add_argument("--no-wait", action="store_true", help="Return before the new version is ready.")
     ce_ids = argparse.ArgumentParser(add_help=False)
@@ -3791,6 +3804,7 @@ def main(argv: list[str] | None = None) -> int:
                         dry_run=args.dry_run,
                         yes=args.yes,
                         ask=None if args.as_json else terminal_question(),
+                        not_in_use=args.not_in_use,
                     )
                     _emit(payload, as_json=args.as_json)
                     return code
@@ -3805,6 +3819,7 @@ def main(argv: list[str] | None = None) -> int:
                         ask=None if args.as_json else terminal_question(),
                         timeout_s=args.timeout,
                         say=lambda text: print(text, file=sys.stderr, flush=True),
+                        not_in_use=args.not_in_use,
                     )
                     _emit(payload, as_json=args.as_json)
                     return code

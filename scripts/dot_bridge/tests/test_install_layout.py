@@ -86,6 +86,31 @@ def test_previous_version_stays_in_place_while_a_program_uses_it(earlier, monkey
     assert not folder.exists()
 
 
+def test_the_reason_is_named_for_each_version_that_stays(earlier, monkeypatch):
+    root, bins, folder = earlier
+    update(root, bins, install, lambda *_: None)
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    ((reason, users, file),) = upgrade_install.retire(root, bins)
+    assert reason.startswith("The previous version stays until 20") and (users, file) == ([], None)
+    for marker in upgrade_install.store(root).glob(".dot-bridge-retire-*/inactive-since"):
+        marker.write_text("1")
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [7])
+    ((reason, users, file),) = upgrade_install.retire(root, bins)
+    assert "A running program uses the previous version in " in reason and users == [7]
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    remove = upgrade_install.remove_environment
+
+    def locked(*_):
+        raise PermissionError(13, "Access is denied", "held.pyd")
+
+    monkeypatch.setattr(upgrade_install, "remove_environment", locked)
+    assert upgrade_install.retire(root, bins) == [
+        ("The previous version could not be removed: Access is denied held.pyd.", [], "held.pyd")
+    ]
+    monkeypatch.setattr(upgrade_install, "remove_environment", remove)
+    assert upgrade_install.retire(root, bins) == []
+
+
 def test_failed_update_keeps_the_previous_version_selected(earlier):
     root, bins, folder = earlier
 
@@ -384,8 +409,11 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     assert "still use the previous version" in result.stdout
     assert f"dot_bridge process {program.pid}, started by" in result.stdout
     assert store.is_relative_to(user / "local") and (store / OLD).is_dir()
+    kept = installer("-Uninstall", "-Yes", expected=(1,))
+    assert "The previous version stays until 20" in kept.stdout and bridge.exists()
     for marker in store.glob(".dot-bridge-retire-*/inactive-since"):
         marker.write_text("1")
+    # This test has loaded libraries that the old version has too: uv links both to one file in its cache.
     installer("-Uninstall", "-Yes")
     assert not bridge.exists() and not store.exists()
     assert not [p.name for p in tools.iterdir() if p.name.startswith(".dot-bridge")]

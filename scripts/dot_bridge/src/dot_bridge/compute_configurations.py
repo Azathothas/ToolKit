@@ -21,7 +21,7 @@ from .cloud_worker_env import (
 )
 from .compute_errors import ConfirmedRefusal
 from .compute_record import clock_text
-from .compute_repeat import steady
+from .compute_repeat import phase, steady
 from .errors import BridgeError
 
 ADD_WAIT_S = 2700
@@ -129,6 +129,7 @@ def add(manager, count, say):
         f"No compute configuration is free ({count} taken). Adding {name!r} and preparing its image, for at most "
         f"{BAKE_S // 60} minutes. {STAYS}"
     )
+    phase("making the image", "4 to 6")  # 264, 300 and 343 s measured.
     try:
         with requested(SimpleNamespace(cloudenv_verb="create", config_name=name)):
             pending = _snapshot_pending(manager.home, name)
@@ -137,7 +138,7 @@ def add(manager, count, say):
                 _bind_pending(pending, replace(build_spec(), name=name), None)
             cloudenv_command(manager.asb, manager.home, "create", config_name=name, timeout_s=BAKE_S)
     except Exception as exc:
-        exc.compute_config = name
+        exc.compute_config, exc.build_failed = name, True
         raise
     say(f"The configuration {name!r} is ready.")
     return name
