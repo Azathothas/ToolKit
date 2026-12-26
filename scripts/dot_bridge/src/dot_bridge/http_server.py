@@ -734,6 +734,7 @@ class _ServerState:
     dot_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
     limit_waits: limit_wait.LimitWaits | None = None
+    unsaved_hedge_refusals: set[Path] = field(default_factory=set)
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
     catalog: ModelCatalog = field(default_factory=ModelCatalog)
@@ -1459,6 +1460,7 @@ def create_http_server(
         _slot = None
         _limit: limit_wait.Wait | None = None
         _limit_request: tuple | None = None
+        _refusals: hedge.RefusalHistory | None = None
         _holding = False
         _opened = None
         _message_started = False
@@ -1653,6 +1655,8 @@ def create_http_server(
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
+            if exc.code == PolicyRefusal.code and self._refusals:
+                self._refusals.remember()
             if self._stream_started and (self._limit or exc.code == PolicyRefusal.code and self._held_writer):
                 self._write_held_error(exc)
                 return
@@ -2165,6 +2169,7 @@ def create_http_server(
             self._requested_model = None
             self._producer = False
             self._client_home = None
+            self._refusals = None
             self._limit = self._limit_request = None
             self._holding = self._message_started = False
             self._opened = None
@@ -3298,6 +3303,9 @@ def create_http_server(
                 pctx = self._resolve_principal_profile(principal)
                 self._client_home = pctx.codex_home
                 log["_home"] = pctx.codex_home
+                self._refusals = hedge.RefusalHistory(
+                    pctx.codex_home, principal.principal_id, req, state.unsaved_hedge_refusals
+                )
                 self._limit_request = (
                     req,
                     [m.profile for m in state.dot_pool.config.members] if state.dot_pool else [pctx],
@@ -3956,6 +3964,8 @@ def create_http_server(
             pctx: ProfileContext,
             bundle: Any,
             account: str,
+            *,
+            model_retry: bool = False,
         ) -> None:
             requested_window = req.context_window
             preferred = self.headers.get("x-dot-bridge-preferred-model")
@@ -4135,7 +4145,7 @@ def create_http_server(
                     response_id,
                     fallback,
                     account=account,
-                    retry=reattaching or bool(fallback) or attempt_id != "primary",
+                    retry=model_retry or reattaching or bool(fallback) or attempt_id != "primary",
                     attempt_id="rebuild" if req.receipt and req.receipt.data.get("rebuilt") else attempt_id,
                 )
             finally:
@@ -4148,7 +4158,20 @@ def create_http_server(
                 log.pop("reason", None)  # It belongs to the refused attempt, whose row is written.
                 req.model = alternative
                 req.context_window = requested_window
-                self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account)
+                self._serve_worker(
+                    principal,
+                    body,
+                    req,
+                    plane,
+                    log,
+                    started,
+                    row_sets,
+                    aliases,
+                    pctx,
+                    bundle,
+                    account,
+                    model_retry=True,
+                )
 
         def _response_id(self, req):
             if self._limit:
@@ -4244,7 +4267,8 @@ def create_http_server(
                     started=started,
                     deadline=started + config.worker_turn_timeout_s,
                     disconnected=self._abandoned,
-                    retry=retry,
+                    retry=retry or self.headers.get("x-stainless-retry-count", "0").strip() not in ("", "0"),
+                    history=self._refusals,
                     attempt_id=attempt_id,
                     reason=reason,
                 )
@@ -4302,6 +4326,7 @@ def create_http_server(
                 if candidate := unrun_alternative(exc):
                     return candidate
                 if self._stream_started and failure.code == PolicyRefusal.code:
+                    self._refusals.remember()
                     if self._opened:
                         self._held_encoder, self._held_writer = self._opened
                     self._write_held_error(failure)
@@ -4412,6 +4437,8 @@ def create_http_server(
                     ex.recovery = "reader_timeout"
                     ex.abandon()
                     raise ConnectionAbortedError
+                if out.kind == "end" and out.code == PolicyRefusal.code and self._refusals:
+                    self._refusals.remember()
                 if out.kind == "end" and out.code == PolicyRefusal.code and not self._stream_started:
                     cause = getattr(ex.handle, "upstream_error", None)
                     raise cause if isinstance(cause, PolicyRefusal) else BridgeError(out.message, code=out.code)
@@ -5018,6 +5045,7 @@ def create_http_server(
                 code = _client_error_code(exc.code, log["plane"])
                 fields = {}
                 if exc.code == PolicyRefusal.code:
+                    self._refusals.remember()
                     code, fields = "invalid_prompt", {"reason": exc.code, "retryable": False}
                 try:
                     if req.wire == "responses":

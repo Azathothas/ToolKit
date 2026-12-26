@@ -13,6 +13,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 from .analytics import (
@@ -26,7 +27,7 @@ from .analytics import (
 from .asb import TERMINAL_TURN_STATES
 from .errors import BridgeError, PolicyRefusal
 from .fileio import atomic_write_text
-from .provider_bridge import Out, worker_timeout_message
+from .provider_bridge import Out, item_hash, worker_timeout_message
 from .responses import _image_reference
 from .worker_plane import worker_timings
 
@@ -36,6 +37,45 @@ OVERLOAD = frozenset({"overloaded", "server_overloaded", "server_busy", "worker_
 _POLL = 0.1
 _KEY = re.compile(r"gw1:(?:[0-9a-f]{40}|(?:one|hedge):[0-9a-f]{32})")
 _JOURNAL = "hedge-cleanup"
+
+
+class RefusalHistory:
+    """Private exact-identity markers used only to withhold a speculative submission."""
+
+    def __init__(self, home, principal, req, unsaved):
+        self.root = home / ".dot_bridge" / "hedge-refusals"
+        self.principal = principal
+        self.req = req
+        self.unsaved = unsaved
+
+    @cached_property
+    def paths(self):
+        keys = [("request", [item_hash(item) for item in self.req.items])]
+        if self.req.conv_id:
+            keys.append(("conversation", self.req.conv_id))
+        return [self.root / _digest("hedge-refusal", json.dumps([self.principal, kind, value])) for kind, value in keys]
+
+    def known(self):
+        for path in self.paths:
+            if path in self.unsaved:
+                return True
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                log.warning("Cannot check earlier hedge refusals")
+            return True
+        return False
+
+    def remember(self):
+        for path in self.paths:
+            try:
+                _ensure_private_dir(path.parent)
+                path.touch(mode=0o600, exist_ok=True)
+            except OSError:
+                self.unsaved.add(path)
+                log.warning("Cannot persist a hedge refusal marker")
 
 
 def degraded(ledger: AnalyticsLedger, account: str, seconds: float, *, now: dt.datetime | None = None) -> bool:
@@ -71,6 +111,7 @@ def _eligible(ex) -> bool:
         and ex.session.isolation == "isolated"
         and ex.environment.mode == "none"
         and not (req.tools or req.previous_response_id or req.helper or req.cloud_alias or req.submission_key)
+        and not getattr(ex.binding, "refused_input", None)
         and not ex.binding.calls
         and not ex.session.tool_meta
         and bool(req.items)
@@ -227,13 +268,14 @@ def prepare(
     reason: str = "primary",
     client: str | None = None,
     client_home=None,
+    history=None,
 ):
     """Wrap an admitted exchange. Disabled and healthy requests retain normal priming."""
     member = account if account and account != profile else ""
     enabled = False
     if not retry and reason == "primary" and 0 < seconds < math.inf and time.monotonic() + seconds < deadline:
         try:
-            enabled = _eligible(ex) and degraded(ledger, member, seconds)
+            enabled = _eligible(ex) and not (history and history.known()) and degraded(ledger, member, seconds)
         except Exception:
             log.warning("Could not establish hedge eligibility")
     if retry and reason == "primary":
@@ -242,6 +284,7 @@ def prepare(
             attempt_id = "retry"
     primary = _Branch(ex, started, reason, attempt_id)
     race = _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
+    race.history = history
     race.origin = dict(
         client=client_family(client) if client is not None else current_client(),
         client_home=client_home,
@@ -264,6 +307,7 @@ class _Race:
         self.lock = threading.Lock()
         self.ready = queue.Queue()
         self.cleanup: list[threading.Thread] = []
+        self.history = None
         self.refusal = None
         self.readers = {}
         self.error = None
@@ -293,6 +337,8 @@ class _Race:
                     branch.stop.set()
             peer = self.spare if source is self.primary else self.primary
         self.ready.put(None)
+        if self.history:
+            self.history.remember()
         if peer is not None and peer.ex.handle.status not in TERMINAL_TURN_STATES:
             # Interrupt independently of the HTTP writer, which may be waiting on a slow client.
             try:
@@ -366,7 +412,14 @@ class _Race:
         key = "gw1:hedge:" + secrets.token_hex(16)
         started = time.monotonic()
         try:
-            if self.cancel.is_set() or started >= self.deadline or self.primary.first_ms is not None:
+            self._handle_refusal(self.primary)
+            if (
+                self.cancel.is_set()
+                or started >= self.deadline
+                or self.primary.first_ms is not None
+                or self.history
+                and self.history.known()
+            ):
                 self.ready.put(None)
                 return
             with worker_timings() as timings:
