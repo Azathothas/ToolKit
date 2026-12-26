@@ -167,7 +167,9 @@ def test_cli_gc_preview_preserves_profile(tmp_path, capsys, populated):
             )
 
     def snapshot():
-        return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in tmp_path.rglob("*")}
+        # The first call of a process looks for the desktop app, and PowerShell then makes AppData for a new home.
+        found = [p for p in tmp_path.rglob("*") if p.relative_to(tmp_path).parts[0] != "AppData"]
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else None for p in found}
 
     before = snapshot()
     assert cli.main(["--codex-home", str(tmp_path), "dot-worker", "gc", "--dry-run", "--json"]) == 0
