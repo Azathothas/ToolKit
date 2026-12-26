@@ -254,3 +254,17 @@ def test_quota_counts_legacy_utc_timestamps_in_local_timezone(tmp_path, monkeypa
             assert snapshot(tmp_path, now=now.timestamp())["worker_usage"]["tokens"] == 12
     finally:
         time.tzset()
+
+
+def test_future_refusal_does_not_become_a_quota_sample(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import time
+    from dot_bridge import dot_limits
+
+    now = time.time()
+    write_auth_json(tmp_path)
+    monkeypatch.setattr(dot_limits, "time", Mock(time=lambda: now + 3600))
+    dot_limits.remember_worker(tmp_path, typed("limit"))
+    rows = [dict(ts=dot_limits._stamp(now - 60), plane="worker", status="completed", usage_known=True, total_tokens=10)]
+    usage = dot_limits.snapshot(tmp_path, now=now, records=rows)["worker_usage"]
+    assert usage["tokens"] == 10 and usage["estimated_percent"] is None and not usage["warning"]

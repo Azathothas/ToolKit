@@ -994,9 +994,9 @@ def _worker_usage(rows, worker, now):
     # The shared limit record also sees refusals before a local turn reached the ledger.
     hits = [worker.get("last_recovery_first_hit_at"), worker.get("first_hit_at")]
     boundaries = [
-        (datetime.fromisoformat(hit).timestamp(), {"plane": "worker", "error_code": WORKER})
+        (at, {"plane": "worker", "error_code": WORKER})
         for hit in hits
-        if hit and hit >= _stamp(now - 7 * 86400)
+        if hit and now - 7 * 86400 <= (at := datetime.fromisoformat(hit).timestamp()) <= now
     ]
     resets = {worker.get("last_named_reset_at"), worker.get("reset_at")}
     boundaries.extend(
