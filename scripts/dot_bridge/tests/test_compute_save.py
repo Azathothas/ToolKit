@@ -15,6 +15,11 @@ from test_safe_stop import git, repository
 from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save
 
 
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="Executes the Linux lease collector against a local POSIX filesystem."
+)
+
+
 @pytest.fixture(params=["guest", "plain"])
 def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
     manager = live.m
