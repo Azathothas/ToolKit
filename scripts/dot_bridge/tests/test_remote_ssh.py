@@ -236,3 +236,26 @@ def test_same_profile_path_on_two_computers_has_separate_remote_homes(tmp_path, 
         plan = remote_mcp.plan(tmp_path, "box", 18444, prepare=False, script_files=True)
         destinations.append(plan["activate"].split("/")[1])
     assert destinations[0] != destinations[1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="uses a local executable stand-in")
+@pytest.mark.parametrize("windows", [False, True])
+def test_generated_gateway_script_preserves_model_and_home_arguments(tmp_path, monkeypatch, windows):
+    from dot_bridge import model_health
+
+    shell = shutil.which("pwsh" if windows else "sh")
+    if not shell:
+        pytest.skip("needs the shell of the plan")
+    home = tmp_path / "-profile with a 'quote'\nand a space"
+    home.mkdir()
+    capture = tmp_path / "capture"
+    capture.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    capture.chmod(0o700)
+    model = "catalog model"
+    monkeypatch.setattr(model_health, "selected_default", lambda *_: model)
+    monkeypatch.setattr(remote_mcp, "launcher_command", lambda: str(capture))
+    remote_mcp.plan(home, "test", 18444, prepare=False, script_files=True, windows_host=windows)
+    script = next(home.rglob("serve.ps1" if windows else "serve.sh"))
+    argv = json.loads(subprocess.check_output([shell, *(["-NoProfile", "-File"] if windows else []), str(script)]))
+    assert argv[argv.index("--codex-home") + 1] == str(home)
+    assert argv[argv.index("--default-model") + 1] == model

@@ -661,9 +661,11 @@ def plan(
         if powershell
         else "unset DOT_BRIDGE_HTTP_TOKEN"
     )
+    model_arg = model if re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", model) else quote(model)
+    model_option = quote("--default-model=" + model) if model.startswith("-") else "--default-model " + model_arg
     serve = (
         f"{bridge} serve --host 127.0.0.1 --port {port} --token-file {quote(str(token))} "
-        f"--default-plane worker --fallback-plane none --mcp-tool-set workers --default-model {model} "
+        f"--default-plane worker --fallback-plane none --mcp-tool-set workers {model_option} "
         f"--default-effort xhigh --log-file {quote(str(root / 'gateway-access.jsonl'))}"
     )
     options = "".join(
