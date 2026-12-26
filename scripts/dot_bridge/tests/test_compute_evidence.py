@@ -79,6 +79,8 @@ class LeaseStore:
     def _stop_request(self, worker):
         return self.home / "no.stop"
 
+    _at_work = env_access.Environments._at_work
+
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])
 
