@@ -6283,9 +6283,11 @@ gives the verified ZIP path and SHA-256. Publish finished guest files before cop
 
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules another copy
 within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
-`compute down LEASE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
-15 minutes, frees its configuration without a command. Before that `compute reap` keeps a stopped lease, and
-`compute down` stays pending: the timer copies the outputs if the container comes back.
+`compute down LEASE --skip-copy` ends it without one. An expired lease frees its configuration without a command.
+
+The service can stop a machine and start it again with its files, so a stopped lease stays until its grant is over. To
+free its configuration earlier, use `compute down`. It waits up to 15 minutes for the machine to come back, so that
+the timer can copy the outputs. Then it ends the lease without a copy.
 
 Use `dot_bridge compute down LEASE --json` to checkpoint and retire a running draft. Progress goes to stderr. After
 an acknowledged discard, the command waits up to six minutes until the service calls the machine deleted. A pending
