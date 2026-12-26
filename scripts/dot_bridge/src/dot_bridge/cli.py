@@ -2516,6 +2516,14 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             issues.append(f"The check of leases and cloud machines failed ({code}). Run dot_bridge doctor again.")
     elif checks["environments"].get("pending"):
         issues.append(checks["environments"].get("recovery", "Environment cleanup pending. Retry dot_bridge env gc."))
+    from .compute_autostart import hint, timer_health
+
+    timer = checks["lease_timer"] = timer_health(pctx.codex_home)
+    if timer["leases"] and not timer["running"]:
+        issues.append(
+            f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "
+            f"Start it: {hint(pctx.codex_home, 'check')}"
+        )
     from .analytics import start_failure_advisory
     from .diagnostic_state import gateway_log_path, log_path, reported_log_path
 

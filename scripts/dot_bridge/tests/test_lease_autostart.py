@@ -180,8 +180,45 @@ def test_a_check_after_an_update_of_python_still_serves_the_leases(desk, monkeyp
     compute_autostart.register(desk.home, desk.say)
     monkeypatch.setattr(sys, "base_prefix", str(desk.home / "newer python"))
     assert desk.main("check") == 0 and json.loads(capsys.readouterr().out)["leases"] == 1
-    monkeypatch.setattr(autostart, "installed_command", lambda: desk.home / "another/dot_bridge")
-    assert desk.main("check") == 1  # another program is not trusted with them
+
+
+@pytest.mark.parametrize("why", ["no receipt", "another installation"])
+def test_a_check_without_its_registration_still_looks_after_the_leases(desk, monkeypatch, capsys, why):
+    """Seen live: the check found no receipt, ended with 0 and no word, and no timer ran."""
+    log = desk.home / ".dot_bridge/logs/bridge.log"
+    if why == "another installation":
+        compute_autostart.register(desk.home, desk.say)
+        monkeypatch.setattr(autostart, "installed_command", lambda: desk.home / "another/dot_bridge")
+    monkeypatch.setattr(maintenance, "spawn", Mock(return_value=object()))
+    assert desk.main("check") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["leases"] == 1 and out["timer"] == "started" and "compute autostart enable" in out["detail"]
+    said = log.read_text(encoding="utf8")
+    assert "started the lease timer all the same" in said
+    monkeypatch.setattr(maintenance, "spawn", Mock(return_value=None))  # It runs, so there is nothing to say.
+    assert desk.main("check") == 0 and json.loads(capsys.readouterr().out)["timer"] == "running"
+    assert log.read_text(encoding="utf8") == said
+    monkeypatch.setattr(maintenance, "spawn", Mock(side_effect=OSError("no more processes")))
+    assert desk.main("check") != 0 and "no more processes" in log.read_text(encoding="utf8")
+    desk.store({})
+    capsys.readouterr()
+    assert desk.main("check") == 0 and json.loads(capsys.readouterr().out)["timer"] == "not_needed"
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_doctor_names_a_missing_timer_only_if_a_lease_needs_one(desk, monkeypatch, capsys, runs):
+    monkeypatch.setattr(maintenance, "alive", lambda home: runs)
+
+    def report():
+        cli.main(["--codex-home", str(desk.home), "doctor", "--local-only", "--json"])
+        out = json.loads(capsys.readouterr().out)
+        return out["lease_timer"], [issue for issue in out["issues"] if "lease timer" in issue]
+
+    timer, named = report()
+    assert timer == {"leases": 1, "running": runs, "autostart": "not_registered"}
+    assert bool(named) is not runs and (runs or "compute autostart check" in named[0])
+    desk.store({})
+    assert not report()[1]
 
 
 def test_the_timer_removes_the_entry_as_it_ends_with_the_last_lease(desk, monkeypatch):
@@ -286,6 +323,31 @@ def test_the_installed_check_asks_for_the_leases_and_works_without_output_stream
     monkeypatch.setattr(sys, "stderr", None)
     assert user_scheduler.check(desk.home, desk.launcher, Path("leases")) == 0
     assert calls[-1][1:] == ["--codex-home", str(desk.home), "compute", "autostart", "check", "--json"]
+
+
+def test_the_installed_check_goes_on_without_its_receipt(desk, monkeypatch):
+    calls = []
+
+    def run(argv, **options):
+        calls.append([str(word) for word in argv])
+        return subprocess.CompletedProcess(argv, 0, '{"version": "1"}', "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert user_scheduler.check(desk.home, desk.launcher) == 0 and not calls  # The gateway has nothing to look after.
+    assert user_scheduler.check(desk.home, desk.launcher, Path("leases")) == 0
+    assert calls[-1][1:] == ["--codex-home", str(desk.home), "compute", "autostart", "check", "--json"]
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_an_installed_check_without_its_program_says_so_in_the_log(desk, monkeypatch, registered):
+    if registered:
+        compute_autostart.register(desk.home, desk.say)
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=FileNotFoundError("no dot_bridge.exe")))
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert user_scheduler.check(desk.home, desk.launcher, Path("leases")) == 1
+    (line,) = (desk.home / ".dot_bridge/logs/bridge.log").read_text(encoding="utf8").splitlines()
+    assert line.split(maxsplit=3)[2] == "ERROR" and "Lease timer version probe failed: no dot_bridge.exe" in line
 
 
 def test_the_entry_of_a_deleted_profile_removes_itself(desk, monkeypatch):
