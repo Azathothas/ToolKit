@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from dot_bridge import cloud_worker_env as cwe
-from dot_bridge.errors import AsbRpcError, ValidationError
+from dot_bridge.errors import AsbRpcError, ThreadNotFoundError, ValidationError
 
 SRC = cwe.SOURCE_DIR
 
@@ -269,7 +269,8 @@ class Memory:
         assert method == "CREATE"
         cfg = self.made.setdefault(body["idempotency_key"], {"id": f"asenvcfg_{len(self.made)}", "name": body["name"]})
         if cfg["id"] in self.deleted:
-            raise AsbRpcError("environment resource was not found", rpc_code="NOT_FOUND", status_code=404)
+            # As measured on 2026-12-26.
+            raise ThreadNotFoundError("environment resource was not found", rpc_code=5, status_code=404)
         if self.lose:
             self.lose -= 1
             raise AsbRpcError("lost", status_code=503)
