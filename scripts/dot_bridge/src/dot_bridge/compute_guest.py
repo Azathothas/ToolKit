@@ -5,11 +5,13 @@ import hashlib
 import json
 import re
 import secrets
+import shlex
 import zlib
 from contextvars import ContextVar
 from pathlib import Path
 
 from . import compute_keys
+from .cloud_env import check_command
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
@@ -444,6 +446,7 @@ def direct(manager, row, argv, *, room=False, given="", **kwargs):
     mark = secrets.token_hex(16)
     program = DIRECT.replace("os.execv(", ROOM + "os.execv(", 1) if room else DIRECT
     program = given + program
+    check_command([f"echo {mark}; {shlex.join(argv)}"])  # The shell of the guest gets all of it as one argument.
     reply = manager.service.execute(
         row["environment_id"], ["python3", "-IB", "-c", program, worker, host, mark, *argv], **kwargs
     )

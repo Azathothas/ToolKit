@@ -468,6 +468,12 @@ class ValidationError(BridgeError):
     code = "validation_error"
 
 
+class CommandTooLong(ValidationError):
+    """Linux cannot start this command, now or later. The bridge says so and sends nothing."""
+
+    code = "command_too_long"
+
+
 class CodexCreditsDisabledError(ValidationError):
     """A route that spends Codex credits was asked for without the explicit opt-in (see credits.py)."""
 

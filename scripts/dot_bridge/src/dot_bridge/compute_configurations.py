@@ -197,6 +197,10 @@ def allocate(manager, start, *, name, named, adding, say):
             if done:
                 return done
             added = add(manager, count, say)
-            return added, start(added)
+            try:
+                return added, {**start(added), "configuration_added": True}
+            except Exception as exc:
+                exc.compute_config, exc.configuration_added = added, True
+                raise
     except Timeout as exc:
         raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc

@@ -1,5 +1,6 @@
 """`compute up` uses the first free configuration, and adds one only when it is told to."""
 
+import contextlib
 import hashlib
 import json
 import time
@@ -13,7 +14,7 @@ from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_configurations as configurations
 from dot_bridge.compute_errors import ConfirmedRefusal
-from dot_bridge.errors import BridgeError, CloudEnvBusyError
+from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, CommandTooLong
 
 BASE = cwe.COMPUTE_CONFIG_NAME
 HANDLES = ["env-" + letter * 32 for letter in "abcdef"]
@@ -132,6 +133,70 @@ def test_without_the_option_nothing_is_added_and_the_refusal_names_it(account):
     assert code == 1 and out["reason"] == "compute_slot_held" and not account.created
     assert "All 2 compute configurations of this profile are taken" in out["detail"]
     assert "--add-configuration" in out["detail"]
+
+
+def failing_checks(account, monkeypatch, fault):
+    """The start makes a machine, and then its checks fail each time."""
+
+    def start(*, draft, compute_config, compute_request):
+        account.lease(compute_config)
+        worker = list(account.rows)[-1]
+        account.rows[worker]["compute"].update(
+            alias="box", admission="allocating", publication={"name": compute_config}
+        )
+        return {"worker": worker}
+
+    account.start = start
+    account.record = lambda worker: account.rows.get(worker)
+    monkeypatch.setattr(admission, "resume", lambda *a: None)
+    tries = []
+    monkeypatch.setattr(admission, "ADMIT_WAITS", (0, 0))
+    monkeypatch.setattr(admission, "publish_names", lambda manager: None)
+    monkeypatch.setattr(admission, "check_row", lambda *a: None)
+    monkeypatch.setattr(admission, "end_certification", lambda *a: None)
+    monkeypatch.setattr(admission, "operation", lambda *a: contextlib.nullcontext())
+    monkeypatch.setattr(admission.compute_lifecycle, "warn_during_command", lambda *a: contextlib.nullcontext())
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda home: None)
+
+    def admit(*a):
+        tries.append(1)
+        raise fault
+
+    monkeypatch.setattr(admission, "admit", admit)
+    return tries
+
+
+def test_a_failed_start_says_what_stays_and_how_to_end_it(account, monkeypatch):
+    account.publish(BASE)
+    tries = failing_checks(account, monkeypatch, AsbRpcError("Something went wrong.", rpc_code="13", status_code=500))
+    out, code = account.up("--config", BASE)
+    assert code == 1 and len(tries) == 3 and out["error_class"] == "transient"
+    assert f"The machine box exists and occupies the configuration '{BASE}'." in out["detail"]
+    assert "dot_bridge compute down box" in out["detail"] and "cloudenv delete" not in out["detail"]
+
+
+def test_a_failed_start_with_a_new_configuration_names_that_too(account, monkeypatch):
+    account.publish(BASE)
+    account.lease(BASE)
+    monkeypatch.setattr(configurations, "candidates", lambda manager, default: ([], 1))
+    failing_checks(account, monkeypatch, AsbRpcError("Something went wrong.", rpc_code="13", status_code=500))
+    out, _ = account.up("--add-configuration")
+    assert f"occupies the configuration '{BASE} 2'" in out["detail"]
+    assert f"dot_bridge cloudenv delete '{BASE} 2'" in out["detail"]
+
+
+def test_a_command_that_can_never_run_is_not_tried_again(account, monkeypatch):
+    account.publish(BASE)
+    fault = CommandTooLong("Argument 5 of this command has 178,239 bytes.")
+    tries = failing_checks(account, monkeypatch, fault)
+    out, code = account.up()
+    assert code == 1 and len(tries) == 1 and not [text for text in account.said if "Trying again" in text]
+    assert out["reason"] == "command_too_long" and out["error_class"] == "definitive_refusal"
+    assert out["next_argv"][-2:] == ["down", out["handle"]] and "178,239" in out["detail"]
+    # Nobody is told to end a machine that somebody could work on already.
+    account.rows[out["handle"]]["compute"]["admitted_at"] = 1.0
+    out, _ = account.up("--resume", out["handle"])
+    assert out["next_argv"][-2] == "status" and "compute down" not in out["detail"]
 
 
 def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account):

@@ -1634,6 +1634,12 @@ def end_certification(manager, worker):
         pass
 
 
+def was_admitted(row):
+    """Somebody could work on this machine already, so nobody is told to end it."""
+    member = row.get("compute") or {}
+    return bool(member.get("admitted_at")) or member.get("admission") == "admitted"
+
+
 def recovery(manager, worker, reason):
     """The next action for a handled failure, chosen from the lease's current local state."""
     pre = prefix(manager)
@@ -1642,6 +1648,8 @@ def recovery(manager, worker, reason):
         return pre + ["ls"]
     if reason == "environment_replaced" or (row.get("compute") or {}).get("replaced"):
         return pre + ["down", worker]
+    if reason == "command_too_long":  # The same start would fail again.
+        return pre + ["status" if was_admitted(row) else "down", worker]
     if row.get("state") == "running":
         return pre + ["up", "--resume", worker]
     if row.get("state") == "cleanup_pending":
@@ -1827,6 +1835,23 @@ def unconfirmed_start(manager, worker):
     return unconfirmed_text(row, worker) if row and create_unconfirmed(row) else None
 
 
+def what_stays(manager, worker, added):
+    """What a failed start leaves behind and how to end it, for the report."""
+    try:
+        row = manager.record(worker) if worker else None
+    except FAILURES:
+        row = None
+    text = ""
+    if row and row.get("state") == "running" and not was_admitted(row):
+        member = row.get("compute") or {}
+        called, config = compute_session.alias_of(member) or worker, (member.get("publication") or {}).get("name")
+        place = f" and occupies the configuration {config!r}" if config else ""
+        text = f"The machine {called} exists{place}. To end it: dot_bridge compute down {called}."
+    if added:
+        text += f" The new configuration {added!r} stays. To delete it: dot_bridge cloudenv delete {added!r}."
+    return text.strip()
+
+
 def launch(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
@@ -1837,7 +1862,7 @@ def launch(manager, args):
             out.update(error_class=classify_failure(exc).value, detail=redact_text(str(exc))[:400])
             return out, 1
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
-    name = None
+    name = added = None
     foreign = began = False
     say = getattr(args, "progress", None) or (lambda text: None)
     try:
@@ -1927,6 +1952,7 @@ def launch(manager, args):
                     say=say,
                 )
             worker = allocation["worker"]
+            added = name if allocation.get("configuration_added") else None
             if alias is not None:
                 publish_names(manager)
         from .compute_maintenance import spawn
@@ -1976,6 +2002,8 @@ def launch(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
+        if out["state"] != "ready" and not out["ssh_argv"] and (stays := what_stays(manager, worker, added)):
+            out["detail"] = f"{out.get('detail') or 'The checks did not pass.'} {stays}"
         if checked and (group := group or (row["compute"].get("group") or {}).get("name")):
             arrive(manager, worker, group, say, out)
         return out, int(out["state"] != "ready")
@@ -1983,6 +2011,7 @@ def launch(manager, args):
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
         name = getattr(exc, "compute_config", name)
+        added = name if getattr(exc, "configuration_added", False) else added
         reason = getattr(exc, "code", type(exc).__name__)
         if began:
             end_certification(manager, worker)
@@ -2001,6 +2030,8 @@ def launch(manager, args):
         if args.resume is None and worker and (lost := unconfirmed_start(manager, worker)):
             out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {lost}"
             compute_maintenance.ensure_for_leases(manager)
+        elif reason != "lease_busy" and (stays := what_stays(manager, worker, added)):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {stays}"
         if isinstance(exc, LeaseRowChanged):
             out.update(
                 error_class=Outcome.TRANSIENT.value,
@@ -2012,6 +2043,8 @@ def launch(manager, args):
             out["state"] = "pending"
         if (wait := getattr(exc, "retry_after", None) or getattr(exc, "details", {}).get("retry_after_s")) is not None:
             out["retry_after_s"] = wait
+        if reason == "command_too_long":
+            out["error_class"] = Outcome.REFUSED.value
         if reason == "invalid_input":
             out.update(next_argv=None, error_class=Outcome.REFUSED.value)
         elif worker and foreign:
