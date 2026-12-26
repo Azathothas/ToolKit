@@ -270,7 +270,8 @@ def transfer(ends, commands, forward, grant, streams):
                 processes[0].wait(3)
             raise TransferError("Receiver did not confirm publication", [p.poll() for p in processes])
         monitor.join()
-        if processes[0].returncode:
+        # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
+        if processes[0].returncode not in (0, 75):
             raise OSError("Source failed")
         return last
 

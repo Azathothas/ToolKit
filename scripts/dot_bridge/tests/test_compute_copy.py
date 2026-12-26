@@ -207,7 +207,8 @@ def test_pc_ssh(folders, ssh_config, pull, monkeypatch, capsys):
     out, err = capsys.readouterr()
     result = json.loads(out)
     assert "MB/s" in err
-    assert result["bytes"] == result["sent"] == src.stat().st_size
+    # After a break the copy goes on with what is there, so the last attempt can have less to send.
+    assert result["bytes"] == src.stat().st_size >= result["sent"]
     assert src.read_bytes() == dst.read_bytes()
 
 
@@ -487,6 +488,25 @@ def test_final_byte_count_without_publication_is_a_failure(folders):
     commands = [[sys.executable, "-c", script] for script in (sender, receiver)]
     with pytest.raises(copy.TransferError, match="confirm publication"):
         copy.transfer(ends, commands, None, None, 1)
+
+
+@pytest.mark.parametrize("code", [0, 75, 1])
+def test_a_connection_that_breaks_after_the_publication_fails_nothing(folders, code):
+    """The receiver has everything, and only the last frame to the source was lost (75). A refusal (1) still counts."""
+    source, destination = folders
+    ends = [copy.Endpoint("lease", str(source)), copy.Endpoint("local", str(destination))]
+    setup = "import sys; b=sys.stdin.buffer; "
+    exchange = "b.readline(); print('{}', flush=True); b.readline(); "
+    sender = setup + "b.read(int(b.readline())); " + exchange + f"sys.exit({code})"
+    done = '{"bytes":1,"total":1,"sent":1,"rate":1,"published":true}'
+    commands = [
+        [sys.executable, "-c", script] for script in (sender, setup + exchange + f"print({done!r}, flush=True)")
+    ]
+    if code == 1:
+        with pytest.raises(OSError):
+            copy.transfer(ends, commands, None, None, 1)
+    else:
+        assert copy.transfer(ends, commands, None, None, 1)["bytes"] == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file size limit")

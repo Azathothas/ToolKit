@@ -751,7 +751,11 @@ def test_t02_pending_persistence_blocks_update(tmp_path, monkeypatch):
         finish.set()
         assert blocked.wait(3)
         assert not activity.begin_drain()
-        assert "persist" in tool(d, "list")["structuredContent"]["agents"][0]["phase"]
+        phase = lambda: tool(d, "list")["structuredContent"]["agents"][0]["phase"]  # noqa: E731
+        end = time.monotonic() + 5
+        while "persist" not in phase():  # The refused save is noted a moment after it was refused.
+            assert time.monotonic() < end, phase()
+            time.sleep(0.01)
         retry.set()
         ready = tool(d, "wait", all=True, timeout=2)["structuredContent"]["ready"]
         assert [r["turn"] for r in ready] == [1, 2]

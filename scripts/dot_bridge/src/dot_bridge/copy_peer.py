@@ -139,9 +139,12 @@ def lost_control():
 
 
 def stop(process):
-    if process.poll() is None:
+    # Its input is closed by now. A moment later the last frame is through, and it ends by itself.
+    try:
+        process.wait(1)
+    except subprocess.TimeoutExpired:
         process.kill()
-    process.wait()
+        process.wait()
 
 
 def endpoint(cfg):
