@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import zlib
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -109,6 +110,21 @@ def payload():
     return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
 
 
+# Linux takes at most 131,071 bytes in one argument. A longer kit goes through a file.
+KIT_ARGUMENT_BYTES = 100_000
+
+
+def packed_kit(manager, row):
+    """The argument that stage.py unpacks."""
+    files = json.dumps({name: body.decode("latin-1") for name, body in payload().items()})
+    kit = base64.b64encode(zlib.compress(files.encode(), 9))
+    if len(kit) <= KIT_ARGUMENT_BYTES:
+        return kit.decode("ascii")
+    path = "/tmp/.dot-bridge-kit-" + secrets.token_hex(16)
+    manager.service.write_file(row["environment_id"], path, kit)
+    return f"file:{path}:{hashlib.sha256(kit).hexdigest()}"
+
+
 def known_digests(member):
     """The digests that the bridge accepts for each staged kit file of this lease."""
     from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
@@ -180,7 +196,6 @@ print(pin.decode("ascii").strip())
 """
     published_pin = execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
     public = compute_keys.identity(manager.home, worker)
-    data = {name: base64.b64encode(body).decode("ascii") for name, body in payload().items()}
     fingerprint = execute(
         manager,
         row,
@@ -191,7 +206,7 @@ print(pin.decode("ascii").strip())
             (KIT / "stage.py").read_text(encoding="utf8"),
             worker,
             public,
-            json.dumps(data),
+            packed_kit(manager, row),
             net,
             json.dumps(known_digests(row["compute"])),
         ],
