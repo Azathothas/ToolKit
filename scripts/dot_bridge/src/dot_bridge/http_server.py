@@ -724,6 +724,7 @@ class _ServerState:
     # Last client_version each principal sent on a catalog request; the client decides which
     # models /wham/models offers, not the gateway's own CLI version.
     seen_client_versions: dict[str, str] = field(default_factory=dict)
+    bound_port: int | None = None
     limited_homes: set[Path] = field(default_factory=set)
     # Monotonic time of the last Dot quota refusal not yet followed by a served Dot turn.
     dot_limit_at: dict[Path, float] = field(default_factory=dict)
@@ -972,7 +973,9 @@ class _ServerState:
                             self.limited_homes.add(home)
                         else:
                             self.limited_homes.discard(home)
-                        publish(home, "gateway.limited" if limited else "gateway.open", self.config.port)
+                        publish(
+                            home, "gateway.limited" if limited else "gateway.open", self.bound_port or self.config.port
+                        )
         if not self.config.log_requests and self.config.log_file is None:
             return
         safe_entry: dict[str, Any] = {}
@@ -5057,6 +5060,7 @@ def create_http_server(
 
     state.limit_waits = limit_wait.LimitWaits(config.limit_wait_seconds, test_limit)
     server = GatewayServer((config.host, config.port), GatewayHandler)
+    state.bound_port = server.server_port
     server.gateway_activity = activity if instance else None
     if instance:
         server.drain_requested = activity.begin_drain

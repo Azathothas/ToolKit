@@ -399,3 +399,9 @@ def test_http_refusal_returns_with_a_faulty_journal(limited_gateway, journal_fau
         start = time.monotonic()
         assert limited_request(limited_gateway).status_code == 429
         assert time.monotonic() - start < 1
+
+
+def test_gateway_event_names_the_bound_port(limited_gateway):
+    assert limited_request(limited_gateway).status_code == 429
+    [row] = events.read(limited_gateway.home, None)
+    assert row["subject"] == str(limited_gateway.server.server_port)
