@@ -7,7 +7,6 @@ in model output ends the process with UnicodeEncodeError.
 SPDX-License-Identifier: 0BSD
 """
 
-import json
 import os
 import sys
 
@@ -29,6 +28,7 @@ def _ensure_streams() -> None:
 
 def cg_profile() -> int:
     """Run the packaged Windows profile manager against this installation."""
+    import json
     import subprocess
 
     from .registry import process as bridge_env

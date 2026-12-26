@@ -396,18 +396,17 @@ def test_only_who_knows_the_secret_gets_an_answer(desk, who):
     desk.look()
     ends = socket.socketpair()
     build = "another one" if who == "another version" else ask.BUILD
-    words = ["known-host", HANDLE, None, build, "nonce"]
-    proof = ask.seal("00" * 32 if who == "a wrong secret" else desk.helper.secret, *words)
-    ends[0].sendall(json.dumps([*words, proof]).encode() + b"\n")
+    secret = "00" * 32 if who == "a wrong secret" else desk.helper.secret
+    ends[0].sendall(ask.frame(ask.TALK, ask.pack(secret, "once", "known-host", HANDLE, "", build)))
     desk.helper.answer(ends[1])
     with ends[0]:
         if who == "a wrong secret":
             assert ends[0].recv(9) == b""
             return
         kind, said = ask.read_frame(ends[0])
-    yes, text, seal = json.loads(said)
-    assert kind == ask.ANSWER and seal == ask.seal(desk.helper.secret, "yes", text, "nonce")
-    assert (yes, text.startswith(HANDLE + " ssh-ed25519 ")) == ((True,) * 2 if who == "this version" else (False,) * 2)
+    once, answer, text = ask.unpack(desk.helper.secret, said)
+    assert (kind, once) == (ask.TALK, "once")
+    assert (answer, text[:48]) == (("yes", HANDLE + " ssh-ed25519") if who == "this version" else ("no", ""))
     # The next login of the other version starts its own helper as soon as this one has gone.
     assert desk.look() is (who == "this version")
 
@@ -420,12 +419,12 @@ def test_a_door_of_somebody_else_is_no_helper(desk, monkeypatch):
         def pretend():
             sock, _ = server.accept()
             with sock:
-                sock.recv(8192)
-                sock.sendall(ask.frame(ask.ANSWER, json.dumps([True, "forged key", "00" * 32]).encode()))
+                once = sock.recv(8192)[5:].decode().split("\n")[0]
+                sock.sendall(ask.frame(ask.TALK, ask.pack("00" * 32, once, "yes", "forged key")))
 
         threading.Thread(target=pretend, daemon=True).start()
-        port = server.getsockname()[1] if os.name == "nt" else None
-        spare.door(home).write_text(json.dumps({"port": port, "secret": "11" * 32}))
+        port = server.getsockname()[1] if os.name == "nt" else 0
+        spare.door(home).write_text(f"{port} {'11' * 32}")
         assert ask.login(["--codex-home", str(home), "compute", "known-host", HANDLE]) is None
 
 

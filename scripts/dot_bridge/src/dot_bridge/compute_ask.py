@@ -19,7 +19,7 @@ from .registry import process as bridge_env
 WAIT_S = 0.5  # For the answer of the helper, which asks nobody.
 FIRST_S = 3  # For the first byte of the machine, which is one round trip away.
 CHUNK = 65536
-ANSWER, DATA, SAY, END = range(4)
+TALK, DATA, SAY, END = range(4)
 BUILD = f"{__version__} {os.path.dirname(os.path.abspath(__file__))}"
 TICKET = "DOT_BRIDGE_COMPUTE_TICKET"
 RETRY = 75  # As in compute_session.
@@ -38,11 +38,21 @@ def address(home):
     return path
 
 
-def seal(secret, *words):
+def pack(secret, *words):
+    """The words in lines, and a last one that only somebody with the secret can write. No word has a line break."""
     import hashlib
-    import json
 
-    return hashlib.blake2b(json.dumps(words).encode(), key=bytes.fromhex(secret), digest_size=32).hexdigest()
+    text = "\n".join(words)
+    return f"{text}\n{hashlib.blake2b(text.encode(), key=bytes.fromhex(secret)).hexdigest()}".encode()
+
+
+def unpack(secret, data):
+    from hmac import compare_digest
+
+    words = data.decode().split("\n")[:-1]
+    if not compare_digest(data, pack(secret, *words)):
+        raise ValueError
+    return words
 
 
 def frame(kind, data):
@@ -130,21 +140,20 @@ def plain(argv):
 
 def ask(home, verb, host):
     """(socket, text) of a helper that says yes."""
-    import json
     import socket
 
-    with open(os.path.join(folder(home), "compute-spare.json"), encoding="ascii") as stream:
-        door = json.load(stream)
+    with open(os.path.join(folder(home), "compute-spare.door"), encoding="ascii") as stream:
+        port, secret = stream.read().split()
     sock = socket.socket(socket.AF_INET if os.name == "nt" else socket.AF_UNIX)
     try:
         sock.settimeout(WAIT_S)
-        sock.connect(("127.0.0.1", door["port"]) if os.name == "nt" else address(home))
+        sock.connect(("127.0.0.1", int(port)) if os.name == "nt" else address(home))
         if os.name == "nt":
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        words = [verb, host, bridge_env.get(TICKET), BUILD, os.urandom(16).hex()]
-        sock.sendall(json.dumps([*words, seal(door["secret"], *words)]).encode() + b"\n")
-        yes, text, proof = json.loads(read_frame(sock)[1])
-        if yes is not True or proof != seal(door["secret"], "yes", text, words[-1]):
+        once = os.urandom(16).hex()
+        sock.sendall(frame(TALK, pack(secret, once, verb, host, bridge_env.get(TICKET) or "", BUILD)))
+        same, answer, text = unpack(secret, read_frame(sock)[1])
+        if (same, answer) != (once, "yes"):
             raise ValueError
         return sock, text
     except BaseException:

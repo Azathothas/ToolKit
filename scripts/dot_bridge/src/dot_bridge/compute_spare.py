@@ -11,6 +11,7 @@ It ends KEEP_S after the last login, with the last one that it carries, and with
 [dot_bridge.compute] in config.toml turns it off.
 """
 
+import contextvars
 import json
 import os
 import secrets
@@ -32,7 +33,7 @@ from . import (
     compute_transport,
     registry,
 )
-from .compute_ask import ANSWER, DATA, END, SAY, frame, seal
+from .compute_ask import DATA, END, SAY, TALK, frame, pack, read_frame, unpack
 from .fileio import atomic_write_text
 
 KEEP_S = 600
@@ -44,7 +45,7 @@ SETUP_S = 120
 
 
 def door(home):
-    return home / ".dot_bridge/env/compute-spare.json"
+    return home / ".dot_bridge/env/compute-spare.door"
 
 
 def lock(home):
@@ -116,28 +117,27 @@ class Helper:
     def answer(self, sock):
         with sock, suppress(OSError, ValueError, TypeError):
             sock.settimeout(compute_ask.WAIT_S)
-            with sock.makefile("rb") as stream:
-                *words, proof = json.loads(stream.readline(8192))
-            if not secrets.compare_digest(proof, seal(self.secret, *words)):
-                return
-            verb, host, token, build, nonce = words
+            once, verb, host, token, build = unpack(self.secret, read_frame(sock)[1])
             yes, text, login = False, "", None
             if build != compute_ask.BUILD:
                 self.ending = True  # The next login of the other version starts its own helper.
             else:
                 with suppress(Exception):  # The login asks again by itself, and says what is wrong.
                     yes, text, login = self.decide(verb, host, token)
-            said = json.dumps([yes, text, seal(self.secret, "yes", text, nonce)]).encode()
+            said = pack(self.secret, once, "yes" if yes else "no", text)
             if login:
                 self.carry(Wire(sock), said, *login)
             else:
-                Wire(sock).put(ANSWER, said)
+                Wire(sock).put(TALK, said)
 
     def decide(self, verb, host, token):
+        return contextvars.copy_context().run(self._decide, verb, host, token)
+
+    def _decide(self, verb, host, token):
         from .compute_admission import authorize, ticket_entry
         from .compute_session import known_host
 
-        # Only this thread has the ticket of the login.
+        # The ticket of the login, for this decision only.
         registry.inputs.set({**registry.process.copy(), **({compute_ask.TICKET: token} if token else {})})
         manager = self.manager()
         worker, row = authorize(manager, host, purpose=verb, live=False) or (None, None)
@@ -170,7 +170,7 @@ class Helper:
 
         try:
             try:
-                wire.put(ANSWER, said)
+                wire.put(TALK, said)
             except OSError:  # The login waits no more.
                 self.close(ws)
                 return
@@ -330,10 +330,10 @@ def run(home, worker):
         with listen(home) as server, DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
             helper = Helper(home, lambda: Environments(home, backend, asb))
             server.settimeout(1)
-            port = server.getsockname()[1] if os.name == "nt" else None
+            port = server.getsockname()[1] if os.name == "nt" else 0
             helper.used[worker] = time.time()
             helper.wake.set()
-            atomic_write_text(door(home), json.dumps({"port": port, "secret": helper.secret}), private=True)
+            atomic_write_text(door(home), f"{port} {helper.secret}", private=True)
             helper.serve(server, compute_maintenance.Home(held).gone)
             helper.drop()
             if helper.none:
