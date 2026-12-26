@@ -985,6 +985,8 @@ if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
             foreach ($entry in 'dot_bridge.exe','dot-bridge.exe','cg_profile.exe') {
                 [IO.File]::Delete((Join-Path $folder "bin/$entry"))
             }
+            # uv 0.14 leaves these two in a tools folder without a tool. This one belonged to this installation alone.
+            foreach ($entry in '.gitignore', '.lock') { [IO.File]::Delete((Join-Path $env:UV_TOOL_DIR $entry)) }
             foreach ($dir in (Join-Path $folder 'bin'), $env:UV_TOOL_DIR, $folder) {
                 if ((Test-Path -LiteralPath $dir) -and !(Get-ChildItem -LiteralPath $dir -Force)) {
                     [IO.Directory]::Delete($dir)
