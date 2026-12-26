@@ -8,9 +8,9 @@ The login inside is the one of every other route, with the pinned host key and t
 platform's server is only a part of the way: it asks for no key, gets none, and its own key is not checked. The user
 of the machine can copy that key, so a pin would prove nothing.
 
-The platform can change all this without notice. So the portal comes first and this route starts beside it (`race`), a
-failure pauses this route for longer and longer, and no failure here says anything about the lease. A login takes as
-long as over the portal: 4.9 s and 4.8 s (MEASURED).
+The platform can change all this without notice. So the portal comes first and this route starts beside it (`race`,
+which also knows the tailnet of an enrolled guest), a failure pauses this route for longer and longer, and no failure
+here says anything about the lease. A login takes as long as over the portal: 4.9 s and 4.8 s (MEASURED).
 """
 
 import contextvars
@@ -414,15 +414,15 @@ def paused(member):
 
 
 class Superseded(Exception):
-    """The other route is open already, or nobody waits any more."""
+    """Another way is open already, or nobody waits any more."""
 
 
-PORTAL, STUMBLED, SLOW = "portal", "portal stumbled", "portal_slow"
+PORTAL, TAILNET, STUMBLED, SLOW = "portal", "tailnet", "portal stumbled", "portal_slow"
 FULL = "portal_busy"  # All connections that the relay takes are in use. That is no fault, so nobody is warned.
 
 
 class Lanes:
-    """The two routes of one login, each in a thread of its own. The first one that opens wins, and the other ends."""
+    """The ways of one login, each in a thread of its own. The first one that opens wins, and the others end."""
 
     def __init__(self):
         self.results, self.lock = queue.SimpleQueue(), threading.Lock()
@@ -473,15 +473,23 @@ class Lanes:
 
 
 def race(manager, worker, row, deadline, over_portal):
-    """`auto`: an open connection over the portal or this route, or the fault of the portal.
+    """`auto`: an open connection over the portal, this route or the tailnet of the guest, or the fault of the portal.
 
-    The portal starts first. This route starts beside it after BESIDE_S, or as soon as a try of the portal fails. If
-    the portal of this lease failed in the last minutes, it is the other way round. `over_portal(check, stumbled)`
-    calls `check` before each of its tries and `stumbled` with the fault of each one."""
+    The portal starts first. The next way starts beside it after BESIDE_S, or as soon as a try of the portal fails. If
+    the portal of this lease failed in the last minutes, this route is the first. `over_portal(check, stumbled)` calls
+    `check` before each of its tries and `stumbled` with the fault of each one.
+
+    No way is tried out before: a login that only looks costs as much as the login itself, 4.4 s (MEASURED)."""
+    from . import compute_guest_tailnet
     from .compute_session import failure
 
     member = row["compute"]
+    waiting = [ROUTE, PORTAL] if portal_failed(member, LATELY_S) else [PORTAL, ROUTE]
     if paused(member):
+        waiting.remove(ROUTE)
+    if compute_guest_tailnet.certified(member):
+        waiting.append(TAILNET)
+    if waiting == [PORTAL]:
         found = over_portal()
         portal_works(manager, worker, member)
         return found
@@ -489,17 +497,17 @@ def race(manager, worker, row, deadline, over_portal):
         openers = {
             PORTAL: lambda: over_portal(lanes.check, lambda exc: lanes.results.put((STUMBLED, exc))),
             ROUTE: lambda: connect(manager, worker, row, deadline, started=lanes.check, renew=False),
+            TAILNET: lambda: compute_guest_tailnet.Wire(compute_guest_tailnet.ssh_target(manager, member)),
         }
-        waiting = [ROUTE, PORTAL] if portal_failed(member, LATELY_S) else [PORTAL, ROUTE]
-        tried, faults, trouble = [], {}, None
+        ways, faults, trouble, beside = list(waiting), {}, None, 0
 
         def begin():
+            nonlocal beside
             if waiting:
-                tried.append(waiting.pop(0))
-                lanes.enter(tried[-1], openers[tried[-1]])
+                name, beside = waiting.pop(0), time.monotonic() + BESIDE_S
+                lanes.enter(name, openers[name])
 
         begin()
-        beside = time.monotonic() + BESIDE_S
         while True:
             name, found = lanes.result(beside if waiting else float("inf"))
             if name in openers and not isinstance(found, Exception):
@@ -510,9 +518,9 @@ def race(manager, worker, row, deadline, over_portal):
                     failed(manager, worker, found)
             if getattr(found, "from_the_proof", False) and classify_failure(found) != Outcome.TRANSIENT:
                 raise found  # The machine was replaced or started again, or is gone. This route cannot change that.
-            if name != ROUTE and PORTAL in tried and trouble in (None, SLOW):
+            if name not in (ROUTE, TAILNET) and PORTAL not in waiting and trouble in (None, SLOW):
                 trouble = failure(found)[0] if found else SLOW
-            if len(faults) == len(openers):
+            if len(faults) == len(ways):
                 return last_try(manager, worker, row, deadline, faults, trouble)
             begin()
         if name == ROUTE:
@@ -523,7 +531,10 @@ def race(manager, worker, row, deadline, over_portal):
             begun = [at for _, at in lanes.opening[-1:]]
             if ROUTE not in faults and any(time.monotonic() - at >= SLOW_S for at in begun):
                 note(manager, worker, "platform_slow")
-            portal_works(manager, worker, member)
+            if name == PORTAL:
+                portal_works(manager, worker, member)
+            elif trouble not in (None, FULL):
+                say(f"the portal failed ({trouble}). Using the tailnet.")
         return found
 
 
@@ -533,10 +544,14 @@ def portal_works(manager, worker, member):
 
 
 def last_try(manager, worker, row, deadline, faults, trouble):
-    """Both failed, and nothing runs beside this process any more. A login that was only due can be renewed now."""
+    """All failed, and nothing runs beside this process any more. A login that was only due can be renewed now."""
     from .compute_session import failure
 
-    fault = faults[ROUTE]
+    if fault := faults.get(TAILNET):
+        code, what, _ = failure(fault)
+        say(f"the tailnet failed too: {code}: {what}")
+    if (fault := faults.get(ROUTE)) is None:  # It is left out for a while.
+        raise faults[PORTAL]
     if reason_of(fault) == "login_renewal_due":
         try:
             stream = dialed(manager, worker, row, deadline, trouble)

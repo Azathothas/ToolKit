@@ -13,15 +13,17 @@ VERBS = {"proxy", "known-host"}
 
 
 def hand_over(argv):
-    """The exit code of the selected release, or None if this is no login or no other release is selected."""
-    if "compute" not in argv or not VERBS.intersection(argv):
+    """The exit code of the selected release, or None if this is no login or no other release is selected.
+
+    A login has the form that the bridge itself writes into the settings of OpenSSH: --codex-home HOME compute VERB."""
+    if len(argv) < 5 or (argv[0], argv[2]) != ("--codex-home", "compute") or argv[3] not in VERBS:
         return None
     versions = os.path.join(sys.prefix, ".bridge-versions")
     lease = None
     try:
         tag = _selected(versions)
         python = os.path.join(versions, tag, "tools", "dot-bridge", *_PYTHON)
-        if os.path.basename(tag) != tag or not os.path.isfile(python):
+        if not _is_release(tag) or not os.path.isfile(python):
             return None
         # While it is open, no update removes this release.
         lease = open(os.path.join(versions, tag, "lease"), "rb")  # noqa: SIM115
@@ -44,6 +46,13 @@ def hand_over(argv):
     finally:
         if lease:
             lease.close()
+
+
+def _is_release(tag):
+    """The form of release_layout.TAG, so that no other text leads out of the folder. This needs no import."""
+    name, _, version = tag.partition("-v")
+    numbers = version.split(".")
+    return name == "dot-bridge" and len(numbers) == 3 and all(n.isascii() and n.isdigit() for n in numbers)
 
 
 def _selected(versions):

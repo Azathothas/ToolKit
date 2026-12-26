@@ -47,6 +47,8 @@ def guest(live, monkeypatch, capsys):  # noqa: F811
         return json.dumps(dict(answer=answer, before=before, bytes=state.image, most=most))
 
     def direct(manager, sampled, argv, **options):
+        if compute_machine.OBSERVE in argv:  # Behind the one line that gives /workspace to the user.
+            argv = argv[-4:]
         if argv[2] == compute_grow.CHECK:
             state.calls.append("check")
             return {"exit_code": state.check, "stdout": f"{state.fs // 4096} 4096\n", "stderr": ""}

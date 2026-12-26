@@ -18,7 +18,7 @@ from . import compute_ask, compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
 from .compute_portal import KeptSession, lease_token
-from .errors import BridgeError
+from .errors import BridgeError, ValidationError
 
 # The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
 # (MEASURED 2026-12-18). No session runs on it: the platform route only passes through it (compute_platform).
@@ -759,9 +759,14 @@ def installed_argv(home):
     """The installed command, for a file that stays: an update of the bridge can move the Python, never the command."""
     from .install_mcp import CHECKOUT, launcher_command
 
-    if CHECKOUT or not os.path.isfile(launcher_command()):
+    if CHECKOUT:
         return dot_bridge_argv(home)
-    return [launcher_command(), "--codex-home", str(home.resolve())]
+    launcher = launcher_command()
+    if not os.path.isfile(launcher):
+        raise ValidationError(
+            f"A saved file needs the installed command {launcher}, which is missing. Install it again."
+        )
+    return [launcher, "--codex-home", str(home.resolve())]
 
 
 def command_text(argv):
@@ -1155,8 +1160,10 @@ def names_file(home):
 
 
 def include_line(path):
-    """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x."""
-    names = [path.as_posix()]
+    """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x.
+
+    OpenSSH 10.0 replaces %h there, 9.5 does not. The wildcard ? means a % in both."""
+    names = [path.as_posix().replace("%", "?")]
     if drive := re.fullmatch(r"([A-Za-z]):(/.*)", names[0]):
         names.append(f"/{drive[1].lower()}{drive[2]}")
     return "Include " + " ".join(f'"{name}"' for name in names)
@@ -1164,7 +1171,7 @@ def include_line(path):
 
 def ssh_names(home, rows):
     """The part of the ssh_config that changes with the leases: which key belongs to which name."""
-    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
     lines = ["# Written by dot_bridge. Every named lease of this profile."]
     for name, worker in sorted(guest_aliases(rows).items()):
         lines.extend([f"Host {name}{SUFFIX}", f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"'])
@@ -1192,7 +1199,7 @@ def ssh_config(home, route="auto"):
     proxy = [*base, "compute", "proxy"]
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])
-    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
     return "\n".join(
         [
             f"Host *{SUFFIX}",
@@ -1320,10 +1327,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "LogLevel=ERROR",
     ]
     if enrolled:
-        from .compute_guest_tailnet import ssh_target
+        from .compute_guest_tailnet import SSH_PORT, ssh_target
 
         host = ssh_target(manager, row["compute"])
-        options[0] = "Port=2222"
+        options[0] = f"Port={SSH_PORT}"
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

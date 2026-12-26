@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -452,6 +453,27 @@ def listing(home, rows):
     return {"schema": "compute-share/1", "profile": str(home), "shares": found}
 
 
+def look(manager, rows):
+    """Ask these machines who is there now. The visits of the lease timer ask each OBSERVE_S, which is too old an
+    answer for a person who wants to know it. A machine that does not answer keeps the last one."""
+    from .compute_admission import FAILURES
+    from .env_access import Environments
+
+    def ask(worker):
+        with suppress(*FAILURES):
+            sync(Environments(manager.home, manager.backend, manager.asb), worker)
+
+    asked = [
+        worker
+        for worker, row in rows.items()
+        if row.get("state") == "running"
+        and not (member := row.get("compute") or {}).get("guest_stopped")
+        and any(map(is_open, shares(member).values()))
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(ask, asked))
+
+
 def table(report):
     if not report["shares"]:
         return "Nothing is shared. dot_bridge compute share NAME --to WHO hands a machine over."
@@ -477,13 +499,15 @@ def command(manager, args):
         options = dict(duration=args.share_for, key=args.key, folder=args.out, name=args.share_name)
         done = [share(manager, name, args.to, **options, tailnet=args.tailnet) for name in args.leases]
     else:
-        report = listing(manager.home, manager.records(errors={}))
-        if args.leases:
-            from .compute_session import resolve_handle
+        from .compute_session import resolve_handle
 
-            chosen = {resolve_handle(manager, name) for name in args.leases}
-            report["shares"] = [view for view in report["shares"] if view["handle"] in chosen]
-        return report, 0
+        chosen = {resolve_handle(manager, name) for name in args.leases or ()}
+
+        def rows():
+            return {k: row for k, row in manager.records(errors={}).items() if k in chosen or not chosen}
+
+        look(manager, rows())
+        return listing(manager.home, rows()), 0
     if len(done) == 1:
         return done[0]
     out = result(manager.home, reason="lease_shares")
