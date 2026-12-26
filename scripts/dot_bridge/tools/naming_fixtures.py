@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dot_bridge import cli, mcp_stdio
+from dot_bridge import cli, machine_link, mcp_stdio
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.delegate import DelegationManager, DelegationRecord
 from dot_bridge.env_access import EnvAccess, Target
@@ -738,6 +738,8 @@ def main():
             Path(cli.__file__).resolve().parents[2],
             Path(cli.__file__).resolve().parents[4] / "skills",
         )
+        # The name of a remote home holds a mark of this computer. The fixtures have to be the same on each one.
+        machine_link._computer = lambda: "fixture-computer"
         output_path = os.path.normcase(os.path.realpath(destination))
 
         rendering = True
