@@ -10,6 +10,7 @@ import secrets
 import shlex
 import subprocess
 import time
+import warnings
 from contextlib import contextmanager, suppress
 
 from websockets.exceptions import InvalidProxy
@@ -937,7 +938,10 @@ def helper(verb, manager, host, body):
     try:
         return body()
     except KeyboardInterrupt:
-        return INTERRUPTED  # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say.
+        # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say. The interrupt can hit a read
+        # that was made and not begun, and Python would warn about it.
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return INTERRUPTED
     except Exception as exc:
         from .compute_admission import restart_words
 
