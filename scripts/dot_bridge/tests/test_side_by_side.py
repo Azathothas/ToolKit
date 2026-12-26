@@ -249,7 +249,8 @@ WRITER = (
 import hashlib, random
 seed, count, leased = sys.argv[3], int(sys.argv[4]), sys.argv[5] == "leased"
 m, rnd, mine = e.Environments(home, None, None), random.Random(seed), {}
-out = dict(add=0, extend=0, remove=0, refused=[], broken=[], failed_reads=0, longest_read_s=0.0)
+out = dict(add=0, extend=0, remove=0, refused=[], broken=[], failed_reads=0, longest_read_s=0.0, others_wrote=0)
+seen = None
 plain = lambda value: json.loads(json.dumps(value))
 def read():
     begun = time.monotonic()
@@ -266,6 +267,9 @@ sys.stdin.readline()
 for n in range(count):
     rows = read()
     out["broken"] += [h for h, row in mine.items() if plain(rows.get(h)) != row]
+    others = plain({h: row for h, row in rows.items() if h not in mine})
+    out["others_wrote"] += seen is not None and others != seen  # Between two writes of this process.
+    seen = others
     act = "add" if len(mine) < 4 else rnd.choice(("add", "extend", "extend", "extend", "remove"))
     act = "remove" if act == "add" and len(mine) > 12 else act
     handle = "env-" + hashlib.md5(f"{seed} {n}".encode()).hexdigest() if act == "add" else rnd.choice(sorted(mine))
