@@ -121,6 +121,7 @@ def test_pool_rotation_and_member_receipt(server, monkeypatch, tmp_path):
     cfg = PoolConfig("demo", "r1", tuple(members), frozenset([principal.principal_id]), False, tmp_path / "pool")
     monkeypatch.setattr(http_server, "load_dot_pool", lambda *_: cfg)
     h.config["dot_pool"] = "demo"
+    h.config["sse_keepalive_seconds"] = 10  # On a busy PC the 0.2 s of the harness put a line into one stream only.
     h.start()
     body = dict(model=MODEL, input="hello")
     path = "/v1/responses"
