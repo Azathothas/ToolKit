@@ -233,9 +233,10 @@ def scope_slot_refusal(dispatcher, ctx, manager, report):
     from .slot_holders import unknown_holder, visible_holder
 
     label = report.get("holder") or {}
-    if not label.get("handle"):
-        return
-    if not visible_holder(label, visible_leases(dispatcher, ctx), http=ctx.http_client is not None)["handle"]:
+    if (
+        not label.get("handle")
+        or not visible_holder(label, visible_leases(dispatcher, ctx), http=ctx.http_client is not None)["handle"]
+    ):
         listing = compute_lifecycle.result(manager.home)["next_argv"]
         detail = SLOT_TAKEN if report["reason"] == "compute_slot_held" else NAME_TAKEN
         report.update(holder=unknown_holder(), detail=detail, next_argv=listing)

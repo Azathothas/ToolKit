@@ -467,3 +467,17 @@ def test_the_queue_names_no_worker_of_another_principal(tmp_path, dots, http):  
         assert ("hidden-name" in json.dumps(slot)) is not http
     finally:
         d.close()
+
+
+def test_an_unverified_label_cannot_authorize_the_refusal_detail(tmp_path):
+    from dot_bridge.slot_holders import unknown_holder
+
+    report = {
+        "reason": "compute_name_taken",
+        "holder": unknown_holder(),
+        "detail": f"The name belongs to {HANDLE}.",
+        "next_argv": ["status", HANDLE],
+    }
+    mcp_compute.scope_slot_refusal(None, None, SimpleNamespace(home=tmp_path), report)
+    assert HANDLE not in json.dumps(report)
+    assert "another name" in report["detail"]
