@@ -226,3 +226,17 @@ def test_retry_binding_save_counts_one_failed_turn(worker, monkeypatch):
         ex.commit()
     ex.close()
     assert ex.binding.failed == 1
+
+
+def test_pool_replacement_starts_its_own_failure_count(worker):
+    start, service, _ = worker
+    service.broken = type("All", (), {"__contains__": lambda *_: True})()
+    ex = start()
+    ex.handle.wait(2)
+    ex.close()
+    ex.state.pool.release(ex.binding.key)
+    replacement = start(("first", "next"))
+    replacement.handle.wait(2)
+    replacement.close()
+    assert replacement.session.thread_id != ex.session.thread_id
+    assert replacement.binding.failed == 1

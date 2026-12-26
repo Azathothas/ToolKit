@@ -1297,6 +1297,12 @@ class Binding:
     last_counted_handle: Any = field(default=None, repr=False)
     restarted: list[str] | None = field(default=None, repr=False)
 
+    def record_worker(self, tag: str, generation: int, *, fresh=False) -> None:
+        if fresh or (tag, generation) != (self.thread_tag, self.generation):
+            self.failed = 0
+            self.last_counted_turn = self.last_counted_handle = None
+        self.thread_tag, self.generation = tag, generation
+
     def live_handle(self) -> Any:
         h = self.handle
         return h if h is not None and h.status not in TERMINAL_TURN_STATES else None
@@ -1801,8 +1807,7 @@ class Exchange:
         self._final_effort = self._effort()
         target = self.binding
         target.worker_key = other.session.key
-        target.thread_tag = short_hash(other.session.thread_id, 16)
-        target.generation = other.session.generation
+        target.record_worker(short_hash(other.session.thread_id, 16), other.session.generation)
         target.handle = other.handle
         self.state.store.save(target)
         if self.req.receipt:
@@ -3310,8 +3315,7 @@ class WorkerBridge:
         binding.answered = list(dict.fromkeys([*binding.answered, *submitted])) if submitted else []
         binding.calls = {}
         binding.paused = {}
-        binding.generation = session.generation
-        binding.thread_tag = short_hash(session.thread_id, 16)
+        binding.record_worker(short_hash(session.thread_id, 16), session.generation)
         binding.environment = environment.mode
         if binding.prefix != saved["prefix"]:
             if (
@@ -3778,7 +3782,6 @@ class WorkerBridge:
         if state != "matched":
             binding.answer_prefix_start = None
         if fresh:
-            binding.failed = 0
             binding.answer_proofs.clear()
             binding.incomplete_call_history = False
             binding.emitted_calls.clear()
@@ -3786,8 +3789,7 @@ class WorkerBridge:
             binding.emitted_images.clear()
             binding.last_response_id = None
         binding.hash_version = 2
-        binding.thread_tag = tag
-        binding.generation = session.generation
+        binding.record_worker(tag, session.generation, fresh=fresh)
         binding.prefix = full_hashes
         binding.environment = environment.mode
         st.store.save(binding)
