@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=c48e86508ac0fccc520077fca1fff03f76655baeaf7bf10285ad5a36eca3d2b6 -->
+<!-- bridge-sha256: PinnedSha256=784406ee36dd05f41131540c62467911de52305176ad2aaf086259445870917f -->
 
 # dot-bridge-compute
 
@@ -21,7 +21,7 @@ Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Regist
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. On Windows, also end the timers with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
 `dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check that timer and retry. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
 
