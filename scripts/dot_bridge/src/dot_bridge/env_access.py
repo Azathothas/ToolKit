@@ -1299,7 +1299,7 @@ def _slot_name(row):
 
 def held_by(owner, lease):
     """What a refusal says about the lease in the way: (who, its state, the command that ends it)."""
-    from .compute_draft import STOPPED_PATIENCE_S, other_build, reply_lost
+    from .compute_draft import other_build, own_end, reply_lost
     from .compute_lifecycle import lifetime_text
     from .compute_session import alias_of
 
@@ -1319,8 +1319,8 @@ def held_by(owner, lease):
         state = "its retirement is not finished"
         command = f"dot_bridge compute reap {owner}" if member else f"dot_bridge env gc --recheck {owner}"
     elif member.get("stopped_since"):
-        free = clock_text(member["stopped_since"] + STOPPED_PATIENCE_S)
-        state = f"stopped by the service, free at {free} if it stays stopped"
+        end = own_end(member.get("grant"))
+        state = f"stopped by the service, which can start it again with its files until its grant ends {end}"
     elif member.get("replaced"):
         state = "its machine was replaced by the platform"
     elif isinstance(member.get("grant"), (int, float)):
@@ -1994,13 +1994,13 @@ class Environments:
 
     def _launch(self, pool, worker, row, root, cancel, config_name=None):
         from .asb import rejected_before_commit
-        from .cloud_worker_env import ConfigService, look_again
+        from .cloud_worker_env import CLEANUP_LOOKS_S, ConfigService, look_again
 
         draft = row["mode"] == "draft"
         rejected = set()
         if "compute" in row:
             free_ended(self, row["compute"]["publication"]["config"])
-            look_again(self, row["compute"]["publication"]["config"], pauses=(0,))
+            look_again(self, row["compute"]["publication"]["config"], (0, *CLEANUP_LOOKS_S))
         while True:
             with draft_mutex(root) if draft else nullcontext():
                 configs, candidates = [], [None]

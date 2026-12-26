@@ -2029,9 +2029,9 @@ def finished_helpers(manager, config_id):
 def look_again(manager, config_id, pauses):
     """One failed lookup must not leave the helper machine of a finished build in the way: a user of compute has no
     gateway that looks again later. The same check as `env gc --recheck HANDLE`, after each of these pauses."""
-    from .compute_repeat import meanwhile
+    from .compute_repeat import at_once, meanwhile
 
-    end = time.monotonic() + CLEANUP_BUDGET_S
+    end, said = time.monotonic() + CLEANUP_BUDGET_S, False
     with meanwhile("waiting for the end of the build's helper machine"), request_deadline(end):
         for pause in pauses:
             try:
@@ -2040,6 +2040,9 @@ def look_again(manager, config_id, pauses):
                 return
             if not helpers or time.monotonic() + pause >= end:
                 return
+            if pause and not said:
+                at_once("The build's helper machine has not ended yet; looking again for up to a minute")
+                said = True
             time.sleep(pause)
             for handle in helpers:
                 try:

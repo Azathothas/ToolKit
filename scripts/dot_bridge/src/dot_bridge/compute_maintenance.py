@@ -198,11 +198,12 @@ class Visits:
         return bool(leases) or any(t.is_alive() for t in self.threads.values())
 
     def visit(self, worker, row):
+        from .compute_admission import unavailable
         from .compute_draft import CONTAINER_STOPPED
-        from .compute_lifecycle import renew
+        from .compute_lifecycle import must_renew_first, renew
 
         manager = self.manager()
-        failed, waiting = None, False
+        failed, waiting, put_off = None, False, False
         sign_in = auth_stamp(manager.home)
         try:
             try:
@@ -210,8 +211,10 @@ class Visits:
                     renew(manager, worker, None, VISIT_WORK_S)
             except Exception as exc:  # noqa: BLE001 - the check below still has to run
                 failed = dict(step="renewal", **self.reason(exc))
-            with request_deadline(time.monotonic() + VISIT_BUDGET_S):
-                manager._check_lease(worker, row, wait=LOCK_WAIT_S)
+                put_off = unavailable(exc) and must_renew_first(manager, worker, VISIT_WORK_S)
+            if not put_off:
+                with request_deadline(time.monotonic() + VISIT_BUDGET_S):
+                    manager._check_lease(worker, row, wait=LOCK_WAIT_S)
         except HandedOver:
             return
         except Timeout as exc:

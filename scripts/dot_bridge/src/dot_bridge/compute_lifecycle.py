@@ -247,6 +247,8 @@ def renewal_due(row, grant, now, ahead=0):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
     lead += ahead
+    if ahead and previous.get("unanswered"):
+        return grant < requested and 0 < left <= lead  # The timer puts its long work off until one try gets through.
     if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
         return False  # There is time: ask a service that did not extend it again later.
     since = service_time(previous.get("attempt_at", now))
@@ -292,8 +294,21 @@ def renew(manager, worker, now=None, ahead=0):
     return observed > grant
 
 
+LAST_COPY_S = 1800
+
+
+def must_renew_first(manager, worker, work_s):
+    """After a renewal that did not get through: whether the visit puts its work off until one does. The work can take
+    longer than the grant lasts, and nothing renews meanwhile. In the last half hour it goes on, because then the
+    outputs are copied. A lease that its user ends never waits."""
+    row = manager.record(worker)
+    if row is None or row.get("state") != "running" or manager._stop_request(worker).exists():
+        return False
+    return max(LAST_COPY_S, checkpoint_margin(row)) < row["compute"]["grant"] - service_time() <= work_s
+
+
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
-    from .compute_admission import FAILURES, authority_check
+    from .compute_admission import FAILURES, authority_check, unavailable
 
     member = row["compute"]
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
@@ -313,7 +328,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
             observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
-        member["renewal"] = {**attempt, "failure_type": type(exc).__name__}
+        member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
         manager._store(worker, row)
         raise
     local(manager, worker, row)

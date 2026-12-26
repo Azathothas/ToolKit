@@ -349,8 +349,8 @@ def grant_ended(row, slack=60):
     return isinstance(grant, (int, float)) and service_time() > grant + slack
 
 
-# The platform can stop a machine for minutes and start it again with all its files. Only a stop that lasts ends
-# the lease.
+# The platform can stop a machine for minutes and start it again with all its files. A user who ends the lease waits for
+# that so long, for the copy of the outputs.
 STOPPED_PATIENCE_S = 900
 CONTAINER_STOPPED = "container_stopped"
 CONFIGURATION_DELETED = "configuration_deleted"
@@ -374,8 +374,10 @@ def unproven_text(grant=None):
     )
 
 
-def has_ended(manager, worker, row, phase):
-    """The machine will not come back: deleted, stopped after its grant, or stopped for STOPPED_PATIENCE_S."""
+def has_ended(manager, worker, row, phase, *, patience=False):
+    """The machine will not come back: deleted, or stopped and its grant is over. Until then the platform can start it
+    again with its files, so the timer and a sweep keep its lease. `patience`: its user ends the lease, and then a stop
+    of STOPPED_PATIENCE_S is enough."""
     member = row["compute"]
     if phase == "deleted":
         return True
@@ -389,7 +391,7 @@ def has_ended(manager, worker, row, phase):
     if since is None:
         since = member["stopped_since"] = service_time()
         manager._store(worker, row)
-    return service_time() - since >= STOPPED_PATIENCE_S
+    return patience and service_time() - since >= STOPPED_PATIENCE_S
 
 
 def grant_over(manager, row):
@@ -706,7 +708,7 @@ def stop(manager, worker, row):
     step("checking the service's record of the lease")
     if guest or row["compute"].get("checkpoint_required"):
         _, observed = retirement_proof(manager, worker, row)
-        ended = has_ended(manager, worker, row, observed.get("phase"))
+        ended = has_ended(manager, worker, row, observed.get("phase"), patience=True)  # The end was decided before.
         terminal_loss = observed.get("phase") in PHASE_STOPPED
         if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
             row["state"] = "cleanup_pending"

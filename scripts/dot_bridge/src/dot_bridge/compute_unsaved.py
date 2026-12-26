@@ -297,7 +297,7 @@ def gone(manager, worker, row):
                 raise Undecided("service_unreachable", f"the service does not answer from this PC ({code})") from exc
             raise Undecided(code, f"the service did not tell its state ({code})") from exc
     try:
-        ended = has_ended(manager, worker, row, phase)
+        ended = has_ended(manager, worker, row, phase, patience=True)
     except FAILURES as exc:
         raise Undecided("lease_changed", "its record changed in this moment") from exc
     if not ended and phase in PHASE_STOPPED:
