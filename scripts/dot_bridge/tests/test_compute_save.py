@@ -892,3 +892,22 @@ def test_tracked_sparse_file_discloses_dense_restore(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/project/holes").read_bytes() == sparse.read_bytes()
+
+
+def test_hard_link_replacing_a_tracked_symlink(machine, tmp_path):
+    project = repository(machine.work / "project")
+    alias = project / "alias"
+    alias.symlink_to("a")
+    git(project, "add", "alias")
+    git(project, "commit", "-qm", "symlink")
+    alias.unlink()
+    os.link(project / "a", alias)
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    assert not (after / "alias").is_symlink()
+    assert (after / "alias").samefile(after / "a")
+    assert git_bytes(after, "status", "--porcelain") == git_bytes(project, "status", "--porcelain")
