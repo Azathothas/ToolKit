@@ -4,6 +4,7 @@
     apply SPEC   bring the doors in line with the owner's list, and print their state as JSON
     serve ID     one connection of a receiver, on this process's stdin and stdout
     listen ID FD accept connections on a loopback socket and serve each of them
+    strike ...   end processes of root, named by number and start time (`end`)
 
 A share is a folder with the public key of its receiver, a host key of its own and an end. `serve` starts OpenSSH for
 one connection, so nothing has to run while nobody is connected, and a restart of the machine changes nothing.
@@ -14,6 +15,7 @@ PC, and in the end of the machine."""
 
 import contextlib
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -154,6 +156,23 @@ def members(ident):
     return descendants(first)
 
 
+def strike(pid, born, number):
+    """Signal this process, and never another one that got its number since the last look."""
+    try:
+        handle = os.pidfd_open(pid)
+    except OSError as exc:
+        if exc.errno != errno.ENOSYS:
+            raise
+        if birth(pid) == born:  # A system without such handles. The time between these two lines is all that is left.
+            os.kill(pid, number)
+        return
+    try:
+        if birth(pid) == born:
+            signal.pidfd_send_signal(handle, number)
+    finally:
+        os.close(handle)
+
+
 def end(find):
     """End all processes that `find` names, and look again until there are none. Returns how many ended, and how many
     did not."""
@@ -166,16 +185,17 @@ def end(find):
         if not running:
             break
         refused = []
-        for pid in running:
+        for pid, born in running.items():
             try:
-                os.kill(pid, signal.SIGTERM if attempt == 0 else signal.SIGKILL)
+                strike(pid, born, signal.SIGTERM if attempt == 0 else signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except PermissionError:
-                refused.append(str(pid))
+                refused.append(f"{pid}-{born}")
         if refused:  # Started with sudo, which a guest allows without a password.
             with contextlib.suppress(OSError):
-                subprocess.run(["sudo", "-n", "kill", "-KILL", *refused], capture_output=True, stdin=subprocess.DEVNULL)
+                argv = ["sudo", "-n", sys.executable, "-IB", "-c", source(), "strike", *refused]
+                subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
         time.sleep(0.1)
     return len(seen) - len(running), len(running)
 
@@ -409,3 +429,7 @@ if __name__ == "__main__":
         sys.exit(serve(*words))
     elif verb == "listen":
         listen(*words)
+    elif verb == "strike":  # As root, for `end`.
+        for pid, born in (target.split("-") for target in words):
+            with contextlib.suppress(OSError):
+                strike(int(pid), born, signal.SIGKILL)

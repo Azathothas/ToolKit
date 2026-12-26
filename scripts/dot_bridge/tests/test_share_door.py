@@ -187,6 +187,35 @@ def test_a_connection_that_left_a_job_is_no_open_one(machine):
     assert until(lambda: not list((machine.top / A / "run").iterdir()), 5) and seen()["logins"] == 1
 
 
+@pytest.mark.parametrize("roots", [False, True])
+def test_a_number_that_went_to_another_process_is_not_hit(monkeypatch, roots):
+    """The process of the last look has ended, and the system gave its number to somebody else before the signal."""
+    other = subprocess.Popen(["sleep", "300"])
+    real, looks = share_door.birth, []
+    found = [{other.pid}]
+    monkeypatch.setattr(share_door, "birth", lambda pid: looks.append(pid) or ("1" if len(looks) == 1 else real(pid)))
+    helped, run = [], subprocess.run
+    if roots:  # The first signal is refused, and the helper of sudo is asked, here without sudo.
+
+        def closed(*words):
+            raise PermissionError
+
+        def helper(argv, **options):
+            helped.append(run([PYTHON if word == sys.executable else word for word in argv[2:]], **options))
+
+        monkeypatch.setattr(share_door.os, "pidfd_open", closed)
+        monkeypatch.setattr(share_door.subprocess, "run", helper)
+    try:
+        assert share_door.end(lambda: found.pop() if found else set())[0] == 1
+        assert other.poll() is None and len(helped) == roots
+        if roots:  # And with the right start time it does its work.
+            helper(["sudo", "-n", PYTHON, "-IB", "-c", share_door.source(), "strike", f"{other.pid}-{real(other.pid)}"])
+            assert other.wait(5) == -signal.SIGKILL
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path, monkeypatch):
     """As one of root on a machine whose sudo asks for a password. The door is shut all the same."""
     folder = tmp_path / A
@@ -197,7 +226,7 @@ def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path,
     monkeypatch.setattr(share_door, "members", lambda ident: {job.pid})
     monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
     with monkeypatch.context() as patch, pytest.raises(OSError, match="1 of its programs did not end"):
-        patch.setattr(share_door.os, "kill", lambda pid, number: (_ for _ in ()).throw(PermissionError))
+        patch.setattr(share_door.os, "pidfd_open", lambda pid: (_ for _ in ()).throw(PermissionError))
         patch.setattr(share_door.subprocess, "run", lambda *a, **k: None)
         share_door.close(folder)
     assert folder.exists() and not (folder / "until").exists()
