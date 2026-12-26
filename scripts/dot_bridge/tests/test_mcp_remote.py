@@ -265,3 +265,21 @@ def test_serve_uses_managed_access_log_unless_overridden(tmp_path, monkeypatch):
     path = tmp_path / "custom.jsonl"
     assert cli.main([*argv, "--log-file", str(path)]) == 0
     assert create.call_args.args[1].log_file == path
+
+
+def test_http_diagnostics_use_the_request_principal(remote):
+    from dot_bridge.mcp_stdio import CallContext
+
+    _, dispatcher, _ = remote
+    for principal, session in (("first", "1"), ("second", "2"), ("first", "3")):
+        ctx = CallContext(
+            None,
+            None,
+            threading.Event(),
+            Mock(),
+            dispatcher.profile_ctx,
+            http_client=("client", "1"),
+            scope=json.dumps([principal, session]),
+        )
+        team = dispatcher._agent_team(ctx, inspect_only=True)
+        assert team.http_principal == hashlib.sha256(principal.encode()).hexdigest()

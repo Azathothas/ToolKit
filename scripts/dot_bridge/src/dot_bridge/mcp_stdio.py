@@ -595,7 +595,7 @@ class McpDispatcher:
         self._standalone: dict[str, _EnvironmentLease] = {}
         self._stdio_owner = "stdio-" + secrets.token_hex(16)
         self._http_teams: dict[tuple[Path, bool, str], AgentTeam] = {}
-        self._http_diagnostics: dict[tuple[Path, bool], AgentTeam] = {}
+        self._http_diagnostics: dict[tuple[Path, bool, str], AgentTeam] = {}
         self._closed = False
         self.tool_set = tool_set
         # Server-level opt-in for Codex credits (credits.py): worker_spawn backend=codex, dot_delegate
@@ -651,29 +651,30 @@ class McpDispatcher:
             return self.team
         profile = ctx.profile_ctx
         key = (profile.codex_home, profile.allow_cross_profile, ctx.scope)
+        try:
+            parts = json.loads(ctx.scope)
+            principal, _ = parts
+            if not isinstance(principal, str) or not principal or not isinstance(parts, list):
+                raise ValueError
+        except (ValueError, TypeError):
+            principal = ctx.scope or secrets.token_hex(16)
+        diagnostics_key = (profile.codex_home, profile.allow_cross_profile, principal)
         with self._team_lock:
             if self._closed:
                 raise BridgeError("Dispatcher closed.", code="closed")
             team = self._http_teams.get(key)
             if team is None and inspect_only:
-                team = self._http_diagnostics.get(key[:2])
+                team = self._http_diagnostics.get(diagnostics_key)
             if team is None:
                 options = {**self._team_options, "result_root": self.team.result_root}
                 team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
                 team.pool_factory = self.team.pool_factory
                 team.http = True
-                try:
-                    parts = json.loads(ctx.scope)
-                    principal, _ = parts
-                    if not isinstance(principal, str) or not principal or not isinstance(parts, list):
-                        raise ValueError
-                except (ValueError, TypeError):
-                    principal = ctx.scope or team.session
                 team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
                 if principal != "loopback-anon":
                     team.http_peer = self._http_peer
                 if inspect_only:
-                    self._http_diagnostics[key[:2]] = team
+                    self._http_diagnostics[diagnostics_key] = team
                 else:
                     self._http_teams[key] = team
             team.http_workspace_root = self.allowed_file_root
