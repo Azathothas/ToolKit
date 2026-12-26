@@ -429,14 +429,17 @@ def proof(manager, worker, row, *, running=False, ending=None):
     approved = None if ending else published_configuration(manager, row, receipt, cfg)
 
     def check_owner(obj):
-        require(field(obj, "is_owner") is True and obj.get("id") == config, "Draft owner or config changed.")
         require(
-            ending
-            or field(obj, "share_settings") == SHARE_PRIVATE
-            and field(obj, "version_id") == approved["version"]
-            and obj.get("status") == "ready"
-            and field(obj, "latest_ready_version_id") == approved["version"]
-            and str(field(obj, "version_revision")) == str(approved["revision"]),
+            field(obj, "is_owner") is True
+            and obj.get("id") == config
+            and (
+                ending
+                or field(obj, "share_settings") == SHARE_PRIVATE
+                and field(obj, "version_id") == approved["version"]
+                and obj.get("status") == "ready"
+                and field(obj, "latest_ready_version_id") == approved["version"]
+                and str(field(obj, "version_revision")) == str(approved["revision"])
+            ),
             "Draft owner, config or version changed.",
         )
 
