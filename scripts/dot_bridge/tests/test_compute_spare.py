@@ -155,6 +155,29 @@ def test_a_dead_connection_costs_seconds_and_no_byte(held, peer, fault):  # noqa
     assert time.monotonic() - begun < (12 if fault == "silent" else 6)
 
 
+def test_an_ssh_client_that_waits_for_the_machine_gets_over_a_dead_connection(held, peer):  # noqa: F811
+    """OpenSSH sends one line and then nothing until the machine answers. On Windows such a login hung for ever."""
+
+    def dead(peer, sock):
+        if len(peer.upgrades) > 1:
+            return echo(peer, sock)
+        peer.stop.wait(30)
+
+    held.start(lazy(peer, dead))
+    argv = helper_argv(held.home, held.portal, "compute", "proxy", held.handle)
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        ends = threading.Timer(25, client.kill)
+        ends.start()
+        client.stdin.write(b"SSH-2.0-client\n")
+        client.stdin.flush()
+        assert client.stdout.readline() == b"SSH-2.0-x\r\n" and client.stdout.readline() == b"SSH-2.0-client\n"
+        client.stdin.write(b"the next message\n")
+        client.stdin.flush()
+        assert client.stdout.readline() == b"the next message\n"
+        ends.cancel()
+        client.stdin.close()
+
+
 def test_a_killed_login_ends_its_connection_and_not_the_helper(held, peer):  # noqa: F811
     ended = []
 
