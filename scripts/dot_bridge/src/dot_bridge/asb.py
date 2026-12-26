@@ -1472,6 +1472,14 @@ def _finish_attached_turn(client, thread_id, turn_id, images):
                 messages._send(text[len(draft) :], messages.ident)
                 messages.result_text = text
                 outcome = "message recovered"
+            elif text and all(
+                _scope_id("turn", entry) == turn_id or _scope_id("turn", entry.get("item", {})) == turn_id
+                for entry in items
+            ):
+                # Legacy history can omit IDs. Only explicitly pinned rows can contradict a live draft.
+                messages.invalid = True
+                messages.result_text = text
+                outcome = "conflicting message"
     _log.warning("Turn ended without a completed message item (%s).", outcome, extra={"bridge_safe": True})
 
 

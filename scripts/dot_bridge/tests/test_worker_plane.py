@@ -1085,3 +1085,17 @@ def test_subagent_limit_rejection_falls_back_to_preamble_and_worker_policy_is_op
         worker.close()
     with pytest.raises(BridgeError):
         make_pool(tmp_path / "c", backend, FakeAsb(), subagents="cloud")
+
+
+def test_itemless_completion_with_conflicting_history_fails(fakes):
+    pool, asb, _ = fakes
+    asb.list_items = lambda *a, **kw: {"items": [{"turnId": kw["turn_id"], "agentMessage": {"text": "final"}}]}
+    asb.script = lambda thread, turn, _: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="draft"),
+        done(thread, turn),
+    ]
+    session = pool.acquire(
+        "job", model="gpt-6.3-astra", effort="high", context_window=872000, tools=[], developer_instructions=None
+    )
+    events = drain(session.start_turn("task", model="gpt-6.3-astra", effort="high"))
+    assert (events[-1].type, events[-1].code) == ("failed", "stream_lost")
