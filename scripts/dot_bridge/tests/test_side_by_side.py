@@ -140,10 +140,10 @@ def leases(home):
 def test_an_older_release_never_ends_a_machine_with_outputs(tmp_path, releases, release, act, state, marked):
     home = tmp_path / "home"
     slot, _ = reserve(home, HANDLE, "asenvcfg_one"), reserve(home, NEIGHBOUR, "asenvcfg_two")
-    row = draft("asenvcfg_one", "machine", state=state, compute={"final_copy": False, "outputs": ["out/ü"]})
+    row = draft("asenvcfg_one", "machine", state=state, compute={"final_copy": False, "outputs": ["out/\u00fc"]})
     if marked:
         row["identity_conflict"] = env_access.OTHER_RELEASES
-    beside = draft("asenvcfg_two", "extended", unknown={"field": [1, 2.5, None, "ü"]})
+    beside = draft("asenvcfg_two", "extended", unknown={"field": [1, 2.5, None, "\u00fc"]})
     leases(home).write_text(json.dumps({HANDLE: row, NEIGHBOUR: beside}), encoding="utf8")
     folder = releases(release)
     calls, _ = answer(process(folder, ACT, folder / "src", home, act, HANDLE, NEIGHBOUR))
@@ -284,10 +284,10 @@ for n in range(count):
     act = "remove" if act == "add" and len(mine) > 12 else act
     handle = "env-" + hashlib.md5(f"{seed} {n}".encode()).hexdigest() if act == "add" else rnd.choice(sorted(mine))
     if act == "add":
-        row = dict(mode="draft", state="running", created=time.time(), account="offline", owner=None, note="ü " + seed)
+        row = dict(mode="draft", state="running", created=time.time(), account="offline", owner=None, note="\u00fc " + seed)
         row.update(environment_id=f"machine {n}", draft_id=f"draft {n}", create_intent=True, more={"a": [1, 2.5, None]})
         if leased and n % 2:
-            row["compute"] = {"generation": handle, "grant": 1.5, "outputs": ["out/ü"], "admission_revision": 0}
+            row["compute"] = {"generation": handle, "grant": 1.5, "outputs": ["out/\u00fc"], "admission_revision": 0}
     elif act == "extend":
         row = rows[handle]
         row.get("compute", row)["grant"] = time.time()
@@ -311,7 +311,7 @@ print(json.dumps([out, mine]))"""
 def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_path, releases):
     home = tmp_path / "home"
     others = {
-        NEIGHBOUR: draft("asenvcfg_two", "one", unknown={"deep": {"ü": [None, 1.5, True]}}),
+        NEIGHBOUR: draft("asenvcfg_two", "one", unknown={"deep": {"\u00fc": [None, 1.5, True]}}),
         "env-" + "d" * 32: draft("asenvcfg_six", "two", state="of_a_later_release", later=2**60),
         "env-" + "c" * 32: dict(mode="fork", state="unverified_stopped", reservation_released=True, account="offline"),
         HANDLE: draft("asenvcfg_one", "three", state="cleanup_pending", compute={"final_copy": False, "schema": 99}),
