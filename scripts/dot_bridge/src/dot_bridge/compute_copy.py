@@ -61,6 +61,8 @@ def endpoint(value):
         host = (u.username + "@" if u.username else "") + u.hostname
         if host.startswith("-") or u.hostname.startswith("-"):
             raise ValidationError("Invalid SSH host.")
+        if u.port == 0:
+            raise ValidationError("Specify an SSH port between 1 and 65535.")
         return Endpoint("ssh", "/" + unquote(raw_path, errors="surrogateescape"), host, u.port)
     if not (os.name == "nt" and re.match(r"^[A-Za-z]:", value)) and (
         m := re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S)

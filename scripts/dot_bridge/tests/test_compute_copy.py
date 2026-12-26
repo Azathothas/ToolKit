@@ -427,3 +427,10 @@ def test_junction_metadata_is_rejected_before_directory_walk(tmp_path, monkeypat
         copy_files.inventory(tmp_path)
     with pytest.raises(OSError):
         copy_files.child(tmp_path, ["file"])
+
+
+def test_explicit_zero_port_cannot_select_default_host_port():
+    from dot_bridge.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="port"):
+        copy.endpoint("ssh://outside:0/output")
