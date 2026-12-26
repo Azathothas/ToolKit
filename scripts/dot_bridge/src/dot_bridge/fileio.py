@@ -27,6 +27,9 @@ log = logging.getLogger("dot_bridge.fileio")
 
 # About 3 s. State files are written under locks such as team.lock, where other sessions wait at most 5 s.
 REPLACE_ATTEMPTS = 11
+# About 30 s, for the journal of a build that takes minutes. A virus scanner can hold a new file for many seconds,
+# and nobody else waits for this write.
+JOURNAL_ATTEMPTS = 35
 REPLACE_BACKOFF_SECONDS = 0.05
 # 0.75 s for a read. One call can read many records under team.lock, and a replacement takes milliseconds.
 READ_ATTEMPTS = 6

@@ -52,7 +52,7 @@ from filelock import FileLock, Timeout
 
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError, redact_text
-from .fileio import atomic_write_text
+from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, retry_sharing_violation
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
@@ -1654,6 +1654,13 @@ def compute_journals(home):
             yield name, path, record
 
 
+def _write_journal(path: Path, record: dict[str, Any]) -> None:
+    """A build takes minutes. It must not end because another program held this small file for some seconds."""
+    from .sessions import _atomic_write_json
+
+    _atomic_write_json(path, record, attempts=JOURNAL_ATTEMPTS)
+
+
 def _snapshot_pending(home: Path, name: str | None = None) -> Path:
     """The publication journal. compute's own and each numbered configuration keep their own journal, so an
     interrupted build of one never suppresses the shared worker route; everything else keeps the released path."""
@@ -1698,7 +1705,6 @@ def readiness_history(asb, home, observations=None):
 def _readiness_history(asb, home, observations=None):
     """Diagnostic history only. Never consult this file when selecting a fork."""
     from .container_lock import compute_root
-    from .sessions import _atomic_write_json
 
     path = home / ".dot_bridge" / "cloud-readiness.json"
     try:
@@ -1731,7 +1737,7 @@ def _readiness_history(asb, home, observations=None):
                     "at": item["at"],
                 }
         if observations and any(isinstance(observations.get(k), bool) for k in ("offline", "managed")):
-            _atomic_write_json(path, record)
+            _write_journal(path, record)
         return history
     except Exception:
         # A missing account binding, corrupt history or read-only profile cannot stall a probe.
@@ -1972,7 +1978,6 @@ def _snapshot_result(out, build):
 def _finish_approval(service, pending, record, timeout_s, *, lease=None):
     """Resume only the journaled generation. The caller holds the profile publication lock."""
     from .container_lock import compute_root
-    from .sessions import _atomic_write_json
 
     home = pending.parent.parent
     spec = replace(build_spec(), name=record.get("name", CONFIG_NAME))
@@ -2024,7 +2029,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
             if _pending_record(pending) != record:
                 raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
             record = {**record, "operation": operation}
-            _atomic_write_json(pending, record)
+            _write_journal(pending, record)
     if not record.get("published_version"):
         try:
             op = service.wait_operation(operation, timeout_s=timeout_s, environment=record["environment_id"])
@@ -2035,7 +2040,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 if lease:
                     lease["approval_conflict"] = True
                     _store_snapshot(service.asb, lease)
-                _atomic_write_json(pending, {**record, "approval_conflict": True})
+                _write_journal(pending, {**record, "approval_conflict": True})
                 raise
             if not exc.details.get("operation_failed"):
                 raise
@@ -2047,11 +2052,11 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 lease.update(approval_failed=True, approval_operation=operation)
                 _store_snapshot(service.asb, lease)
             if before:
-                _atomic_write_json(pending, _preparation_record(record))
+                _write_journal(pending, _preparation_record(record))
                 raise CloudEnvConfigError(
                     "Approval failed before the snapshot. Run dot_bridge cloudenv update."
                 ) from exc
-            _atomic_write_json(pending, {**record, "approval_failed": True})
+            _write_journal(pending, {**record, "approval_failed": True})
             raise CloudEnvConfigError(
                 "The snapshot outcome is uncertain. Ask cloud support to check the original approval."
             ) from exc
@@ -2081,7 +2086,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
             raise CloudEnvConfigError("Snapshot reservation changed. Run dot_bridge env gc.")
     # A crash at either write leaves the same operation available for reconciliation.
     committed = {**record, "published_version": version}
-    _atomic_write_json(pending, committed)
+    _write_journal(pending, committed)
     if lease is not None:
         lease.pop("setup_error", None)
         lease.update(published=True, published_version=version, approval_operation=operation, state="cleanup_pending")
@@ -2105,9 +2110,9 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 **({"guest_inbox": record["guest_inbox"]} if "guest_inbox" in record else {}),
                 **{key: record[key] for key in ("guest_inbox_core", "proxy_ca") if key in record},
             )
-            _atomic_write_json(path, history)
+            _write_journal(path, history)
     try:
-        pending.unlink()
+        retry_sharing_violation(pending.unlink, attempts=JOURNAL_ATTEMPTS)
     except OSError as exc:
         if compute_config_name(spec.name):
             raise _PublicationJournalPending("Run dot_bridge cloudenv update.") from exc
@@ -2249,10 +2254,8 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
             and not record.get("operation")
         ):
             # Dispatch follows the durable lease write. A crash before it left an editable draft.
-            from .sessions import _atomic_write_json
-
             if _pending_record(pending) == record:
-                _atomic_write_json(pending, _preparation_record(record))
+                _write_journal(pending, _preparation_record(record))
             raise CloudEnvConfigError("The build stopped before approval. Run dot_bridge env gc.")
         if lease is not None and (
             lease.get("worker") != worker
@@ -2269,10 +2272,8 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
             if record.get("operation", operation) != operation or _pending_record(pending) != record:
                 raise CloudEnvConfigError("Conflicting snapshot operation receipts.")
             if not record.get("operation"):
-                from .sessions import _atomic_write_json
-
                 record = {**record, "operation": operation}
-                _atomic_write_json(pending, record)
+                _write_journal(pending, record)
         if observe and not record.get("operation"):
             # A changed version alone does not identify the operation that produced it.
             return None
@@ -2457,8 +2458,6 @@ def _preparation_record(record):
 
 
 def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade=None, *, named=False):
-    from .sessions import _atomic_write_json
-
     config_id = service.named_id(spec.name)
     cfg = service.read(config_id)
     current = verify(cfg, spec)
@@ -2542,7 +2541,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
                 marker = _marker(pending)
 
         def record_update():
-            _atomic_write_json(pending, marker)
+            _write_journal(pending, marker)
             clear_resolution_cache()
 
         if content_matches:
@@ -2572,7 +2571,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
                     raise CloudEnvConfigError(
                         "Cannot attribute the updated configuration. Verify it for a fresh --if-release."
                     )
-                _atomic_write_json(pending, {**marker, "bake_source": result})
+                _write_journal(pending, {**marker, "bake_source": result})
     out = {"updated": True}
     if wait:
         service.wait_ready(config_id, timeout_s=timeout_s)
@@ -2621,7 +2620,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
             # without displacing a scoped predecessor or changing any receipt bytes.
             if pending.exists():
                 raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
-            journal.rename(pending)
+            retry_sharing_violation(lambda: journal.rename(pending), attempts=JOURNAL_ATTEMPTS)
         if unfinished or not published or not verify(cfg, spec)["ok"]:
             if (
                 _desired_inbox()
@@ -2642,7 +2641,6 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 cfg = service.update(config_id, spec, expected_upgrade=expected)
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             from .compute_guest_bake import BakeFailure
-            from .sessions import _atomic_write_json
 
             # A new bake program changes the guest digest. Only a fresh guarded
             # offer can retarget an unsubmitted intent on the identical base.
@@ -2655,7 +2653,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 and _resume_base(intent, cfg, spec)
                 and _pending_record(pending) == intent
             ):
-                _atomic_write_json(pending, dict(intent, guest_inbox=_desired_inbox()))
+                _write_journal(pending, dict(intent, guest_inbox=_desired_inbox()))
             try:
                 cfg, build = _publish(service, config_id, spec, pending, timeout_s)
             except BakeFailure as exc:
@@ -2664,7 +2662,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 record = _pending_record(pending)
                 if record.get("config") == config_id and record.get("name") == spec.name and "generation" not in record:
                     record["bake_failure"] = str(exc)[:960]
-                    _atomic_write_json(pending, record)
+                    _write_journal(pending, record)
                     ref = _recovery_ref("snapshot", spec.name, record)
                     recovery = bake_recovery(home, spec.name, record)
                     exc.details["snapshot_recovery"] = dict(ref=ref, **recovery)
@@ -2702,8 +2700,6 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
     """Record intent before create. Bind an interrupted create only after a verified read.
 
     `own`: the service named this configuration in its reply to our create. A later spawn may build it."""
-    from .sessions import _atomic_write_json
-
     intended = {"fingerprint": spec.fingerprint}
     if inbox := _desired_inbox():
         intended["guest_inbox"] = inbox
@@ -2730,7 +2726,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
             raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
     if source is not None:
         bound.update(name=spec.name, authorized_source=source, bake_source=source)
-    _atomic_write_json(pending, {**bound, "own_create": True} if own and config_id else bound)
+    _write_journal(pending, {**bound, "own_create": True} if own and config_id else bound)
     clear_resolution_cache()
 
 
@@ -2797,7 +2793,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
     cfg = checked()
     if json.loads(pending.read_text(encoding="utf-8")) != expected:
         raise CloudEnvConfigError("Pending snapshot changed during publication.")
-    pending.unlink()
+    retry_sharing_violation(pending.unlink, attempts=JOURNAL_ATTEMPTS)
     clear_resolution_cache()
     return cfg, result
 
@@ -3583,12 +3579,10 @@ def _build_snapshot(
                 base=base,
                 base_revision=_int(_field(before, "version_revision")),
             )
-            from .sessions import _atomic_write_json
-
             # A crash before both writes cannot have dispatched anything.
             lease["approval_intent"] = record["generation"]
             _store_snapshot(asb, lease)
-            _atomic_write_json(pending, record)
+            _write_journal(pending, record)
             lease["approval"] = record["generation"]
             _store_snapshot(asb, lease)
             after = _finish_approval(service, pending, record, timeout_s, lease=lease)
