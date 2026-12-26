@@ -17,9 +17,11 @@ import hashlib
 import os
 import re
 import secrets
+import signal
 import subprocess
 import threading
 import time
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,9 +92,30 @@ def transport_detail(raw):
     return scrub(stderr_detail(raw))
 
 
+@contextmanager
 def _spawn(argv, env, stdin):
+    from .runtime_env import _owned_windows_child
+
     pipes = dict(stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes)
+    windows = os.name == "nt"
+    group = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
+    with subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes, **group) as proc, ExitStack() as family:
+        if windows:
+            family.enter_context(_owned_windows_child(proc))
+
+        def kill():
+            with suppress(ProcessLookupError):
+                if windows:
+                    family.close()
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+        try:
+            yield proc, kill
+        except BaseException:
+            kill()
+            raise
 
 
 class _Drain(threading.Thread):
@@ -133,14 +156,12 @@ class Capture:
         self.source, self.sink = source, sink
 
     def __call__(self, argv, env):
-        proc = _spawn(argv, env, subprocess.PIPE if self.source is not None else subprocess.DEVNULL)
-        fired = threading.Event()
+        stdin = subprocess.PIPE if self.source is not None else subprocess.DEVNULL
+        with _spawn(argv, env, stdin) as (proc, kill):
+            return self._collect(argv, proc, kill)
 
-        def kill():
-            try:
-                proc.kill()
-            except OSError:
-                pass
+    def _collect(self, argv, proc, kill):
+        fired = threading.Event()
 
         def expire():
             fired.set()
@@ -165,11 +186,12 @@ class Capture:
                         proc.stdin.close()
                     except OSError:
                         pass
+            out.join()
+            err.join()
             proc.wait()
         finally:
             timer.cancel()
-            out.join()
-            err.join()
+            timer.join()
         if fired.is_set():
             raise subprocess.TimeoutExpired(argv, self.timeout_s)
         return SimpleNamespace(

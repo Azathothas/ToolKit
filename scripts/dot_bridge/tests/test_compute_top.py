@@ -498,3 +498,18 @@ def test_local_assignment_is_visible_without_granting_access(live, capsys):  # n
     assert row["assigned_to"] == "build team" and row["shares"] == []
     assert cli.main([*args, "--clear"]) == 0
     assert compute_top.look(live.m.home)["machines"][0]["assigned_to"] is None
+
+
+@pytest.mark.parametrize("wait_for_helper", [False, True])
+def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
+    import subprocess
+    from dot_bridge.compute_calls import Capture
+
+    helper = "import time; time.sleep(3)"
+    program = "import subprocess,sys; child=subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
+    if wait_for_helper:
+        program += "; child.wait()"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        Capture(0.6)([sys.executable, "-c", program, helper], None)
+    assert time.monotonic() - started < 2.5

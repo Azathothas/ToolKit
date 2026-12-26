@@ -8,7 +8,7 @@ import os
 import shlex
 import subprocess
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -88,9 +88,11 @@ class Guest:
         self.corrupt = None
         self.extra = None
 
+    @contextmanager
     def spawn(self, argv, env, stdin):
         self.stdin.append(stdin)
-        return FakeProc(self.handle, argv, stdin)
+        proc = FakeProc(self.handle, argv, stdin)
+        yield proc, proc.kill
 
     def handle(self, argv, data):
         command = shlex.split(argv[-1])
