@@ -148,8 +148,16 @@ function Assert-BridgeTool {
 # Windows cannot replace files in use. uv removes half of the tool then and leaves a broken command.
 function Assert-BridgeIdle {
     $root = (Get-BridgeRoot).TrimEnd('\') + '\'
-    $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    for ($look = 0; ; $look++) {
+        $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+        # The helper that opens connections ahead waits up to 10 minutes for the next login, and nobody can close it.
+        # A login that it carries is a process of its own in this list, and then nothing is ended.
+        $helpers = @($inUse | Where-Object { $_.CommandLine -match ' -m dot_bridge\.compute_spare ' })
+        if (!$helpers.Count -or $helpers.Count -lt $inUse.Count -or $look -ge 20) { break }
+        $helpers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 250
+    }
     if ($inUse.Count) {
         Write-Output "dot-bridge is in use (process $(($inUse | ForEach-Object { $_.ProcessId }) -join ', ')). Nothing changed."
         Write-Output 'Finish open work, run dot_bridge gateway stop, quit Codex and Claude Code, then run this script again.'
