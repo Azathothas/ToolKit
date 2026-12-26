@@ -619,13 +619,15 @@ def draft_ended(manager, row, status):
 
     What proves the end: the service itself calls exactly this machine `deleted`, and it acknowledged our discard. The
     configuration is asked, too, but it can only object: it named no draft for a living machine either."""
+    from .cloud_worker_env import ConfigService
     from .compute_admission import FAILURES
 
     if status.get("phase") != "deleted" or status.get("inferred") or not own_discard(row):
         return False
     draft, env = identities(row)
+    service = ConfigService(manager.asb)  # Not below: a fault of the program must not look like a silent service.
     try:
-        cfg = surviving_configuration(ConfigService(manager.asb), row["environment_config_id"]) or {}
+        cfg = surviving_configuration(service, row["environment_config_id"]) or {}
         named = field(cfg, "draft")
         places = (field(named, "environment_id"), field(cfg, "environment_id")) if named else ()
         return not named or field(named, "id") != draft and env not in places
