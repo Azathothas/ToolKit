@@ -1,5 +1,6 @@
 """A connection that waits for the next login: who holds it, who gets it, and what happens when it is dead."""
 
+import io
 import json
 import os
 import socket
@@ -16,21 +17,32 @@ import pytest
 from portal_peer import frame, read_frame
 from test_compute_dial import proven
 from test_compute_draft import HANDLE, lease  # noqa: F401
-from test_compute_proxy_contract import helper, helper_argv, standing  # noqa: F401
+from test_compute_lifecycle import spec
+from test_compute_proxy_contract import ORIGIN, helper, helper_argv, standing  # noqa: F401
 from test_compute_proxy_contract import peer as peer
 from test_renewal_reuse import closing_job
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_ask as ask
+from dot_bridge import compute_keys, fileio, renewal
+from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
 from dot_bridge import compute_spare as spare
 from dot_bridge import compute_switch as switch
 from dot_bridge import compute_transport as transport
-from dot_bridge import renewal
-from dot_bridge.errors import AuthError
+from dot_bridge.errors import AuthError, BridgeError
 
 SRC = Path(ask.__file__).parents[1]
+START, LIVE_PROOF = spare.start, admission.live_proof
+ON, OFF = (f"[dot_bridge.compute]\nopen_ahead = {word}\n" for word in ("true", "false"))
+
+
+def ready(home, setting=ON):
+    """As `compute up` leaves the folder of the leases, and with the setting."""
+    assert fileio.restrict_to_owner(home / ".dot_bridge/env")
+    (home / "config.toml").write_text(setting)
+    return home
 
 
 def wait_for(check, seconds=20):
@@ -61,7 +73,7 @@ def echo(peer, sock):
 def held(standing, peer):  # noqa: F811
     """A running helper for the machine of `portal`. `ready` waits until connection number N waits there."""
     home, handle = standing
-    seen = SimpleNamespace(home=home, handle=handle, processes=[])
+    seen = SimpleNamespace(home=ready(home), handle=handle, processes=[])
 
     def start(portal, ready=1):
         seen.portal = portal
@@ -282,8 +294,7 @@ def desk(lease, monkeypatch):  # noqa: F811
     """A helper in this process whose portal opens `Waiting` ones, and a counted proof."""
     proven(lease, 5)
     seen = SimpleNamespace(m=lease.m, opened=[], login="key-1", works=True)
-    seen.helper = spare.Helper(lease.m.home, lambda: lease.m)
-    seen.helper.used[HANDLE] = time.time()
+    seen.helper = spare.Helper(ready(lease.m.home), lambda: lease.m)
 
     def portal_socket(*args, ahead, **options):
         assert ahead
@@ -308,7 +319,25 @@ def desk(lease, monkeypatch):  # noqa: F811
 
     seen.look, seen.change = look, change
     seen.ask = lambda verb="proxy", token=None: seen.helper.decide(verb, HANDLE + ".dbr", token)[0]
+    assert seen.ask() is False  # The first login. Nothing waits yet.
+    seen.helper.wake.clear()
     return seen
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock of the PC and the one that only counts, both moved by hand."""
+    moved = SimpleNamespace(wall=0, steady=0)
+    wall, steady = time.time, time.monotonic
+    monkeypatch.setattr(time, "time", lambda: wall() + moved.wall)
+    monkeypatch.setattr(time, "monotonic", lambda: steady() + moved.steady)
+
+    def go(seconds):
+        moved.wall += seconds
+        moved.steady += seconds
+
+    moved.go = go
+    return moved
 
 
 def test_a_login_that_waits_no_more_costs_nothing(desk):
@@ -371,8 +400,8 @@ def test_a_pass_that_checks_one_route_gets_no_other_connection(desk, kind, gets)
     assert desk.ask(token=token) is gets
 
 
-@pytest.mark.parametrize("why", ["time", "lease", "off", "setting", "other version"])
-def test_nothing_waits_when_nobody_needs_it(desk, why):
+@pytest.mark.parametrize("why", ["time", "lease", "off", "setting", "other version", "the bridge was removed"])
+def test_nothing_waits_when_nobody_needs_it(desk, monkeypatch, why):
     assert desk.look()
     if why == "time":
         desk.helper.used[HANDLE] -= spare.KEEP_S
@@ -382,7 +411,9 @@ def test_nothing_waits_when_nobody_needs_it(desk, why):
     elif why == "off":
         switch.command(desk.m.home, "off")
     elif why == "setting":
-        (desk.m.home / "config.toml").write_text("[dot_bridge.compute]\nopen_ahead = false\n")
+        (desk.m.home / "config.toml").write_text(OFF)
+    elif why == "the bridge was removed":
+        monkeypatch.setattr(spare, "__file__", str(desk.m.home / "gone.py"))
     else:
         desk.helper.ending = True
     assert desk.look() is False and desk.opened[0].ended.wait(5)
@@ -424,17 +455,15 @@ def test_a_fault_is_not_repeated_at_once(desk, monkeypatch):
     assert failing.call_count == 1
 
 
-def test_a_pc_that_slept_has_no_connection_left(desk, monkeypatch):
+def test_a_pc_that_slept_has_no_connection_left(desk, clock):
     desk.look()
-    now = [time.time()]
-    monkeypatch.setattr(spare.time, "time", lambda: now[0])
 
     class Server:
         turns = 0
 
         def accept(self):
             self.turns += 1
-            now[0] += 1 if self.turns != 2 else 300
+            clock.go(1 if self.turns != 2 else 300)
             raise TimeoutError
 
     server = Server()
@@ -442,24 +471,123 @@ def test_a_pc_that_slept_has_no_connection_left(desk, monkeypatch):
     assert desk.opened[0].ended.wait(5)
 
 
+def test_a_clock_that_goes_back_keeps_no_helper(desk, clock):
+    """The clock of a PC can be hours ahead until it is set. The helper has to end as long after the last login."""
+
+    class Server:
+        turns = 0
+
+        def accept(self):
+            self.turns += 1
+            clock.go(1)
+            clock.wall -= 3 * 3600 if self.turns == 3 else 0
+            raise TimeoutError
+
+    server = Server()
+    desk.helper.serve(server, lambda: server.turns > 2 * spare.KEEP_S)
+    assert server.turns < spare.KEEP_S + 60
+
+
+@pytest.mark.parametrize("what", ["the lease ended", "it was refused", "the machine started again"])
+def test_what_changes_while_a_login_asks_counts(desk, monkeypatch, what):
+    """The helper had read the record before that, and gave the login a machine that was somebody else's or none."""
+    desk.look()
+    refuse = switch.refuse
+
+    def meanwhile(home):
+        refuse(home)
+        row = desk.m.record(HANDLE)
+        if what == "the lease ended":
+            row["state"] = "cleanup_pending"
+        elif what == "it was refused":
+            row["compute"]["admission_revision"] = 7
+            del row["compute"]["proof"]
+        else:
+            row["compute"]["ssh"]["boot_id"] = row["compute"]["proof"]["boot_id"] = "boot-2"
+        desk.m._store(HANDLE, row)
+
+    monkeypatch.setattr(switch, "refuse", meanwhile)
+    with pytest.raises(BridgeError) if what == "the lease ended" else nullcontext():
+        assert desk.ask() is False
+    assert desk.opened[0].ended.wait(5) and desk.helper.carried == 0
+
+
+def test_without_an_account_nothing_fits(desk, monkeypatch):
+    """Nobody then and nobody now is not the same account."""
+    monkeypatch.setattr("dot_bridge.compute_portal.KeptSession._login", Mock(side_effect=AuthError("Signed out.")))
+    desk.look()
+    assert desk.ask() is False and desk.opened[0].ended.wait(5)
+
+
+def test_the_helper_extends_no_lease(desk, lease, monkeypatch):  # noqa: F811
+    """That time costs the user. 20 minutes are left of a lease that is kept, so the timer would renew it now."""
+    m, sent, grant = desk.m, [], int(time.time()) + 1200
+    portal = {"containerPort": 8080, "protocol": "PORTAL_PROTOCOL_HTTP", "url": ORIGIN}
+    portal["access"] = {"scope": "PORTAL_SCOPE_OWNER"}
+
+    def unary(method, request, **options):
+        name = method.partition("/")[2]
+        sent.append(name)
+        answers = {"ReadEnvironmentSpec": spec(m.record(HANDLE), grant), "ResumeManagedEnvironment": {}}
+        return {**answers, "ListPortals": {"portals": {"values": [portal]}}}[name]
+
+    m.asb.unary.side_effect = unary
+    monkeypatch.setattr(admission, "live_proof", LIVE_PROOF)
+    host = compute_keys.fingerprint(m.record(HANDLE)["compute"]["ssh"]["host_key"])
+    monkeypatch.setattr(session, "identity", lambda *args: {"boot_id": "boot-1", "host_fingerprint": host})
+    monkeypatch.setattr("dot_bridge.compute_draft.lease_manifest", Mock())
+    proof = m.record(HANDLE)["compute"]["proof"]
+    for age in (130, 400):  # Old enough for a new one, and too old for any login.
+        old = {**proof, "wall": time.time() - age, "mono": time.monotonic() - age}
+        desk.change(proof=old, grant=grant, keep={"until": None}, ttl_seconds=7200)
+        desk.look()
+        assert admission.proof_age(m.record(HANDLE)["compute"]) < 5
+    assert set(sent) == {"ReadEnvironmentSpec", "ListPortals"} and m.record(HANDLE)["compute"]["grant"] == grant
+    assert {call[0] for call in m.service.method_calls} <= {"status", "execute", "read_file"}
+    grant += 9000
+    assert lifecycle.renew(m, HANDLE) and "ResumeManagedEnvironment" in sent  # That is how it would look.
+
+
+def test_a_release_that_was_removed_ends_the_helper(desk, monkeypatch):
+    """An update removes the files of a release, and an import of the helper then fails."""
+    monkeypatch.setitem(sys.modules, "dot_bridge.compute_portal", None)
+    assert desk.look() is True
+    desk.helper.used[HANDLE] -= spare.KEEP_S
+    assert desk.look() is False
+
+
+def test_the_helper_of_a_replaced_home_leaves_the_new_door(standing, monkeypatch):  # noqa: F811
+    home, handle = ready(standing[0]), standing[1]
+    monkeypatch.setattr(spare.Helper, "serve", lambda self, server, gone: spare.door(home).write_text("1 ff"))
+    spare.run(home, handle)
+    assert spare.door(home).read_text() == "1 ff"
+
+
 # --- the door -------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("who", ["this version", "a wrong secret", "another version"])
+@pytest.mark.parametrize(
+    "who", ["this version", "a wrong secret", "old words", "words of the helper", "another version"]
+)
 def test_only_who_knows_the_secret_gets_an_answer(desk, who):
     desk.look()
     ends = socket.socketpair()
     build = "another one" if who == "another version" else ask.BUILD
     secret = "00" * 32 if who == "a wrong secret" else desk.helper.secret
-    ends[0].sendall(ask.frame(ask.TALK, ask.pack(secret, "once", "known-host", HANDLE, "", build)))
-    desk.helper.answer(ends[1])
+    threading.Thread(target=desk.helper.answer, args=(ends[1],), daemon=True).start()
     with ends[0]:
-        if who == "a wrong secret":
+        ends[0].sendall(ask.frame(ask.TALK, b"once"))
+        name, same, its = ask.unpack(desk.helper.secret, ask.read_frame(ends[0])[1])
+        assert (name, same) == ("helper", "once")
+        name = "helper" if who == "words of the helper" else "login"
+        its = "00" * 16 if who == "old words" else its
+        ends[0].sendall(ask.frame(ask.TALK, ask.pack(secret, name, its, "known-host", HANDLE, "", build)))
+        if who not in ("this version", "another version"):
             assert ends[0].recv(9) == b""
             return
         kind, said = ask.read_frame(ends[0])
-    once, answer, text = ask.unpack(desk.helper.secret, said)
-    assert (kind, once) == (ask.TALK, "once")
+    name, once, answer, text = ask.unpack(desk.helper.secret, said)
+    assert (kind, name, once) == (ask.TALK, "answer", "once")
     assert (answer, text[:48]) == (("yes", HANDLE + " ssh-ed25519") if who == "this version" else ("no", ""))
     # The next login of the other version starts its own helper as soon as this one has gone.
     assert desk.look() is (who == "this version")
@@ -477,38 +605,259 @@ def test_a_stranger_cannot_fill_the_memory_of_the_helper(desk):
         assert not reader.is_alive() and time.monotonic() - begun < ask.WAIT_S / 2
 
 
-def test_a_fault_of_the_records_ends_no_login(desk, monkeypatch):
+def test_a_slow_stranger_is_cut_off(desk):
+    """A time limit that began again with each byte let one hold a thread for hours."""
+    ends = socket.socketpair()
+    reader = threading.Thread(target=desk.helper.answer, args=(ends[1],), daemon=True)
+    begun = time.monotonic()
+    reader.start()
+    with ends[0], suppress(OSError):
+        for byte in bytes([ask.TALK]) + (4096).to_bytes(4, "big") + bytes(35):
+            ends[0].sendall(bytes([byte]))
+            time.sleep(0.1)
+            if not reader.is_alive():
+                break
+    assert not reader.is_alive() and time.monotonic() - begun < 4 * ask.WAIT_S
+
+
+@pytest.fixture
+def served(desk):
+    """The helper serves its real door, in a thread."""
+    over = threading.Event()
+    with spare.listen(desk.m.home) as server:
+        server.settimeout(0.2)
+        desk.serving = threading.Thread(target=desk.helper.serve, args=(server, over.is_set), daemon=True)
+        desk.serving.start()
+
+        def connect():
+            sock = socket.socket(socket.AF_INET if os.name == "nt" else socket.AF_UNIX)
+            sock.settimeout(5)
+            if os.name == "nt":
+                sock.connect(server.getsockname())
+            else:
+                ask.reach(str(desk.m.home), sock.connect)
+            return sock
+
+        desk.connect = connect
+        yield desk
+        over.set()
+        desk.helper.wake.set()
+        desk.serving.join(10)
+
+
+def test_only_so_many_strangers_get_a_thread(served):
+    before = threading.active_count()
+    strangers = [served.connect() for _ in range(3 * spare.ASKING)]
+    most = 0
+    for one in strangers:
+        most = max(most, threading.active_count() - before)
+        assert one.recv(1) == b""  # Nobody answers to a stranger who says nothing.
+        one.close()
+    assert most <= spare.ASKING + 2 and served.serving.is_alive()
+
+
+def test_a_process_without_room_for_a_thread_goes_on(served, monkeypatch):
+    """The end of this loop ends every login that the helper carries."""
+    start, refused = threading.Thread.start, []
+
+    def full(thread):
+        if getattr(thread, "_target", None) == served.helper.answer:
+            refused.append(thread)
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", full)
+    for turn in (1, 2):
+        with served.connect() as one:
+            assert one.recv(1) == b"" and len(refused) == turn and served.serving.is_alive()
+
+
+def test_a_fault_of_the_records_ends_no_login(desk, clock, monkeypatch):
     monkeypatch.setattr(desk.helper, "look", Mock(side_effect=KeyError("a machine without a portal")))
-    now = [time.time()]
-    monkeypatch.setattr(spare.time, "time", lambda: now[0])
+    begun = time.monotonic()
 
     class Server:
         def accept(self):
-            now[0] += 1
-            if now[0] > desk.helper.used[HANDLE] + spare.KEEP_S + 60:
+            clock.go(1)
+            if time.monotonic() > begun + spare.KEEP_S + 60:
                 desk.helper.carried = 0  # The last one is over, and nobody came since.
             raise TimeoutError
 
     desk.helper.carried = 1
     desk.helper.serve(Server(), lambda: False)
-    assert now[0] > desk.helper.used[HANDLE] + spare.KEEP_S + 60 and desk.helper.look.call_count > 100
+    assert time.monotonic() > begun + spare.KEEP_S + 60 and desk.helper.look.call_count > 100
 
 
-def test_a_door_of_somebody_else_is_no_helper(desk, monkeypatch):
-    """After a restart of the PC another program can listen on that port. It cannot know the secret."""
-    home = desk.m.home
-    with spare.listen(home) as server:
+@pytest.fixture
+def stranger(desk, monkeypatch):
+    """Another program behind the door of a helper that was killed, and a login that has a ticket. `came`: what it
+    gets from each login."""
+    seen = SimpleNamespace(home=desk.m.home, came=[], secret="11" * 32, says=lambda sock: None)
+    monkeypatch.setenv(ask.TICKET, "the-ticket")
 
-        def pretend():
-            sock, _ = server.accept()
-            with sock:
-                once = sock.recv(8192)[5:].decode().split("\n")[0]
-                sock.sendall(ask.frame(ask.TALK, ask.pack("00" * 32, once, "yes", "forged key")))
+    def serve():
+        with suppress(OSError):
+            while True:
+                sock, _ = server.accept()
+                sock.settimeout(5)
+                with sock, suppress(OSError):
+                    seen.came.append(sock.recv(8192))
+                    seen.says(sock)
+                    while more := sock.recv(8192):
+                        seen.came[-1] += more
 
-        threading.Thread(target=pretend, daemon=True).start()
+    def login():
+        return ask.login(["--codex-home", str(seen.home), "compute", "known-host", HANDLE])
+
+    with spare.listen(seen.home) as server:
         port = server.getsockname()[1] if os.name == "nt" else 0
-        spare.door(home).write_text(f"{port} {'11' * 32}")
-        assert ask.login(["--codex-home", str(home), "compute", "known-host", HANDLE]) is None
+        fileio.atomic_write_bytes(spare.door(seen.home), f"{port} {seen.secret}".encode(), require_private=True)
+        threading.Thread(target=serve, daemon=True).start()
+        seen.login = login
+        yield seen
+
+
+@pytest.mark.parametrize("answer", ["none", "with a wrong secret", "an old one", "one byte after another"])
+def test_a_stranger_behind_the_door_learns_nothing(stranger, answer):
+    """The ticket opens a session of this lease. It had been in the first words of each login."""
+
+    def says(sock):
+        once = stranger.came[-1][5:].decode().split("\n")[0]
+        if answer == "with a wrong secret":
+            sock.sendall(ask.frame(ask.TALK, ask.pack("00" * 32, "helper", once, "its")))
+        elif answer == "an old one":
+            sock.sendall(ask.frame(ask.TALK, ask.pack(stranger.secret, "helper", "00" * 16, "its")))
+        elif answer != "none":
+            for byte in bytes([ask.TALK, 0, 0, 0, 40]) + bytes(35):
+                sock.sendall(bytes([byte]))
+                time.sleep(0.1)
+
+    stranger.says = says
+    begun = time.monotonic()
+    assert stranger.login() is None and time.monotonic() - begun < 3 * ask.WAIT_S
+    wait_for(lambda: stranger.came)
+    assert b"the-ticket" not in stranger.came[0] and HANDLE.encode() not in stranger.came[0]
+
+
+def opened_to_others(path, *, readers=False):
+    if os.name == "nt":
+        rights = "R" if readers else "M"
+        inside = "(OI)(CI)" if path.is_dir() else ""
+        done = subprocess.run(["icacls", str(path), "/grant", f"*S-1-1-0:{inside}{rights}"], capture_output=True)
+        assert done.returncode == 0, done.stdout
+    else:
+        path.chmod(path.stat().st_mode | (0o004 if readers else 0o002))
+
+
+@pytest.mark.parametrize("what", [None, "the home", "the bridge", "the leases", "the door", "a link"])
+def test_where_others_can_write_there_is_no_helper(stranger, monkeypatch, what):
+    """Somebody else could put his own door there, and would then answer for the machine, with a key of his own."""
+    home = stranger.home
+    folder = home / ".dot_bridge/env"
+    paths = {"the home": home, "the bridge": folder.parent, "the leases": folder, "the door": spare.door(home)}
+    if what in paths:
+        opened_to_others(paths[what], readers=what == "the door")
+    elif what:
+        folder.rename(home / "elsewhere")
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(home / "elsewhere"), str(folder))
+        else:
+            folder.symlink_to(home / "elsewhere")
+    started = Mock()
+    monkeypatch.setattr(renewal, "start_outside", started)
+    monkeypatch.setattr(spare, "UNITS", home / "no-systemd")
+    monkeypatch.setattr(spare, "START_S", 0)
+    monkeypatch.setattr(spare.Helper, "serve", started.serve)
+    assert stranger.login() is None
+    time.sleep(0.2)
+    assert len(stranger.came) == (what is None)
+    if what != "the door":  # The helper writes a new one.
+        START(home, HANDLE, "boot-1")
+        spare.run(home, HANDLE)
+        assert (started.call_count, started.serve.call_count) == ((1, 1) if what is None else (0, 0))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such group.")
+def test_the_group_that_only_this_user_is_in_is_nobody_else(tmp_path):
+    """Under the usual umask of Ubuntu every home of a program is 0775."""
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    ready(tmp_path)
+    for path in (tmp_path, tmp_path / ".dot_bridge"):
+        path.chmod(0o775)
+    assert ask.private(str(tmp_path))
+    (tmp_path / ".dot_bridge/env").chmod(0o770)
+    assert not ask.private(str(tmp_path))
+
+
+SETTINGS = {
+    ON: True,
+    OFF: False,
+    "[dot_bridge.compute]\r\nopen_ahead=false# not here\r\n": False,
+    "dot_bridge.compute.open_ahead = false\n": False,
+    "[dot_bridge]\ncompute = { bulk_route = 'portal', open_ahead = true }\n": True,
+    '[dot_bridge.compute]\n"open_ahead" = false\n': False,
+    "[dot_bridge.compute]\n# open_ahead = false\nopen_ahead = true\n": True,
+    "[dot_bridge.compute]\n# open_ahead = true\nopen_ahead = false\n": False,
+}
+
+
+@pytest.mark.parametrize("text", SETTINGS)
+def test_the_quick_look_and_the_helper_read_the_same_setting(tmp_path, text):
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    ready(tmp_path, text)
+    assert ask.opens_ahead(tmp_path) is spare.wanted(tmp_path) is SETTINGS[text]
+
+
+def test_a_helper_that_is_switched_off_is_not_asked(stranger):
+    """One that was killed leaves its door, and nobody would come to replace it."""
+    (stranger.home / "config.toml").write_text(OFF)
+    assert stranger.login() is None
+    time.sleep(0.2)
+    assert not stranger.came
+
+
+@pytest.mark.parametrize("setting, loaded", [(ON, True), (OFF, False)])
+def test_a_login_loads_nothing_of_a_helper_that_is_off(standing, setting, loaded):  # noqa: F811
+    home, handle = ready(standing[0], setting), standing[1]
+    code = (
+        "import os, subprocess, sys; from dot_bridge import compute_transport as t; subprocess.Popen = None; "
+        "socket = type('Socket', (), {'wait_ahead': 1, 'close': lambda self: None}); "
+        "t.portal_socket = lambda *a, **k: socket(); "
+        "t.pump = lambda *a: (print(*sys.modules, flush=True), os._exit(0)); "
+        f"sys.argv = ['dot_bridge', '--codex-home', {str(home)!r}, 'compute', 'proxy', {handle!r}]; "
+        "from dot_bridge.__main__ import run; run()"
+    )
+    env = {**os.environ, "PYTHONPATH": str(SRC)}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60)
+    assert "dot_bridge.compute_admission" in done.stdout.split(), done.stderr
+    assert ("dot_bridge.compute_spare" in done.stdout.split()) is loaded
+    if not loaded:
+        assert not list(home.glob(".dot_bridge/env/compute-spare*"))
+
+
+def test_a_home_that_is_gone_is_not_made_again(tmp_path):
+    spare.run(tmp_path / "gone", HANDLE)
+    assert not (tmp_path / "gone").exists()
+
+
+def test_warnings_do_not_make_the_wait_longer(monkeypatch):
+    """Each word of the helper began the wait for the machine again."""
+    here, there = socket.socketpair()
+    monkeypatch.setattr(ask, "stdio", lambda: (io.BytesIO(b"hello"), io.BytesIO()))
+    monkeypatch.setattr(ask, "left", None)
+
+    def warns():
+        with there, suppress(OSError):
+            for _ in range(20):
+                there.sendall(ask.frame(ask.SAY, b"The lease ends soon."))
+                time.sleep(0.3)
+
+    threading.Thread(target=warns, daemon=True).start()
+    begun = time.monotonic()
+    assert ask.carry(here) is None and time.monotonic() - begun < ask.FIRST_S + 1
+    assert ask.left.read(9) == b"hello"
 
 
 @pytest.mark.parametrize(
@@ -549,7 +898,7 @@ def test_after_an_update_the_selected_release_asks_the_helper(tmp_path, monkeypa
 # --- the start ------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("why", [None, "it runs", "older portal", "older portal, new boot", "off"])
+@pytest.mark.parametrize("why", [None, "it runs", "older portal", "older portal, new boot", "off", "macOS"])
 def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
     monkeypatch.undo()
     home, started = desk.m.home, Mock()
@@ -560,7 +909,9 @@ def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
     if why and why.startswith("older portal"):
         spare.door(home).write_text(json.dumps({"none": {HANDLE: "boot-1"}}))
     if why == "off":
-        (home / "config.toml").write_text("[dot_bridge.compute]\nopen_ahead = false\n")
+        (home / "config.toml").write_text(OFF)
+    if why == "macOS":  # Nobody has tried it there.
+        monkeypatch.setattr(sys, "platform", "darwin")
     with spare.lock(home) if why == "it runs" else nullcontext():
         spare.start(home, HANDLE, "boot-2" if why == "older portal, new boot" else "boot-1")
     assert started.call_count == (why in (None, "older portal, new boot"))

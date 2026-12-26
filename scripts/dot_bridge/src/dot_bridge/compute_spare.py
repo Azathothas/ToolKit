@@ -10,8 +10,8 @@ for that: a login that needs more than a standing proof goes its own way.
 All logins of a profile live in this one process. So it runs only where the end of the program that happened to start
 it cannot end it (`start`). Else there is no helper, and each login dials for itself.
 
-It ends KEEP_S after the last login, with the last one that it carries, and with its home. `open_ahead = false` under
-[dot_bridge.compute] in config.toml turns it off.
+It ends KEEP_S after the last login, with the last one that it carries, with its home and with its program.
+`open_ahead = false` under [dot_bridge.compute] in config.toml turns it off.
 """
 
 import contextvars
@@ -40,13 +40,14 @@ from . import (
     renewal,
 )
 from .compute_ask import DATA, END, SAY, TALK, frame, pack, read_frame, unpack
-from .fileio import atomic_write_text
+from .fileio import atomic_write_bytes
 
 KEEP_S = 600
 LOOK_S = 5
 PROVE_S = 120  # A standing proof counts for 180 s, and a new one takes about 4 s.
 QUIET_S = 45  # podportal pings each 20 s. After this long without one the connection can be dead.
 AGAIN_S = 60  # After a fault.
+ASKING = 32  # So many can ask at the same moment. The next one dials for itself.
 SETUP_S = 120
 START_S = 3  # Until a new helper has its lock.
 UNITS = Path("/proc/self/cgroup")
@@ -54,6 +55,10 @@ UNITS = Path("/proc/self/cgroup")
 
 def door(home):
     return home / ".dot_bridge/env/compute-spare.door"
+
+
+def publish(home, text):
+    atomic_write_bytes(door(home), text.encode(), require_private=True)
 
 
 def lock(home, name="lock"):
@@ -66,13 +71,16 @@ def without(home):
 
 
 def wanted(home):
+    """Not on macOS, where nobody has tried it, and not where somebody else could put a door of his own."""
     import tomllib
 
+    if sys.platform == "darwin" or not compute_ask.private(str(home)):
+        return False
     try:
         settings = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
-        return settings.get("dot_bridge", {}).get("compute", {}).get("open_ahead", True) is not False
+        return settings.get("dot_bridge", {}).get("compute", {}).get("open_ahead", compute_ask.OPEN_AHEAD) is True
     except FileNotFoundError:
-        return True
+        return compute_ask.OPEN_AHEAD
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -147,31 +155,55 @@ class Helper:
         self.lock, self.wake = threading.Lock(), threading.Event()
         self.used, self.spares, self.later, self.none = {}, {}, {}, {}
         self.busy, self.carried, self.ending = set(), 0, False
+        self.asking = threading.Semaphore(ASKING)
 
     # --- a login asks ---------------------------------------------------------------------------------------------
 
+    def receive(self, sock):
+        """Whoever asks gets a thread. Only so many: on Windows every program of this PC can reach the port, and all
+        logins of the profile live in this process."""
+        if self.asking.acquire(blocking=False):
+            try:
+                threading.Thread(target=self.answer, args=(sock,), daemon=True).start()
+                return
+            except RuntimeError:  # There can be no more threads.
+                self.asking.release()
+        sock.close()
+
     def answer(self, sock):
         with sock, suppress(OSError, ValueError, TypeError):
-            sock.settimeout(compute_ask.WAIT_S)
-            once, verb, host, token, build = unpack(self.secret, read_frame(sock, compute_ask.MOST)[1])
-            yes, text, login = False, "", None
-            if build != compute_ask.BUILD:
-                self.ending = True  # The next login of the other version starts its own helper.
-            else:
-                with suppress(Exception):  # The login asks again by itself, and says what is wrong.
-                    yes, text, login = self.decide(verb, host, token)
-            said = pack(self.secret, once, "yes" if yes else "no", text)
+            try:
+                said, login = self.hear(sock)
+            finally:
+                self.asking.release()
             if login:
                 self.carry(Wire(sock), said, *login)
             else:
                 Wire(sock).put(TALK, said)
+
+    def hear(self, sock):
+        """The answer to one login, and what `carry` needs if it gets the connection."""
+        sock.settimeout(compute_ask.WAIT_S)
+        until = time.monotonic() + compute_ask.WAIT_S
+        once, its = read_frame(sock, compute_ask.MOST, until)[1].decode(), secrets.token_hex(16)
+        Wire(sock).put(TALK, pack(self.secret, "helper", once, its))
+        who, same, *asked, build = unpack(self.secret, read_frame(sock, compute_ask.MOST, until)[1])
+        if (who, same) != ("login", its):
+            raise ValueError
+        yes, text, login = False, "", None
+        if build != compute_ask.BUILD:
+            self.ending = True  # The next login of the other version starts its own helper.
+        else:
+            with suppress(Exception):  # The login asks again by itself, and says what is wrong.
+                yes, text, login = self.decide(*asked)
+        return pack(self.secret, "answer", once, "yes" if yes else "no", text), login
 
     def decide(self, verb, host, token):
         return contextvars.copy_context().run(self._decide, verb, host, token)
 
     def _decide(self, verb, host, token):
         from .compute_admission import authorize, ticket_entry
-        from .compute_session import known_host
+        from .compute_session import pinned_line
 
         # The ticket of the login, for this decision only.
         registry.inputs.set({**registry.process.copy(), **({compute_ask.TICKET: token} if token else {})})
@@ -180,23 +212,30 @@ class Helper:
         if worker is None:
             return False, "", None
         if verb == "known-host":
-            return True, known_host(manager, host), None
+            return True, pinned_line(manager, host, worker, row), None
         member = row["compute"]
         if (ticket_entry(member, token) or {}).get("kind") not in (None, "session"):
             return False, "", None
-        compute_switch.refuse(self.home)
-        now = self.identity(manager, row)
+        threading.Thread(target=compute_maintenance.ensure_for_leases, args=(manager,), daemon=True).start()
         with self.lock:
-            self.used[worker] = time.time()
+            self.used[worker] = time.monotonic()
             ws, opened_for = self.spares.pop(worker, (None, None))
         self.wake.set()
-        threading.Thread(target=compute_maintenance.ensure_for_leases, args=(manager,), daemon=True).start()
         if ws is None:
             return False, "", None
-        if not ws.fresh(QUIET_S) or opened_for != now:
+        try:
+            compute_platform.portal_works(manager, worker, member)
+            compute_switch.refuse(self.home)
+            # Once more, with the record of this moment: now nobody else can get the connection, and since the first
+            # look the lease can have ended, or its machine or the account can be another one.
+            same, row = authorize(manager, host, purpose=verb, live=False) or (None, None)
+            fits = same == worker and self.fits(ws, opened_for, self.identity(manager, row))
+        except BaseException:
+            self.close(ws)
+            raise
+        if not fits:
             self.close(ws)
             return False, "", None
-        compute_platform.portal_works(manager, worker, member)
         with self.lock:
             self.carried += 1
         return True, "", (ws, manager, worker, "ttl_seconds" in member and not token)
@@ -220,6 +259,8 @@ class Helper:
             wire.sock.settimeout(LOOK_S)
             while wire.sock.recv(compute_ask.CHUNK):
                 pass
+        except RuntimeError:  # There can be no more threads. The login goes its own way.
+            self.close(ws)
         finally:
             with self.lock:
                 self.carried -= 1
@@ -239,12 +280,20 @@ class Helper:
         return login, *map(info.get, ("origin", "host_key", "boot_id")), member.get("admission_revision", 0)
 
     @staticmethod
+    def fits(ws, opened_for, now):
+        """Without a login nothing fits, or two times nobody would be the same account."""
+        return ws.fresh(QUIET_S) and now[0] is not None and opened_for == now
+
+    @staticmethod
     def close(ws):
         def end():
             ws.close()
             ws.stop()
 
-        threading.Thread(target=end, daemon=True).start()
+        try:
+            threading.Thread(target=end, daemon=True).start()
+        except RuntimeError:  # There can be no more threads.
+            end()
 
     def drop(self, keep=()):
         with self.lock:
@@ -254,16 +303,22 @@ class Helper:
 
     def look(self):
         """Keep one connection for each machine in use. False: nobody needs the helper any more."""
-        now, manager = time.time(), self.manager()
+        now, manager = time.monotonic(), self.manager()
         rows = {}
+        if not Path(__file__).is_file():
+            self.ending = True  # The bridge was removed.
         if not (self.ending or compute_switch.is_off(self.home)) and wanted(self.home):
-            rows = {w: row for w, row in manager.records(errors={}).items() if now - self.used.get(w, 0) < KEEP_S}
+            used = {worker for worker, at in self.used.items() if now - at < KEEP_S}
+            rows = {worker: row for worker, row in manager.records(errors={}).items() if worker in used}
             rows = {w: row for w, row in rows.items() if row.get("state") == "running" and not self.old(w, row)}
         self.drop(keep=rows)
         for worker, row in rows.items():
             if worker not in self.busy and now >= self.later.get(worker, 0) and not self.good(manager, worker, row):
                 self.busy.add(worker)
-                threading.Thread(target=self.prepare, args=(worker,), daemon=True).start()
+                try:
+                    threading.Thread(target=self.prepare, args=(worker,), daemon=True).start()
+                except RuntimeError:  # There can be no more threads.
+                    self.busy.discard(worker)
         return bool(rows or self.carried or self.busy)
 
     def old(self, worker, row):
@@ -274,18 +329,21 @@ class Helper:
         from .compute_admission import proof_age
 
         ws, opened_for = self.spares.get(worker, (None, None))
-        if ws and ws.fresh(QUIET_S) and opened_for == self.identity(manager, row):
+        if ws and self.fits(ws, opened_for, self.identity(manager, row)):
             return proof_age(row["compute"]) < PROVE_S
         self.drop(keep=set(self.spares) - {worker})
         return False
 
     def prepare(self, worker):
-        from .compute_admission import authorize, proof_age, prove
-        from .compute_portal import KeptSession
-        from .compute_session import portal_token
-        from .upstream import request_deadline
+        """Nothing here extends the lease. `prove` reads at the service that the machine is the right one and until when
+        the lease lasts, and writes that down. The lease timer renews, as for every login (compute_lifecycle.renew)."""
+        ws = None
+        try:  # Also around the imports: an update can remove this release, and then the helper has to end.
+            from .compute_admission import authorize, proof_age, prove
+            from .compute_portal import KeptSession
+            from .compute_session import portal_token
+            from .upstream import request_deadline
 
-        try:
             manager = self.manager()
             with request_deadline(time.monotonic() + SETUP_S):
                 _, row = authorize(manager, worker, purpose="proxy")
@@ -302,20 +360,22 @@ class Helper:
             if ws is None:
                 self.none[worker] = row["compute"]["ssh"]["boot_id"]
                 return
-            if opened_for != self.identity(manager, manager.record(worker)):
-                self.close(ws)  # The login was renewed meanwhile, or the machine changed. The next look opens another.
-                return
-            with self.lock:
-                self.spares[worker] = ws, opened_for
+            # Else the login was renewed meanwhile, or the machine changed. The next look opens another.
+            if self.fits(ws, opened_for, self.identity(manager, manager.record(worker))):
+                with self.lock:
+                    self.spares[worker] = ws, opened_for
+                ws = None
         except Exception:  # noqa: BLE001 - the next login finds out by itself
-            self.later[worker] = time.time() + AGAIN_S
+            self.later[worker] = time.monotonic() + AGAIN_S
         finally:
+            if ws:
+                self.close(ws)
             self.busy.discard(worker)
 
     # --- the process ----------------------------------------------------------------------------------------------
 
     def serve(self, server, gone):
-        looked = beat = time.time()
+        looked, beat = time.monotonic(), time.time()
         while True:
             sock = None
             try:
@@ -324,12 +384,12 @@ class Helper:
                 pass
             except OSError:
                 time.sleep(1)  # That client has gone already, or this process has too many files.
-            now = time.time()
-            if not 0 <= now - beat < 3 * LOOK_S:
+            now, clock = time.monotonic(), time.time()
+            if not 0 <= clock - beat < 3 * LOOK_S:
                 self.drop()  # This PC slept. Its connections can be dead without a sign.
-            beat = now
+            beat = clock
             if sock:
-                threading.Thread(target=self.answer, args=(sock,), daemon=True).start()
+                self.receive(sock)
             if now - looked >= LOOK_S or self.wake.is_set():
                 self.wake.clear()
                 looked = now
@@ -346,12 +406,19 @@ class Helper:
 def listen(home):
     if os.name == "nt":
         return socket.create_server(("127.0.0.1", 0))
-    path = compute_ask.address(str(home))
-    with suppress(FileNotFoundError):
-        os.unlink(path)
     server = socket.socket(socket.AF_UNIX)
-    server.bind(path)
-    os.chmod(path, 0o600)
+
+    def bind(path):
+        with suppress(FileNotFoundError):
+            os.unlink(path)
+        server.bind(path)
+        os.chmod(path, 0o600)
+
+    try:
+        compute_ask.reach(str(home), bind)
+    except OSError:
+        server.close()
+        raise
     server.listen(64)
     return server
 
@@ -362,7 +429,7 @@ def run(home, worker):
     from .backend import DotsBackendClient
     from .env_access import Environments
 
-    if not (home / ".dot_bridge/env").is_dir():
+    if not wanted(home):  # Or the home is gone, and the lock would make it again.
         return
     held = lock(home)
     try:
@@ -375,17 +442,21 @@ def run(home, worker):
             helper = Helper(home, lambda: Environments(home, backend, asb))
             server.settimeout(1)
             port = server.getsockname()[1] if os.name == "nt" else 0
-            helper.used[worker] = time.time()
+            helper.used[worker] = time.monotonic()
             with suppress(OSError, ValueError, LookupError, TypeError):
                 helper.none.update(without(home))
             helper.wake.set()
-            atomic_write_text(door(home), f"{port} {helper.secret}", private=True)
+            ours = f"{port} {helper.secret}"
+            publish(home, ours)
             helper.serve(server, compute_maintenance.Home(held).gone)
             helper.drop()
-            if helper.none:
-                atomic_write_text(door(home), json.dumps({"none": helper.none}))
-            else:
-                door(home).unlink(missing_ok=True)
+            # With another door this home is another one by now, and it has a helper of its own.
+            with suppress(OSError):
+                if door(home).read_text(encoding="ascii") == ours:
+                    if helper.none:
+                        publish(home, json.dumps({"none": helper.none}))
+                    else:
+                        door(home).unlink(missing_ok=True)
     finally:
         held.release()
 

@@ -1133,12 +1133,15 @@ def proxy(manager, host, route="auto", *, host_plane=False):
                     evidence.commit_read(manager, worker, row)
         raise
     if route == "auto" and not scoped and hasattr(ws, "wait_ahead"):  # Over the portal.
-        import threading
+        from .compute_ask import opens_ahead
 
-        from . import compute_spare
+        if opens_ahead(manager.home):
+            import threading
 
-        spare = (manager.home, worker, info.get("boot_id"))
-        threading.Thread(target=compute_spare.start, args=spare, daemon=True).start()
+            from . import compute_spare
+
+            spare = (manager.home, worker, info.get("boot_id"))
+            threading.Thread(target=compute_spare.start, args=spare, daemon=True).start()
     with warnings, nullcontext() if scoped else compute_switch.Watch(manager.home, ws) as watch:
         lost = compute_transport.pump(ws, *compute_transport.stdio())
     lost = getattr(watch, "lost", None) or lost
@@ -1154,7 +1157,10 @@ def known_host(manager, host):
     """Body of `compute known-host HOST` (KnownHostsCommand): the pinned lease key, or nothing."""
     from .compute_admission import authorize
 
-    worker, row = authorize(manager, host, purpose="known-host")
+    return pinned_line(manager, host, *authorize(manager, host, purpose="known-host"))
+
+
+def pinned_line(manager, host, worker, row):
     with compute_keys.directory(manager.home, worker) as directory:
         pinned = compute_keys.read_pins(directory).get(worker)
     require(pinned and pinned == row["compute"]["ssh"]["host_key"], "Local SSH pin differs from lease.")

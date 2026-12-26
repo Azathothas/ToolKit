@@ -6,22 +6,26 @@ a yes, and every fault before the first byte of the machine, returns None: then 
 with the bytes that it took from OpenSSH meanwhile. So a connection that is dead without a sign costs FIRST_S.
 
 The helper listens for this user alone: on a socket in the owner-only folder of the leases, or on Windows on a loopback
-port. Both sides prove that they read the secret in that folder.
+port. The secret beside it proves who is who, the helper first: after its crash another program can get that port, and a
+login brings its ticket along.
 """
 
 import os
 import sys
 import threading
+import time
 
 from . import __version__
+from .owner_only import shared
 from .registry import process as bridge_env
 
-WAIT_S = 0.5  # For the answer of the helper, which asks nobody.
-FIRST_S = 1.5  # For the first byte of the machine, which is one round trip away: 0.3 s in 160 logins (MEASURED).
+WAIT_S = 0.5  # For the whole answer of the helper, which asks nobody.
+FIRST_S = 1.5  # Until the first byte of the machine, one round trip away: 0.3 s in 160 logins (MEASURED).
 CHUNK = 65536
 TALK, DATA, SAY, END = range(4)
-MOST = 8192  # Until the other side has proven itself. On Windows every program of this PC can reach the port.
+MOST = 8192  # Until the other side has proven who it is. On Windows every program of this PC can reach the port.
 BUILD = f"{__version__} {os.path.dirname(os.path.abspath(__file__))}"
+OPEN_AHEAD = True  # `open_ahead` under [dot_bridge.compute] in config.toml, if it does not say.
 TICKET = "DOT_BRIDGE_COMPUTE_TICKET"
 RETRY = 75  # As in compute_session.
 left = None  # What a login that goes on without the helper reads first.
@@ -31,12 +35,43 @@ def folder(home):
     return os.path.join(home, ".dot_bridge", "env")
 
 
-def address(home):
-    """The socket of the helper. Its path can have 107 bytes, and a profile can lie deeper."""
+def opens_ahead(home):
+    """A quick look, because the parser takes 20 ms. compute_spare.wanted reads the setting itself."""
+    try:
+        with open(os.path.join(home, "config.toml"), "rb") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        return OPEN_AHEAD
+    for line in lines:
+        before, name, after = line.partition(b"open_ahead")
+        value = after.lstrip(b"\"' \t=")
+        if name and b"#" not in before and value.startswith((b"true", b"false")):
+            return value.startswith(b"true")
+    return OPEN_AHEAD
+
+
+def private(home):
+    """Nobody else can put a door of his own into this home. Else there is no helper, and no login asks one."""
+    try:
+        return not (
+            shared(os.path.realpath(home), readers=False)
+            or shared(os.path.join(home, ".dot_bridge"), readers=False)
+            or shared(folder(home))
+        )
+    except OSError:
+        return False
+
+
+def reach(home, use):
+    """`use` the socket of the helper. Its path can have 107 bytes, and a profile can lie deeper."""
     path = os.path.join(folder(home), "compute-spare.sock")
-    if len(os.fsencode(path)) > 100:
-        path = f"/proc/self/fd/{os.open(folder(home), os.O_RDONLY)}/compute-spare.sock"
-    return path
+    if len(os.fsencode(path)) <= 100:
+        return use(path)
+    place = os.open(folder(home), os.O_RDONLY)
+    try:
+        return use(f"/proc/self/fd/{place}/compute-spare.sock")
+    finally:
+        os.close(place)
 
 
 def pack(secret, *words):
@@ -60,10 +95,17 @@ def frame(kind, data):
     return bytes([kind]) + len(data).to_bytes(4, "big") + data
 
 
-def read_frame(sock, most=None):
+def read_frame(sock, most=None, until=None):
+    """`until`: the end of the time for all of it. A time limit of the socket begins again with each byte."""
+    import select
+
     def exactly(count):
         data = bytearray()
         while len(data) < count:
+            if until is not None:
+                rest = until - time.monotonic()
+                if rest <= 0 or not select.select([sock], [], [], rest)[0]:
+                    raise TimeoutError
             try:
                 part = sock.recv(min(count - len(data), 1 << 20))
             except ConnectionError:
@@ -148,17 +190,27 @@ def ask(home, verb, host):
     import socket
 
     with open(os.path.join(folder(home), "compute-spare.door"), encoding="ascii") as stream:
+        if not opens_ahead(home) or not private(home) or shared(stream.fileno()):
+            raise PermissionError
         port, secret = stream.read().split()
+    until = time.monotonic() + WAIT_S
     sock = socket.socket(socket.AF_INET if os.name == "nt" else socket.AF_UNIX)
     try:
         sock.settimeout(WAIT_S)
-        sock.connect(("127.0.0.1", int(port)) if os.name == "nt" else address(home))
         if os.name == "nt":
+            sock.connect(("127.0.0.1", int(port)))
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        else:
+            reach(home, sock.connect)
+        # Each side answers to a new number of the other one, and says who it is, so no old or own word fits.
         once = os.urandom(16).hex()
-        sock.sendall(frame(TALK, pack(secret, once, verb, host, bridge_env.get(TICKET) or "", BUILD)))
-        same, answer, text = unpack(secret, read_frame(sock, MOST)[1])
-        if (same, answer) != (once, "yes"):
+        sock.sendall(frame(TALK, once.encode()))
+        who, same, its = unpack(secret, read_frame(sock, MOST, until)[1])
+        if (who, same) != ("helper", once):
+            raise ValueError
+        sock.sendall(frame(TALK, pack(secret, "login", its, verb, host, bridge_env.get(TICKET) or "", BUILD)))
+        who, same, answer, text = unpack(secret, read_frame(sock, MOST, until)[1])
+        if (who, same, answer) != ("answer", once, "yes"):
             raise ValueError
         return sock, text
     except BaseException:
@@ -170,26 +222,27 @@ def carry(sock):
     """The exit code, or None if no byte of the machine came."""
     global left
     source, sink = stdio()
+    sock.settimeout(None)  # What is sent arrives as a whole, or the connection is broken.
     stdin, code = Stdin(source, sock), 0
-    sock.settimeout(FIRST_S)
+    until = time.monotonic() + FIRST_S
     try:
         while True:
-            kind, data = read_frame(sock)
+            kind, data = read_frame(sock, until=until)
             if kind == SAY:
                 print(data.decode(), file=sys.stderr, flush=True)
                 continue
             if kind != DATA:
                 raise ConnectionError(data.decode())
-            if stdin.kept is not None:
+            if until is not None:
                 stdin.answered()
-                sock.settimeout(None)
+                until = None
             try:
                 sink.write(data)
                 sink.flush()
             except (OSError, ValueError):
                 return 0  # The SSH client is gone.
     except OSError as exc:
-        if stdin.kept is not None:
+        if until is not None:
             stdin.take_back()
             left = stdin
             return None
@@ -197,6 +250,10 @@ def carry(sock):
             print(f"dot_bridge compute proxy: connection_lost: {exc}. Try again.", file=sys.stderr)
             code = RETRY
     finally:
+        try:
+            sock.shutdown(2)  # Else a thread that still sends would wait for ever, and `Stdin.read` for the thread.
+        except OSError:
+            pass
         sock.close()
     return code
 
