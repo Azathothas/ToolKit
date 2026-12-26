@@ -5900,6 +5900,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
+     The command shows the whole line. Take it as it is.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
@@ -6308,7 +6309,7 @@ Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls
 
 `dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
 writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
-key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
+key for this share alone, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
 `ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
 of the lease or another lease.
 
@@ -6317,8 +6318,11 @@ One folder is for one receiver. Leases of several profiles and builds can go int
 at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a public key, and no private key is made.
 
 `compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
-too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
-programs that bob started on the lease end, also those of sudo and those in the background. Containers and services
+too.
+
+`compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
+programs that bob started on the lease end, also those of sudo and those in the background. A later login of bob with
+that folder says that the share is over. Containers and services
 that bob made stay, because the machine runs them. If it does not answer, or a program does not end, the lease timer
 repeats that part.
 `--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
@@ -6335,7 +6339,8 @@ over:
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
 - While this PC is off, no way through it is open. Sessions still end at their time, and with them the programs that
   bob left in the background.
-- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
+- Each share has a key of its own. After `--off` or its end the old folder opens nothing any more, also not the next
+  share with bob, so give bob the new one. A key that bob gave you with `--key` is bob's, and opens each share for it.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
 - The connections of bob count with yours for the limit of the relay.

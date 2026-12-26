@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=1a022b400667101727f30815a9c84ded0433383a6fdfc3b4a2e096308a205e24 -->
+<!-- bridge-sha256: PinnedSha256=e3e3cc3876dcb8629d8a109c7c814d2d5794ede290896fcad8dcf9cb5d0d56ed -->
 
 # dot-bridge-cloud
 
@@ -203,6 +203,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
+     The command shows the whole line. Take it as it is.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
