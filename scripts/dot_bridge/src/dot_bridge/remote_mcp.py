@@ -783,6 +783,6 @@ def instructions(data: dict) -> str:
             ),
             "In the remote login shell, load the dedicated Codex home and start Codex.\n"
             + data["activate"]
-            + "\ncodex",
+            + ("; if ($?) { codex }" if data["setup_file"].endswith(".ps1") else " && codex"),
         ]
     return "\n\n".join(lines)

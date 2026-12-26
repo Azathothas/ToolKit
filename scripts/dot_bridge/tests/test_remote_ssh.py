@@ -259,3 +259,18 @@ def test_generated_gateway_script_preserves_model_and_home_arguments(tmp_path, m
     argv = json.loads(subprocess.check_output([shell, *(["-NoProfile", "-File"] if windows else []), str(script)]))
     assert argv[argv.index("--codex-home") + 1] == str(home)
     assert argv[argv.index("--default-model") + 1] == model
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a POSIX login shell")
+def test_failed_setup_cannot_start_the_client_in_a_previous_home(tmp_path):
+    from pathlib import Path
+
+    plan = remote_mcp.plan(tmp_path, "test", 18444, prepare=True, script_files=True)
+    command = remote_mcp.instructions(plan).split("start Codex.\n")[-1]
+    target = tmp_path / plan["activate"].split(" ", 1)[1]
+    target.parent.mkdir()
+    shutil.copyfile(Path(plan["setup_file"]), target)
+    # Login from a previous installation. The new home's staged credentials are missing.
+    shell = "codex() { touch launched; }\n" + command
+    subprocess.run(["sh", "-c", shell], cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path)), capture_output=True)
+    assert not (tmp_path / "launched").exists()
