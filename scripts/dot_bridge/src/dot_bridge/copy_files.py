@@ -224,7 +224,10 @@ def receive(channels, target, manifest, event):
         nonlocal last
         now = time.monotonic()
         if final or now - last >= 0.4:
-            event({"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)})
+            report = {"bytes": done, "total": total, "sent": moved, "rate": moved / max(0.001, now - started)}
+            if final:
+                report["published"] = True
+            event(report)
             last = now
 
     # Actual filesystem identity also catches Unicode and short-name aliases.

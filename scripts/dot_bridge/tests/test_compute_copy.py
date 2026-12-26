@@ -434,3 +434,15 @@ def test_explicit_zero_port_cannot_select_default_host_port():
 
     with pytest.raises(ValidationError, match="port"):
         copy.endpoint("ssh://outside:0/output")
+
+
+def test_final_byte_count_without_publication_is_a_failure(folders):
+    source, destination = folders
+    ends = [copy.Endpoint("lease", str(source)), copy.Endpoint("local", str(destination))]
+    setup = "import sys; b=sys.stdin.buffer; "
+    exchange = "b.readline(); print('{}', flush=True); b.readline(); "
+    sender = setup + "b.read(int(b.readline())); " + exchange
+    receiver = setup + exchange + """print('{"bytes":1,"total":1,"sent":1,"rate":1}', flush=True)"""
+    commands = [[sys.executable, "-c", script] for script in (sender, receiver)]
+    with pytest.raises(copy.TransferError, match="confirm publication"):
+        copy.transfer(ends, commands, None, None, 1)

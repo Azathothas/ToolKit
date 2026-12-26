@@ -242,7 +242,12 @@ def transfer(ends, commands, forward, grant, streams):
             )
         if last:
             print(file=sys.stderr)
-        if processes[1].wait() or last is None or last["bytes"] != last["total"]:
+        if (
+            processes[1].wait()
+            or last is None
+            or last.pop("published", False) is not True
+            or last["bytes"] != last["total"]
+        ):
             # A source that refused a changed file closes its streams before SSH
             # has necessarily delivered its exit status. Preserve that refusal.
             with contextlib.suppress(subprocess.TimeoutExpired):
