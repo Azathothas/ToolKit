@@ -782,6 +782,8 @@ def _plane(home, rows, plane, code, now):
     first = last = success = 0
     recoveries = []
     for at, row in rows:
+        if row.get("probe"):
+            continue
         if row.get("error_code") == code or row.get("server_notice") == code:
             if last <= success:
                 first = at
@@ -963,6 +965,7 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
         provider="Dot",
         **_workspace(home, planes["worker"], now, redact_members=redact_members),
         activity=activity,
+        policy_refusals=_policy_refusals(rows, now),
         worker_usage=_worker_usage(rows, planes["worker"], now),
         state=overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
@@ -990,6 +993,25 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
 WORKER_PLANES = ("worker", "dot_worker", "dot_worker_shared")
 WINDOW_SECONDS = 86400
 FALLBACK_TOKENS = 500_000_000
+
+
+def _policy_refusals(rows, now):
+    count = 0
+    last_at = None
+    for at, row in rows:
+        # The MCP call receipt describes delivery of an error already owned by its worker.
+        if row.get("plane") == "agent" or at < now - 7 * 86400:
+            continue
+        members = sum(
+            member.get("error_code") == "cyber_policy"
+            for member in (row.get("member_usage") or [])
+            if isinstance(member, dict)
+        )
+        refused = members or int(row.get("error_code") == "cyber_policy")
+        if refused:
+            count += refused
+            last_at = _stamp(at)
+    return dict(count=count, last_at=last_at, window="7d")
 
 
 def _worker_usage(rows, worker, now):

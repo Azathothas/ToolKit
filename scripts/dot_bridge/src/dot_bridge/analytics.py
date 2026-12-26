@@ -849,6 +849,8 @@ def _member_record(item):
         "model_calls": count(item.get("model_calls")),
         "status": _clean_bounded_text(item.get("status")),
     }
+    if item.get("error_code") == "cyber_policy":
+        record["error_code"] = "cyber_policy"
     if item.get("route") in ("dot_worker", "dot_worker_shared", "dot_coordinator", "codex_subagent"):
         record["route"] = item["route"]
     for axis in ("model", "effort"):

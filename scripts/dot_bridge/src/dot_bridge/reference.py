@@ -129,6 +129,9 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
 
+`dot_bridge quota` and `dot_bridge doctor` show the number and last time of service policy refusals
+in the past seven days from retained worker records.
+
 Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
 and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
 

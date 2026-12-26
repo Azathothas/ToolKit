@@ -2796,7 +2796,7 @@ class WorkerBridge:
         receipt = req.receipt
         saved = receipt.data if receipt else {}
         if saved.get("state") == "refused":
-            raise PolicyRefusal()
+            raise PolicyRefusal(replayed=True)
         if saved.get("state") == "frontier":
             if delay := receipt.delay():
                 raise replay._frontier_error(delay)
@@ -2830,7 +2830,7 @@ class WorkerBridge:
         reported = saved.get("state") == "active"
         try:
             if binding.refused_input == _sha(compact(hashes)):
-                raise PolicyRefusal()
+                raise PolicyRefusal(replayed=True)
             evidence_start = time.time()
             if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
                 expected = saved.get("prefix", [])

@@ -3503,7 +3503,7 @@ def create_http_server(
         def _forget_limited(self, receipt, req):
             """Only a quota-limited turn may be replaced after waiting."""
             if receipt and receipt.data.get("state") == "refused":
-                raise PolicyRefusal()
+                raise PolicyRefusal(replayed=True)
             if receipt and "terminal_limit" in receipt.data and self._continuable(req):
                 receipt.rejected()
 
@@ -3789,8 +3789,6 @@ def create_http_server(
                     saved = receipt.data
                     response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
-                    if saved.get("state") == "refused":
-                        raise PolicyRefusal()
                     if saved.get("state") == "complete" or "terminal_limit" in saved:
                         claims.enter_context(claim.pop_all())
                         return receipt
@@ -3834,7 +3832,9 @@ def create_http_server(
                             resume_only=bool(saved),
                         )
                     except BridgeError as exc:
-                        if exc.code == "cyber_policy":
+                        if isinstance(exc, PolicyRefusal):
+                            if not exc.replayed:
+                                refused.append((ctx, bundle, fields, exc))
                             raise
                         if replay.undispatched(receipt.data):
                             # Nothing of this attempt went out. Free the member for another choice.
@@ -3989,7 +3989,10 @@ def create_http_server(
 
             def refused(error, winner=True):
                 # An uncertain dispatch is still open. Its eventual terminal owns the attempt.
-                if reattaching or (req.receipt and req.receipt.data.get("state") in ("submitting", "active")):
+                if isinstance(error, PolicyRefusal):
+                    if error.replayed:
+                        return
+                elif reattaching or (req.receipt and req.receipt.data.get("state") in ("submitting", "active")):
                     return
                 self._record_ledger(
                     pctx,
@@ -5098,6 +5101,7 @@ def create_http_server(
         started = time.monotonic()
         turn_started = time.time()
         status = "failed"
+        replayed = False
         code = None
         usage = {}
         timings = {}
@@ -5120,27 +5124,29 @@ def create_http_server(
             return pool.ProbeResult(status, code)
         except BridgeError as exc:
             code = exc.code
+            replayed = isinstance(exc, PolicyRefusal) and exc.replayed
             raise
         finally:
-            bundle.ledger.record_turn(
-                profile=ctx.name,
-                account=member.account,
-                pool=pool_config.id,
-                plane="dot_worker",
-                quota_log=state.quota_logger(ctx.codex_home),
-                turn_started=turn_started,
-                surface="probe",
-                probe=True,
-                reason="probe",
-                diagnostics=timings,
-                model=request.model,
-                effort=request.effort,
-                status=status,
-                error_code=code,
-                response_id=secrets.token_hex(12),
-                usage=usage,
-                wall_ms=int((time.monotonic() - started) * 1000),
-            )
+            if not replayed:
+                bundle.ledger.record_turn(
+                    profile=ctx.name,
+                    account=member.account,
+                    pool=pool_config.id,
+                    plane="dot_worker",
+                    quota_log=state.quota_logger(ctx.codex_home),
+                    turn_started=turn_started,
+                    surface="probe",
+                    probe=True,
+                    reason="probe",
+                    diagnostics=timings,
+                    model=request.model,
+                    effort=request.effort,
+                    status=status,
+                    error_code=code,
+                    response_id=secrets.token_hex(12),
+                    usage=usage,
+                    wall_ms=int((time.monotonic() - started) * 1000),
+                )
 
     if pool_config:
         if pool_config.probe and config.worker_environment != "none":
@@ -5163,6 +5169,8 @@ def create_http_server(
         code = limit_wait.probe(state.bridge.state(ctx, bundle).pool, "gpt-6.2-sol")
         if code == "skipped":
             return
+        if code == PolicyRefusal.code:
+            bundle.ledger.record_turn(profile=ctx.name, plane="worker", status="failed", error_code=code, probe=True)
         row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}
         if code != "completed":
             row["error_code"] = code

@@ -2204,6 +2204,7 @@ def _profile_quotas(pctx, args):
                 + (f"  {'reset' if worker.get('reset_at') else 'recheck'} {when}" if when else "")
             )
             print(_worker_estimate_text(usage))
+            print("  " + _policy_refusal_text(dot["policy_refusals"]))
             print("  Codex " + (codex_text(report["codex"]) if "codex" in report else report["codex_error"]))
     if args.as_json:
         _emit({"profiles": rows}, as_json=True)
@@ -2225,6 +2226,12 @@ def _worker_estimate_text(usage):
     )
 
 
+def _policy_refusal_text(summary):
+    count = summary["count"]
+    last = f", last at {summary['last_at']}" if summary["last_at"] else ""
+    return f"Refused by policy {count} {'time' if count == 1 else 'times'} in the last 7 days{last}."
+
+
 def _emit_quota_report(report, as_json):
     from .analytics import codex_text
 
@@ -2233,6 +2240,8 @@ def _emit_quota_report(report, as_json):
         when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
         print(f"Codex quota{when}  {codex_text(report['codex'])}")
         dot = report.get("dot") or report.get("dot_quota") or {}
+        if summary := dot.get("policy_refusals"):
+            print(_policy_refusal_text(summary))
         if workspace := dot.get("workspace"):
             print(workspace["message"])
         worker = dot.get("planes", {}).get("worker", {})

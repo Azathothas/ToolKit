@@ -171,6 +171,7 @@ def _member_usage(row, members, settings, status):
                 "model_source": "confirmed" if own.get("model") else "requested",
                 "effort_source": "confirmed" if own.get("effort") else "requested",
                 "status": _member_status(own, status),
+                "error_code": own.get("error_code"),
                 "wall_ms": own.get("duration_ms"),
                 "model_calls": sample.get("model_calls", context.get("requests")),
                 "usage_partial": bool(sample.get("usage_partial") or context.get("usage_partial")),
@@ -6919,6 +6920,8 @@ class AgentTeam:
                         submission_id=submission,
                         model=row.get("model"),
                         status=record["status"],
+                        error_code=record.get("error_code"),
+                        member_usage=list(((record.get("settings") or {}).get("confirmed") or {}).values()),
                         usage=usage,
                         model_calls=usage.get("model_calls"),
                     )

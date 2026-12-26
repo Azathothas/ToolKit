@@ -391,3 +391,53 @@ def test_late_completion_revises_opening_without_repeating_warning(tmp_path):
     assert [r["estimated_threshold"] for r in calls] == [80, 95]
     assert [r["kind"] for r in events.read(tmp_path, None)] == ["quota.estimate80", "quota.estimate95"]
     assert dot_limits.snapshot(tmp_path)["worker_usage"]["since"] == dot_limits._stamp(now - 20)
+
+
+def test_policy_refusals_in_quota_and_doctor(tmp_path, capsys, services):
+    from datetime import UTC, datetime, timedelta
+    from dot_bridge.analytics import AnalyticsLedger
+
+    backend, asb = services
+    backend.get_usage.return_value = backend.get_rate_limit_reset_credits.return_value = {}
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    asb.read_account_rate_limits.return_value = {}
+    ledger = AnalyticsLedger(tmp_path)
+    now = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    latest = now.isoformat()
+    for key, days, code in (
+        ("expired", 8, "cyber_policy"),
+        ("first", 1, "cyber_policy"),
+        ("first", 1, "cyber_policy"),
+        ("other", 0, "worker_failed"),
+    ):
+        ledger.record_turn(
+            profile="default",
+            plane="worker",
+            status="failed",
+            response_id=key,
+            error_code=code,
+            ts=(now - timedelta(days=days)).isoformat(),
+        )
+    ledger.record_turn(
+        profile="default",
+        plane="worker",
+        status="failed",
+        response_id="batch",
+        error_code="partial_failure",
+        ts=latest,
+        member_usage=[
+            {"error_code": "cyber_policy"},
+            {"error_code": "cyber_policy"},
+            {"error_code": "unrelated service text"},
+        ],
+    )
+    ledger.record_turn(
+        profile="default", plane="worker", status="failed", error_code="cyber_policy", probe=True, ts=latest
+    )
+    for command, key in (("quota", "dot"), ("doctor", "dot_quota")):
+        _, report = invoke(tmp_path, capsys, command)
+        assert report[key]["policy_refusals"] == dict(count=4, last_at=latest, window="7d")
+        main(["--codex-home", str(tmp_path), command])
+        shown = capsys.readouterr().out
+        assert f"Refused by policy 4 times in the last 7 days, last at {latest}" in shown
+        assert "unrelated service text" not in shown

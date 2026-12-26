@@ -39,6 +39,10 @@ def test_refused_history_is_never_rebuilt(tmp_path, keyed):
     h.asb.script = lambda t, u, _: [
         notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyber_policy"})
     ]
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+
+    h.bundle.ledger = AnalyticsLedger(h.home)
     headers = {"thread-id": "same", **({"idempotency-key": "same"} if keyed else {})}
     try:
         for attempt in range(4):
@@ -46,6 +50,7 @@ def test_refused_history_is_never_rebuilt(tmp_path, keyed):
                 h.restart()
             h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "question"}, headers)
         assert len(h.asb.added) == 1
+        assert snapshot(h.home)["policy_refusals"]["count"] == 1
     finally:
         h.stop()
 
