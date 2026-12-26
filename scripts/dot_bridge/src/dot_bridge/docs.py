@@ -1262,7 +1262,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Register a Linux SSH host and install the worker client | `dot_bridge machine add HOST --install-client` |
 | [Start a worker on that host](#run-workers-on-your-linux-machine) | `dot_bridge machine run HOST review prompt.md` |
 | Check my workers on that host | `dot_bridge machine status HOST` |
-| Read a worker’s answer | `dot_bridge machine answer HOST review` |
+| Read a worker's answer | `dot_bridge machine answer HOST review` |
 | Give the worker a follow-up | `dot_bridge machine send HOST review next.md` |
 | Stop its current turn | `dot_bridge machine kill HOST review` |
 | Compare quota across profiles | `dot_bridge quota --all-profiles` |

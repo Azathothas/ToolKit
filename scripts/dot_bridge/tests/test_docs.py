@@ -334,7 +334,7 @@ def test_env_decision_table():
         "122": "compute ssh",
         "126": "env info --worker HANDLE --docker",
     }
-    table = guide.partition("| I want to… | Use this |")[2].split("\n\n", 1)[0]
+    table = guide.partition("| I want to | Use this |")[2].split("\n\n", 1)[0]
     for issue, command in rows.items():
         assert any(f"#{issue}" in line and command in line for line in table.splitlines())
 

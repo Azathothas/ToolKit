@@ -185,7 +185,9 @@ After the limit ends, the waiting requests continue in order, one per second.
 
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
 Send `X-Dot-Bridge-Limit-Wait: 0` for an immediate refusal on one request.
-Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
+Zero gives the refusal at once.
+
+A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 
 After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
@@ -197,6 +199,7 @@ Use `dot_bridge quota --all-profiles` for the worker state, reset or recheck, ob
 The Dot worker estimate starts a 24-hour window at the first observed turn, including a successful probe.
 Used tokens include cached input. The usual limit is the median total at this profile's retained refusals,
 or a 500 million token fallback. The empty-time estimate uses measured usage in the trailing hour.
+
 Missing turns and counters affect all estimates. Three operator observations support this rule.
 Quota, the gateway log and `dot_bridge events` warn once at each estimated level of 80% and 95%.
 On Responses streams, `response.in_progress` carries cumulative usage when the worker supplies a token sample.
@@ -1782,9 +1785,10 @@ For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-hi
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 Set `--pool-slots` to bound concurrent requests per member.
+
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
-Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
+Use `dot_bridge quota --all-profiles` to see each profile's measured tokens and estimated usage.
 For an immediate limit refusal on a streaming request, send the HTTP header `X-Dot-Bridge-Limit-Wait: 0`.
 
 For users of one workspace, set `member_key` to `workspace_user` in the standalone pool entry.
@@ -1836,7 +1840,9 @@ Idle routes expire after 24 hours or 30 minutes for environments. Authentication
 
 After sign-in, an authenticated same-account read can clear quarantine. Restart alone cannot.
 Optional probe=true requires environment-free workers and spends Dot usage on a sticky low-effort canary.
-A cold or idle member serves the real request. A recorded failure can trigger one recovery canary after backoff.
+A cold or idle member serves the real request.
+
+A recorded failure can trigger one recovery canary after backoff.
 A successful probe can start the estimated 24-hour window. Shutdown cancels probes.
 
 Failures back off from 15 seconds or 420 after repeated quota, up to 3600 plus 20 percent jitter or longer server
@@ -2047,9 +2053,13 @@ keys of the lease for at most an hour, readable by you alone.
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy LEASE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
 32 connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
-lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
+lease again and status shows `restarted`.
+
+Another host key or workspace marks the lease `replaced`. It is never
 reconnected. Automatic renewal stops, including an unlimited keep. Run `dot_bridge compute down LEASE` in the
-owning profile to copy declared outputs and retire it. If the copy fails while files may still be recoverable,
+owning profile to copy declared outputs and retire it.
+
+If the copy fails while files may still be recoverable,
 the timer retries during the remaining service grant. Repeat the command to retry now. To give up the final copy
 explicitly, run `dot_bridge compute down LEASE --skip-copy`. Earlier verified checkpoints remain available.
 
@@ -2166,7 +2176,9 @@ Give the source first and the destination second. Reverse the operands to copy t
 A PC copy uses the profile's pinned SSH route. Between remote endpoints, SSH carries setup and progress through
 the PC and the file travels through the existing rendezvous Worker. Keep the command running on the PC. This route
 needs the configured rendezvous operator store, outbound WebSocket access from both ends and OpenSSL on the lease.
-Without the store, stage a lease-to-lease transfer in a fresh local path. For example, run
+Without the store, stage a lease-to-lease transfer in a fresh local path.
+
+For example, run
 `dot_bridge compute copy dev:/workspace/data ./staged-data`, then
 `dot_bridge compute copy ./staged-data other:/workspace/data`. For an outside SSH host, use scp for its leg.
 For an outside host, use an SSH alias with a known host key and noninteractive login, or `ssh://user@host:port/path`.
@@ -2176,13 +2188,17 @@ library and releases the pairing at the end.
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
-older files. Use a fresh destination directory when you need a separate copy. On POSIX, published files have
+older files.
+
+Use a fresh destination directory when you need a separate copy. On POSIX, published files have
 mode 0600 and new directories are private. Copy uses destination timestamps. Restore executable bits or
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
 The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
-and the payload rate. A stream interruption can reconnect twice automatically. Repeat the same command to resume
+and the payload rate. A stream interruption can reconnect twice automatically.
+
+Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece and
 removes partial state after publication. Exit 0 confirms completion, 75 means a retryable stream cut exhausted
 its retries, and 130 means interruption at the keyboard. Other failures return a nonzero status.
@@ -2392,7 +2408,7 @@ The timer does not renew a start that never passed its checks. That machine ends
 of the start says when. If only the timer was missing, it finishes the start itself within 10 minutes after the checks.
 Later, `compute status` and `list` say that all checks pass now. Then `compute up --resume NAME` finishes the start.
 
-Each profile’s timer renews every due grant independently, even during a repair or copy. It checks up to four leases
+Each profile's timer renews every due grant independently, even during a repair or copy. It checks up to four leases
 at once, taking the least recently checked due leases first. Status reports `lease_timer_down` when the timer is down. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
 Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
@@ -2432,12 +2448,16 @@ To label a lease in this profile, run `dot_bridge compute assign LEASE "build te
 
 Run `dot_bridge compute each -- uptime` across profiles. To limit it to this profile,
 use `dot_bridge compute each --this-profile -- uptime`. The bridge runs up to four commands at a time. Put each argument after
-`--` as a separate shell word. Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.
+`--` as a separate shell word.
+
+Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.
 Check remote work before repeating a timed-out command.
 
 Read `machines` in the JSON response for each profile, name, handle and exit code or refusal reason. Exit 255
 can come from SSH or the command. The CLI exits 1 if any machine failed or a registry could not be read,
-and 0 on success. Each output stream keeps up to 64 KiB. Check `stdout_truncated` and `stderr_truncated`.
+and 0 on success. Each output stream keeps up to 64 KiB.
+
+Check `stdout_truncated` and `stderr_truncated`.
 Invalid UTF-8 uses base64 in the corresponding field with `stdout_encoding` or `stderr_encoding` set to
 `base64`. On exit 255, stderr contains a redacted SSH diagnostic.
 
@@ -2561,13 +2581,19 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
-Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
-It selects the saved snapshot even after a later save. Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
+Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+It selects the saved snapshot even after a later save.
+
+Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
-lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
+lease running, including with `--yes`. A failed save exits with 1.
+
+A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
-secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+secrets.
+
+Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
 Stop writers before saving because work written after the final check can still be lost.
 

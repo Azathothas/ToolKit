@@ -527,7 +527,9 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
-For a Windows PC and Windows SSH host, add `--windows-host`. Use PowerShell 7 locally and Python 3 on the host.
+For a Windows PC and Windows SSH host, add `--windows-host`.
+
+Use PowerShell 7 locally and Python 3 on the host.
 Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
 `--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 
@@ -581,7 +583,9 @@ Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a
 Register and check in one step with `dot_bridge machine add HOST --install-client`.
 Use `--ssh-program PROGRAM` for another OpenSSH client or `--ssh-config FILE` for a separate host list.
 The machine reuses a verified loopback worker gateway of this profile. A foreground `serve` with a single local
-principal and a raw `--token-file` also qualifies. Otherwise the profile can start a managed worker gateway.
+principal and a raw `--token-file` also qualifies.
+
+Otherwise the profile can start a managed worker gateway.
 The local client keeps its provider.
 Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (quote the remote path).
 Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.

@@ -299,7 +299,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
         row["discard_revision"] = 1
         pc.manager._store(HANDLE, row)
     events = []
-    changed = ["/workspace/one", "/home/two\nlines"]
+    changed = ["/workspace/one", "/workspace/two\nlines"]
     digest = guard["sha256"]
 
     def verify(manager, row, argv, **kwargs):

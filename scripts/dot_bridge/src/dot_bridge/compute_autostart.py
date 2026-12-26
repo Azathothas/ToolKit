@@ -254,7 +254,7 @@ def stop_timer(home, dry_run):
 
 
 def command(home, action, *, dry_run=False, say=lambda text: None):
-    """Manage this home’s lease timer and its scheduled restart."""
+    """Manage this home's lease timer and its scheduled restart."""
     from .compute_maintenance import alive
 
     if action == "stop":

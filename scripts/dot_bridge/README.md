@@ -30,7 +30,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Register a Linux SSH host and install the worker client | `dot_bridge machine add HOST --install-client` |
 | [Start a worker on that host](#run-workers-on-your-linux-machine) | `dot_bridge machine run HOST review prompt.md` |
 | Check my workers on that host | `dot_bridge machine status HOST` |
-| Read a worker’s answer | `dot_bridge machine answer HOST review` |
+| Read a worker's answer | `dot_bridge machine answer HOST review` |
 | Give the worker a follow-up | `dot_bridge machine send HOST review next.md` |
 | Stop its current turn | `dot_bridge machine kill HOST review` |
 | Compare quota across profiles | `dot_bridge quota --all-profiles` |
@@ -633,7 +633,7 @@ dot_bridge remote-mcp TARGET --profile NAME
 3. Use only the new plan. Each plan has its own transfer directory.
 4. Start its agents-only `serve` command in the first local terminal. Keep that terminal open.
 5. In the second terminal, run the transfer and the TLS relay command. The transfer stages the public `ca.pem`, token, skill and setup script. Leave the relay and its SSH reverse forward running.
-6. From the SSH user’s home directory, source the printed setup file in the remote shell. On a Windows host, start PowerShell if SSH opened Command Prompt. After the verification receipt appears, run `codex` in that shell.
+6. From the SSH user's home directory, source the printed setup file in the remote shell. On a Windows host, start PowerShell if SSH opened Command Prompt. After the verification receipt appears, run `codex` in that shell.
 
 SSH checks every 15 seconds and exits after three missed checks or a forwarding failure. Retries back off to 30 seconds. A tailnet SSH name also works with the same loopback forward. Remote setup and the MCP header helper retry briefly. Reconnect MCP after a longer outage.
 
@@ -647,7 +647,9 @@ It selects `gpt-6.2-astra` at `high` for Codex. Remote setup pins omitted MCP wo
 
 On Windows the setup script loads the token from the ACL-protected directory into the current PowerShell session for both clients. On POSIX the provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
 `mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
-Plans now include the originating PC in the remote home name. When upgrading an older plan, keep its remote home for existing conversations. Use different `--port` values for simultaneous tunnels from two PCs to the same host. In a fresh remote shell, source the setup script again before starting Codex.
+Plans now include the originating PC in the remote home name.
+
+When upgrading an older plan, keep its remote home for existing conversations. Use different `--port` values for simultaneous tunnels from two PCs to the same host. In a fresh remote shell, source the setup script again before starting Codex.
 The local `install-mcp` command uses a stdio launcher and needs no HTTP token.
 
 Compare the remote receipt with the plan digest. Repeat the transfer for updates. Setup preserves unknown edits and stops. The server stamp covers wire metadata only.
@@ -673,7 +675,9 @@ Over HTTP, a configured `serve --mcp-result-root DIR` points to a directory on t
 
 ## Follow changes
 
-The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. After the PC wakes, a timer visit records `lease.ended` when the service confirms the machine was deleted or its grant ended. Lost contact, recovery, disk above 90% and high memory use require two observations. The three model endpoints record a limit and the first successful model completion after it for the affected profile. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
+The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. After the PC wakes, a timer visit records `lease.ended` when the service confirms the machine was deleted or its grant ended.
+
+Lost contact, recovery, disk above 90% and high memory use require two observations. The three model endpoints record a limit and the first successful model completion after it for the affected profile. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
 
 Follow new changes across all configured profiles. Press Ctrl-C to finish.
 
@@ -704,7 +708,9 @@ dot_bridge events --until machine.back=NAME
 | Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |
 | Signin | `signin.ending`, `signin.ended` |
 
-Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation. An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Recording runs in the background. A stalled or full disk, a full 1,024-event queue, or process exit can leave gaps. Each home retains the current 512 KiB journal and its previous generation.
+
+An expired cursor returns `validation_error` and exits 1. With `--json`, stderr carries `code` and `error`. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
 
 ## Gateway
 
@@ -847,7 +853,9 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 For ordinary JSON the server checks the `Host` header against an allowlist, rejects browser `Origin` and `Transfer-Encoding` headers, bounds concurrency (32) and rate-limits each principal. Bodies may use bounded `gzip` or `deflate`. The usage passthrough accepts one chunked encoding without a competing length.
 
-Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. For a service policy refusal, stop on HTTP 400 or a terminal stream error. A stream can report `invalid_prompt` with `reason=cyber_policy`. Terminal HTTP refusals include `X-Should-Retry: false`. Streams send keep-alive comments. An identified worker Responses request continues after a disconnect. Anonymous requests without retry identity retain disconnect cancellation.
+Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. For a service policy refusal, stop on HTTP 400 or a terminal stream error. A stream can report `invalid_prompt` with `reason=cyber_policy`. Terminal HTTP refusals include `X-Should-Retry: false`.
+
+Streams send keep-alive comments. An identified worker Responses request continues after a disconnect. Anonymous requests without retry identity retain disconnect cancellation.
 
 ### Gateway checks and streaming
 
@@ -1179,14 +1187,14 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 
 ### Direct `env` commands
 
-| I want to… | Use this |
+| I want to | Use this |
 | --- | --- |
 | Run one command on a retained container | `dot_bridge env exec --worker HANDLE -- make test`. A standalone `env start --draft` takes a draft slot and runs commands without model turns. |
 | Run a control job and several workers side by side (#117) | For shell jobs, use one standalone draft per free owned worker configuration. For model turns, use `environment="machine"` with named assignments on a registered lease. Each worker gets its own folder. Give a timing job a separately named lease for its own guest resources. Managed fork workers still queue and can release their containers after a turn. [Parallel worker setup](#parallel-workers-on-a-leased-machine) |
 | Choose CPU, RAM and disk (#116) | Request a UML guest with `dot_bridge compute up dev --size 4v24g53d`. Admission checks what fits. A managed fork has no size selector. Inspect its actual limits with `dot_bridge env exec --worker HANDLE -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max`. Neither route guarantees a particular physical CPU model. |
 | Keep outputs after release (#118) | For a managed container, pull files before release. On a lease, write under `/workspace/outputs` or declare workspace-relative paths with `compute up --output`. Run `dot_bridge compute checkpoint dev --json` and verify the local ZIP. A checkpoint saves declared files. Whole-disk restore, shared named volumes and persistent Docker caches across lease retirement remain open. |
 | Disconnect from a long shell job and return (#120) | On a lease, start the job in tmux with `dot_bridge compute attach dev`. Detach with Ctrl-B then D and reattach while the lease lives. On a retained managed container, redirect stdin, stdout and stderr and save the exit code in a file. Neither route exposes the requested `env job` handles or log cursors. |
-| Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy dev:/workspace/data ./data`. See “Copy a file or directory” for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
+| Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy dev:/workspace/data ./data`. See "Copy a file or directory" for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
 | Stage a project, build it and collect results (#122) | On a lease, rsync the project, run `dot_bridge compute ssh dev -- make -C /workspace/project test`, then rsync back the artifacts or checkpoint declared outputs. On an env handle, push an archive, unpack it, exec the build and pull the results. The single `env run` command with automatic collection is still open. |
 | Inspect Docker or choose its storage (#126) | Use `dot_bridge env info --worker HANDLE --docker` for the driver, usage and free space. The measured managed daemon used rootless Docker with `vfs`. For control of the daemon, use a UML lease and check `docker info` inside it. Verify the active driver before budgeting disk. The bridge provides no managed overlay switch, registry-login helper or persistent layer cache. |
 
@@ -5978,7 +5986,7 @@ Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private 
 Set `--pool-slots` to bound concurrent requests per member.
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
-Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
+Use `dot_bridge quota --all-profiles` to see each profile's measured tokens and estimated usage.
 For an immediate limit refusal on a streaming request, send the HTTP header `X-Dot-Bridge-Limit-Wait: 0`.
 
 For users of one workspace, set `member_key` to `workspace_user` in the standalone pool entry.
@@ -6582,7 +6590,7 @@ The timer does not renew a start that never passed its checks. That machine ends
 of the start says when. If only the timer was missing, it finishes the start itself within 10 minutes after the checks.
 Later, `compute status` and `list` say that all checks pass now. Then `compute up --resume NAME` finishes the start.
 
-Each profile’s timer renews every due grant independently, even during a repair or copy. It checks up to four leases
+Each profile's timer renews every due grant independently, even during a repair or copy. It checks up to four leases
 at once, taking the least recently checked due leases first. Status reports `lease_timer_down` when the timer is down. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 
 Two installations can share a profile. The timer that runs visits the machines of both if it reads their records. If it
@@ -6751,7 +6759,7 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
-Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
 It selects the saved snapshot even after a later save. Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
 lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports

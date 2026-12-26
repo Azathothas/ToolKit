@@ -196,6 +196,7 @@ func lockFile(f string) bool {
 func goldenHexFixture(f string) bool {
 	switch f {
 	case "scripts/dot_bridge/naming/baseline-rel020.json", // It counts findings by the names of these files.
+		"scripts/dot_bridge/tests/fixtures/compute-save.json", // Digests of the made-up files that record_compute_save.py saves.
 		"scripts/dot_bridge/tests/fixtures/naming/bridge_capabilities.json",
 		"scripts/dot_bridge/tests/fixtures/naming/worker_list.json",
 		"scripts/dot_bridge/tests/fixtures/naming/worker_result.json",
