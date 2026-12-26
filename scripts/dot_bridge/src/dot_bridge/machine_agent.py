@@ -11,6 +11,7 @@ request that arrives twice starts nothing twice.
 
 import contextlib
 import ctypes
+import errno
 import fcntl
 import glob
 import hashlib
@@ -176,33 +177,48 @@ def table():
 def marked(*turns):
     """Every live process that carries the random id of one of these turns in its environment."""
     wanted = {f"{TURN_ENV}={turn}".encode() for turn in turns}
-    found = []
+    found = {}
     for pid, seen in table().items():
         if seen[0] in "ZX" or pid == os.getpid():
             continue
         try:
             if wanted.intersection(Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")):
-                found.append(pid)
+                found[pid] = seen[2]
         except OSError:
             continue
     return found
 
 
-def descendants(top):
+def descendants(top, start=None):
     rows = table()
+    if start is not None and (top not in rows or rows[top][2] != start):
+        return {}
     found, seen = [top], {top}
     for parent in found:
         for pid, row in rows.items():
             if row[1] == parent and pid not in seen:
                 seen.add(pid)
                 found.append(pid)
-    return [pid for pid in found[1:] if rows[pid][0] not in "ZX"]
+    return {pid: rows[pid][2] for pid in found[1:] if rows[pid][0] not in "ZX"}
 
 
 def signal_all(pids, number):
-    for pid in pids:
+    for pid, start in pids.items():
         with contextlib.suppress(OSError):
-            os.kill(pid, number)
+            try:
+                handle = os.pidfd_open(pid)
+            except (AttributeError, OSError) as exc:
+                if isinstance(exc, OSError) and exc.errno != errno.ENOSYS:
+                    raise
+                # Older kernels have no process handles. Recheck immediately before signaling.
+                if (seen := process(pid)) and seen[2] == start:
+                    os.kill(pid, number)
+                continue
+            try:
+                if (seen := process(pid)) and seen[2] == start:
+                    signal.pidfd_send_signal(handle, number)
+            finally:
+                os.close(handle)
 
 
 # --- the client --------------------------------------------------------------------------------------------------
@@ -529,9 +545,9 @@ def end_orphans(folder):
         # After a reported end only the client must go. Its programs may stay, as after every finished turn.
         reported, end = bool(conclusion(path)), time.monotonic() + ORPHANS_S
         while True:
-            left = set() if reported else set(marked(name))
+            left = {} if reported else marked(name)
             if alive(state.get("child")):
-                left.add(state["child"]["pid"])
+                left[state["child"]["pid"]] = state["child"]["start"]
             if not left or time.monotonic() > end:
                 break
             signal_all(left, signal.SIGKILL)
@@ -789,14 +805,14 @@ def halt(folder, unless=None):
         mark = read_json(folder / "runner.json")
         if alive(mark) and told != mark["pid"]:
             told = mark["pid"]
-            signal_all([told], signal.SIGTERM)
+            signal_all({told: mark["start"]}, signal.SIGTERM)
         if time.monotonic() > end:
             break
         time.sleep(0.1)
         with locked(folder):
             running = runs(folder)
     if running and alive(mark):
-        signal_all([*descendants(mark["pid"]), mark["pid"]], signal.SIGKILL)
+        signal_all(descendants(mark["pid"], mark["start"]) | {mark["pid"]: mark["start"]}, signal.SIGKILL)
     for _ in range(50):
         left = marked(current) if current else []
         if not left:
@@ -964,7 +980,7 @@ class Runner:
                 child.wait(3)
         end = time.monotonic() + 8
         while time.monotonic() < end:
-            left = set(descendants(os.getpid())) | set(marked(turn))
+            left = descendants(os.getpid()) | marked(turn)
             if not left:
                 break
             signal_all(left, signal.SIGKILL)

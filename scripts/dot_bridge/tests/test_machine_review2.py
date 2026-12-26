@@ -328,3 +328,22 @@ def test_a_cut_handshake_is_no_certificate_problem(farm, monkeypatch, tmp_path):
 
         monkeypatch.setattr(agent, "ask", ask)
         assert agent.reach(tmp_path, 0) == (False, reason)
+
+
+def test_signal_batch_checks_the_saved_birth_time_before_delivery(monkeypatch):
+    from dot_bridge import machine_agent as agent
+
+    with subprocess.Popen(["sleep", "20"]) as child:
+        try:
+            mark = agent.proof(child.pid)
+            # A stale scan, using a child owned by this test. Record both delivery APIs.
+            delivered = []
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "kill", lambda *args: delivered.append(args))
+                patch.setattr(signal, "pidfd_send_signal", lambda *args: delivered.append(args))
+                agent.signal_all({child.pid: mark["start"] - 1}, signal.SIGTERM)
+                assert not delivered
+                agent.signal_all({child.pid: mark["start"]}, signal.SIGTERM)
+                assert len(delivered) == 1
+        finally:
+            child.terminate()
