@@ -640,8 +640,8 @@ def manual_prose(text):
         (
             "Bridge limit: one container fork slot per workspace for the bridge host's OS user. "
             "MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`.",
-            "For each workspace, the bridge host's OS user shares one fork reservation across profiles under "
-            "`~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft "
+            "Profiles of the same OS user share a fork reservation for the workspace member under "
+            "`~/.dot_bridge/compute/members/{member}/{account}/fork/`. An unresolved member or outstanding legacy claim uses the workspace reservation. Each owned draft "
             "configuration has a separate slot.",
         ),
         (
@@ -2575,7 +2575,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot for each configuration.
+Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot for each configuration.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 

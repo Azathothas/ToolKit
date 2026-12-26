@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=c0bd71ba86e750196f8a9b6b4877f920e65e583e2907c2e35db0a62cc4686b06 -->
+<!-- bridge-sha256: PinnedSha256=299af74f6c6a4de413cb9667e6a109e21a2f720c14592a7991b9825711d0ef8e -->
 
 # dot-bridge-remote
 
@@ -438,7 +438,7 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
+| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace member for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment: managed per request. The value none needs no permission.` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |

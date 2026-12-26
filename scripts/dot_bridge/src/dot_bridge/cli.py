@@ -1904,7 +1904,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         choices=("none", "managed", "pc_readonly"),
         default="none",
         help="none: client tools only. managed: Dot worker tools in its own container, client tools off. "
-        "Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also "
+        "Bridge limit: one container fork per workspace member for the bridge host's OS user. The profile gate also "
         "applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the "
         "exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. "
         "The Dot cloud computer cannot host workers.",

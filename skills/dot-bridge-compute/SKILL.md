@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=beac8d78c74a610979503394f26e273e3c3580ceb4cfea3d6458551c5678b303 -->
+<!-- bridge-sha256: PinnedSha256=0a93f07cbe0ab7607085a594b873f8073767473b4b58dd6f4a4c421be9b7b727 -->
 
 # dot-bridge-compute
 
@@ -51,7 +51,7 @@ The receipt says so in `creates_configuration`.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check worker_list. Wait for exec_ready=true and inputs_ready=true.
 
-Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
+Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot per owned configuration.
 MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
 A capacity refusal delays only the affected slot.
 

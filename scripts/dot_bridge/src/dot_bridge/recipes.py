@@ -378,7 +378,7 @@ The receipt says so in `creates_configuration`.
 
 {fact:agents.readiness_rule}
 
-Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
+Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot per owned configuration.
 MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
 A capacity refusal delays only the affected slot.
 

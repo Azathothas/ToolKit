@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=999e6c64b11ba0735ba130169ab4f04b373c56bddcf3b78a0f56bfa033c9fc6d -->
+<!-- bridge-sha256: PinnedSha256=e29c65052f2498d8a4cf6b54a3a77a0ff9ad92b149c8708d3410a79839f6c33f -->
 
 # dot-bridge
 
@@ -354,7 +354,7 @@ worker_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
+| Containers | Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot per owned configuration. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
@@ -401,7 +401,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 | Media | 8 MiB each, 32 MiB total. Media skips the text limit. Pixel and duration limits also apply. |
 | Managed files | 8 MiB each, 32 MiB total. Managed workers skip the direct text limit. |
 | Overhead | An estimate. Check `overhead_input_tokens.observed` for the range and sample count. First turns include the prompt. One fresh fork used 33821 input tokens on its first turn. `overhead_input_tokens.measured` reports `first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14`. That includes about 375 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `worker_result(verbose=true, name='review')`. |
-| Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft per owned configuration. Workspace reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
+| Managed container | Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft per owned configuration. Workspace reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Machine worker | A machine worker does not use the managed slot. Register a Linux machine with dot_bridge machine add NAME, then call `worker_spawn(environment="machine", machine="NAME", workdir="/work/x", name="review", prompt="...")`. |
 | Host timeout | Codex defaults to `tool_timeout_sec = 300`. Other hosts set their own limits. Poll asynchronous work with `worker_wait`. Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |
 <!-- agent_spec:end limits -->
@@ -525,7 +525,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `53441d5d68f6`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `ee21292d43b4`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

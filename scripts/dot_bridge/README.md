@@ -1031,7 +1031,7 @@ On `serve`, `--allowed-file-root` enables local file tools and `--mcp-result-roo
 Choose where to run your commands.
 
 - The Dot has its own workspace. Reach it with `--target dot-workspace`. Workers cannot use it.
-- Bridge limit: one container fork per workspace across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
+- Bridge limit: one container fork per workspace member across profiles for the bridge host's OS user. Both `worker_spawn environment=managed` and `dot_bridge env start` use this slot. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
 - The bridge tracks a separate draft slot for each owned configuration. Use `dot_bridge env start --draft` to run commands without a model. Stop the draft with `dot_bridge env stop --worker HANDLE`.
 
 `managed_slot.free` reports fork capacity only. A busy fork can leave room for a draft.
@@ -1053,7 +1053,7 @@ After a managed turn compacts, the next turn starts with a recap of the first an
 
 With writes enabled, the managed preamble asks the worker to keep state in `/workspace/NOTES.md`. Read up to about 512 KB per command, less to save tokens. For larger reads, check the middle with a separate range read. See the output check in `TOOL-93`.
 
-**Fork reservation.** For each workspace, the bridge host's OS user shares one fork reservation across profiles under `~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft configuration has a separate slot. The lock records the client, session prefix, process ID, worker and time. Close releases the lock after a confirmed stop. Otherwise the lock enters `stopping`.
+**Fork reservation.** Profiles of the same OS user share a fork reservation for the workspace member under `~/.dot_bridge/compute/members/{member}/{account}/fork/`. An unresolved member or outstanding legacy claim uses the workspace reservation. Each owned draft configuration has a separate slot. The lock records the client, session prefix, process ID, worker and time. Close releases the lock after a confirmed stop. Otherwise the lock enters `stopping`.
 
 Owner exit alone cannot release a reservation. Run `dot_bridge doctor` to inspect the holder. Run `dot_bridge env gc` to check for orphans. The bridge checks ownership, local references and remote inventory before release. If a check fails, inspect `blocked_check`. Keep the reservation files.
 
@@ -3953,7 +3953,7 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
+| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace member for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment: managed per request. The value none needs no permission.` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
@@ -6524,7 +6524,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot for each configuration.
+Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot for each configuration.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 

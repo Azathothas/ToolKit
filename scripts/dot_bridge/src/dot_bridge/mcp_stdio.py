@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -194,6 +195,49 @@ def _check_agent_fields(tool, args):
                     f"{location}.context_window requires an integer of at least {minimum} tokens or 'default'. "
                     "Call worker_spawn with a valid window."
                 )
+
+
+def _spawn_machine_assignments(team, args, ctx):
+    """Start independent named workers using the same checks and receipts as individual spawns."""
+    from .machine_workers import MachineWorkers
+
+    shared = args.copy()
+    assignments = shared.pop("assignments")
+    if any(key in shared for key in ("name", "workdir", "expected_generation_id")):
+        raise ValidationError("Give each machine assignment its own name. Omit the batch name, workdir and generation.")
+    names = [item["name"] for item in assignments]
+    if len(set(names)) != len(names):
+        raise ValidationError("Give every assignment a different worker name.")
+    common_prompt = shared.pop("prompt", "")
+    calls = []
+    workers = MachineWorkers.of(team)
+    for item in assignments:
+        call = shared | item
+        if common_prompt:
+            call["prompt"] = common_prompt + "\n\n" + item["prompt"]
+        workers._check_spawn(call)
+        calls.append(call)
+
+    def spawn(call):
+        try:
+            return machine_workers.call(team, "spawn", call, ctx)
+        except BridgeError as exc:
+            return {"name": call["name"], **tool_error("worker_spawn", exc, http=ctx.http_client is not None)}
+
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        futures = [pool.submit(copy_context().run, spawn, call) for call in calls]
+        receipts = [future.result() for future in futures]
+    started = [part["name"] for part in receipts if "code" not in part]
+    out = dict(environment="machine", workers=receipts)
+    if started:
+        out["next_call"] = dict(tool="worker_wait", arguments=dict(names=started))
+    if not started:
+        first = receipts[0]
+        out.update({key: first[key] for key in ("code", "error_code")})
+        out.update(status="failed", error=f"All submissions failed. {first['name']}: {first['error']}")
+    elif len(started) < len(calls):
+        out.update(status="partial_failure", error="See the submission receipt for each worker.")
+    return out
 
 
 def _delegate_wait_any(
@@ -1313,6 +1357,8 @@ class McpDispatcher:
         def agent_call(action, args, ctx):
             team = self._agent_team(ctx, inspect_only=action == "capabilities")
             commands = ctx.http_client is None or self.enable_destructive_tools
+            if commands and action == "spawn" and args.get("environment") == "machine" and args.get("assignments"):
+                return _spawn_machine_assignments(team, args, ctx)
             result = machine_workers.call(team, action, args, ctx, commands=commands)
             if action == "capabilities":
                 from .mcp_compute import scope_capability_holders

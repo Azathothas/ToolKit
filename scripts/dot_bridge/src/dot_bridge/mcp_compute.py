@@ -28,7 +28,7 @@ from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 INSTRUCTIONS = (
     "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
     "Whether container time counts against a quota is not measured. Bridge limits: one draft per configuration, "
-    "and one container fork at a time per workspace on this Windows user. "
+    "and one container fork per workspace member for the bridge host's OS user. "
     "compute_up creates a lease (a draft, with a guest by default); compute_exec, compute_push and compute_pull use "
     "it; compute_down removes it. env_start(draft=true) gives a lease without SSH; env_stop removes it. "
     "Stop every lease you start."

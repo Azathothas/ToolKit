@@ -9,7 +9,7 @@ Modes (measured 2026-12-14, see the TOOL-57 record):
   `/workspace`.
   It provisions on the first turn, persists across turns, is shared with direct EnvironmentService
   calls and stops within about 30 s of archiving the worker. `/workspace` is read-only unless a turn
-  sends a workspace-write sandbox policy. Bridge limit: one container fork per workspace for the bridge host's OS user.
+  sends a workspace-write sandbox policy. Bridge limit: one container fork per workspace member for the bridge host's OS user.
   Drafts use separate slots.
 * `pc_readonly`: the operator's connected PC attached per turn, read-only (the desktop exec-server
   denies writes even under workspace-write). Opt-in only, and only with an explicit root folder

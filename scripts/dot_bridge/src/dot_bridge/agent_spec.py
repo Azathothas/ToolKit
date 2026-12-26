@@ -992,7 +992,7 @@ def _limits_block() -> str:
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `worker_result(verbose=true, name='review')`. |",
-            "| Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user "
+            "| Managed container | Bridge limit: one container fork per workspace member for the bridge host's OS user "
             "and one draft per owned configuration. "
             "Workspace reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
