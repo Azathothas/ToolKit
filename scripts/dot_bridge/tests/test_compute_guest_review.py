@@ -252,7 +252,12 @@ def test_timer_repairs_missing_supervisor_and_recertifies(lease, monkeypatch):
     monkeypatch.setattr(guest, "seen", up)
     verify = Mock(return_value=True)
     monkeypatch.setattr(admission, "admit", verify)
-    monkeypatch.setattr(admission, "commit", Mock())
+
+    def commit(manager, worker, row):
+        assert row["compute"].pop("recovery_certifying") is True  # The real one stores the end of the pass.
+        manager._store(worker, row)
+
+    monkeypatch.setattr(admission, "commit", Mock(side_effect=commit))
     evidence = Mock()
     evidence.apply.return_value = now + 7200
     monkeypatch.setattr(admission.AdmissionEvidence, "read", Mock(return_value=evidence))

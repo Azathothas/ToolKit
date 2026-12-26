@@ -1333,23 +1333,24 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_renew = ce_pool.add_parser(
         "update",
         parents=[sub_globals, ce_timeout],
-        help="Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 "
-        "to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it "
-        "again after a break. Earlier releases cannot use an updated configuration.",
+        help="Give numbered worker configurations the setup of this version, one after the other. Each one usually "
+        "takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not "
+        "show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left "
+        "alone. Run it again after a break. Earlier releases cannot use an updated configuration.",
     )
     ce_renew.add_argument(
         "names",
         nargs="*",
         metavar="NAME",
-        help="Only these. Without a name, every one with an older setup and no draft.",
+        help="Only these. Without a name, every one with an older setup that this computer made.",
     )
     ce_renew.add_argument("--yes", action="store_true", help="Update without a question.")
     ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
     ce_delete = cesub.add_parser(
         "delete",
         parents=[sub_globals],
-        help="Delete worker configurations that you own for good. One that has a draft, a lease or a selection "
-        "stays, and then none is deleted.",
+        help="Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a "
+        "lease or a selection stays, and then none is deleted.",
     )
     ce_delete.add_argument("names", nargs="+", metavar="NAME", help="The full name, such as 'dot-bridge vm-pool 2'.")
     ce_delete.add_argument(
@@ -1379,7 +1380,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     ce_update = cesub.add_parser(
         "update",
-        help="Upload the current sources as a new configuration revision and publish it.",
+        help="Upload the current sources as a new configuration revision and publish it. Machines and workers of "
+        "other computers can run on the configuration. What runs keeps its setup.",
         parents=[sub_globals, ce_wait, ce_ids],
     )
     ce_update.add_argument(
@@ -3763,7 +3765,7 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_tailnet(args, pctx, asb, backend)
             if args.command == "cloudenv":
                 from . import cloud_slots
-                from .cloud_worker_env import cloudenv_command
+                from .cloud_worker_env import OTHERS_RUN, cloudenv_command
                 from .compute_guest_bake import requested
                 from .compute_unsaved import terminal_question
 
@@ -3794,6 +3796,8 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(payload, as_json=args.as_json)
                     return code
 
+                if args.cloudenv_verb == "update" and not args.as_json:
+                    print(OTHERS_RUN, file=sys.stderr, flush=True)
                 with requested(args):
                     payload, code = cloudenv_command(
                         asb,

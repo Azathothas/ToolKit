@@ -9,6 +9,20 @@ import secrets
 import shutil
 import stat
 import sys
+import zlib
+
+
+def received(text):
+    """The kit files by name, from one argument. A longer kit is in a file that the bridge wrote for this call."""
+    if text.startswith("file:"):
+        _, path, digest = text.split(":")
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+            text = stream.read()
+        os.unlink(path)
+        if hashlib.sha256(text).hexdigest() != digest:
+            raise ValueError("incomplete guest kit")
+    files = json.loads(zlib.decompress(base64.b64decode(text, validate=True)))
+    return {name: body.encode("latin-1") for name, body in files.items()}
 
 
 def directory(parent, name, create=False):
@@ -118,10 +132,9 @@ def stage(handle, public, payload, net, known=None):
         # reads both again at each check, and a newer half would fail it. The next start takes the new ones.
         running = known is not None and all(held(kit, n) in known[n] for n in payload) and supervised(lease)
         pins = {}
-        for name, encoded in () if running else payload.items():
+        for name, data in () if running else payload.items():
             if not re.fullmatch("[a-z][a-z0-9_.-]{0,40}", name):
                 raise ValueError("invalid guest kit filename")
-            data = base64.b64decode(encoded, validate=True)
             put(kit, name, io.BytesIO(data), hashlib.sha256(data).hexdigest(), 0o700)
             if name == "pins.env":
                 pins = dict(
@@ -171,4 +184,4 @@ def stage(handle, public, payload, net, known=None):
 
 
 if __name__ == "__main__":
-    print(stage(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))
+    print(stage(sys.argv[1], sys.argv[2], received(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))

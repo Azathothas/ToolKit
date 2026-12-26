@@ -859,9 +859,9 @@ def test_a_tunnel_without_a_machine_behind_it_is_no_connection(program, word, te
 
 
 def alive(pid):
-    from dot_bridge.worker_plane import _process_start
+    from dot_bridge.auth import _born
 
-    return bool(_process_start(pid))
+    return _born(pid) is not None  # A zombie, which some containers keep for good, has ended.
 
 
 def test_the_end_of_a_login_leaves_no_process():

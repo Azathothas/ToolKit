@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=9f9dccd10496987b35d6991f253f09102e638d5c0ca79b27f8310cdc21f3e03e -->
+<!-- bridge-sha256: PinnedSha256=607f4e09b934bf046bbb97e4d0e361aebab0c3bdf55c02c6ca8fd4c73804a015 -->
 
 # dot-bridge-operator
 
@@ -2877,6 +2877,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
+| `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
@@ -2917,6 +2918,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |

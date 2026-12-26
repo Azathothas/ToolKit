@@ -2025,7 +2025,7 @@ starts a pass at once. `compute down` also copies the outputs of a restarted lea
 
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
-HANDLE.dbr without a known_hosts file.
+HANDLE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
 
 They get the same decision as `compute ssh`: nothing before the first full admission or after the proof is dropped.
 The KnownHostsCommand of a connection accepts the proof that its ProxyCommand used for another 60 s. While the
@@ -2435,6 +2435,10 @@ The lease timer also comes back by itself. The first `compute up` on the command
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
+
+After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
+between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
+in the hands of the old timer says so and waits 3 minutes at most.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.

@@ -166,7 +166,8 @@ def lifetime(allocated, ttl, grant, now):
         raise BridgeError("Invalid lease deadline.", code="environment_unverified") from exc
 
 
-def grant_deadline(manager, row):
+def machine_spec(manager, row):
+    """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
     reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
@@ -180,7 +181,11 @@ def grant_deadline(manager, row):
         and hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
         "Lease configuration changed.",
     )
-    return timestamp(field(spec, "lease_expires_at"))
+    return spec
+
+
+def grant_deadline(manager, row):
+    return timestamp(field(machine_spec(manager, row), "lease_expires_at"))
 
 
 def checkpoint_margin(row):
@@ -733,6 +738,16 @@ def maintain(manager, worker, row, *, now=None):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
         manager._store(worker, row)
         return False
+    if member.get("recovery_certifying"):
+        # The login comes first: a copy of the outputs can take many minutes, and the admission does not depend on it.
+        # The copies do not depend on the admission either.
+        busy_tick(manager, worker, row)
+        with suppress(*FAILURES):
+            commit_recovery(manager, worker, row)
+        row = manager.record(worker)
+        if row is None or row.get("state") != "running":
+            return False
+        member = row["compute"]
     if member.get("admission") == "admitted":
         compute_machine.observe(manager, worker, row)
         if member.get("direct_tailnet"):
@@ -759,11 +774,6 @@ def maintain(manager, worker, row, *, now=None):
 
             if unavailable(exc):
                 busy_tick(manager, worker, row)
-            if member.get("recovery_certifying") and "guest_options" not in member:
-                # The admission of a restarted machine does not depend on outputs that cannot be copied.
-                with suppress(*FAILURES):
-                    busy_tick(manager, worker, row)
-                    commit_recovery(manager, worker, row)
             raise
     else:
         checkpoint = member.get("checkpoint")
@@ -796,12 +806,29 @@ def repeats_guest_admission(manager, member, now):
     )
 
 
-def commit_recovery(manager, worker, row):
-    from .compute_admission import commit
+KEEP_PASS_S = 600
 
-    if row["compute"].pop("recovery_certifying", False):
-        manager._store(worker, row)
+
+def commit_recovery(manager, worker, row):
+    """Admit a restarted machine after a pass that is complete. A fault of the service or of the network keeps the pass
+    for the next visit: it took minutes."""
+    from .compute_admission import FAILURES, commit, unavailable
+    from .compute_errors import reason_of
+    from .compute_session import Restarted
+
+    if not row["compute"].get("recovery_certifying"):
+        return
+    try:
         commit(manager, worker, row)
+    except FAILURES as exc:
+        # A machine that is down or restarted again needs another pass, and that one starts it.
+        down = isinstance(exc, Restarted) or reason_of(exc) == "guest_unavailable"
+        fresh = 0 <= time.time() - row["compute"].get("checks_completed_at", 0) < KEEP_PASS_S
+        if not (unavailable(exc) and fresh) or down:
+            current = manager.record(worker)
+            if current and current["compute"].pop("recovery_certifying", None):
+                manager._store(worker, current)
+        raise
 
 
 def readmit(manager, worker, row):

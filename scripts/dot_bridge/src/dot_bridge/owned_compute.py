@@ -70,36 +70,26 @@ def _lease_status(manager, handle, lease):
 
 
 def _configuration_ownership(manager, handle, lease, configs):
+    """Whether a listing says that this lease is not ours any more. That ends its stored proof."""
     from .compute_admission import AdmissionEvidence
     from .compute_draft import check_binding, field, require
 
     config, env, draft = (lease.get(k) for k in ("environment_config_id", "environment_id", "draft_id"))
-    published = lease["compute"]["publication"]
-    version = published.get("version")
+    version = lease["compute"]["publication"].get("version")
     for cfg in configs:
         if cfg.get("id") != config:
             continue
         try:
-            require(field(cfg, "is_owner", True) is True, "Configuration owner changed.")
-            for key, expected in (
-                ("share_settings", SHARE_PRIVATE),
-                ("version_id", version),
-                ("latest_ready_version_id", version),
-                ("name", published.get("name")),
-                ("status", "ready"),
-            ):
-                if expected is not None:
-                    require(field(cfg, key, expected) == expected, "Configuration ownership or publication changed.")
-            revision = published.get("revision")
-            require(str(field(cfg, "version_revision", revision)) == str(revision), "Configuration revision changed.")
-            check_binding(cfg, config, env, draft)
+            require(
+                field(cfg, "is_owner", True) is True and field(cfg, "share_settings", SHARE_PRIVATE) == SHARE_PRIVATE,
+                "Configuration ownership changed.",
+            )
+            # A new revision, or the draft of another machine, says nothing about this machine.
             current = cfg.get("draft")
-            if current is not None:
+            if current is not None and field(current, "id") == draft:
+                check_binding(cfg, config, env, draft)
                 check_binding(current, config, env, draft)
-                require(
-                    field(current, "id", draft) == draft and field(current, "base_version_id", version) == version,
-                    "Configuration draft changed.",
-                )
+                require(field(current, "base_version_id", version) == version, "Configuration draft changed.")
         except BridgeError as refusal:
             AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
             return True

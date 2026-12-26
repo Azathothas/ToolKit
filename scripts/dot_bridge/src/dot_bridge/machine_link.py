@@ -51,7 +51,7 @@ _USAGE = (
 
 
 def program():
-    return Path(__file__).with_name("machine_agent.py").read_bytes()
+    return Path(__file__).with_name("machine_agent.py").read_bytes().replace(b"\r\n", b"\n")
 
 
 def program_id():

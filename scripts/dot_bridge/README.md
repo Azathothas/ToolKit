@@ -3487,7 +3487,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -3496,13 +3496,13 @@ dot_bridge cloudenv pool update --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -3546,7 +3546,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Upload the current sources as a new configuration revision and publish it.`
+`Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
 dot_bridge cloudenv update
@@ -5976,7 +5976,7 @@ starts a pass at once. `compute down` also copies the outputs of a restarted lea
 
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
-HANDLE.dbr without a known_hosts file.
+HANDLE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
 
 They get the same decision as `compute ssh`: nothing before the first full admission or after the proof is dropped.
 The KnownHostsCommand of a connection accepts the proof that its ProxyCommand used for another 60 s. While the
@@ -6386,6 +6386,10 @@ The lease timer also comes back by itself. The first `compute up` on the command
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
+
+After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
+between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
+in the hands of the old timer says so and waits 3 minutes at most.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.
@@ -7306,6 +7310,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
+| `~/.dot_bridge/compute/{account}/made-configurations/{hash}` | `Workers and cloud` | `cloud_worker_env` | `Record that this computer made a configuration. Only such a one is updated or deleted` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
@@ -7346,6 +7351,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
+| `command_too_long` | `cloud_env compute_admission` | `Send long data as a file, for example with dot_bridge env push.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
 | `conflict` | `errors` | `The request conflicts with the current state. Check the resource's status.` |
 | `connection_gone` | `exec_proxy` | `Check the session and recover pending results before reconnecting.` |

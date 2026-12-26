@@ -64,6 +64,7 @@ class ResourceHook(BuildHookInterface):
             "lease-sshd.conf",
             "relay/main.go",
             "relay/session.go",
+            "relay/session.go.gz.b64",
             "relay/ws_dial.go",
             "relay/build.sh",
             "relay/dbrelay.sha256",

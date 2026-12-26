@@ -958,6 +958,12 @@ FILES = {
         "container_lock",
         "Owned draft selection lock",
     ),
+    "~/.dot_bridge/compute/{account}/made-configurations/{hash}": FileFamily(
+        "~/.dot_bridge/compute/{account}/made-configurations/{hash}",
+        "Workers and cloud",
+        "cloud_worker_env",
+        "Record that this computer made a configuration. Only such a one is updated or deleted",
+    ),
     "~/.dot-bridge-proxy.sh": FileFamily(
         "~/.dot-bridge-proxy.sh", "Workers and cloud", "env_access", "Guest shell proxy setup"
     ),
@@ -1381,6 +1387,9 @@ FAILURES = {
     "duplicate_job": Failure("other", "mcp_stdio", "Inspect the redacted cause and operation status before retrying."),
     "empty_bearer_token": Failure(
         "other", "http_server", "Inspect the redacted cause and operation status before retrying."
+    ),
+    "command_too_long": Failure(
+        "other", "cloud_env compute_admission", "Send long data as a file, for example with dot_bridge env push."
     ),
     "env_bad_response": Failure(
         "other", "cloud_env env_access", "Correct the input or enable the required server feature."
