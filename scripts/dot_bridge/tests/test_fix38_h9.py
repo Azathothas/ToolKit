@@ -194,6 +194,7 @@ def test_logging_redacts_rpc_and_libraries(dual_stack, tmp_path):
     for key in ("dns_ms", "connect_ms", "headers_ms", "first_byte_ms", "total_ms"):
         assert row[key] is not None
     assert [a["family"] for a in row["addresses"]] == ["6", "4"]
+    assert "peer_address" not in row and all("address" not in attempt for attempt in row["addresses"])
     assert rpc_log.log_summary(path, None)["levels"]["DEBUG"] >= 1
 
 

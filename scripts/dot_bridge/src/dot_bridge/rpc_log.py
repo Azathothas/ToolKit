@@ -312,10 +312,6 @@ def _answered(row, response, start):
     stream = response.extensions.get("network_stream")
     sock = stream.get_extra_info("socket") if stream else None
     if sock and sock.family in (network.socket.AF_INET, network.socket.AF_INET6):
-        try:
-            row["peer_address"] = sock.getpeername()[0]
-        except OSError:
-            pass
         row["address_family"] = "6" if sock.family == network.socket.AF_INET6 else "4"
     network.progress("first_event", address_family=row["address_family"])
     attach = network.attach_phase.get()

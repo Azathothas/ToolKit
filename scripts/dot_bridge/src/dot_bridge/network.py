@@ -162,7 +162,7 @@ def connect(host, port, timeout, *, family=None, local_address=None):
                 if addresses and (not pending or now >= delay_until):
                     af, addr = addresses.pop(0)
                     sock = None
-                    attempt = {"family": number[af], "address": addr[0], "ms": None}
+                    attempt = {"family": number[af], "ms": None}
                     attempts.append(attempt)
                     progress("connect", address_family=number[af], addresses=attempts)
                     try:
