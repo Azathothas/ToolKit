@@ -105,10 +105,15 @@ def lock(file):
 
 @contextlib.contextmanager
 def staging(target):
-    with contextlib.suppress(FileNotFoundError):
-        mode = target.lstat().st_mode
-        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
-            raise OSError("Expected a regular file at the destination")
+    def destination_stat():
+        try:
+            return target.lstat()
+        except FileNotFoundError:
+            return None
+
+    original = destination_stat()
+    if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
+        raise OSError("Expected a regular file at the destination")
     tag = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:32]
     folder = target.parent / (".dot-bridge-copy-" + tag)
     try:
@@ -157,6 +162,9 @@ def staging(target):
             if os.name != "nt":
                 os.fchmod(file.fileno(), 0o600)
             os.fsync(file.fileno())
+        current = destination_stat()
+        if (current and stamp(current)) != (original and stamp(original)):
+            raise OSError("Destination changed during copy")
         os.replace(part, target)
         if os.name != "nt":
             guard.unlink()

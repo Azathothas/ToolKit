@@ -368,3 +368,14 @@ def test_distinct_names_on_case_insensitive_destination(folders, monkeypatch):
     with pytest.raises(OSError, match="same destination"):
         copy_files.receive([Pieces()], root, {"entries": rows}, lambda event: None)
     assert (root / "x").read_bytes() == b"\x01"
+
+
+def test_destination_edited_during_copy(tmp_path):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "output"
+    target.write_bytes(b"prior content")
+    with pytest.raises(OSError, match="Destination changed"), copy_files.staging(target) as partial:
+        partial.write(b"source content")
+        target.write_bytes(b"new local edit")
+    assert target.read_bytes() == b"new local edit"
