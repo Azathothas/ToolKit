@@ -618,3 +618,11 @@ def test_configuration_guide_includes_numbered_names():
 
     paragraph = reference.COMPUTE.split("Create and publish it once with", 1)[1].split("\n\n", 1)[0]
     assert "dot-bridge compute 2" in paragraph
+
+
+def test_a_temporary_cooldown_does_not_recommend_a_permanent_configuration(account):
+    account.publish(BASE)
+    account.refuse[BASE] = CloudEnvBusyError("Wait 10 seconds.", details={"reason": "local_cooldown"})
+    out, code = account.up()
+    assert code == 1 and not account.created and "10 seconds" in out["detail"]
+    assert "--add-configuration" not in out["detail"]

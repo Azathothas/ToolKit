@@ -119,6 +119,8 @@ def none_free(exc, count):
     if is_gone(exc):
         exc.args = (f"{exc} Or let compute up --add-configuration make one.",)
         return exc
+    if (getattr(exc, "details", None) or {}).get("reason") == "local_cooldown":
+        return exc
     more = "No compute configuration of this profile is free. " if count > 1 else ""
     text = f"{more}{exc} Or let compute up --add-configuration add one."
     if isinstance(exc, ConfirmedRefusal):
