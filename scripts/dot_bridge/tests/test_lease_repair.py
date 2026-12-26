@@ -1220,11 +1220,36 @@ def test_a_short_stop_of_the_platform_ends_nothing(lease, monkeypatch):  # noqa:
     with pytest.raises(BridgeError):  # the stand-in machine has no listener; the stop is over
         m._check_lease(HANDLE, m.record(HANDLE))
     assert "stopped_since" not in m.record(HANDLE)["compute"]
+    assert since
+
+
+@pytest.mark.parametrize("service", ["a later end", "no answer", "over"])
+@pytest.mark.parametrize("stored", ["running", "over"])
+@pytest.mark.parametrize("how", ["timer", "reap", "up"])
+def test_a_machine_that_stays_stopped_keeps_its_lease_until_its_grant_is_over(lease, how, stored, service):  # noqa: F811
+    """The platform can start it again with its files. Another PC can have extended it, and only the service knows."""
+    m, now = lease.m, time.time()
+    admitted_row(lease, checkpoint_required=True, stopped_since=now - 5 * draft.STOPPED_PATIENCE_S)
     row = m.record(HANDLE)
-    row["compute"]["stopped_since"] = since - draft.STOPPED_PATIENCE_S
+    row["compute"]["grant"] = now + 3000 if stored == "running" else now - 100
     m._store(HANDLE, row)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
-    assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
+    end = int(now) + 3000 if service == "a later end" else int(now) - 100
+    silent = AsbRpcError("The service did not answer.", method="ReadEnvironmentSpec")
+    silent.__cause__ = httpx.ConnectError("no route")
+    m.asb.unary.side_effect = silent if service == "no answer" else lambda *a, **k: spec(row, end)
+    for _ in range(3):
+        if how == "timer":
+            with suppress(BridgeError):
+                m._check_lease(HANDLE, m.record(HANDLE) or row)
+        elif how == "reap":
+            lifecycle.command(m, "reap", None)
+        else:
+            env_access.free_ended(m, row["environment_config_id"])
+    ended = service == "over" and (stored == "over" or how == "reap")
+    assert (m.record(HANDLE) is None) is ended and bool(discards(lease)) is ended
+    if not ended:
+        assert m.record(HANDLE)["state"] == "running"
 
 
 def test_the_sweep_keeps_a_machine_that_is_stopped_for_a_moment(lease):  # noqa: F811
@@ -1236,9 +1261,7 @@ def test_the_sweep_keeps_a_machine_that_is_stopped_for_a_moment(lease):  # noqa:
         for dry_run in (True, False):
             assert lifecycle.command(m, "reap", worker, dry_run=dry_run)[1] == 0
             assert m.record(HANDLE)["state"] == "running" and not discards(lease)
-    row = m.record(HANDLE)
-    row["compute"]["stopped_since"] -= draft.STOPPED_PATIENCE_S
-    m._store(HANDLE, row)
+    m.asb.unary.return_value = spec(m.record(HANDLE), int(time.time()) - 100)
     out, code = lifecycle.command(m, "reap", None)
     assert code == 0 and m.record(HANDLE) is None and discards(lease)
     assert "already stopped the machine" in out["results"][0]["detail"]
