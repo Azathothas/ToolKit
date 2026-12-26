@@ -756,3 +756,12 @@ def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
     code, receipt = machine.save()
     assert code == 1 and "changed after collection" in receipt["detail"]
     assert not (machine.dest / "manifest.json").exists()
+
+
+def test_user_config_is_a_partial_save(machine):
+    config = machine.home / ".config/editor"
+    config.mkdir(parents=True)
+    (config / "settings").write_text("local settings")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["user configuration"] == 1
+    assert any(item["path"] == str(config.parent) and item["partial"] for item in receipt["excluded"])
