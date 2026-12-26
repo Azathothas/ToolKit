@@ -1203,7 +1203,7 @@ def test_a_replaced_machine_without_readable_files_waits_for_consent(lease):  # 
     lease.m.service.execute.side_effect = lambda *a, **k: {"exit_code": 1, "stdout": "", "stderr": ""}
     for action in ("down", "reap"):
         out, code = lifecycle.command(m, action, HANDLE)
-        assert code and not discards(lease) and "--skip-copy" in out["detail"]
+        assert code and not discards(lease) and f"compute down {HANDLE} --skip-copy" in out["detail"]
         assert m.record(HANDLE)["compute"]["checkpoint"]["path"] == "earlier.zip"
     out, code = lifecycle.command(m, "down", HANDLE, skip_copy=True)
     assert code == 0 and out["state"] == "released" and discards(lease)

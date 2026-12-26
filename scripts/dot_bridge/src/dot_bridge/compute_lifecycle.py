@@ -1309,7 +1309,9 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             and isinstance(row, dict)
             and copy_failed(manager, worker)
         ):
-            out["detail"] += " To end the lease without a final copy of its outputs: compute down --skip-copy."
+            out["detail"] += (
+                f" To end the lease without a final copy of its outputs, run dot_bridge compute down {worker} --skip-copy."
+            )
         return out, 1
 
 
