@@ -384,7 +384,10 @@ def hand_over(home, lock, visits):
 
 
 def look_again(home):
-    """A start that stored its lease while the last timer ended found the lock taken, and so it started no timer."""
+    """Start a timer if this program can read a machine of the home, or if nobody can tell.
+
+    After the end of the last timer: a start that stored its lease meanwhile found the lock taken and started none. And
+    for the timer of another installation that hands over. Machines that only that one can read stay with it."""
     try:
         left = Visits(lambda: Environments(home, None, None)).leases()
     except BridgeError:
