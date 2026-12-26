@@ -98,6 +98,8 @@ class Guest:
     def execute(self, env_id, argv, **kwargs):
         if argv[0] == "/bin/cat":
             return {"exit_code": 0, "stdout": self.platform}
+        if session.GUEST_IDENTITY in argv:  # Of the container. Nobody set up a server of ours in this one.
+            return {"exit_code": 0, "stdout": json.dumps({"boot_id": self.platform, "workspace": None})}
         if argv[3:4] != [compute_guest.VERIFY]:
             return {"exit_code": 0, "stdout": ""}
         if argv[6] == "up" and self.why:

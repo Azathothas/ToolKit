@@ -1310,7 +1310,7 @@ def live_proof(manager, worker, row):
             raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
         if "identity" in results:
             compute_session.same_machine(member, results["identity"])
-        if "pin" in results:
+        if "pin" in results and "identity" in results:  # Without the boot, another key says nothing.
             require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
         if "origin" in results:
             if member.get("restart") and not (member.get("ssh") or {}).get("origin"):
@@ -1828,6 +1828,20 @@ def unconfirmed_start(manager, worker):
 
 
 def launch(manager, args):
+    """`compute up`. The next step of its report is never the command that has just failed."""
+    out, code = launched(manager, args)
+    following = out.get("next_argv") or []
+    if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
+        out["next_argv"] = [*following[:-3], "status", following[-1]]
+        if out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused":
+            out["detail"] = (
+                f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
+                "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
+            )
+    return out, code
+
+
+def launched(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
         try:
