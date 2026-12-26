@@ -3125,7 +3125,7 @@ class WorkerBridge:
             # Retire only that local reader. Never interrupt the remote turn.
             live = binding.live_handle()
             if live and live.turn_id == turn:
-                pending = {c.request_id for c in live.pending_tool_calls()}
+                pending = {c.request_id for c in live.pending_tool_calls()}.difference(binding.answered)
                 if status == "completed" or (pending.intersection(submitted) and not pending.difference(submitted)):
                     live._driver.detach()
             prior_reader = live
@@ -3164,7 +3164,8 @@ class WorkerBridge:
                 # The turn ended around a lost tool delivery. Its thread may lack the result.
                 raise TurnLost()
             if status != "completed":
-                calls = live.pending_tool_calls()
+                # A reader also keeps the calls of earlier deliveries whose reply got lost. They prove nothing here.
+                calls = [c for c in live.pending_tool_calls() if c.request_id not in binding.answered]
                 originals = binding.paused.get("upstream", {})
                 by_call = {cid: rid for rid, cid in originals.items()}
                 # A fresh Attach advertising exactly the original request proves

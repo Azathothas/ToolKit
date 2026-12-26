@@ -479,6 +479,38 @@ def test_lost_stream_after_a_lost_delivery(h):
     assert max(Counter(client.ran).values()) == 1 and len(h.asb.added) == 1
 
 
+@pytest.mark.parametrize("then", ["repeat", "new"])
+def test_result_after_a_lost_reply_reaches_the_model(h, then):
+    """The reader still shows a call whose result got through without a reply. The next result meets a service that is
+    offline. The old call is no proof that the service took that one too."""
+    h.service.steps = 4
+    client, told = Client(h, stream=False).say(), []
+    real = h.asb.respond_server_request
+
+    def respond(thread, rid, *, content_items=None, **kw):
+        real(thread, rid, content_items=content_items, **kw)
+        told.append(json.dumps(content_items))
+
+    h.asb.respond_server_request = respond
+    client.take(client.send())
+    h.service.lose["RESPOND_SERVER_REQUEST"] = 1
+    client.take(client.send())
+    assert client.ran == ["task-1-1 step 0", "task-1-1 step 1"] and len(told) == 0
+    h.service.down = True
+    assert client.post() is None
+    h.service.down = False
+    client.patience = 3.0
+    if then == "new":
+        client.post()
+        h.service.fail(1)
+        client.turn_id("turn-1-again")
+        client.body["input"] = [*client.body["input"], user("please continue")]
+        client.patience = 6.0
+    assert client.work(20) == "finished after 4"
+    assert client.ran == [f"task-1-1 step {step}" for step in range(4)]
+    assert not any("returned no result" in text for text in told)
+
+
 def test_failed_turn_and_then_a_short_fault(h):
     """The failure of the turn is reported. The repeat then meets a service that does not answer."""
     client = Client(h).say()
