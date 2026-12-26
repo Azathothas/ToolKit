@@ -589,3 +589,34 @@ def test_fleet_refusal_keeps_the_enumerated_profile_and_name(live, monkeypatch, 
     (row,) = json.loads(capsys.readouterr().out)["machines"]
     assert row["name"] == "dev" and row["handle"] == HANDLE
     assert row["profile"] != str(live.m.home) and row["reason"] == "no_active_record"
+
+
+def test_each_reports_an_ambiguous_ssh_exit_without_suggesting_replay(live, monkeypatch, capsys):  # noqa: F811
+    from dot_bridge import compute_calls
+
+    facts(live.m)
+
+    def connect(manager, handle, argv, route, capture):
+        proc = capture(argv, None)
+        return None, proc.returncode, proc, handle
+
+    monkeypatch.setattr(compute_calls, "_connect", connect)
+    assert (
+        cli.main(
+            [
+                "--codex-home",
+                str(live.m.home),
+                "compute",
+                "each",
+                "--this-profile",
+                "--",
+                sys.executable,
+                "-c",
+                "import sys; print('done'); sys.exit(255)",
+            ]
+        )
+        == 1
+    )
+    (row,) = json.loads(capsys.readouterr().out)["machines"]
+    assert row["exit_code"] == 255 and row["stdout"].strip() == "done"
+    assert not row.get("transport_failure") and "remote command" in row["note"]

@@ -36,6 +36,8 @@ def each(context, args):
                 result, _ = compute_calls.run(
                     Environments(place, backend, asb), row["handle"], args.argv, preserve_bytes=True
                 )
+            if result.pop("transport_failure", False):
+                result["note"] = "Exit 255 can come from SSH or the remote command. Check the machine before retrying."
             return {**result, **target}
         except Exception as exc:  # One failed profile or machine must not hide the results from its neighbours.
             return dict(target, reason=getattr(exc, "code", type(exc).__name__), detail=compute_calls.scrub(exc))
