@@ -103,6 +103,17 @@ def _tail(path, *, repair=False):
         return seq
 
 
+def _already_recorded(path, previous, key):
+    # A process can stop after the append and before replacing its stamp.
+    suffix = b',"once":"' + key.encode("ascii") + b'"}\n'
+    for part in (path, previous):
+        if part.exists():
+            with retry_sharing_violation(lambda: part.open("rb")) as stream:
+                if any(line.endswith(suffix) for line in stream):
+                    return True
+    return False
+
+
 def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=None):
     path = journal(home)
     previous = path.with_suffix(".1")
@@ -111,8 +122,14 @@ def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=
         with FileLock(str(path) + ".lock", timeout=5):
             if once is not None:
                 # Sign-in warnings can come from several processes reading the same credential.
+                from .fileio import atomic_write_text
+
                 marker = path.with_name(kind + ".stamp")
                 if marker.exists() and read_shared(marker) == str(once):
+                    return
+                key = hashlib.sha256(f"{kind}/{once}".encode()).hexdigest()
+                if _already_recorded(path, previous, key):
+                    atomic_write_text(marker, str(once))
                     return
             seq = _tail(path, repair=True) or _tail(previous)
             row = dict(
@@ -120,6 +137,8 @@ def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=
             )
             if value is not None:
                 row["value"] = value
+            if once is not None:
+                row["once"] = key
             line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
             if path.exists() and path.stat().st_size + len(line) > LIMIT:
                 atomic_replace(path, previous)
@@ -130,8 +149,6 @@ def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=
             if on_recorded is not None:
                 on_recorded()
             if once is not None:
-                from .fileio import atomic_write_text
-
                 atomic_write_text(marker, str(once))
     except (OSError, ValueError):
         pass

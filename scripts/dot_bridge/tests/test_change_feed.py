@@ -405,3 +405,25 @@ def test_gateway_event_names_the_bound_port(limited_gateway):
     assert limited_request(limited_gateway).status_code == 429
     [row] = events.read(limited_gateway.home, None)
     assert row["subject"] == str(limited_gateway.server.server_port)
+
+
+def test_signin_retry_after_stamp_failure_records_one_warning(tmp_path, monkeypatch):
+    import errno
+    import time
+    from conftest import write_auth_json
+    from dot_bridge import fileio
+    from dot_bridge.auth import AuthManager
+
+    write_auth_json(tmp_path, exp=int(time.time()) + 1200)
+    write = fileio.atomic_write_text
+
+    def full(path, *args, **kwargs):
+        if path.suffix == ".stamp":
+            raise OSError(errno.ENOSPC, "full")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(fileio, "atomic_write_text", full)
+    for _ in range(2):
+        AuthManager(tmp_path, codex_bin="").read()
+        events.publish(tmp_path, "worker.finished", "unit", 1)
+    assert [r["kind"] for r in events.read(tmp_path, None)].count("signin.ending") == 1
