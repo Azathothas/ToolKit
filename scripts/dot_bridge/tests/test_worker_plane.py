@@ -60,6 +60,14 @@ def done(thread: str, turn: str, status: str = "TURN_STATUS_COMPLETED") -> dict[
     return notif("turnCompleted", threadId=thread, turn={"id": turn, "status": status, "durationMs": "42"})
 
 
+def overloaded(thread, turn):
+    return notif(
+        "turnCompleted",
+        threadId=thread,
+        turn={"id": turn, "status": "TURN_STATUS_FAILED", "error": {"code": "overloaded"}},
+    )
+
+
 class Feed:
     """Per-thread event source: every live Attach stream gets each event; with none, events wait."""
 

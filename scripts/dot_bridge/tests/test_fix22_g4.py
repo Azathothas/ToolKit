@@ -968,7 +968,22 @@ def available_spare(monkeypatch):
     monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", spare)
 
 
-def test_hedge_retry_sees_only_winner(h, monkeypatch, available_spare):
+@pytest.fixture
+def overload_on_reservation(h, monkeypatch, available_spare):
+    from test_worker_plane import overloaded
+
+    acquire = worker_plane.WorkerPool.acquire_spare
+
+    def reserve(pool, key, *, primary, **kw):
+        spare = acquire(pool, key, primary=primary, **kw)
+        first = h.asb.added[0]
+        h.asb.feed(first["thread"]).put(overloaded(first["thread"], first["turn"]))
+        return spare
+
+    monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", reserve)
+
+
+def test_hedge_retry_sees_only_winner(h, monkeypatch, overload_on_reservation):
     h.config["hedge_first_output"] = 0.02
     h.restart()
     monkeypatch.setattr(hedge, "degraded", lambda *_: True)
@@ -985,13 +1000,12 @@ def test_hedge_retry_sees_only_winner(h, monkeypatch, available_spare):
         httpx.Client(base_url=h.base, trust_env=False, headers=headers, timeout=4) as client,
         client.stream("POST", RESPONSES, json=body) as first,
     ):
-        assert first.headers["x-dot-bridge-hedged"] == "1"
         with client.stream("POST", RESPONSES, json=body) as retry:
             assert retry.headers["x-dot-bridge-replayed"] == "true"
-            # Zero-wait headers can precede selection. Wait for the loser interrupt before injecting late output.
+            # Both readers may already have headers when the spare starts.
             from test_runtime_hardening import _until
 
-            _until(lambda: len(h.asb.added) == 2 and bool(h.asb.interrupts))
+            _until(lambda: len(h.asb.added) == 2)
             assert len(h.asb.added) == 2
             a, b = h.asb.added
             h.asb.feed(a["thread"]).put(
@@ -1312,7 +1326,7 @@ def test_agent_wait_does_not_end_quiet_worker(h, monkeypatch, tmp_path):
         dispatcher.close()
 
 
-def test_quiet_hedge_keeps_both_until_a_winner(h, monkeypatch):
+def test_quiet_hedge_keeps_only_the_original_submission(h, monkeypatch):
     from test_runtime_hardening import _until
 
     clock, drivers = _clocked_worker(h, monkeypatch, hedge_delay=0.02)
@@ -1331,7 +1345,7 @@ def test_quiet_hedge_keeps_both_until_a_winner(h, monkeypatch):
 
     monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", spare)
     with _clocked_request(h, drivers, RESPONSES, "max") as result:
-        _until(lambda: len(drivers) == 2 and all(d._admitted_at for d in drivers))
+        _until(lambda: drivers and drivers[0]._admitted_at)
         try:
             for _ in range(14):
                 clock.t += 45
@@ -1345,7 +1359,7 @@ def test_quiet_hedge_keeps_both_until_a_winner(h, monkeypatch):
         reply = result.result(5)
     assert "winner" in reply.text and "response.completed" in reply.text
     rows(h)
-    assert drivers[0].turn_id in h.asb.interrupts and winner.turn_id not in h.asb.interrupts
+    assert len(h.asb.added) == 1 and winner.turn_id not in h.asb.interrupts
 
 
 def test_running_turn_survives_exhausted_attach_budget(h, monkeypatch):
@@ -1407,9 +1421,9 @@ def test_pinned_completion_cannot_certify_a_different_draft(h, monkeypatch):
     assert "stream_lost" in reply.text and "response.completed" not in reply.text
 
 
-@pytest.mark.parametrize("source", ["primary", "spare", "selected"])
+@pytest.mark.parametrize("source", ["spare", "selected"])
 @pytest.mark.parametrize("path", [RESPONSES, MESSAGES, "/v1/chat/completions"])
-def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path):
+def test_hedge_policy_on_the_wire(h, monkeypatch, overload_on_reservation, source, path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from dot_bridge.dot_limits import snapshot
@@ -1437,8 +1451,7 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path)
         future = pool.submit(h.post, path, req, headers)
         _until(lambda: len(h.asb.added) == 2)
         first, spare = h.asb.added
-        row = first if source == "primary" else spare
-        thread, turn = row["thread"], row["turn"]
+        thread, turn = spare["thread"], spare["turn"]
         if source == "selected":
             h.asb.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="first"))
             assert sent_text.wait(2)
@@ -1459,10 +1472,9 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path)
         assert all(end not in reply.text for end in ("response.completed", "message_stop", "[DONE]"))
     else:
         assert reply.status_code == 400 and reply.json()["error"]["retryable"] is False
-    loser = (spare if source == "primary" else first)["turn"]
-    _until(lambda: loser in h.asb.interrupts)  # The client has its answer before the other turn has ended.
-    # The logical binding survives cancellation of the worker that owned it.
+    # Finish cleanup before checking the terminal primary and replaying the refusal.
     h.restart()
+    assert first["turn"] not in h.asb.interrupts
     assert h.post(path, req, headers).status_code == 400
     assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1
 
@@ -1495,8 +1507,7 @@ def test_earlier_policy_stops_repeat_and_suppresses_conversation_race(h, monkeyp
     assert len(markers) == 3 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
 
 
-def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, available_spare):
-    from threading import Event
+def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, overload_on_reservation):
     from dot_bridge.errors import PolicyRefusal
 
     h.config.update(hedge_first_output=0.02)
@@ -1506,12 +1517,6 @@ def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, availab
     start = worker_plane.WorkerSession.start_turn
     release = worker_plane.WorkerPool.release
     submissions = []
-    interrupted = Event()
-    interrupt = h.asb.interrupt_turn
-
-    def observe(*args, **kwargs):
-        interrupted.set()
-        return interrupt(*args, **kwargs)
 
     def submit(session, *args, **kwargs):
         submissions.append(session.key)
@@ -1521,14 +1526,9 @@ def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, availab
 
     def broken(pool, key, **kwargs):
         if key.startswith("gw1:hedge:"):
-            # Refusal interrupts the primary before attempting potentially slow cleanup.
-            if not interrupted.wait(1):
-                row = h.asb.added[0]
-                h.asb.feed(row["thread"]).put(done(row["thread"], row["turn"]))
             raise BridgeError("archive unavailable")
         return release(pool, key, **kwargs)
 
-    monkeypatch.setattr(h.asb, "interrupt_turn", observe)
     monkeypatch.setattr(worker_plane.WorkerSession, "start_turn", submit)
     monkeypatch.setattr(worker_plane.WorkerPool, "release", broken)
     reply = h.post(RESPONSES, dict(model=MODEL, input="question"), {"thread-id": "original"})
@@ -1582,7 +1582,7 @@ def test_prior_refusal_during_spare_acquisition_prevents_submission(h, monkeypat
     assert len(h.asb.added) == 2
 
 
-def test_matching_readers_share_preheader_hedge_refusal(h, monkeypatch, available_spare):
+def test_matching_readers_share_preheader_hedge_refusal(h, monkeypatch, overload_on_reservation):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from dot_bridge.dot_limits import snapshot
@@ -1622,3 +1622,37 @@ def test_matching_readers_share_preheader_hedge_refusal(h, monkeypatch, availabl
     assert reader.headers["x-dot-bridge-replayed"] == "true" and reader.headers["x-dot-bridge-hedged"] == "1"
     _until(lambda: snapshot(h.home)["policy_refusals"]["count"] > 0)
     assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1
+
+
+def test_silent_primary_refused_after_spare_is_ready(h, monkeypatch, available_spare):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge.dot_limits import snapshot
+    from test_runtime_hardening import _until
+
+    h.config.update(hedge_first_output=0.01, confirm_wait_seconds=2)
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    ready = Event()
+    acquire = worker_plane.WorkerPool.acquire_spare
+
+    def reserve(*args, **kwargs):
+        spare = acquire(*args, **kwargs)
+        ready.set()
+        return spare
+
+    monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", reserve)
+    h.asb.script = lambda *_: []
+    req = dict(input="question", model=MODEL, stream=True)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(h.post, RESPONSES, req, {"thread-id": "original"})
+        assert ready.wait(2)
+        # Keep the primary silent past the point at which the old gateway submitted the spare.
+        time.sleep(0.1)
+        row = h.asb.added[0]
+        h.asb.feed(row["thread"]).put(
+            notif("error", threadId=row["thread"], turnId=row["turn"], error={"code": "cyber_policy"}, willRetry=True)
+        )
+        assert future.result(5).status_code == 400
+    assert len(h.asb.added) == 1
+    _until(lambda: snapshot(h.home)["policy_refusals"]["count"] == 1)

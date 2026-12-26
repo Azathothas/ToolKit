@@ -768,7 +768,7 @@ class _Race:
             # Either isolated worker can win. No generation or confirmed settings are known yet.
             common = {"x-dot-bridge-route", "x-dot-bridge-billing", "x-dot-bridge-environment"}
             return {k: v for k, v in self.primary.ex.headers().items() if k in common} | {
-                "x-dot-bridge-hedged": "1",
+                **race_headers(self),
                 "x-dot-bridge-confirmed-effort": "unconfirmed",
             }
         return {

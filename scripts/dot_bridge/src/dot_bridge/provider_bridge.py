@@ -1801,6 +1801,22 @@ class Exchange:
         self.timings: dict[str, int] = {}
         self.recovery = None
 
+    def _spare_may_submit(self, deadline, cancel):
+        # Silence, including a lost Attach, says nothing about the primary's service decision.
+        while self.handle.status not in TERMINAL_TURN_STATES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or cancel.wait(min(remaining, 0.05)):
+                return False
+        cause = self.handle.upstream_error
+        return (
+            self.handle.status == "failed"
+            and self.handle.closed_by_service
+            and self.handle.first_output_ms is None
+            and type(cause) is AsbRpcError
+            and str(cause.rpc_code).lower()
+            in {"overloaded", "server_overloaded", "server_busy", "worker_overloaded", "unavailable", "14"}
+        )
+
     def open_spare(self, key: str, *, deadline: float, cancel: threading.Event) -> Exchange | None:
         acquire = getattr(self.state.pool, "acquire_spare", None)
         if (
@@ -1836,6 +1852,10 @@ class Exchange:
                 or session.isolation != "isolated"
                 or session.environment.mode != "none"
                 or session.tool_meta
+                or not self._spare_may_submit(deadline, cancel)
+                or cancel.is_set()
+                or time.monotonic() >= deadline
+                or (self.prior_hedge_refusal and self.prior_hedge_refusal())
             ):
                 return None
             self.spare_submitted = True

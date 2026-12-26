@@ -327,6 +327,10 @@ def test_hedge(gateway, variant, monkeypatch):
     monkeypatch.setattr(hedge, "degraded", lambda *_: True)
 
     def spare(pool, key, *, primary, **kw):
+        from test_worker_plane import overloaded
+
+        first = h.asb.added[0]
+        h.asb.feed(first["thread"]).put(overloaded(first["thread"], first["turn"]))
         return pool.acquire(
             key,
             model=MODEL,

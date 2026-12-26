@@ -443,7 +443,9 @@ def test_preheader_image_blocks_false_capacity_retry():
 
 def test_spare_winner_retains_receipt_and_physical_key(tmp_path):
     asb = FakeAsb()
-    asb.script = lambda t, u, _: [done(t, u)]
+    from test_worker_plane import overloaded
+
+    asb.script = lambda t, u, _: [overloaded(t, u) if len(asb.added) == 1 else done(t, u)]
     pool = make_pool(tmp_path, FakeBackend(), asb, source_originators=("orbit_cca", "orbit_cca_web"))
     owner = bridge.WorkerBridge(lambda *_: pool, janitor=False)
     profile = resolve_profile(codex_home=tmp_path)

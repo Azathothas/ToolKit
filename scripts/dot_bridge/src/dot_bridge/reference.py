@@ -1854,15 +1854,15 @@ delays.
 Check `reset_at` for a recorded worker clock. Without one, `retry_after` can reflect bridge backoff.
 
 Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
-With the race enabled, a turn can be submitted twice before the first service decision arrives.
+A silent primary keeps sole ownership of its request. A spare may submit after the service ends the primary with an overload before output.
 
-A slow first output or overload in the previous 20 minutes can enable one race after eight silent seconds.
+A slow first output or overload in the previous 20 minutes can enable one spare reservation after eight silent seconds.
 
 Only fresh isolated tool-free Dot turns without environment, retry or fallback qualify.
 
-An immediately ready same-account spare shares the deadline. First text, summary or validated generated image wins.
+An immediately ready same-account spare shares the primary's deadline. A policy decision ends the request.
 
-Headers wait for selection. x-dot-bridge-hedged set to 1 marks a race. Disconnect cancels both. Startup retries
+When a spare has submitted before headers, x-dot-bridge-hedged is 1. Disconnect cancels outstanding work. Startup retries
 guarded archive receipts.
 
 Use `dot_bridge analytics --group-by surface` or `dot_bridge usage --offline --source bridge --by account`.
