@@ -43,11 +43,12 @@ _JOURNAL = "hedge-cleanup"
 class RefusalHistory:
     """Remember service decisions without storing prompts or service text."""
 
-    def __init__(self, home, principal, req, unsaved, *, project=None, attachments=None):
+    def __init__(self, home, principal, req, unsaved, *, project=None, attachments=None, count_only=False):
         self.root = home / ".dot_bridge" / "hedge-refusals"
         self.principal = principal
         self.req = req
         self.markers = RefusalMarkers(self.root, unsaved)
+        self.count_only = count_only
         self.project = project
         self.attachments = attachments
 
@@ -67,7 +68,9 @@ class RefusalHistory:
             self.req.tool_note,
             self.item_hashes,
         ]
-        return self.root / _digest("refused-work", json.dumps(work, sort_keys=True))
+        return self.root / _digest(
+            "refused-count" if self.count_only else "refused-work", json.dumps(work, sort_keys=True)
+        )
 
     @cached_property
     def paths(self):
@@ -84,10 +87,10 @@ class RefusalHistory:
         return self.root / _digest("hedge-refusal", json.dumps([self.principal, "request", self.item_hashes]))
 
     def check_request(self):
-        self.markers.check(self.exact, legacy=self.legacy_input)
+        self.markers.check(self.exact, legacy=None if self.count_only else self.legacy_input)
 
     def remember(self):
-        self.markers.remember([self.exact, *self.paths])
+        self.markers.remember([self.exact] if self.count_only else [self.exact, *self.paths])
 
 
 def degraded(ledger: AnalyticsLedger, account: str, seconds: float, *, now: dt.datetime | None = None) -> bool:

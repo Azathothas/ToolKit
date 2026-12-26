@@ -3326,8 +3326,9 @@ def create_http_server(
                     state.unsaved_hedge_refusals,
                     project=body.get("project_id"),
                     attachments=body.get("room_attachments"),
+                    count_only=count,
                 )
-                if not count and title is None:
+                if title is None:
                     self._refusals.check_request()
                 self._limit_request = (
                     req,

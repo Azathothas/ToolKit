@@ -1680,3 +1680,18 @@ def test_policy_on_timeout_interrupt_ends_the_silent_request(h, monkeypatch):
     assert "cyber_policy" in reply.text
     assert "cyber_policy" in _silent_request(h, RESPONSES, "max").text
     assert len(h.asb.added) == 1
+
+
+def test_refused_count_replays_without_blocking_generation(h, monkeypatch):
+    from dot_bridge.errors import PolicyRefusal
+
+    rows = h.server.state.catalog.rows
+    denied = Mock(side_effect=PolicyRefusal())
+    monkeypatch.setattr(h.server.state.catalog, "rows", denied)
+    for _ in range(2):
+        reply = h.post(COUNT, BODY, VERSION)
+        assert reply.status_code == 400 and reply.json()["error"]["code"] == "cyber_policy"
+    assert denied.call_count == 1
+    monkeypatch.setattr(h.server.state.catalog, "rows", rows)
+    assert h.post(MESSAGES, BODY, VERSION).status_code == 200
+    assert len(h.asb.added) == 1
