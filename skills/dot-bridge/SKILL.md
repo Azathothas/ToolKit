@@ -2,11 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<<<<<<< HEAD
-<!-- bridge-sha256: PinnedSha256=4cd99903fbd0c902425e501a14f80b0e2ddd88ef7697f535e5b7bfb899dcac00 -->
-=======
-<!-- bridge-sha256: PinnedSha256=b5f63c3e93e10d2ed4ad0b1a5d0bef8148de4baaebe05823b1504f08076c0650 -->
->>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
+<!-- bridge-sha256: PinnedSha256=e15d73db6ada3c1d24b9b796e255875f5a7fabd6e0e91ffb6ac54983c2bfeda8 -->
 
 # dot-bridge
 
@@ -27,7 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -529,7 +525,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `4c8406c9c8fe`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `dcf5999ffc0f`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -566,7 +562,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### bridge_capabilities
 
-`List models, limits and file roots. Use refresh for live data`
+`List models, limits and file roots. Set refresh=true for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -646,11 +642,7 @@ Check availability for `ids, include_personal, profile, timeout`.
 
 ### worker_adopt
 
-<<<<<<< HEAD
-`Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
-=======
-`Take over an ended session's worker or a finished worker on your HTTP bearer`
->>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
+`Take over a worker whose session ended, or a finished worker on your HTTP bearer`
 
 Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
 
@@ -742,7 +734,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### worker_result
 
-Read a turn, batch or member answer. Page to eof or save files.
+Read turn, batch or member pages to eof. Save files.
 
     === FILE: hello.py ===
     print(1)

@@ -595,7 +595,7 @@ Look for `completed`, `verified=true`, `marker=true`, a fork strategy and `billi
 
 ### Run workers on your Linux machine
 
-Create `prompt.md` on the PC with the instructions for the worker. From the signed-in profile, replace `HOST` with the SSH alias of a Linux machine running Python 3.10 or newer and `NAME` with a new worker name. Run the second command once the first reports ready.
+Create prompt.md on the PC with the instructions for the worker. From the signed-in profile, replace `HOST` with the SSH alias of a Linux machine running Python 3.10 or newer and `NAME` with a new worker name. Run the second command once the first reports ready.
 
 ```sh
 dot_bridge machine add HOST --install-client
@@ -2205,6 +2205,21 @@ dot_bridge post-install --dry-run
 | `--no-agents-md` | `optional` | `Remove or omit the managed AGENTS.md block and remember this preference.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
+### events
+
+`Read changes already recorded by this profile.`
+
+```sh
+dot_bridge events --since 30m
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--all-profiles` | `optional` | `Include every discovered profile.` |
+| `--since CURSOR\|DURATION` | `optional` | `Resume after a cursor or look back, e.g. 30m.` |
+| `--follow` | `optional` | `Wait for new changes until interrupted.` |
+| `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
+
 ### profiles
 
 `List discovered cg_profile entries.`
@@ -2939,6 +2954,21 @@ dot_bridge compute reap LEASE --json
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
 
+### compute save
+
+`Save unsaved lease work to this PC.`
+
+```sh
+dot_bridge compute save LEASE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[DIR]` | `optional` | `Local recovery directory.` |
+| `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
+| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+
 ### compute checkpoint
 
 `Copy verified workspace outputs to the profile.`
@@ -2962,7 +2992,9 @@ dot_bridge compute down LEASE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--save [DIR]` | `optional` | `Save unsaved work before retiring.` |
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
@@ -5917,13 +5949,9 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
-<<<<<<< HEAD
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
-=======
 Set `--pool-slots` to bound concurrent requests per member.
-One unbound bearer authorizes the named profiles. The gateway saves its pool for restart and replay inspection.
->>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
 Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
@@ -6691,9 +6719,19 @@ command. Until then `compute list` and `compute status` say since when it waits.
 tools never register it.
 
 Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
-outside the declared outputs. It searches /workspace, the home directory without its hidden folders, and each worktree
+outside the declared outputs. It searches /workspace, the home directory, /dev/shm and each worktree
 of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
 the outputs count as unsaved too.
+
+Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
+`dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
+Run `DIR/restore.sh EMPTY_DIRECTORY` on a machine with Git, tar, a POSIX shell and sha256sum or shasum to recover the files.
+The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
+lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
+`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `compute save LEASE --include-outputs`
+to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
+secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
+to a credential-excluding save. Stop writers before saving a lease that holds the only copy.
 
 If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
 the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that
@@ -7406,6 +7444,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two generations of changes and sign-in notification stamps` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -7413,6 +7452,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-access.jsonl or --log-file` | `Managed gateway, remote plan and logs` | `cli gateway` | `Request ledger` |
 | `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
+| `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-update-{instance}.idle or .checking` | `Managed gateway, remote plan and logs` | `gateway` | `One-shot idle stop request and listener claim` |

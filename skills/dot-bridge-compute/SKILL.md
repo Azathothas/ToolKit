@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=a3b850441622ee5eed5c3d538a62972ba3cdef603a6832cb361032c92192defa -->
+<!-- bridge-sha256: PinnedSha256=24100d257efe3289020d79756b4fc8c83b536bd8fd7823bf6e546247d8c7bc16 -->
 
 # dot-bridge-compute
 
@@ -23,7 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -784,6 +784,21 @@ dot_bridge compute reap LEASE --json
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
 
+### compute save
+
+`Save unsaved lease work to this PC.`
+
+```sh
+dot_bridge compute save LEASE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[DIR]` | `optional` | `Local recovery directory.` |
+| `--include-outputs` | `optional` | `Include declared outputs under the save limits.` |
+| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
+
 ### compute checkpoint
 
 `Copy verified workspace outputs to the profile.`
@@ -807,7 +822,9 @@ dot_bridge compute down LEASE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--save [DIR]` | `optional` | `Save unsaved work before retiring.` |
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
@@ -894,7 +911,7 @@ dot_bridge compute autostart status --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{enable,disable,status,check}` | `required` | `check is what the scheduler runs.` |
+| `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
 
 ### compute keep

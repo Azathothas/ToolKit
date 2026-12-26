@@ -2,11 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<<<<<<< HEAD
-<!-- bridge-sha256: PinnedSha256=4d9900b6dde61ddf9b131aba266a52b8168b89fc5c6d3dd41757141fec4db113 -->
-=======
-<!-- bridge-sha256: PinnedSha256=3a8234ba2be83a5c07acbcacd05200a17e8bc8f883bfc3410a53e53d8fc07735 -->
->>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
+<!-- bridge-sha256: PinnedSha256=164a5a682ed4112fb2b76e4a13b1dd59725a783476d10813fdbb3ad8d3282d72 -->
 
 # dot-bridge-operator
 
@@ -27,7 +23,7 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Repeat both steps for each home whose timer uses that installation.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -815,6 +811,21 @@ dot_bridge replay resolve REF
 ```sh
 dot_bridge renew-sign-in --profile demo
 ```
+
+### events
+
+`Read changes already recorded by this profile.`
+
+```sh
+dot_bridge events --since 30m
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--all-profiles` | `optional` | `Include every discovered profile.` |
+| `--since CURSOR\|DURATION` | `optional` | `Resume after a cursor or look back, e.g. 30m.` |
+| `--follow` | `optional` | `Wait for new changes until interrupted.` |
+| `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
 
 ### profiles
 
@@ -2782,6 +2793,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
+| `D/events.jsonl, events.1, events.jsonl.lock, signin.*.stamp` | `Local changes` | `events` | `Two generations of changes and sign-in notification stamps` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
 | `D/fleet/{name}/state.json` | `Fleet` | `fleet` | `Private session, activity and watchdog state` |
@@ -2789,6 +2801,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-access.jsonl or --log-file` | `Managed gateway, remote plan and logs` | `cli gateway` | `Request ledger` |
 | `D/gateway-child.log[.1 through .3]` | `Managed gateway, remote plan and logs` | `gateway` | `Rotating child output` |
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
+| `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-update-{instance}.idle or .checking` | `Managed gateway, remote plan and logs` | `gateway` | `One-shot idle stop request and listener claim` |
