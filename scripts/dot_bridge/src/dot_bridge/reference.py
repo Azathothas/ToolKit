@@ -2449,9 +2449,12 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
-After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
-between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
-in the hands of the old timer says so and waits 3 minutes at most.
+After `dot_bridge update` or an installer of the release, the running timer notices the new program within about 10
+seconds. It ends its visits between two steps and starts the new timer. A guest that boots at that moment delays this. A
+command that finds a lease in the hands of the old timer says so and waits 3 minutes at most.
+
+On Windows, a direct `uv tool install --force` cannot replace the files of a running timer. The installation text at the
+start of this document has the command that ends the timer first.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.

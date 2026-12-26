@@ -477,6 +477,9 @@ def leftovers(tools, launcher):
             if "--codex-home" in words and any("dot_bridge.gateway" in word for word in words):
                 gateways.add(Path(words[words.index("--codex-home") + 1]))
                 continue
+            if "dot_bridge.compute_maintenance" in words:
+                print(f"The lease timer (process {proc.pid}) starts its new version by itself within a minute.")
+                continue
             try:
                 parent = proc.parent()
                 while parent and (parent.pid in found or parent.name() in LAUNCHERS):

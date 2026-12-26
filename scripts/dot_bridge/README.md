@@ -162,6 +162,8 @@ On Windows, stop gateways and close Codex and Claude Code first. Close the progr
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
 
+`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. First end the timer with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Start it again with `dot_bridge compute autostart check`.
+
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.0` on Unix or `-Ref dot-bridge-v0.2.0` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
@@ -6400,9 +6402,12 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
-After an update of dot_bridge the running timer notices the new program within about 10 seconds. It ends its visits
-between two steps and starts the new timer. A guest that boots at that moment delays this. A command that finds a lease
-in the hands of the old timer says so and waits 3 minutes at most.
+After `dot_bridge update` or an installer of the release, the running timer notices the new program within about 10
+seconds. It ends its visits between two steps and starts the new timer. A guest that boots at that moment delays this. A
+command that finds a lease in the hands of the old timer says so and waits 3 minutes at most.
+
+On Windows, a direct `uv tool install --force` cannot replace the files of a running timer. The installation text at the
+start of this document has the command that ends the timer first.
 
 If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
 command. Until then `compute ls` and `compute status` say since when it waits.

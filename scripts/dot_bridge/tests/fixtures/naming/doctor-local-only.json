@@ -431,6 +431,11 @@
     "pending": [],
     "active": []
   },
+  "lease_timer": {
+    "leases": 0,
+    "running": false,
+    "autostart": "not_registered"
+  },
   "log_file": "profile/.dot_bridge/logs/bridge.log",
   "gateway_log_file": "profile/.dot_bridge/logs/bridge.log",
   "mcp_log_file": "profile/.dot_bridge/logs/bridge.log",

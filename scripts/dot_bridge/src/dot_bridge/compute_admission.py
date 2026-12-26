@@ -1115,6 +1115,32 @@ def comes_back(member):
     )
 
 
+GUEST_BACK_S = 900  # A guest that is not back by then needs the longer words.
+GUEST_RESTARTS = "The guest restarts and is back in about 5 minutes. There is nothing to do."
+
+
+def restart_words(manager, worker, exc):
+    """In the first seconds after a restart of a guest, a login meets whatever is half there: a kit without an answer,
+    or a record that the timer has just changed. Return the one sentence for all of it, or `exc` as it is."""
+    down = reason_of(exc) == "guest_unavailable"
+    restarted = isinstance(exc, compute_session.Restarted)
+    if not (down or restarted or isinstance(exc, AdmissionChanged)):
+        return exc
+    try:
+        member = manager.record(worker)["compute"]
+    except (*FAILURES, TypeError, KeyError):
+        return exc
+    if restarted and "guest_options" not in member:
+        return exc  # It says what a restart of the platform kept.
+    known = member.get("restart") or member.get("guest_stopped") or member.get("replaced")
+    if down and not known and "guest_options" in member and was_admitted({"compute": member}):
+        return BridgeError(GUEST_RESTARTS, code="lease_restarted", details={"reason": "restarted"})
+    if comes_back(member):
+        said = not_admitted(manager, worker, member)
+        return said if not down or str(said) == GUEST_RESTARTS else exc  # Later the fault of the kit says more.
+    return exc
+
+
 def not_admitted(manager, worker, member, text="Lease admission incomplete."):
     """Why there is no login now: it passes by itself, or somebody has to do something."""
     failed = [name for name, check in (member.get("checks") or {}).items() if not check.get("ok")]
@@ -1123,8 +1149,11 @@ def not_admitted(manager, worker, member, text="Lease admission incomplete."):
     missing = " Not passed: " + ", ".join(sorted(failed)) + "." if failed else ""
     work = manager.work_holder(worker)
     if comes_back(member):
-        again = missing if (member.get("restart") or {}).get("incomplete") else ""
+        note = member.get("restart") or {}
+        again = missing if note.get("incomplete") else ""
         text = "The machine restarted, and the lease timer admits it again. This takes minutes." + again
+        if "guest_options" in member and not note.get("incomplete") and time.time() - note.get("at", 0) < GUEST_BACK_S:
+            text = GUEST_RESTARTS
         return BridgeError(text, code="lease_restarted", details={"reason": "restarted"})
     if member.get("guest_stopped"):
         text = "A command stopped the guest. Start it with compute guest up, then run compute up --resume."
@@ -2331,6 +2360,8 @@ def connect(manager, args, *, attempt=0):
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
             return out, 1
+        exc = restart_words(manager, worker, exc)
+        reason = getattr(exc, "code", reason)
         out = dict(
             out,
             state="refused",

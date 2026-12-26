@@ -18,3 +18,7 @@ def test_the_refusal_says_what_to_close_and_that_nothing_changed():
     check = TEXT.split("function Assert-BridgeIdle", 1)[1].split("\n}\n", 1)[0]
     for word in ("Nothing changed", "gateway stop", "Codex", "Claude Code", "exit 12", "OrdinalIgnoreCase"):
         assert word in check
+    # Nobody renews the machines without their timer, so it is named and not ended.
+    for word in ("is the lease timer", "compute ls", "compute down NAME"):
+        assert word in check
+    assert "Stop-Process" not in check
