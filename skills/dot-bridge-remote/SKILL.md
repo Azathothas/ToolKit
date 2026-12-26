@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=299af74f6c6a4de413cb9667e6a109e21a2f720c14592a7991b9825711d0ef8e -->
+<!-- bridge-sha256: PinnedSha256=6ba1adf7d687697c7c023c2e9a699455a533999e73e99af071351300d141e792 -->
 
 # dot-bridge-remote
 
@@ -66,6 +66,7 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+For a Windows PC and Windows SSH host, add `--windows-host`. Use PowerShell 7 locally and Python 3 on the host.
 Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
 `--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 
@@ -79,7 +80,7 @@ Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forward
 Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.
 Keep private keys on the operator PC. Renew before the one-year certificate expires.
 
-Run the setup block on the remote host. Compare the printed bundle digest and probe the authenticated endpoint.
+Source the staged setup file in the remote login shell. The plan prints its path. Compare the printed bundle digest and probe the authenticated endpoint.
 The server stamp covers the protocol. Repeat the transfer to check current remote bytes.
 
 Keep credentials out of chat. Stop on a digest mismatch.
@@ -234,12 +235,13 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 `Print a loopback gateway, reverse SSH tunnel and remote Codex setup.`
 
 ```sh
-dot_bridge remote-mcp operator@host
+dot_bridge remote-mcp HOST --windows-host
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host[:port] (default tailnet-host).` |
+| `--windows-host` | `optional` | `Generate PowerShell steps for a Windows PC and a Windows SSH host with Python.` |
 | `--ssh-config FILE` | `optional` | `OpenSSH client configuration file for this host.` |
 | `--ssh-port N` | `optional` | `SSH port of the host.` |
 | `--ssh-option KEY=VALUE` | `optional, repeatable` | `OpenSSH option, repeatable. Options that start a program work only from --ssh-config.` |
@@ -398,7 +400,7 @@ dot_bridge install --dry-run
 `Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.`
 
 ```sh
-dot_bridge serve --token-file FILE
+dot_bridge serve --pool-profiles p1,p2 --pool-slots 4 --share-history --token-file FILE
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -409,7 +411,10 @@ dot_bridge serve --token-file FILE
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
-| `--dot-pool DOT_POOL` | `optional` | `Profile pool this gateway may use to create Dot workers.` |
+| `--pool-slots N` | `optional, default 8` | `Concurrent requests per Dot pool member.` |
+| `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
+| `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
+| `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
 | `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |

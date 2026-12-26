@@ -2,7 +2,11 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
+<<<<<<< HEAD
 <!-- bridge-sha256: PinnedSha256=4cd99903fbd0c902425e501a14f80b0e2ddd88ef7697f535e5b7bfb899dcac00 -->
+=======
+<!-- bridge-sha256: PinnedSha256=b5f63c3e93e10d2ed4ad0b1a5d0bef8148de4baaebe05823b1504f08076c0650 -->
+>>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
 
 # dot-bridge
 
@@ -354,7 +358,7 @@ worker_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot per owned configuration. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
+| Containers | Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot per owned configuration. A user observed seven drafts and a fork running together on one account. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `worker_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
@@ -525,7 +529,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `82066180af49`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `4c8406c9c8fe`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -562,7 +566,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### bridge_capabilities
 
-`List models, limits and file roots. refresh=true asks the service`
+`List models, limits and file roots. Use refresh for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -642,7 +646,11 @@ Check availability for `ids, include_personal, profile, timeout`.
 
 ### worker_adopt
 
+<<<<<<< HEAD
 `Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
+=======
+`Take over an ended session's worker or a finished worker on your HTTP bearer`
+>>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
 
 Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
 
@@ -676,7 +684,7 @@ Check availability for `expected_generation_id, name`.
 
 ### worker_close
 
-`Archive a worker and free its name`
+`Archive a worker to free its name`
 
 Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
 
@@ -702,7 +710,7 @@ Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_ge
 
 ### worker_list
 
-`List your workers and unread answers`
+`List workers and unread answers`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check worker_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -734,7 +742,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### worker_result
 
-Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof
+Read a turn, batch or member answer. Page to eof or save files.
 
     === FILE: hello.py ===
     print(1)
@@ -857,7 +865,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### worker_spawn
 
-`name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile`
+`Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 

@@ -2,7 +2,11 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
+<<<<<<< HEAD
 <!-- bridge-sha256: PinnedSha256=4d9900b6dde61ddf9b131aba266a52b8168b89fc5c6d3dd41757141fec4db113 -->
+=======
+<!-- bridge-sha256: PinnedSha256=3a8234ba2be83a5c07acbcacd05200a17e8bc8f883bfc3410a53e53d8fc07735 -->
+>>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
 
 # dot-bridge-operator
 
@@ -76,6 +80,13 @@ Run `dot_bridge machine add build1` for a host of your own SSH configuration.
 Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a lease of this profile.
 
 `dot_bridge machine check build1` says what is missing and what to do.
+Register and check in one step with `dot_bridge machine add HOST --install-client`.
+Use `--ssh-program PROGRAM` for another OpenSSH client or `--ssh-config FILE` for a separate host list.
+The machine reuses a verified loopback worker gateway of this profile. A foreground `serve` with a single local
+principal and a raw `--token-file` also qualifies. Otherwise the profile can start a managed worker gateway.
+The local client keeps its provider.
+Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (quote the remote path).
+Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
 
 Then ask for
@@ -556,7 +567,7 @@ dot_bridge machine list
 `Register a Linux machine for worker_spawn environment=machine.`
 
 ```sh
-dot_bridge machine add build1 --ssh-config FILE
+dot_bridge machine add HOST --install-client
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -564,6 +575,8 @@ dot_bridge machine add build1 --ssh-config FILE
 | `NAME` | `required` | `Name for worker_spawn. Also the SSH host unless --host names one.` |
 | `--host HOST` | `optional` | `SSH host alias or [user@]hostname.` |
 | `--ssh-config FILE` | `optional` | `OpenSSH config file that defines the host.` |
+| `--ssh-program PROGRAM` | `optional` | `OpenSSH-compatible executable that knows this host.` |
+| `--install-client` | `optional` | `Install the pinned client and companion, then check readiness.` |
 | `--lease LEASE` | `optional` | `Use a compute lease of this profile, by handle or guest name.` |
 | `--dir FOLDER` | `optional` | `Folder on the machine for worker files. Must survive a restart.` |
 | `--client PROGRAM` | `optional` | `Coding client on the machine, if it is not in PATH.` |
@@ -588,6 +601,75 @@ dot_bridge machine check build1
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
 | `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
+
+### machine run
+
+`Start a detached worker with a prompt file.`
+
+```sh
+dot_bridge machine run HOST NAME prompt.md
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+| `PROMPT_FILE` | `required` | `prompt file` |
+| `--workdir, --dir WORKDIR` | `optional` | `Working directory on the machine.` |
+| `--model MODEL` | `optional` | `model` |
+| `--effort EFFORT` | `optional` | `effort` |
+
+### machine status
+
+`List workers on a registered machine.`
+
+```sh
+dot_bridge machine status HOST
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+
+### machine answer
+
+`Read the latest turn of a worker.`
+
+```sh
+dot_bridge machine answer HOST NAME
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+
+### machine send
+
+`Continue a worker with another prompt file.`
+
+```sh
+dot_bridge machine send HOST NAME next.md
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+| `PROMPT_FILE` | `required` | `prompt file` |
+
+### machine kill
+
+`Stop a worker's current work and keep its conversation.`
+
+```sh
+dot_bridge machine kill HOST NAME
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
 
 ### machine remove
 
@@ -1239,7 +1321,7 @@ Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP 
 `Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 ```sh
-dot_bridge quota
+dot_bridge quota --all-profiles
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2698,7 +2780,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
-| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
+| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
@@ -2878,6 +2960,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{data}/cloud_worker/` | `Install` | `distribution` | `Worker payload` |
 | `{data}/skills/{name}/SKILL.md` | `Install` | `distribution` | `Package skill sources` |
 | `{desktop-dir}/claude_desktop_config.json` | `Setup and client` | `hosts` | `Claude Desktop Chat` |
+| `{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}` | `Workers and cloud` | `copy_files` | `Destination lock and resumable file data for compute copy` |
 | `{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp` | `Profile` | `PS` | `Same-directory staged writes` |
 | `{dir}/.{leaf}.{unique}.tmp` | `Setup and client` | `fileio backend` | `Atomic updates and staged downloads` |
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |

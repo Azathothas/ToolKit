@@ -727,6 +727,8 @@ Use `dot_bridge gateway --help` for the managed options. Managed gateways accept
 
 ### Response headers
 
+Send the request header `X-Dot-Bridge-Limit-Wait: 0` to receive a Dot worker limit refusal immediately.
+
 Every worker response reports what happened.
 
 | Header | Value |
@@ -1907,7 +1909,7 @@ dot_bridge machine list
 `Register a Linux machine for worker_spawn environment=machine.`
 
 ```sh
-dot_bridge machine add build1 --ssh-config FILE
+dot_bridge machine add HOST --install-client
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -1915,6 +1917,8 @@ dot_bridge machine add build1 --ssh-config FILE
 | `NAME` | `required` | `Name for worker_spawn. Also the SSH host unless --host names one.` |
 | `--host HOST` | `optional` | `SSH host alias or [user@]hostname.` |
 | `--ssh-config FILE` | `optional` | `OpenSSH config file that defines the host.` |
+| `--ssh-program PROGRAM` | `optional` | `OpenSSH-compatible executable that knows this host.` |
+| `--install-client` | `optional` | `Install the pinned client and companion, then check readiness.` |
 | `--lease LEASE` | `optional` | `Use a compute lease of this profile, by handle or guest name.` |
 | `--dir FOLDER` | `optional` | `Folder on the machine for worker files. Must survive a restart.` |
 | `--client PROGRAM` | `optional` | `Coding client on the machine, if it is not in PATH.` |
@@ -1939,6 +1943,75 @@ dot_bridge machine check build1
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
 | `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
+
+### machine run
+
+`Start a detached worker with a prompt file.`
+
+```sh
+dot_bridge machine run HOST NAME prompt.md
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+| `PROMPT_FILE` | `required` | `prompt file` |
+| `--workdir, --dir WORKDIR` | `optional` | `Working directory on the machine.` |
+| `--model MODEL` | `optional` | `model` |
+| `--effort EFFORT` | `optional` | `effort` |
+
+### machine status
+
+`List workers on a registered machine.`
+
+```sh
+dot_bridge machine status HOST
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+
+### machine answer
+
+`Read the latest turn of a worker.`
+
+```sh
+dot_bridge machine answer HOST NAME
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+
+### machine send
+
+`Continue a worker with another prompt file.`
+
+```sh
+dot_bridge machine send HOST NAME next.md
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
+| `PROMPT_FILE` | `required` | `prompt file` |
+
+### machine kill
+
+`Stop a worker's current work and keep its conversation.`
+
+```sh
+dot_bridge machine kill HOST NAME
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `MACHINE` | `required` | `name` |
+| `WORKER` | `required` | `worker` |
 
 ### machine remove
 
@@ -2162,12 +2235,13 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 `Print a loopback gateway, reverse SSH tunnel and remote Codex setup.`
 
 ```sh
-dot_bridge remote-mcp operator@host
+dot_bridge remote-mcp HOST --windows-host
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host[:port] (default tailnet-host).` |
+| `--windows-host` | `optional` | `Generate PowerShell steps for a Windows PC and a Windows SSH host with Python.` |
 | `--ssh-config FILE` | `optional` | `OpenSSH client configuration file for this host.` |
 | `--ssh-port N` | `optional` | `SSH port of the host.` |
 | `--ssh-option KEY=VALUE` | `optional, repeatable` | `OpenSSH option, repeatable. Options that start a program work only from --ssh-config.` |
@@ -3019,7 +3093,7 @@ Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP 
 `Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 ```sh
-dot_bridge quota
+dot_bridge quota --all-profiles
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -4015,7 +4089,7 @@ dot_bridge acp
 `Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.`
 
 ```sh
-dot_bridge serve --token-file FILE
+dot_bridge serve --pool-profiles p1,p2 --pool-slots 4 --share-history --token-file FILE
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -4231,7 +4305,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### bridge_capabilities
 
-`List models, limits and file roots. refresh=true asks the service`
+`List models, limits and file roots. Use refresh for live data`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -4260,7 +4334,7 @@ Required inputs are `none`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. refresh=true asks the service","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Use refresh for live data","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
 ```
 
 ### compute_checkpoint
@@ -5151,7 +5225,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### worker_adopt
 
-`Take over a worker whose session ended, or a finished worker of the same HTTP bearer`
+`Take over an ended session's worker or a finished worker on your HTTP bearer`
 
 Over HTTP, reconnect to the same gateway with the same bearer. Once the worker is finished and idle, call `worker_adopt` to continue using it or `worker_close` to close it directly. Use the parent name for a batch.
 
@@ -5184,12 +5258,12 @@ Required inputs are `name`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker of the same HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over an ended session's worker or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 ### worker_close
 
-`Archive a worker and free its name`
+`Archive a worker to free its name`
 
 Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
 
@@ -5214,12 +5288,12 @@ Required inputs are `name`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a worker and free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a worker to free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
 ```
 
 ### worker_list
 
-`List your workers and unread answers`
+`List workers and unread answers`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check worker_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -5250,12 +5324,12 @@ Required inputs are `none`.
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List your workers and unread answers","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"},"current":{"type":"boolean"},"expected_generation_id":{"type":"string"},"generation_id":{"type":"string"},"mine":{"type":"boolean"},"name":{"type":"string"}},"type":"object"},"name":"worker_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List workers and unread answers","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"},"current":{"type":"boolean"},"expected_generation_id":{"type":"string"},"generation_id":{"type":"string"},"mine":{"type":"boolean"},"name":{"type":"string"}},"type":"object"},"name":"worker_list"}
 ```
 
 ### worker_result
 
-Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof
+Read a turn, batch or member answer. Page to eof or save files.
 
     === FILE: hello.py ===
     print(1)
@@ -5347,16 +5421,16 @@ List expected paths after `strip_prefix` and before `dest`. Include any assignme
 
 Required inputs are `name`.
 
-Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
-```
-
 Available with `http/full, http/full +credits, http/full +credits +root, http/full +root`, `http/workers, http/workers +credits, http/workers +credits +root, http/workers +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof. file_output_disabled? extract_files returns the content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read a turn, batch or member answer. Page to eof or save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+```
+
+Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read a turn, batch or member answer. Page to eof or save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 ### worker_send
@@ -5398,7 +5472,7 @@ Available with `http/full +credits +files, http/full +credits +root +files, http
 
 ### worker_spawn
 
-`name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile`
+`Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -5454,61 +5528,61 @@ Dot `context_window` choices
 Available with `http/full +credits +root`, `http/workers +credits +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +credits`, `http/workers +credits`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`, `stdio/workers +credits, stdio/workers +credits +podman, stdio/workers +credits +root, stdio/workers +credits +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +credits +root +files`, `http/workers +credits +root +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +credits +files`, `http/workers +credits +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +root`, `http/workers +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full`, `http/workers`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`, `stdio/workers, stdio/workers +podman, stdio/workers +root, stdio/workers +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +root +files`, `http/workers +root +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"--allowed-file-root","enum":["off","read"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `http/full +files`, `http/workers +files`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"name+prompt or assignments. Separate machine workers. Batch default <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
 ### worker_wait
@@ -5828,8 +5902,13 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+<<<<<<< HEAD
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
+=======
+Set `--pool-slots` to bound concurrent requests per member.
+One unbound bearer authorizes the named profiles. The gateway saves its pool for restart and replay inspection.
+>>>>>>> 92c4313d (Document the joined command surface and keep worker discovery within budget)
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
 Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
@@ -6056,10 +6135,14 @@ original profile. The owner then cleans up and verifies with the CLI.
 
 ## Standalone compute and checkpoints
 
+Copy results to this PC with `dot_bridge compute copy dev:/workspace/data ./data`.
+Run the same command across leases with `dot_bridge compute each -- uptime`.
+Use `dot_bridge compute assign dev "build team"` to label the lease in compute top. The label grants no access.
+
 compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
 workers and released bridges share. Create and publish it once with
-`dot_bridge configuration create --compute-configuration "dot-bridge compute"`. Named configuration paths accept only
-this name.
+`dot_bridge configuration create --compute-configuration "dot-bridge compute"`. Numbered compute configurations such as
+`dot-bridge compute 2` work with create, update, verify and compute up.
 
 Start a UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
 allocates a draft on that configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs
@@ -6688,7 +6771,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot for each configuration.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot for each configuration. A user observed seven drafts and a fork running together on one account.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
@@ -7306,7 +7389,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
-| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
+| `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle, compute assignments and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
 | `D/fleet/{name}/*.lock` | `Fleet` | `fleet` | `Submission and supervisor leases` |
@@ -7486,6 +7569,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{data}/cloud_worker/` | `Install` | `distribution` | `Worker payload` |
 | `{data}/skills/{name}/SKILL.md` | `Install` | `distribution` | `Package skill sources` |
 | `{desktop-dir}/claude_desktop_config.json` | `Setup and client` | `hosts` | `Claude Desktop Chat` |
+| `{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}` | `Workers and cloud` | `copy_files` | `Destination lock and resumable file data for compute copy` |
 | `{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp` | `Profile` | `PS` | `Same-directory staged writes` |
 | `{dir}/.{leaf}.{unique}.tmp` | `Setup and client` | `fileio backend` | `Atomic updates and staged downloads` |
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |

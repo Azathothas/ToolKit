@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=0a93f07cbe0ab7607085a594b873f8073767473b4b58dd6f4a4c421be9b7b727 -->
+<!-- bridge-sha256: PinnedSha256=a3b850441622ee5eed5c3d538a62972ba3cdef603a6832cb361032c92192defa -->
 
 # dot-bridge-compute
 
@@ -51,7 +51,7 @@ The receipt says so in `creates_configuration`.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check worker_list. Wait for exec_ready=true and inputs_ready=true.
 
-Bridge limit: one container fork per workspace member for the bridge host's OS user and one draft slot per owned configuration.
+Local reservations on the bridge host: one container fork per workspace member for the OS user and one draft slot per owned configuration. A user observed seven drafts and a fork running together on one account.
 MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
 A capacity refusal delays only the affected slot.
 
@@ -660,6 +660,20 @@ dot_bridge compute known-host LEASE.dbr
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. LEASE.dbr and NAME.dbr work too.` |
 
+### compute copy
+
+`Copy a file or tree over concurrent verified streams.`
+
+```sh
+dot_bridge compute copy dev:/workspace/file ./file
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `SRC` | `required` | `source` |
+| `DST` | `required` | `destination` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 8` | `streams` |
+
 ### compute ssh-config
 
 `Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is enough: later leases need no new stanza.`
@@ -688,6 +702,33 @@ dot_bridge compute list --json
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
+### compute assign
+
+`Record who uses a lease in compute top. Grants no access.`
+
+```sh
+dot_bridge compute assign LEASE "build team"
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE` | `required` | `lease` |
+| `[WHO]` | `choose one in group 1` | `A local label of up to 80 printable characters.` |
+| `--clear` | `choose one in group 1` | `Remove the assignment.` |
+
+### compute each
+
+`Run a command on each leased machine of every profile and print the results as JSON.`
+
+```sh
+dot_bridge compute each -- uptime
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--this-profile` | `optional` | `Only the leases of the selected profile.` |
+| `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
 
 ### compute top
 

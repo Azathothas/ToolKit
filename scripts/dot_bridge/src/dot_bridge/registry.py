@@ -1028,7 +1028,10 @@ FILES = {
         "D/env/attachment.json", "Workers and cloud", "env_access", "Short-lived inventory verification digests"
     ),
     "D/env/leases.json": FileFamily(
-        "D/env/leases.json", "Workers and cloud", "env_access", "Private handles, lifecycle and cleanup confirmations"
+        "D/env/leases.json",
+        "Workers and cloud",
+        "env_access",
+        "Private handles, lifecycle, compute assignments and cleanup confirmations",
     ),
     "D/env/leases.json.lock": FileFamily(
         "D/env/leases.json.lock", "Workers and cloud", "env_access", "Lease lock before container lock"
@@ -1093,6 +1096,12 @@ FILES = {
         "Workers and cloud",
         "compute_group",
         "What the relay asks of those who connect to this lease of a group",
+    ),
+    "{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}": FileFamily(
+        "{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}",
+        "Workers and cloud",
+        "copy_files",
+        "Destination lock and resumable file data for compute copy",
     ),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"

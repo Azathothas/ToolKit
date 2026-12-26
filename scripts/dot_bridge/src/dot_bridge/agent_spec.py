@@ -373,8 +373,8 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"{'+'.join(SOLO_INPUTS)} or {BATCH_INPUT}. Separate machine workers. "
-        f"Batch default <first assignment>-batch. Dot credits. {MAX_ASSIGNMENTS} per spawn, {MAX_RUNNING_WORKERS} running per session, "
+        f"Start with {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT}. Machine workers run independently. "
+        f"Default: <first assignment>-batch. Dot credits. {MAX_ASSIGNMENTS} per spawn, {MAX_RUNNING_WORKERS} running per session, "
         f"{fork_concurrency()} starting per profile"
     )
 
@@ -391,7 +391,7 @@ def client_platform() -> str:
 
 TURN_RULE = "Turn numbers count across the batch."
 SEND_DESCRIPTION = "Send a worker or batch its next turn"
-LIST_DESCRIPTION = "List your workers and unread answers"
+LIST_DESCRIPTION = "List workers and unread answers"
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -539,12 +539,12 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof"
-REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof. file_output_disabled? extract_files returns the content"
-ADOPT_DESCRIPTION = "Take over a worker whose session ended, or a finished worker of the same HTTP bearer"
-CLOSE_DESCRIPTION = "Archive a worker and free its name"
-CAPABILITIES_DESCRIPTION = "List models, limits and file roots. refresh=true asks the service"
+_RESULT_OPTIONS = "Read a turn, batch or member answer. Page to eof or save files."
+RESULT_DESCRIPTION = _RESULT_OPTIONS
+REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + " file_output_disabled? Use extract_files for content"
+ADOPT_DESCRIPTION = "Take over an ended session's worker or a finished worker on your HTTP bearer"
+CLOSE_DESCRIPTION = "Archive a worker to free its name"
+CAPABILITIES_DESCRIPTION = "List models, limits and file roots. Use refresh for live data"
 
 
 def fork_observations(ledger):

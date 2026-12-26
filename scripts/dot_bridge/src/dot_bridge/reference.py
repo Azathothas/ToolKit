@@ -1777,6 +1777,7 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
+Set `--pool-slots` to bound concurrent requests per member.
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
 Use `dot_bridge quota --all-profiles` to see each profile’s measured tokens and estimated usage.
@@ -2006,6 +2007,10 @@ COMPUTE = (
     COMPUTE_ONLY
     + """
 ## Standalone compute and checkpoints
+
+Copy results to this PC with `dot_bridge compute copy dev:/workspace/data ./data`.
+Run the same command across leases with `dot_bridge compute each -- uptime`.
+Use `dot_bridge compute assign dev "build team"` to label the lease in compute top. The label grants no access.
 
 compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
 workers and released bridges share. Create and publish it once with
