@@ -319,8 +319,9 @@ def test_a_death_during_a_replacement_leaves_one_relay_that_serves(machine, rout
         except ProcessLookupError:
             assert killed == old, "the old one had handed over and was gone"
         assert call.result(60) == ""
-    pid = until(lambda: serves(m), 45)
-    assert pid not in (old, killed) and m.record["digest"] == m.digest
+    # A killed process still counts as alive for an instant.
+    pid = until(lambda: (now := serves(m)) != killed and now, 45)
+    assert pid != old and m.record["digest"] == m.digest
     until(lambda: children(m) == [pid])
 
 
