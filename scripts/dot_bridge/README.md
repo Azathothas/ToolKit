@@ -6283,8 +6283,8 @@ within five minutes. Check the last tick in compute status. A failed final copy 
 `compute down` stays pending: the timer copies the outputs if the container comes back.
 
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft. Progress goes to stderr. After
-an acknowledged discard, the command polls the original lease for up to six minutes for deletion and by-ID absence.
-A pending result includes the cause and recovery command.
+an acknowledged discard, the command waits up to six minutes until the service calls the machine deleted. A pending
+result includes the cause and recovery command.
 
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
