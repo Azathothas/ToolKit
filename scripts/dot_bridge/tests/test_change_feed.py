@@ -462,3 +462,15 @@ def test_gateway_rate_limiter_records_bound_profile(tmp_path, monkeypatch):
         assert not events.read(gateway.home, None)
     finally:
         gateway.stop()
+
+
+def test_oversized_complete_record_cannot_extend_the_journal(tmp_path):
+    path = events.journal(tmp_path)
+    path.parent.mkdir()
+    row = dict(seq=1, at=1, kind="worker.finished", subject="unit", extra="x" * events.MAX_LINE)
+    original = (json.dumps(row) + "\n").encode()
+    path.write_bytes(original)
+    events.publish(tmp_path, "worker.finished", "unit", 1)
+    with pytest.raises(ValidationError, match="too long"):
+        events.read(tmp_path, None)
+    assert path.read_bytes() == original

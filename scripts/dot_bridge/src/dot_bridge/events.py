@@ -20,7 +20,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from .errors import BridgeError, ValidationError, redact_text
-from .fileio import atomic_replace, read_shared, retry_sharing_violation
+from .fileio import atomic_replace, retry_sharing_violation
 
 LIMIT = 512 * 1024
 MAX_LINE = 4096
@@ -63,7 +63,16 @@ def _label(text):
     return "redacted-" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
+def _line(stream):
+    line = stream.readline(MAX_LINE + 1)
+    if len(line) > MAX_LINE:
+        raise ValidationError("Event journal record is too long.")
+    return line if line.endswith(b"\n") else b""
+
+
 def _decode(line):
+    if len(line) > MAX_LINE:
+        raise ValidationError("Event journal record is too long.")
     try:
         row = json.loads(line)
     except (ValueError, RecursionError):
@@ -109,7 +118,7 @@ def _already_recorded(path, previous, key):
     for part in (path, previous):
         if part.exists():
             with retry_sharing_violation(lambda: part.open("rb")) as stream:
-                if any(line.endswith(suffix) for line in stream):
+                if any(line.endswith(suffix) for line in iter(lambda: _line(stream), b"")):
                     return True
     return False
 
@@ -125,8 +134,10 @@ def _append(home, kind, subject, value=None, *, once=None, at=None, on_recorded=
                 from .fileio import atomic_write_text
 
                 marker = path.with_name(kind + ".stamp")
-                if marker.exists() and read_shared(marker) == str(once):
-                    return
+                if marker.exists():
+                    with retry_sharing_violation(lambda: marker.open("rb")) as stream:
+                        if stream.read(256) == str(once).encode():
+                            return
                 key = hashlib.sha256(f"{kind}/{once}".encode()).hexdigest()
                 if _already_recorded(path, previous, key):
                     atomic_write_text(marker, str(once))
@@ -229,8 +240,8 @@ def read(home, after, offsets=None):
             if not part.exists():
                 continue
             with retry_sharing_violation(lambda: part.open("rb")) as stream:
-                first = stream.readline()
-                if not first.endswith(b"\n"):
+                first = _line(stream)
+                if not first:
                     continue
                 begin = _decode(first)["seq"]
                 if latest and begin != latest + 1:
@@ -239,9 +250,7 @@ def read(home, after, offsets=None):
                     earliest = begin
                 last, offset = (offsets or {}).get(begin, (begin - 1, 0))
                 stream.seek(offset)
-                for line in stream:
-                    if not line.endswith(b"\n"):
-                        break
+                while line := _line(stream):
                     row = _decode(line)
                     if row["seq"] != last + 1:
                         raise ValidationError("Broken event sequence within a journal generation.")
