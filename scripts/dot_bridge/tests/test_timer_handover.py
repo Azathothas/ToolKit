@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
+from filelock import FileLock
 from test_saved_ssh_config import Installation, builds  # noqa: F401
 
 from dot_bridge import compute_admission as admission
@@ -366,17 +367,67 @@ def test_files_that_still_change_are_no_new_program_yet(monkeypatch):
     assert [program.replaced() for _ in range(6)] == [False, False, False, False, False, True]
 
 
-def test_the_entry_point_starts_the_timer_for_the_program_before_it(tmp_path, monkeypatch):
+OURS = {"mode": "draft", "state": "running", "compute": {"schema": 2, "admission": "admitted"}}
+THEIRS = {**OURS, "compute": {"schema": 3, "admission": "admitted"}}
+
+
+@pytest.fixture
+def selected(tmp_path, monkeypatch):
+    """This program is the one on the PATH. `ask` is what the timer of another program runs to hand over."""
     from dot_bridge import __main__ as entry
     from dot_bridge import release_layout
 
-    started = []
+    started, leases = [], tmp_path / ".dot_bridge/env/leases.json"
+    leases.parent.mkdir(parents=True)
     monkeypatch.setattr(release_layout, "forward", lambda name: None)
     monkeypatch.setattr(maintenance, "spawn", started.append)
-    monkeypatch.setattr(sys, "argv", ["dot_bridge", "_lease-timer", str(tmp_path)])
-    with pytest.raises(SystemExit) as end:
-        entry.run()
-    assert end.value.code == 0 and started == [tmp_path]
+
+    def ask(home=tmp_path):
+        monkeypatch.setattr(sys, "argv", ["dot_bridge", "_lease-timer", str(home)])
+        with pytest.raises(SystemExit) as end:
+            entry.run()
+        assert end.value.code == 0
+
+    return SimpleNamespace(home=tmp_path, leases=leases, started=started, ask=ask)
+
+
+@pytest.mark.parametrize(
+    "stored, starts",
+    [
+        ({"a": OURS}, True),
+        ({"a": OURS, "b": THEIRS}, True),
+        ("no JSON", True),  # Nobody can tell, so it looks for itself.
+        (None, True),  # The system refuses to open it.
+        ({"a": THEIRS, "b": THEIRS}, False),
+        ({}, False),
+    ],
+    ids=["ours", "both", "unreadable", "refused", "another format", "none"],
+)
+def test_the_entry_point_starts_a_timer_only_for_machines_that_it_can_read(selected, stored, starts):
+    if isinstance(stored, dict):
+        stored = json.dumps({"env-" + key * 32: row for key, row in stored.items()})
+    selected.leases.write_text(stored) if stored else selected.leases.mkdir()
+    selected.ask()
+    assert selected.started == ([selected.home] if starts else [])
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_timer_keeps_the_machines_that_the_selected_program_cannot_read(selected, monkeypatch, known):
+    """Two installations, and the older one is on the PATH. It would take the lock, find nothing to do and end."""
+    selected.leases.write_text(json.dumps({WORKER: OURS if known else THEIRS}))
+    monkeypatch.setattr(maintenance, "start_installed", selected.ask)
+    monkeypatch.setattr(maintenance, "SUCCESSOR_S", 0.5)
+    taken = FileLock(maintenance.timer_lock(selected.home).lock_file, timeout=0)
+    monkeypatch.setattr(maintenance, "spawn", lambda home: taken.acquire())  # As a new timer does.
+    lock = maintenance.timer_lock(selected.home)
+    lock.acquire()
+    try:
+        assert maintenance.hand_over(selected.home, lock, SimpleNamespace(threads={})) is known
+        assert lock.is_locked is not known and taken.is_locked is known and maintenance.alive(selected.home)
+        assert not compute_record.leaving.is_set()  # So its visits go on.
+    finally:
+        lock.release()
+        taken.release()
 
 
 @pytest.mark.parametrize("timer", [True, False])
