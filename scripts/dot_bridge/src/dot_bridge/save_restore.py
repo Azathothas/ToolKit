@@ -10,6 +10,8 @@ from shlex import quote
 import tarfile
 import tempfile
 
+from .fileio import retry_sharing_violation
+
 
 START = """#!/bin/sh
 set -eu
@@ -183,7 +185,7 @@ def prepare_restore(dest, manifest, data, atomic):
         else:
             atomic(directory / "manifest.json", published)
             sync_directory(directory)
-            directory.rename(recipe)
+            retry_sharing_violation(lambda: directory.rename(recipe))
         sync_directory(recipes)
     atomic(dest / "restore.sh", START.encode(), 0o700)
     return published, snapshot

@@ -22,7 +22,7 @@ from .compute_checkpoint import check_machine, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
 from .compute_unsaved import LOOK, LOOK_S
-from .fileio import restrict_to_owner
+from .fileio import atomic_replace, restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
@@ -42,7 +42,7 @@ def atomic(path, data, mode=0o600):
             out.flush()
             os.fsync(out.fileno())
         os.chmod(name, mode)
-        os.replace(name, path)
+        atomic_replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 

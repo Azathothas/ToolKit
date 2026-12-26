@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +17,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 
-from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save, owner_only
+from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save, fileio, owner_only
 
 RECORD = Path(__file__).with_name("fixtures") / "compute-save.json"
 
@@ -177,3 +179,46 @@ def test_credential_save_sets_private_directory_and_files(pc):
     assert all(
         not owner_only.shared(p) for p in (pc.dest, pc.dest / "objects", obj, Path(receipt["snapshot_manifest"]))
     )
+
+
+def test_brief_sharing_violation_on_publication(pc, monkeypatch):
+    assert pc.command()[0] == 0
+    target = pc.dest / "manifest.json"
+    # A Windows reader holds the actual file without FILE_SHARE_DELETE until the first denied replace.
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nf=open(sys.argv[1], 'rb')\nprint('open',flush=True)\nsys.stdin.read(1)",
+            str(target),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as reader:
+        assert reader.stdout.readline().strip() == b"open"
+        attempts = []
+        original = os.replace
+        busy = PermissionError(errno.EACCES, "temporary sharing violation")
+        if os.name != "nt":
+            # POSIX permits replacement under an open reader. Simulate only this Windows error.
+            monkeypatch.setattr(fileio, "_transient", lambda exc: exc is busy)
+
+        def replace(src, dst):
+            if Path(dst) != target:
+                return original(src, dst)
+            attempts.append(True)
+            try:
+                if os.name != "nt" and len(attempts) == 1:
+                    raise busy
+                return original(src, dst)
+            except PermissionError:
+                reader.communicate(b"x", timeout=10)
+                raise
+
+        monkeypatch.setattr(os, "replace", replace)
+        try:
+            code, receipt = pc.command()
+            assert code == 0 and len(attempts) == 2, receipt
+        finally:
+            if reader.poll() is None:
+                reader.communicate(b"x", timeout=10)
