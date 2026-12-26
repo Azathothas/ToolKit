@@ -2288,6 +2288,8 @@ needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep HANDLE --for 48h`,
 `--until TIME` or `--off`. The lease timer renews the service grant 90 minutes before its end, without a terminal.
+It does not renew a start that never passed its checks. That machine ends with its first grant, and the report says
+when.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
