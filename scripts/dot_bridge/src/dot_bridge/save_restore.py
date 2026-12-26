@@ -89,9 +89,10 @@ def commands(manifest):
             yield f"chmod {mode:o} {path}"
     for directory in manifest.get("directories", []):
         yield "safe_path " + quote(directory["path"])
+    repositories = {row["path"] for row in manifest["repositories"]}
     for file in manifest["files"]:
         yield "safe_path " + quote(file["path"])
-        if file.get("replace_tracked"):
+        if file.get("replace_tracked") in repositories:
             base = file["replace_tracked"]
             name = Path(file["path"]).relative_to(base).as_posix()
             yield "repo=" + quote(base)

@@ -765,3 +765,19 @@ def test_user_config_is_a_partial_save(machine):
     code, receipt = machine.save()
     assert code == 2 and receipt["omissions"]["user configuration"] == 1
     assert any(item["path"] == str(config.parent) and item["partial"] for item in receipt["excluded"])
+
+
+def test_filtered_bytes_restore_without_history(machine, tmp_path):
+    repo = repository(machine.work / "project")
+    (repo / ".env").write_text("private")
+    (repo / ".gitattributes").write_text("a text\n")
+    (repo / "a").write_bytes(b"both\r\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "private history")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/project/a").read_bytes() == b"both\r\n"
+    assert not (restored / "workspace/project/.env").exists()
