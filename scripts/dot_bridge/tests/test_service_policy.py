@@ -105,7 +105,11 @@ def test_batch_with_refused_assignment_keeps_service_reason(dispatcher, tmp_path
     import test_default_model as models
     from test_fix_f import tool, finish_batch
 
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+
     d, bundle = dispatcher
+    bundle.ledger = AnalyticsLedger(tmp_path / "home")
     monkeypatch.setattr(models, "ERROR", {"code": "cyber_policy", "message": "service reason"})
     sent = models.account(d, bundle, tmp_path / "home", models.MODEL)
     assignments = [
@@ -118,6 +122,7 @@ def test_batch_with_refused_assignment_keeps_service_reason(dispatcher, tmp_path
         page = tool(d, "result", name=name, turn=1)["structuredContent"]
         assert page["outcome"] == "refused" and page["retry_safe"] is False
         assert "service reason" in page["error"] and not page.get("next_call")
+    assert snapshot(tmp_path / "home")["policy_refusals"]["count"] == 1
     assert sorted(sent()) == sorted([models.MODEL, models.SAME_CLASS])
 
 
@@ -296,3 +301,52 @@ def test_marker_pressure_and_expiry(tmp_path, monkeypatch):
     assert not first.known()
     first.check_request()
     assert len(list(first.root.iterdir())) == 2
+
+
+def test_adopter_replays_refused_key_after_owner_exit(dispatcher, tmp_path, monkeypatch):
+    import copy
+    import test_default_model as models
+    from test_fix22_g3 import exit_at
+    from test_fix_f import tool, finish_batch, server
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+
+    d, bundle = dispatcher
+    home = tmp_path / "home"
+    bundle.ledger = AnalyticsLedger(home)
+    monkeypatch.setattr(models, "ERROR", {"code": "cyber_policy", "message": "service reason"})
+    sent = models.account(d, bundle, home, models.MODEL)
+    save = d.team._save
+    admitted = []
+
+    def checkpoint(row):
+        save(row)
+        if not admitted and row.get("submissions", {}).get("1", {}).get("job", {}).get("turn_id"):
+            admitted.append(copy.deepcopy(row))
+
+    monkeypatch.setattr(d.team, "_save", checkpoint)
+    args = dict(name="job", prompt="question", request_key="original")
+    tool(d, "spawn", **args)
+    finish_batch(d, "job")
+    assert len(sent()) == 1
+    exit_at(d, admitted[0])
+    adopter = server(tmp_path, bundle, allow_codex=False, result_root=tmp_path)
+    try:
+        assert not tool(adopter, "adopt", name="job")["isError"]
+        tool(adopter, "spawn", **args)
+        page = tool(adopter, "result", name="job", turn=1)["structuredContent"]
+        assert page["error_code"] == "cyber_policy" and page["retry_safe"] is False
+        assert len(sent()) == 1
+        assert snapshot(home)["policy_refusals"]["count"] == 1
+    finally:
+        adopter.close()
+
+
+@pytest.mark.parametrize("fault", [ConnectionError("lost connection"), asb.AsbRpcError("busy", status_code=503)])
+def test_transient_rpc_is_still_retried(fault, monkeypatch):
+    from unittest.mock import Mock
+
+    service = Mock(side_effect=[fault, "accepted"])
+    monkeypatch.setattr(asb, "backoff", lambda *_: 0)
+    assert asb.retry_rpc(service) == "accepted"
+    assert service.call_count == 2

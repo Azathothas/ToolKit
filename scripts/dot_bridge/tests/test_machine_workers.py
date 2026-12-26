@@ -401,3 +401,17 @@ def test_machine_policy_refusal_ends_the_turn(farm, mode):
     assert page["error_code"] == "cyber_policy" and page["outcome"] == "refused"
     assert page["retry_safe"] is False and not page.get("suggested_action")
     assert len([r for r in farm.gateway.seen if r[0] == "/v1/responses"]) == 1
+
+
+def test_machine_run_policy(farm, capsys):
+    from dot_bridge.cli import main
+
+    farm.add("m1")
+    farm.gateway.mode = "policy"
+    prompt = farm.folder / "task.txt"
+    prompt.write_text("MODEL x\nMODEL x")
+    assert main(["--codex-home", str(farm.home), "--json", "machine", "run", "m1", "w", str(prompt)]) == 0
+    capsys.readouterr()
+    page = farm.one()
+    assert page["error_code"] == "cyber_policy" and not page["retry_safe"]
+    assert sum(path == "/v1/responses" for path, _, _ in farm.gateway.seen) == 1
