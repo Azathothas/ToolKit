@@ -1445,10 +1445,22 @@ class Environments:
                     return rows
                 break
             except FileNotFoundError:
-                return {}
+                if self._no_map():
+                    return {}
             except (ValueError, OSError):
                 continue
         raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    def _no_map(self):
+        """No lease was stored yet. On Windows the file can also be missing for a moment while a writer replaces it,
+        and every writer holds the lock. Without the lock file there was none."""
+        if not os.path.exists(self.lock.lock_file):
+            return True
+        try:
+            with self.lock.acquire(timeout=0):
+                return not self.path.exists()
+        except Timeout:
+            return False
 
     @staticmethod
     def _validate_record(worker, row):

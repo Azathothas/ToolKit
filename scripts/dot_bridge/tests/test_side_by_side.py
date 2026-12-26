@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock
 from test_compute_draft import HANDLE
 from test_compute_draft import lease as lease
 from test_compute_lifecycle import collection, zip_bytes
@@ -27,6 +28,7 @@ from test_w3_c import FakeBackend
 
 from dot_bridge import compute_lifecycle, compute_maintenance, env_access, updater
 from dot_bridge.container_lock import ContainerLock
+from dot_bridge.errors import BridgeError
 from dot_bridge.release_layout import VERSIONS
 
 OLD = ("0.1.17", "0.1.19")
@@ -224,7 +226,7 @@ def test_a_start_that_is_still_under_way_is_never_taken(tmp_path, releases, rele
         for worker in manager.records():
             before = manager.records()[worker]
             report = manager.gc()
-            assert before["state"] == "starting" and report["pending"] == [worker] and not report["released"]
+            assert before["state"] == "starting" and report["active"] == [worker] and not report["released"]
             assert manager.records()[worker]["state"] == "starting" and not asb.stopped
             looks += 1
     if killed:
@@ -250,6 +252,7 @@ import hashlib, random
 seed, count, leased = sys.argv[3], int(sys.argv[4]), sys.argv[5] == "leased"
 m, rnd, mine = e.Environments(home, None, None), random.Random(seed), {}
 out = dict(add=0, extend=0, remove=0, refused=[], broken=[], failed_reads=0, longest_read_s=0.0, others_wrote=0)
+out["empty_reads"] = 0
 seen = None
 plain = lambda value: json.loads(json.dumps(value))
 def read():
@@ -257,7 +260,9 @@ def read():
     while True:
         try:
             rows = m.records()
-            break
+            if rows:
+                break
+            out["empty_reads"] += 1  # The map always has rows here.
         except BridgeError:
             out["failed_reads"] += 1  # On Windows a read can meet the moment of a replacement.
     out["longest_read_s"] = max(out["longest_read_s"], round(time.monotonic() - begun, 3))
@@ -328,6 +333,8 @@ def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_pat
         print(name, json.dumps(out))
         assert not out["refused"] and not out["broken"] and out["add"] + out["extend"] + out["remove"] == WRITES
         assert out["others_wrote"] > WRITES // 4  # They really took turns.
+        # An old release takes a file that Windows is replacing for an empty one. It stores nothing from such a read.
+        assert name in OLD or not out["empty_reads"]
         expected |= mine
     assert json.loads(leases(home).read_text(encoding="utf8")) == expected
     # The checks of this release refuse no row that an old one wrote.
@@ -335,6 +342,33 @@ def test_releases_that_write_at_the_same_moment_lose_no_row_and_no_field(tmp_pat
     for worker, row in manager.records().items():
         manager._store(worker, row)
         assert worker == HANDLE or json.loads(json.dumps(manager.record(worker))) == expected[worker]
+
+
+def test_a_lease_map_that_is_missing_for_a_moment_is_not_empty(tmp_path, monkeypatch):
+    """On Windows the file has no name for a moment while another process replaces it. Every writer holds the lock."""
+    home = tmp_path / "home"
+    manager = env_access.Environments(home, None, None)
+    assert manager.records() == {} and not home.exists()  # A new home: nothing is made.
+    row = draft("asenvcfg_one", "machine")
+    leases(home)
+    manager._store(HANDLE, row)
+    away, waits = manager.path.with_suffix(".away"), []
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            away.rename(manager.path)
+
+    monkeypatch.setattr(env_access.time, "sleep", wait)
+    with FileLock(manager.lock.lock_file):  # Another process writes.
+        manager.path.rename(away)
+        assert manager.records() == {HANDLE: row} and len(waits) == 2
+        manager.path.rename(away)
+        with pytest.raises(BridgeError) as unknown:
+            manager.records()
+        assert unknown.value.code == "invalid_registry"
+    waits.clear()
+    assert manager.records() == {} and not waits  # Nobody writes, so the file is really gone.
 
 
 class Killed(BaseException):
