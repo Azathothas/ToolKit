@@ -130,7 +130,9 @@ def walk(root,omit):
             for rest,_ in [(folder,count),*stack]: missed(rest,"no time left")
             return
         if folder in declared: skip(folder,"declared output"); continue
-        try: entries=list(os.scandir(folder))
+        try:
+            if saving: observations[str(folder)]=signature(folder.lstat())
+            entries=list(os.scandir(folder))
         except FileNotFoundError: missed(folder,"disappeared during scan"); continue
         except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
         if saving and not entries and folder not in roots:

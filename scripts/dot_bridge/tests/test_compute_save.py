@@ -719,3 +719,24 @@ def test_restore_prints_omissions(machine, tmp_path):
     result = json.loads(output.splitlines()[-1])
     assert result["state"] == "restored_with_exclusions"
     assert result["omissions"] == receipt["omissions"] and result["excluded"] == receipt["excluded"]
+
+
+def test_change_during_download_blocks_retirement(machine, live, monkeypatch, capsys):  # noqa: F811
+    note = machine.work / "note"
+    note.write_text("previous")
+    assert machine.save()[0] == 0
+    previous = (machine.dest / "manifest.json").read_bytes()
+    note.write_text("snapshot")
+    read = compute_save.read_part
+
+    def grow(*args, **kwargs):
+        data = read(*args, **kwargs)
+        if not args[3].endswith("/manifest"):
+            note.write_text("snapshot plus more work")
+        return data
+
+    monkeypatch.setattr(compute_save, "read_part", grow)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]) == 1
+    assert "changed after collection" in json.loads(capsys.readouterr().out)["detail"]
+    assert (machine.dest / "manifest.json").read_bytes() == previous

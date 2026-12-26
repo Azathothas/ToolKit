@@ -89,6 +89,7 @@ class Collection:
             return
         if signature(before) != signature(path.lstat()):
             raise ValueError("changed during read")
+        self.scan["observations"][str(path)] = signature(before)
         self.manifest["files"].append(
             dict(path=self.location(path), mode=0o777, type="symlink", **self.artifact(os.fsencode(target)))
         )
@@ -123,6 +124,7 @@ class Collection:
                     value = source.read(before.st_size + 1)
                     if len(value) != before.st_size or signature(before) != signature(path.lstat()):
                         raise ValueError("changed during read")
+            self.scan["observations"][str(path)] = signature(before)
             if before.st_blocks * 512 < before.st_size:
                 self.omit(path, "sparse file restored densely", True)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
@@ -383,7 +385,9 @@ class Collection:
         for name in filter(None, tracked.split(b"\0")):
             path = repo / os.fsdecode(name)
             if not self.exclusion(path) and os.path.lexists(path):
-                mode = path.lstat().st_mode
+                tracked_info = path.lstat()
+                self.scan["observations"].setdefault(str(path), signature(tracked_info))
+                mode = tracked_info.st_mode
                 if stat.S_ISREG(mode):
                     if name in raw:
                         self.file(path, replace_tracked=repo)
@@ -465,6 +469,22 @@ class Collection:
         return self.manifest
 
 
+RECHECK = """
+import os, sys, json
+with open(sys.argv[1]) as source:
+    observed = json.load(source)
+for path, old in observed.items():
+    try:
+        st = os.lstat(path)
+        if old == [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]:
+            continue
+    except OSError:
+        pass
+    print(json.dumps(path))
+    sys.exit(1)
+"""
+
+
 def small_groups(manifest):
     sizes = {
         row["sha256"]: row["bytes"]
@@ -498,9 +518,10 @@ def prepare(directory, scanner, credentials):
         GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1"
     )
     until = time.monotonic() + 290
-    scope = dict(saving=True, credentials=credentials)
+    scope = dict(saving=True, credentials=credentials, observations={}, signature=signature)
     exec(scanner, scope)
     manifest = Collection(directory, scope, until).collect()
+    (directory / "observed").write_text(json.dumps(scope["observations"]))
     for i, group in enumerate(small_groups(manifest)):
         with (directory / ("pack-" + str(i))).open("wb") as pack:
             for digest, _, _ in group:

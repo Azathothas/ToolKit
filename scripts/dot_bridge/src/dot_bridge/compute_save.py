@@ -253,6 +253,18 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
                 seconds(deadline)
                 data = prepare_restore(dest, manifest, data, atomic)
                 seconds(deadline)
+                unchanged = run_in_target(
+                    manager,
+                    row,
+                    ["python3", "-IB", "-c", save_collect.RECHECK, remote + "/observed"],
+                    deadline=deadline,
+                    timeout_ms=int(seconds(deadline) * 1000),
+                )
+                require(
+                    unchanged.get("exit_code") == 0,
+                    "Source changed after collection or could not be rechecked. Repeat the save. "
+                    + unchanged.get("stdout", "").strip(),
+                )
                 sync_directory(objects)
                 sync_directory(dest)
                 sync_directory(dest.parent)
