@@ -728,6 +728,16 @@ def maintain(manager, worker, row, *, now=None):
     local(manager, worker, row)
     now = time.time() if clock_override is None else clock_override
     if service_time(now) >= deadline:
+        # That end can be old: a repair takes minutes, and a command or another PC extends the lease meanwhile. The
+        # clock of this PC can have jumped, too. Only the answer of this moment ends the lease, never an outage.
+        from .compute_admission import authority_check
+
+        with authority_check(manager, worker, row):
+            deadline = grant_deadline(manager, row)
+        if "admission" in member:  # The checks that admit a repaired machine read the stored end.
+            AdmissionEvidence.partial(member, deadline).apply(manager, worker, row, renew_grant=True)
+        now = time.time() if clock_override is None else clock_override
+    if service_time(now) >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
         manager._stop(worker, row)
@@ -875,7 +885,7 @@ def reap_running(manager, worker, *, dry_run):
                 return True
             deadline = grant_deadline(manager, row)
         if "admission" in row["compute"]:
-            deadline = shorten_grant(manager, worker, row, deadline)
+            shorten_grant(manager, worker, row, deadline)  # The stored end can be older than this answer.
         local(manager, worker, row)
         if service_time() < deadline:
             return False

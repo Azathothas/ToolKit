@@ -3019,7 +3019,7 @@ class Environments:
                     except FAILURES as exc:
                         record_failure(self, worker, row, exc)
                         raise
-                    grant = AdmissionEvidence.partial(member, grant).apply(self, worker, row)
+                    AdmissionEvidence.partial(member, grant).apply(self, worker, row, renew_grant=True)
                     if service_time() >= grant:
                         self._stop(worker, row)
                         return True

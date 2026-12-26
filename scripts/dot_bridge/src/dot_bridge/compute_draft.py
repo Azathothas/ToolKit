@@ -353,13 +353,28 @@ def has_ended(manager, worker, row, phase):
         if member.pop("stopped_since", None) is not None:
             manager._store(worker, row)
         return False
-    if grant_ended(row, 0):
+    if grant_ended(row, 0) and grant_over(manager, row):
         return True
     since = member.get("stopped_since")
     if since is None:
-        since = member["stopped_since"] = time.time()
+        since = member["stopped_since"] = service_time()
         manager._store(worker, row)
-    return time.time() - since >= STOPPED_PATIENCE_S
+    return service_time() - since >= STOPPED_PATIENCE_S
+
+
+def grant_over(manager, row):
+    """For a stopped machine whose stored end has passed. That end can be old, because another PC can have extended the
+    lease: a later end at the service keeps it. So does a service that is out of reach. An answer that names no end
+    does not."""
+    from .compute_admission import FAILURES, unavailable
+    from .compute_errors import reason_of
+    from .compute_lifecycle import grant_deadline
+
+    try:
+        grant = grant_deadline(manager, row)  # Its answer also sets the clock that is used next.
+    except FAILURES as exc:
+        return not unavailable(exc) or reason_of(exc) == "unreadable_answer"
+    return service_time() >= grant
 
 
 def environment_status(manager, row, env, *, running):
