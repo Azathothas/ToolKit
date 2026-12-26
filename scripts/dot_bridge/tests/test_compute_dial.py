@@ -429,3 +429,28 @@ def test_the_kept_session_goes_with_the_lease(signed_in, lease):  # noqa: F811
     (signed_in.file.parent / (".dot-bridge-" + "0" * 32)).write_bytes(signed_in.file.read_bytes())
     keys.erase(lease.m.home, HANDLE)
     assert not signed_in.file.parent.exists()
+
+
+def test_first_blocked_handshake_reports_progress_before_any_retry(lease, dialed, monkeypatch):  # noqa: F811
+    import io
+    import threading
+    import sys
+
+    noticed = threading.Event()
+
+    class Messages(io.StringIO):
+        def write(self, message):
+            if "waiting" in message:
+                noticed.set()
+            return super().write(message)
+
+    def open_socket(*args, **kwargs):
+        assert noticed.wait(1), "first handshake stayed silent"
+        return "socket"
+
+    proven(lease, 5)
+    monkeypatch.setattr(sys, "stderr", Messages())
+    monkeypatch.setattr(session, "SETUP_NOTICE_SECONDS", 0.02, raising=False)
+    dialed.portal.side_effect = open_socket
+    assert session.proxy(lease.m, HANDLE, "portal") == 0
+    assert dialed.portal.call_count == 1

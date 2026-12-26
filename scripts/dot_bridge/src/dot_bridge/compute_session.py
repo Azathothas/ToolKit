@@ -1051,6 +1051,27 @@ def reopen_portal(manager, worker):
         return
 
 
+SETUP_NOTICE_SECONDS = 10
+
+
+@contextmanager
+def setup_notice(stage):
+    import sys
+    import threading
+
+    notice = threading.Timer(
+        SETUP_NOTICE_SECONDS,
+        lambda: print(f"dot_bridge compute proxy: waiting for {stage}.", file=sys.stderr, flush=True),
+    )
+    notice.daemon = True
+    notice.start()
+    try:
+        yield
+    finally:
+        notice.cancel()
+        notice.join()
+
+
 def proxy(manager, host, route="auto", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease's SSH server.
 
@@ -1066,7 +1087,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     deadline = time.monotonic() + SETUP_SECONDS
     if not bridge_env.get(TICKET_ENV):
         compute_switch.refuse(manager.home)
-    with request_deadline(deadline):
+    with setup_notice("lease authorization"), request_deadline(deadline):
         worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
 
     # A ticketed proxy runs under a foreground command which already watches the lease.
@@ -1079,7 +1100,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
         from . import compute_rendezvous
 
         try:
-            with request_deadline(deadline):
+            with setup_notice("rendezvous setup"), request_deadline(deadline):
                 record = compute_rendezvous.prepare(manager, worker, row)
         except compute_rendezvous.WorkerUnavailable:
             import sys
@@ -1121,13 +1142,14 @@ def proxy(manager, host, route="auto", *, host_plane=False):
 
     around = manager, worker, row, deadline
     try:
-        if route == "auto":
-            ws = compute_platform.race(*around, over_portal)
-        elif route == compute_platform.ROUTE:
-            connect = functools.partial(compute_platform.dialed, *around)
-            ws = dial(manager, worker, row, connect, deadline, caller_ticket)
-        else:
-            ws = over_portal()
+        with setup_notice("the SSH connection to open"):
+            if route == "auto":
+                ws = compute_platform.race(*around, over_portal)
+            elif route == compute_platform.ROUTE:
+                connect = functools.partial(compute_platform.dialed, *around)
+                ws = dial(manager, worker, row, connect, deadline, caller_ticket)
+            else:
+                ws = over_portal()
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, LeaseRowChanged
         from .compute_errors import Outcome, classify_failure
