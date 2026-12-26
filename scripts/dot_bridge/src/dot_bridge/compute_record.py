@@ -149,10 +149,12 @@ def clock_text(seconds):
 
 
 def other_program(holder):
-    """The holder runs another build of dot_bridge than this process, for example the one before an update."""
+    """The holder runs another build of dot_bridge than this process, for example the one before an update.
+
+    A build that writes no name for itself is from before this rule. Its timer does not end by itself."""
     from .distribution import running_build
 
-    return bool(holder and holder.get("build")) and holder["build"] != running_build()
+    return bool(holder) and holder.get("build") != running_build()
 
 
 def describe(holder):
@@ -279,7 +281,7 @@ def holder(path):
         started = _process_start(note["pid"])
         if started == "" or (started and note.get("birth") and started != note["birth"]):
             return None
-        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing") if k in note}
+        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing", "build") if k in note}
     except (OSError, ValueError, KeyError, TypeError):
         return None
     try:

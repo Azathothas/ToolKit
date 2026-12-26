@@ -223,13 +223,14 @@ def test_the_entry_point_starts_the_timer_for_the_program_before_it(tmp_path, mo
     assert end.value.code == 0 and started == [tmp_path]
 
 
-@pytest.mark.parametrize("other", [True, False])
+@pytest.mark.parametrize("other", ["another", "without a name", None])
 def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp_path, other):
     clock = [0.0]
     monkeypatch.setattr(admission.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(admission.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + 10))
-    build = "0" * 12 if other else distribution.running_build()
-    work = dict(action="lease check by the timer", pid=4120, since=1.0, build=build, repairing=True)
+    work = dict(action="lease check by the timer", pid=4120, since=1.0, repairing=True)
+    if other != "without a name":  # A timer from before this rule writes none.
+        work["build"] = "0" * 12 if other else distribution.running_build()
     row = {"state": "running", "compute": {"schema": "x", "admission": "allocating", "publication": {}}}
     manager = SimpleNamespace(home=tmp_path, record=lambda w: row, work_holder=lambda w: work)
     monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
