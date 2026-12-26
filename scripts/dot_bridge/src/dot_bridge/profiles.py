@@ -500,9 +500,9 @@ def foreground_pool(base, members, principal):
         pools = _pool_entries(path, creating=True)
         if entry in pools:
             return _resolve_pool(base, name, pools)
+        config = _resolve_pool(base, name, [*pools, entry])
         if any(name.casefold() in {m.casefold() for m in _labels(p.get("members"))} for p in pools):
             raise ValidationError("Pool name conflicts with an existing member.")
-        config = _resolve_pool(base, name, [*pools, entry])
         atomic_write_text(path, json.dumps([*pools, entry], indent=2) + "\n", private=True)
         return config
 

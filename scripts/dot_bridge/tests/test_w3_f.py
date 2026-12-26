@@ -618,3 +618,13 @@ def test_replay_claim_never_crosses_members(config):
     assert found.member == config.members[1] and found.headers
     data = (config.root / "affinity.sqlite3").read_bytes()
     assert b"local-only" not in data and b"client-idempotency-key" not in data
+
+
+def test_foreground_pool_preserves_invalid_saved_configuration(base):
+    from dot_bridge.profiles import foreground_pool
+
+    path = base.codex_home / ".dot_bridge" / "dot-pools.json"
+    path.write_text("[null]\n")
+    with pytest.raises(ValidationError, match="Invalid Dot pool fields"):
+        foreground_pool(base, ["one", "two"], "bearer")
+    assert path.read_text() == "[null]\n"
