@@ -749,10 +749,19 @@ def resolve_handle(manager, host):
 
 
 def dot_bridge_argv(home):
-    """This interpreter and package, the same profile."""
+    """This interpreter and package, the same profile. For a process that this one starts now."""
     import sys
 
     return [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home.resolve())]
+
+
+def installed_argv(home):
+    """The installed command, for a file that stays: an update of the bridge can move the Python, never the command."""
+    from .install_mcp import CHECKOUT, launcher_command
+
+    if CHECKOUT or not os.path.isfile(launcher_command()):
+        return dot_bridge_argv(home)
+    return [launcher_command(), "--codex-home", str(home.resolve())]
 
 
 def command_text(argv):
@@ -1172,7 +1181,7 @@ def ssh_config(home, route="auto"):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
-    base = dot_bridge_argv(home)
+    base = installed_argv(home)
     proxy = [*base, "compute", "proxy"]
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])

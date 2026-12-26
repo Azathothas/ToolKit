@@ -2025,7 +2025,7 @@ starts a pass at once. `compute down` also copies the outputs of a restarted lea
 
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
-HANDLE.dbr without a known_hosts file.
+HANDLE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.
 
 They get the same decision as `compute ssh`: nothing before the first full admission or after the proof is dropped.
 The KnownHostsCommand of a connection accepts the proof that its ProxyCommand used for another 60 s. While the

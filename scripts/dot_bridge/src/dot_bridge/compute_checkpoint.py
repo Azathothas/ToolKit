@@ -208,6 +208,11 @@ def run_in_target(manager, row, argv, **kwargs):
                 raise
 
 
+def machine_proof(manager, worker, row):
+    """The machine runs and is ours. The last copy of a lease that ends needs no unchanged configuration."""
+    proof(manager, worker, row, running=True, ending=row.get("state") == "cleanup_pending")
+
+
 def read_part(manager, worker, row, path, size):
     if "guest_options" not in row["compute"]:
         from .compute_admission import FAILURES, unavailable
@@ -219,7 +224,7 @@ def read_part(manager, worker, row, path, size):
                 raise
     # Revalidate the lease before trying the independent exec transport. Its output cap
     # covers one base64 range. The original inventory and archive SHA-256 still govern publication.
-    proof(manager, worker, row, running=True)
+    machine_proof(manager, worker, row)
     result = bytearray()
     while len(result) < size:
         length = min(192 * 1024, size - len(result))
@@ -247,7 +252,7 @@ def check_machine(manager, worker, row, salvage=False):
     if member.get("replaced") and not salvage:
         raise replaced_error(member)
     try:
-        proof(manager, worker, row, running=True)
+        machine_proof(manager, worker, row)
         if member.get("ssh") and not salvage:
             if row.get("state") == "cleanup_pending":
                 same_files(manager, worker, row)

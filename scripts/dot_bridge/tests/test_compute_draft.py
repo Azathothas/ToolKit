@@ -1,4 +1,4 @@
-"""Compute-marked drafts must pass the same provenance checks on access and retirement."""
+"""A compute lease is used only on the checked configuration. Its owner can always end it."""
 
 import base64
 import hashlib
@@ -20,7 +20,7 @@ from dot_bridge import compute_draft as compute
 from dot_bridge import compute_portal
 from dot_bridge import env_access as env
 from dot_bridge.cloud_worker_env import ConfigService
-from dot_bridge.errors import BridgeError
+from dot_bridge.errors import AsbRpcError, BridgeError
 
 HANDLE = "env-" + "a" * 32
 # `lease` replaces compute_root. A module that is imported for the first time meanwhile would keep the replacement, and
@@ -125,19 +125,15 @@ def lease(tmp_path, monkeypatch):
         "inventory",
         "computer",
         "lost",
-        "replacement",
         "missing_env",
         "missing_config",
         "missing_draft",
         "alias",
-        "stale",
-        "foreign",
         "holder",
         "generation",
         "reacquired",
         "revision",
         "request",
-        "private",
     ],
 )
 def test_both_access_and_gc_refuse(lease, bad):
@@ -150,9 +146,7 @@ def test_both_access_and_gc_refuse(lease, bad):
     if bad == "live_thread":
         f.live["thread_id"] = "unexpected"
     if bad == "owner":
-        f.cfg["is_owner"] = False
-    if bad == "private":
-        f.live.pop("share_settings")
+        f.cfg["is_owner"] = f.live["is_owner"] = False
     if bad == "account":
         f.credentials.account_id = "other"
     if bad == "principal":
@@ -164,8 +158,6 @@ def test_both_access_and_gc_refuse(lease, bad):
     if bad == "lost":
         r["compute"].pop("response")
         r["observed_draft"] = {"environment_id": "env-id", "draft_id": "draft", "revision": 2}
-    if bad == "replacement":
-        f.cfg["draft"] = {"id": "replacement"}
     if bad == "missing_env":
         f.live.pop("environment_id")
     if bad == "missing_config":
@@ -174,10 +166,6 @@ def test_both_access_and_gc_refuse(lease, bad):
         f.live["draft"].pop("id")
     if bad == "alias":
         f.live["environmentId"] = "foreign"
-    if bad == "stale":
-        f.cfg["version_revision"] = "9"
-    if bad == "foreign":
-        f.cfg["install_script"] += "\ntrue"
     if bad == "holder":
         f.slot.holder.return_value["session"] = "other"
     if bad == "reacquired":
@@ -205,6 +193,123 @@ def test_both_access_and_gc_refuse(lease, bad):
     f.slot.release.assert_not_called()
     f.m.service.execute.assert_not_called()
     f.m.asb.archive_thread.assert_not_called()
+
+
+def publish(f, revision="11"):
+    """What the service shows after another computer updated the configuration. The lease's own draft stays."""
+    new = dict(version_id="asenvcfgv_new", latest_ready_version_id="asenvcfgv_new", version_revision=revision)
+    f.live.update(new)
+    f.cfg.update(new, install_script="the installer of a later release")
+
+
+CHANGES = {
+    "updated": lambda f: [cfg.update(version_id="v9", latest_ready_version_id="v9") for cfg in (f.cfg, f.live)],
+    "revision": lambda f: [cfg.update(version_revision="9") for cfg in (f.cfg, f.live)],
+    "builds": lambda f: [cfg.update(status="building") for cfg in (f.cfg, f.live)],
+    "setup": lambda f: f.cfg.update(install_script="true"),
+    "renamed": lambda f: f.cfg.update(name="another name"),
+    "shared": lambda f: [cfg.pop("share_settings") for cfg in (f.cfg, f.live)],
+    "other draft": lambda f: f.cfg.update(draft={"id": "somebody's", "environment_id": "another"}),
+    "new release": publish,
+}
+
+
+@pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_running_machine_does_not_depend_on_what_its_configuration_became(lease, monkeypatch, change, guest):
+    """Another computer updated the configuration under a running machine. Its owner could not even stop it."""
+    f = lease
+    if guest:
+        f.row["compute"]["guest_options"] = {"net": "passt"}
+        f.m._store(HANDLE, f.row)
+    CHANGES[change](f)
+    if change == "shared":
+        with pytest.raises(BridgeError, match="sharing changed"):
+            f.m.target(HANDLE)
+        f.m.service.execute.assert_not_called()
+    else:
+        assert f.m.target(HANDLE).env_id == "env-id"
+    f.service.read.assert_not_called()
+    assert f.m.gc()["active"] == [HANDLE]  # The timer still sees a machine that runs.
+    ended = []
+
+    def rpc(method, body):
+        if method == "READ_ONBOARDING" and ended:
+            raise AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+        if method == "DISCARD_ONBOARDING":
+            ended.append(body)
+            f.m.service.status.return_value = {"phase": "deleted"}
+        return f.reply
+
+    f.service._call.side_effect = rpc
+    monkeypatch.setattr(f.m, "_wait", lambda environment, starting: {"phase": "deleted"})
+    assert f.m.stop(HANDLE)["phase"] == "deleted" and not f.m.records()
+    assert ended == [dict(environment_config_id=f.cfg["id"], draft_id="draft", expected_revision=1)]
+
+
+def test_a_machine_that_was_not_made_from_the_checked_version_is_refused(lease):
+    """This is what the version of the start protects: the setup that was checked is the one that runs."""
+    lease.live["draft"]["base_version_id"] = "asenvcfgv_new"
+    with pytest.raises(BridgeError, match="Draft allocation changed"):
+        lease.m.target(HANDLE)
+    lease.m.service.execute.assert_not_called()
+
+
+def test_a_setup_that_this_build_does_not_know_is_refused(lease):
+    lease.row["compute"]["publication"]["recipe"] = "9" * 64
+    lease.m._store(HANDLE, lease.row)
+    with pytest.raises(BridgeError, match="does not know the setup"):
+        lease.m.target(HANDLE)
+
+
+def test_the_last_copy_needs_the_machine_and_not_the_configuration(lease):
+    from dot_bridge import compute_checkpoint as checkpoint
+
+    f = lease
+    CHANGES["shared"](f)
+    with pytest.raises(BridgeError):
+        checkpoint.check_machine(f.m, HANDLE, f.row)
+    f.row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, f.row)
+    checkpoint.check_machine(f.m, HANDLE, f.row)
+    f.m.service.status.return_value = {"phase": "stopped"}
+    with pytest.raises(BridgeError, match="unavailable"):
+        checkpoint.check_machine(f.m, HANDLE, f.row)
+
+
+@pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])
+def test_a_lease_whose_configuration_was_deleted_is_settled_when_its_machine_ends(lease, guest):
+    """Measured 2026-12-16: the machine runs on, and the service knows neither its draft nor its configuration."""
+    f = lease
+    if guest:
+        f.row["compute"]["guest_options"] = {"net": "passt"}
+    f.row["compute"]["grant"] = time.time() + 3600
+    f.m._store(HANDLE, f.row)
+    gone = AsbRpcError("environment config not found", rpc_code="5", status_code=404)
+    f.service.read.side_effect = f.service._call.side_effect = gone
+    with pytest.raises(BridgeError):
+        f.m.target(HANDLE)
+    for _ in range(2):
+        with pytest.raises(BridgeError, match="ends with its grant, at ") as error:
+            f.m.stop(HANDLE)
+        assert error.value.details["reason"] == compute.CONFIGURATION_DELETED
+    report = f.m.gc()
+    assert report["pending"] == [HANDLE] and "Its configuration was deleted" in report["recovery"]
+    assert all(call.args[0] == "READ_ONBOARDING" for call in f.service._call.call_args_list)
+    f.m.service.status.return_value = {"phase": "deleted"}
+    assert f.m.gc()["released"] == [HANDLE] and not f.m.records()
+
+
+@pytest.mark.parametrize(
+    "fault", [AsbRpcError("away", status_code=503), AsbRpcError("lost", rpc_code="5", status_code=500)]
+)
+def test_only_the_typed_answer_says_that_a_configuration_is_gone(lease, fault):
+    f = lease
+    f.service._call.side_effect = AsbRpcError("draft not found", rpc_code="5", status_code=404)
+    f.service.read.side_effect = fault
+    with pytest.raises(AsbRpcError) as error:
+        f.m.stop(HANDLE)
+    assert error.value is fault and f.m.records()[HANDLE]["state"] == "running"
 
 
 def test_verified_draft(lease, monkeypatch):
@@ -532,7 +637,16 @@ def test_gc_rechecks_revision_after_discard_conflict(lease, monkeypatch):
     monkeypatch.setattr(f.m, "_wait", lambda e, starting: {"phase": "deleted"})
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
     assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
-    assert revisions == [1, 2] and f.service.read.call_count == 2
+    # Each attempt reads the original draft again before it accepts a fresh revision.
+    assert (
+        revisions == [1, 2]
+        and [call.args[0] for call in f.service._call.call_args_list]
+        == [
+            "READ_ONBOARDING",
+            "DISCARD_ONBOARDING",
+        ]
+        * 2
+    )
 
 
 def test_gc_after_release_does_not_touch_successor(lease):
@@ -672,13 +786,11 @@ def test_failed_response_write_does_not_authorize_cleanup(lease, monkeypatch):
     f.slot.release.assert_not_called()
 
 
-def test_another_configs_build_does_not_block_this_lease(lease):
+@pytest.mark.parametrize("built", ["another", "its own"])
+def test_an_unfinished_build_does_not_block_a_running_lease(lease, built):
     marker = cloud._snapshot_pending(lease.m.home)
-    marker.write_text(json.dumps({"config": "asenvcfg_other"}))
+    marker.write_text(json.dumps({"config": lease.cfg["id"] if built == "its own" else "asenvcfg_other"}))
     assert lease.m.target(HANDLE).env_id == "env-id"
-    marker.write_text(json.dumps({"config": lease.cfg["id"]}))
-    with pytest.raises(BridgeError):
-        lease.m.target(HANDLE)
 
 
 def test_legacy_worker_setup_receipt_remains_usable():
@@ -913,8 +1025,7 @@ def test_claim_never_reaps_live_undispatched_creator(lease, monkeypatch):
     assert slot.owns(HANDLE) and f.m.records()[HANDLE] == row
 
 
-@pytest.mark.parametrize("at_allocation", [True, False])
-def test_compute_publication_uses_named_journal(lease, at_allocation):
+def test_a_start_waits_for_an_unfinished_build_of_its_configuration(lease):
     receipt = lease.row["compute"]["publication"]
     cfg = lease.cfg
     cfg["name"] = receipt["name"] = cloud.COMPUTE_CONFIG_NAME
@@ -925,9 +1036,7 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
     lease.m._store(HANDLE, lease.row)
 
     def verify():
-        if at_allocation:
-            return compute.publication(lease.m, cfg["id"], cfg)
-        return compute.proof(lease.m, HANDLE, lease.row, running=True)
+        return compute.publication(lease.m, cfg["id"], cfg)
 
     shared = cloud._snapshot_pending(lease.m.home)
     for record in ({}, {"config": cfg["id"]}, {"name": cfg["name"], "config": "asenvcfg_other"}):
@@ -1124,7 +1233,9 @@ def test_bound_environment_read_refusal(lease, code, invalidates):
     assert ("proof" in member) == ("tickets" in member) == (not invalidates)
 
 
-@pytest.mark.parametrize("observation", ["deleted", "foreign", "draft", "absent"])
+@pytest.mark.parametrize(
+    "observation", ["deleted", "foreign", "draft", "absent", "another draft", "new revision", "being built"]
+)
 def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, observation):
     from dot_bridge import owned_compute
 
@@ -1140,12 +1251,19 @@ def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, 
     elif observation == "foreign":
         config["is_owner"] = False
     elif observation == "draft":
+        config["draft"] = {"id": "draft", "base_version_id": "another"}
+    elif observation == "another draft":
         config["draft"] = {"id": "another-draft"}
+    elif observation == "new revision":
+        config.update(version_id="new", latest_ready_version_id="new", version_revision="99", name="new")
+    elif observation == "being built":
+        config["status"] = "building"
     lease.service.list.return_value = [] if observation == "absent" else [config]
     owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=observation != "deleted")
     member = lease.m.record(HANDLE)["compute"]
-    assert member.get("admission_revision", 0) == int(observation != "absent")
-    assert ("proof" in member) == ("tickets" in member) == (observation == "absent")
+    ours = observation not in ("deleted", "foreign", "draft")
+    assert member.get("admission_revision", 0) == int(not ours)
+    assert ("proof" in member) == ("tickets" in member) == ours
 
 
 def _sample_admission(lease):
@@ -1190,7 +1308,7 @@ def test_target_computer_timeout_preserves_admission(lease):
 
 @pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize(
-    "conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}, {"is_owner": 1}]
+    "conflict", [{"shareSettings": "other"}, {"draft": {"id": "draft", "baseVersionId": "other"}}, {"is_owner": 1}]
 )
 def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
     from dot_bridge import owned_compute

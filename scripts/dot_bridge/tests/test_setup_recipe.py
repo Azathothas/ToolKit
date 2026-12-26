@@ -5,14 +5,18 @@ A configuration keeps the setup of the release that made it. Only an update of t
 and no command changes the others. So a release has to accept the setups of all releases before it.
 """
 
+import gzip
 import io
 import itertools
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -29,6 +33,7 @@ from dot_bridge import env_access as env
 from dot_bridge.errors import BridgeError
 
 PACKAGE = Path(__file__).resolve().parents[1]
+BUILD_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv"
 TAG = "dot-bridge-v"
 HELP = """
 The setup of the cloud configurations is not the one of the last release.
@@ -61,6 +66,75 @@ def fault(table, version, present, change):
 def test_the_setup_changes_only_on_purpose():
     problem = fault(cloud.RELEASE_FINGERPRINTS, __version__, cloud.build_spec().fingerprint, cloud.SETUP_CHANGE)
     assert not problem, problem
+
+
+def convert(folder, end):
+    """Give every text file below the folder this line end."""
+    for path in folder.rglob("*"):
+        if path.is_file() and b"\0" not in (data := path.read_bytes()):
+            path.write_bytes(data.replace(b"\r\n", b"\n").replace(b"\n", end))
+
+
+@pytest.mark.parametrize("end", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_every_computer_makes_the_same_setup(tmp_path, monkeypatch, end):
+    """Two builds of zlib pack one text into different bytes, and a setup with other bytes is refused as unknown."""
+
+    def another_zlib(*args, **options):
+        pytest.fail("The setup is packed on this computer, so its bytes depend on the zlib of this Python.")
+
+    source = tmp_path / "cloud_worker"
+    shutil.copytree(cloud.SOURCE_DIR, source)
+    convert(source, end)
+    for module, name in ((gzip, "compress"), (gzip, "GzipFile"), (zlib, "compress"), (zlib, "compressobj")):
+        monkeypatch.setattr(module, name, another_zlib)
+    monkeypatch.setattr(gzip, "decompress", lambda data: zlib.decompress(data, 31))
+    spec = cloud.build_spec(source)
+    assert spec.fingerprint == cloud.RELEASE_FINGERPRINTS[TAG + __version__]
+    assert (spec.install_script, spec.start_skill) == (
+        cloud.build_spec().install_script,
+        cloud.build_spec().start_skill,
+    )
+
+
+def test_a_packed_file_that_does_not_hold_its_source_is_refused(tmp_path):
+    source = tmp_path / "cloud_worker"
+    shutil.copytree(cloud.SOURCE_DIR, source)
+    with (source / "relay/session.go").open("a", newline="\n") as stream:
+        stream.write("// one more line\n")
+    with pytest.raises(cloud.CloudEnvConfigError, match="Run tools/pack_payload.py"):
+        cloud.build_spec(source)
+
+
+def test_a_wheel_and_an_sdist_of_windows_files_have_the_same_setup(tmp_path):
+    """What a build from a checkout with Windows line ends installs."""
+    copy = tmp_path / "scripts/dot_bridge"
+    skip = shutil.ignore_patterns(".venv", "tests", "naming", "__pycache__", ".*_cache", ".home*", ".tmp*")
+    shutil.copytree(PACKAGE, copy, ignore=skip)
+    shutil.copytree(PACKAGE.parent / "cg_profile", tmp_path / "scripts/cg_profile", ignore=skip)
+    shutil.copytree(PACKAGE.parents[1] / "skills", tmp_path / "skills")
+    convert(tmp_path, b"\r\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
+    if os.name == "posix":  # The fixture for profiles replaces HOME. Keep the existing offline cache.
+        env.setdefault("UV_CACHE_DIR", str(BUILD_CACHE))
+    argv = ["uv", "build", str(copy), "--out-dir", str(tmp_path / "out"), "--python", sys.executable]
+    built = subprocess.run(argv, env=env | {"UV_OFFLINE": "1"}, capture_output=True, encoding="utf-8", timeout=120)
+    assert built.returncode == 0, built.stderr[-2000:]
+    code = """import sys; sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from dot_bridge import cloud_worker_env as c
+print(c.build_spec(Path(sys.argv[2])).fingerprint)"""
+    (wheel,), (sdist,) = (tmp_path / "out").glob("*.whl"), (tmp_path / "out").glob("*.tar.gz")
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(tmp_path / "wheel")
+    with tarfile.open(sdist) as archive:
+        archive.extractall(tmp_path / "sdist", filter="data")
+    found = {}
+    for root in (tmp_path / "wheel", next((tmp_path / "sdist").iterdir()) / "src"):
+        data = root / "dot_bridge/data/cloud_worker"
+        assert (data / "relay/session.go.gz.b64").is_file()
+        argv = [sys.executable, "-IB", "-c", code, str(root), str(data)]
+        found[root.parent.name] = subprocess.check_output(argv, text=True).strip()
+    assert set(found.values()) == {cloud.RELEASE_FINGERPRINTS[TAG + __version__]}, found
 
 
 @pytest.mark.parametrize(

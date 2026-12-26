@@ -166,7 +166,8 @@ def lifetime(allocated, ttl, grant, now):
         raise BridgeError("Invalid lease deadline.", code="environment_unverified") from exc
 
 
-def grant_deadline(manager, row):
+def machine_spec(manager, row):
+    """The service's specification of this machine. It holds the installer that the machine was made with."""
     env = row["environment_id"]
     reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
@@ -180,7 +181,11 @@ def grant_deadline(manager, row):
         and hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
         "Lease configuration changed.",
     )
-    return timestamp(field(spec, "lease_expires_at"))
+    return spec
+
+
+def grant_deadline(manager, row):
+    return timestamp(field(machine_spec(manager, row), "lease_expires_at"))
 
 
 def checkpoint_margin(row):

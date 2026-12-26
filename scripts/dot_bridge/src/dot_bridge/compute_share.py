@@ -238,16 +238,6 @@ def described(out):
     return f"Linux, {seen['cpus']} processors, {memory} GB memory, {disk} GB disk."
 
 
-def program(home):
-    """The installed command, which stays where it is when the bridge is updated: a folder is made once."""
-    from .compute_session import dot_bridge_argv
-    from .install_mcp import CHECKOUT, launcher_command
-
-    if CHECKOUT or not Path(launcher_command()).is_file():
-        return dot_bridge_argv(home)
-    return [launcher_command(), "--codex-home", str(home.resolve())]
-
-
 def way_to(manager, row, worker, to, entry, folder, key):
     """The lines of the ssh_config that lead to the door, and how the files are named there."""
     if entry["way"] == TAILNET:
@@ -256,10 +246,10 @@ def way_to(manager, row, worker, to, entry, folder, key):
         # This folder goes to another PC, so its files are named as seen from inside it.
         own = "key" if key is None else None
         return [f"HostName {ssh_target(manager, row['compute'])}", f"Port {entry['port']}"], own, "known_hosts"
-    from .compute_session import alias_of, command_text
+    from .compute_session import alias_of, command_text, installed_argv
 
     host = alias_of(row["compute"]) or worker
-    argv = [*program(manager.home), "compute", "proxy", "--share", to, host]
+    argv = [*installed_argv(manager.home), "compute", "proxy", "--share", to, host]
     own = (folder / "key").resolve().as_posix() if key is None else share_folder.key_beside(key)
     known = (folder / "known_hosts").resolve().as_posix()
     return ["ProxyCommand " + command_text(argv).replace("%", "%%")], own, known

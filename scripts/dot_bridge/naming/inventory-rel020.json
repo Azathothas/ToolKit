@@ -11,7 +11,7 @@
   "mcp_enum_values": 85,
   "error_codes": 231,
   "env_vars": 186,
-  "state_paths": 282
+  "state_paths": 283
  },
  "items": {
   "commands": [
@@ -5751,6 +5751,7 @@
    "~/.dot_bridge/accounts/dot_worker_limit.json.lock",
    "~/.dot_bridge/compute/{account}/draft.lock",
    "~/.dot_bridge/compute/{account}/fork-{hash}.lock",
+   "~/.dot_bridge/compute/{account}/made-configurations/{hash}",
    "~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json",
    "~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]",
    "~/.dot_bridge/machine/{pc}-{name}/ on the machine",
