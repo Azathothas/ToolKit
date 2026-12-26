@@ -10,7 +10,7 @@ from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
 
 # The router of a guest, as the pins of the kit name it: the build, its release, and the build before it.
 PODNET = re.search(
-    r"^podnet=(\w{8}).*/download/([^/]+)/.*^podnet-previous=(\w{8})",
+    r"^podnet=(-|\w{8}).*/download/([^/]+)/.*^podnet-previous=(\w{8})",
     (Path(__file__).with_name("guest_kit") / "vm/kit.pin").read_text(encoding="utf-8"),
     re.M | re.S,
 ).groups()
@@ -2248,12 +2248,16 @@ The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewr
 installer its own PID table and maps temporary files into the lease.
 
 UML defaults to podnet `unix-eth:` with PODNET_TAG (`PODNET_BUILD`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `PODNET_BEFORE` still works.
+A snapshot baked with a build before it, such as `PODNET_BEFORE`, still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
-tailscaled then works in the guest, and a configured control relay is used only where that fails. If the session does
-not come up, the router starts without it.
+tailscaled then works in the guest, and a configured control relay is used only where that fails. The router does not
+wait for the session. While it is down, these connections take the host proxy too, and the router tries it again.
+
+The container has the file `/workspace/HANDLE/vm/user.rules` for your own rules, for example
+`domain:example.org=reject`. They come before the rules of the bridge, count within seconds and stay after a restart.
+No rule opens the private networks: the router keeps every guest away from them.
 
 The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
 without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
