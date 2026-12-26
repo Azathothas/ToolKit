@@ -205,7 +205,21 @@ class Collection:
         if not tips:
             return
         excluded = set()
+        pointers = set()
         for tree in sorted(set(isolated("log", "--format=%T", *tips).splitlines())):
+            matches = isolated(
+                "grep",
+                "-I",
+                "-l",
+                "-z",
+                "--threads=1",
+                "-e",
+                r"^version https://git-lfs\.github\.com/spec/v1$",
+                tree,
+                optional=True,
+            )
+            for match in filter(None, matches.split(b"\0")):
+                pointers.add(os.fsdecode(match.split(b":", 1)[1]))
             for entry in isolated("ls-tree", "-rzl", tree).split(b"\0"):
                 if not entry:
                     continue
@@ -218,6 +232,8 @@ class Collection:
                 if reason and name not in excluded:
                     self.omit(repo / name, reason + " in Git history", True)
                     excluded.add(name)
+        for pointer in sorted(pointers):
+            self.omit(repo / pointer, "LFS payload outside Git history", True)
         if excluded:
             raise ValueError("repository history contains excluded paths")
         # The base bundle makes the local-only bundle independently recoverable offline.

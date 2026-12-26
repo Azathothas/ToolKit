@@ -409,3 +409,22 @@ def test_hard_links_and_private_alias(machine, tmp_path):
     assert (restored / "workspace/a").samefile(restored / "home/b")
     assert (restored / "home/b").read_bytes() == a.read_bytes()
     assert all(b"private alias fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
+
+
+def test_lfs_pointer_is_named_even_after_deletion(machine, tmp_path):
+    project = repository(machine.work / "project")
+    data = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1234\n"
+    (project / "asset").write_text(data)
+    git(project, "add", "asset")
+    git(project, "commit", "-qm", "pointer")
+    git(project, "rm", "asset")
+    git(project, "commit", "-qm", "removed")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["LFS payload outside Git history"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/project"
+    assert git_bytes(after, "show", "HEAD~:asset") == data.encode()
+    for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
+        assert git_bytes(after, *args) == git_bytes(project, *args)
