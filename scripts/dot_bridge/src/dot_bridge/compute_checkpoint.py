@@ -82,22 +82,6 @@ def refused(message, reply):
     return failure
 
 
-OUTPUTS_PROBE = 'cd /workspace && for f; do if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi; done; exit 3'
-
-
-def nothing_to_read(manager, row, exc):
-    """After a failed copy from a replaced machine: the machine itself refused the read and has no such outputs.
-
-    A damaged transfer, a full disk on this PC or a file that cannot be copied says nothing of the kind. Neither does
-    a probe that ran out of time (124), was killed (128 and more) or lost its SSH connection (255)."""
-    if getattr(exc, "returncode", None) in (None, 0, 255):
-        return False
-    declared = paths(row["compute"].get("outputs", ["outputs"]))
-    reply = run_in_target(manager, row, ["sh", "-c", OUTPUTS_PROBE, "_", *declared], timeout_ms=20_000)
-    status = reply.get("exit_code")
-    return isinstance(status, int) and 0 < status < 128 and status != 124
-
-
 def verified_final_copy(manager, worker, row):
     compute = row["compute"]
     receipt = compute.get("checkpoint")

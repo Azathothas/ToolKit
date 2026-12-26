@@ -1198,13 +1198,15 @@ def test_a_replaced_machine_is_salvaged_and_retired(lease):  # noqa: F811
     lease.slot.release.assert_called_once()
 
 
-def test_a_replaced_machine_without_readable_files_is_retired_and_said_so(lease):  # noqa: F811
+def test_a_replaced_machine_without_readable_files_waits_for_consent(lease):  # noqa: F811
     m = replaced_lease(lease, checkpoint={"path": "earlier.zip", "files": 3, "verified_at": 5})
     lease.m.service.execute.side_effect = lambda *a, **k: {"exit_code": 1, "stdout": "", "stderr": ""}
-    out, code = lifecycle.command(m, "down", HANDLE)
-    assert code == 0 and out["state"] == "released", out
-    assert "No final copy of the outputs: the platform replaced the machine" in out["detail"]
-    assert "earlier.zip" in out["detail"] and out["retirement"]["incomplete_copy"]["reason"] == "environment_replaced"
+    for action in ("down", "reap"):
+        out, code = lifecycle.command(m, action, HANDLE)
+        assert code and not discards(lease) and "--skip-copy" in out["detail"]
+        assert m.record(HANDLE)["compute"]["checkpoint"]["path"] == "earlier.zip"
+    out, code = lifecycle.command(m, "down", HANDLE, skip_copy=True)
+    assert code == 0 and out["state"] == "released" and discards(lease)
 
 
 def discards(lease):  # noqa: F811

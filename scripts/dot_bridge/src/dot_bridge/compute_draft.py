@@ -732,7 +732,7 @@ def stop(manager, worker, row):
             with authority_check(manager, worker, row):
                 retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
-        from .compute_checkpoint import copy_outputs, incomplete_final_copy, nothing_to_read, verified_final_copy
+        from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
         from .compute_maintenance import ensure_for_leases, long_work, time_for_repair
 
         local(manager, worker, row, retiring=True)
@@ -756,9 +756,9 @@ def stop(manager, worker, row):
                     with long_work():
                         receipt = copy_outputs(manager, worker, row, **({"salvage": True} if replaced else {}))
                 except FAILURES as exc:
+                    if replaced:
+                        raise  # The copy failed on a live replacement. Only its owner can waive it.
                     reason = abandon_final_copy(manager, worker, row, exc)
-                    if reason is None and replaced and nothing_to_read(manager, row, exc):
-                        reason = "environment_replaced"
                     if reason is None:
                         raise
                     row["compute"]["incomplete_copy"] = incomplete_final_copy(
