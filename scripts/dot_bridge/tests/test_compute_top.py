@@ -471,7 +471,18 @@ def test_each_runs_once_per_profile_even_when_aliases_match(live, tmp_path, monk
     registry = second / ".dot_bridge/env/leases.json"
     registry.parent.mkdir(parents=True)
     registry.write_bytes(live.m.path.read_bytes())
-    monkeypatch.setattr(slot_holders, "_profiles", lambda: {live.m.home: "first", second: "second"})
+    config = tmp_path / "fleet config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "profiles": {
+                    "first": {"codexHomeDir": str(live.m.home)},
+                    "second": {"codexHomeDir": str(second)},
+                    "duplicate": {"codexHomeDir": str(second)},
+                }
+            }
+        )
+    )
     together = Barrier(2)
     seen = []
 
@@ -481,7 +492,9 @@ def test_each_runs_once_per_profile_even_when_aliases_match(live, tmp_path, monk
         return {"exit_code": int(manager.home == second), "stdout": "answer", "stderr": ""}, 0
 
     monkeypatch.setattr(compute_calls, "run", run)
-    assert cli.main(["--codex-home", str(live.m.home), "compute", "each", "--", "printf", "%s", "a b"]) == 1
+    assert (
+        cli.main(["--config", str(config), "--profile", "first", "compute", "each", "--", "printf", "%s", "a b"]) == 1
+    )
     results = json.loads(capsys.readouterr().out)["machines"]
     assert [(r["profile"], r["exit_code"]) for r in results] == [("first", 0), ("second", 1)]
     assert sorted(seen) == sorted((p, HANDLE, ["printf", "%s", "a b"]) for p in (live.m.home, second))
@@ -539,7 +552,19 @@ def test_each_keeps_bytes_and_exit_codes_across_a_partial_fleet(live, monkeypatc
         "assert sys.argv[1:3] == ['a b\\nc', '-n']; "
         "sys.stdout.buffer.write(bytes(range(256))); sys.stderr.write('text'); sys.exit(int(sys.argv[3]))"
     )
-    args = ["--codex-home", str(live.m.home), "compute", "each", "--", sys.executable, "-c", program, "a b\nc", "-n"]
+    args = [
+        "--codex-home",
+        str(live.m.home),
+        "compute",
+        "each",
+        "--this-profile",
+        "--",
+        sys.executable,
+        "-c",
+        program,
+        "a b\nc",
+        "-n",
+    ]
     assert cli.main(args) == 1
     machines = json.loads(capsys.readouterr().out)["machines"]
     assert sorted(calls) == handles[:27]

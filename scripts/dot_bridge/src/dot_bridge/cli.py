@@ -3757,7 +3757,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
 
-            report, code = each(pctx.codex_home, args)
+            report, code = each(pctx, args)
             _emit(report, as_json=True)
             return code
 

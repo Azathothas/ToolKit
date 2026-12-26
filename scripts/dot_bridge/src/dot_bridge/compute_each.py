@@ -11,11 +11,13 @@ from .backend import DotsBackendClient
 from .env_access import Environments
 
 
-def each(home, args):
+def each(context, args):
     errors, work = {}, []
-    for place, profile in compute_top.homes(home).items():
-        if args.this_profile and place != home:
-            continue
+    homes = {context.codex_home: context.name}
+    if not args.this_profile:
+        for profile in context.discovered:
+            homes.setdefault(profile.codex_home, profile.name)
+    for place, profile in homes.items():
         rows, unread = compute_top.profile_machines(place, profile, time.time())
         errors.update(unread)
         work.extend((place, profile, row) for row in rows)
