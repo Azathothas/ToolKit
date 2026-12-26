@@ -70,6 +70,9 @@ def artifacts(manifest):
     for path in leaves | repos:
         parts = path.split("/")
         require(not any("/".join(parts[:i]) in leaves for i in range(1, len(parts))), "Conflicting recovery paths.")
+    for directory in manifest.get("directories", []):
+        path_of(directory)
+        require(type(directory["mode"]) is int and 0 <= directory["mode"] <= 0o777, "Invalid directory mode.")
     for file in manifest["files"]:
         require(type(file["mode"]) is int and 0 <= file["mode"] <= 0o777, "Invalid file mode.")
         yield file

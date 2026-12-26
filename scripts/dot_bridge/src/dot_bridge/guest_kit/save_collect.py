@@ -434,6 +434,16 @@ class Collection:
                             self.manifest["files"].append(dict(path=path, mode=0o600, **row[kind]))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, self.problem(exc), True)
+        self.manifest["directories"] = []
+        for path in self.scan["empty_dirs"]:
+            try:
+                with parent_directory(path) as parent:
+                    info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise ValueError("directory changed during collection")
+                self.manifest["directories"].append(dict(path=self.location(path), mode=info.st_mode & 0o777))
+            except (OSError, ValueError) as exc:
+                self.omit(path, str(exc), True)
         for path in self.scan["loose"]:
             self.file(path)
         withheld = set()

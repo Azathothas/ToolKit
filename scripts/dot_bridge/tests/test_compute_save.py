@@ -669,3 +669,15 @@ def test_conflict_preserves_manual_resolution(machine, tmp_path):
     for args in (("log", "--all"), ("stash", "list")):
         assert git_bytes(after, *args) == git_bytes(repo, *args)
     git(after, "fsck")
+
+
+def test_empty_directories_are_restored(machine, tmp_path):
+    folder = machine.home / "nested/empty"
+    folder.mkdir(parents=True)
+    folder.chmod(0o710)
+    assert machine.save()[0] == 0
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "home/nested/empty"
+    assert list(after.iterdir()) == [] and after.stat().st_mode == folder.stat().st_mode

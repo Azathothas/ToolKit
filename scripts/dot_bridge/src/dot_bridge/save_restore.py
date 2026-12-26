@@ -87,6 +87,8 @@ def commands(manifest):
             path = quote(row["path"] + "/" + name)
             yield "safe_path " + path
             yield f"chmod {mode:o} {path}"
+    for directory in manifest.get("directories", []):
+        yield "safe_path " + quote(directory["path"])
     for file in manifest["files"]:
         yield "safe_path " + quote(file["path"])
         if file.get("replace_tracked"):
@@ -109,6 +111,10 @@ def prepare_restore(dest, manifest, data, atomic):
         directory = Path(staging) / "recipe"
         directory.mkdir(mode=0o700)
         with tarfile.open(directory / "files.tar", "w") as archive:
+            for folder in manifest.get("directories", []):
+                item = tarfile.TarInfo(folder["path"])
+                item.mode, item.type = folder["mode"], tarfile.DIRTYPE
+                archive.addfile(item)
             for file in manifest["files"]:
                 item = tarfile.TarInfo(file["path"])
                 item.mode, item.size = file["mode"], file["bytes"]

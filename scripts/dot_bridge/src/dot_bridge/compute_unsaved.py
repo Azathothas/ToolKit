@@ -34,7 +34,7 @@ shm=Path(sys.argv[5]) if len(sys.argv)>5 else Path("/dev/shm")
 roots=list(dict.fromkeys([work,home,shm]))
 saving=globals().get("saving",False)
 credentials=globals().get("credentials",False)
-loose,skipped=[],[]
+loose,skipped,empty_dirs=[],[],[]
 def skip(path,why,partial=False):
     if saving: skipped.append(dict(path=str(path),reason=why,partial=partial or why not in ("declared output","Git metadata","platform state","home or platform exclusion","clean repository","predates lease")))
 def exclusion(name):
@@ -133,6 +133,9 @@ def walk(root,omit):
         try: entries=list(os.scandir(folder))
         except FileNotFoundError: missed(folder,"disappeared during scan"); continue
         except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
+        if saving and not entries and folder not in roots:
+            if count: empty_dirs.append(folder)
+            else: skip(folder,"empty directory inside repository")
         names={entry.name for entry in entries}
         if {"HEAD","objects","refs"} <= names:
             check(folder,bare=True); continue
