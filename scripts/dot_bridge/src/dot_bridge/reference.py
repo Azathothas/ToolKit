@@ -2540,9 +2540,13 @@ command. Until then `compute list` and `compute status` say since when it waits.
 tools never register it.
 
 Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
-outside the declared outputs. It searches /workspace, the home directory without its hidden folders, and each worktree
+outside the declared outputs. It searches /workspace, the home directory, /dev/shm and each worktree
 of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
 the outputs count as unsaved too.
+
+Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
+`dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
+The manifest names excluded files and folders. Use `--include-credentials` to include credential-like files.
 
 If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
 the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that

@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: 0BSD
+"""Verified, offline recovery of work found by the retirement scan."""
+
+import hashlib
+import json
+from contextlib import suppress
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+
+from filelock import FileLock
+
+from .guest_kit import save_collect
+from .compute_checkpoint import check_machine, read_part, run_in_target
+from .compute_draft import operation, require
+from .compute_session import resolve_handle
+from .compute_unsaved import LOOK
+
+DIGEST = re.compile(r"[0-9a-f]{64}")
+SECONDS = 300
+
+
+def seconds(deadline):
+    left = deadline - time.monotonic()
+    require(left > 0, "Save time limit reached. Repeat the save to continue.")
+    return left
+
+
+def atomic(path, data, mode=0o600):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(name, mode)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def checked(data, size, digest):
+    require(len(data) == size and hashlib.sha256(data).hexdigest() == digest, "Incomplete or changed save payload.")
+    return data
+
+
+def path_of(item):
+    path = item["path"]
+    parts = path.split("/")
+    require(
+        parts[0] in ("workspace", "home", "shm", "external")
+        and all(
+            p
+            and p not in (".", "..")
+            and p.rstrip(". ").casefold() != ".git"
+            and ":" not in p
+            and "\\" not in p
+            and "\0" not in p
+            for p in parts
+        ),
+        "Invalid recovery path.",
+    )
+    return path
+
+
+def artifacts(manifest):
+    for file in manifest["files"]:
+        path_of(file)
+        require(type(file["mode"]) is int and 0 <= file["mode"] <= 0o777, "Invalid file mode.")
+        yield file
+    for repo in manifest["repositories"]:
+        path_of(repo)
+        yield from repo["bundles"]
+        for name in ("staged", "unstaged"):
+            if name in repo:
+                yield repo[name]
+
+
+def download(manifest, directory, fetch, deadline):
+    total = 0
+    for item in artifacts(manifest):
+        size, digest = item["bytes"], item["sha256"]
+        require(
+            type(size) is int and 0 <= size <= save_collect.FILE_LIMIT and DIGEST.fullmatch(digest), "Invalid artifact."
+        )
+        total += size
+        require(total <= save_collect.TOTAL_LIMIT, "Total save size exceeded.")
+        blocks = item["blocks"]
+        require(len(blocks) == (size + save_collect.BLOCK - 1) // save_collect.BLOCK, "Invalid block count.")
+        value = bytearray()
+        for block in blocks:
+            seconds(deadline)
+            require(DIGEST.fullmatch(block), "Invalid block digest.")
+            length = min(save_collect.BLOCK, size - len(value))
+            value.extend(checked(fetch(block, length), length, block))
+        atomic(directory / digest, checked(value, size, digest))
+
+
+def verify_repos(manifest, objects, deadline):
+    for repo in manifest["repositories"]:
+        fmt = repo["format"]
+        require(fmt in ("sha1", "sha256"), "Invalid Git object format.")
+        oid = re.compile("[0-9a-f]{%d}" % (40 if fmt == "sha1" else 64))
+        ids = [*repo["refs"].values(), *repo["stashes"], *repo["shallow"]]
+        if repo["head"]:
+            ids.append(repo["head"])
+        require(all(oid.fullmatch(x) for x in ids), "Invalid Git object name.")
+        with tempfile.TemporaryDirectory(dir=objects.parent) as stage:
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-c", "core.hooksPath=/dev/null", "-C", stage, *args],
+                    check=True,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=seconds(deadline),
+                )
+
+            git("init", "--bare", "--object-format=" + fmt)
+            if repo["shallow"]:
+                (Path(stage) / "shallow").write_text("\n".join(repo["shallow"]) + "\n")
+            for bundle in repo["bundles"]:
+                path = str(objects / bundle["sha256"])
+                git("bundle", "verify", path)
+                git("bundle", "unbundle", path)
+            for ref in [*repo["refs"], *([repo["branch"]] if repo["branch"] else [])]:
+                require(ref.startswith(("refs/heads/", "refs/tags/", "refs/rescue/")), "Invalid recovery ref.")
+                git("check-ref-format", ref)
+            if ids:
+                git("fsck", "--connectivity-only", "--no-reflogs", *set(ids) - set(repo["shallow"]))
+                for tip in set(ids) - set(repo["shallow"]):
+                    git("cat-file", "-e", tip)
+
+
+def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
+    from .compute_lifecycle import check_row
+    from .errors import BridgeError
+
+    try:
+        worker = resolve_handle(manager, lease)
+        dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
+        dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+        require(not dest.is_symlink(), "Choose a private save directory.")
+        deadline = time.monotonic() + SECONDS
+        with FileLock(str(dest / ".save.lock"), timeout=1), operation(manager, worker, action="saving work"):
+            row = manager.record(worker)
+            require(row and row.get("state") == "running", "Save requires a running lease.")
+            check_row(manager, worker, row)
+            marker = dest / ".lease"
+            if not marker.exists():
+                require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
+                atomic(marker, worker.encode())
+            require(marker.read_bytes() == worker.encode(), "This directory holds another lease.")
+            check_machine(manager, worker, row)
+            objects = dest / "objects"
+            objects.mkdir(mode=0o700, exist_ok=True)
+            require(not objects.is_symlink(), "Invalid object directory.")
+            remote = "/tmp/dot-bridge-save-" + secrets.token_hex(16)
+            outputs = [] if skip_copy else row["compute"].get("outputs", ["outputs"])
+            program = Path(save_collect.__file__).read_text(encoding="utf-8")
+            program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
+
+            def fetch(name, size):
+                seconds(deadline)
+                return read_part(manager, worker, row, remote + "/" + name, size)
+
+            try:
+                response = run_in_target(
+                    manager,
+                    row,
+                    ["python3", "-IB", "-c", program, json.dumps(outputs), "30", worker],
+                    timeout_ms=int(seconds(deadline) * 1000),
+                )
+                require(response.get("exit_code") == 0, "The lease could not finish collecting its work.")
+                receipt = json.loads(response["stdout"])
+                size = receipt["bytes"]
+                require(
+                    type(size) is int and 0 < size <= save_collect.FILE_LIMIT and DIGEST.fullmatch(receipt["sha256"]),
+                    "Invalid inventory.",
+                )
+                data = checked(fetch("manifest", size), size, receipt["sha256"])
+                manifest = json.loads(data)
+                require(manifest["version"] == 1 and isinstance(manifest["skipped"], list), "Invalid inventory format.")
+                download(manifest, objects, fetch, deadline)
+                verify_repos(manifest, objects, deadline)
+                check_machine(manager, worker, row)
+                seconds(deadline)
+                atomic(dest / "manifest.json", data)
+            finally:
+                with suppress(Exception):
+                    run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=5000)
+        partial = any(item["partial"] for item in manifest["skipped"])
+        return dict(
+            state="partial" if partial else "saved",
+            handle=worker,
+            path=str(dest),
+            manifest=str(dest / "manifest.json"),
+            skipped=len(manifest["skipped"]),
+        ), 2 if partial else 0
+    except (BridgeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        return dict(state="failed", detail=str(exc), handle=lease), 1

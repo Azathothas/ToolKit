@@ -25,11 +25,25 @@ UNSAVED, UNKNOWN = "unsaved_work", "unsaved_unknown"
 # Arguments: the declared outputs, the seconds to look, the handle. What came with the machine is older than the host
 # key that its first start made, by the machine's own clock. Without that key every file counts.
 LOOK = r"""
-import json,os,shutil,subprocess,sys,time
+import json,os,shutil,subprocess,sys,time,fnmatch
 from pathlib import Path
 outputs,budget,handle=json.loads(sys.argv[1]),float(sys.argv[2]),sys.argv[3]
 until=time.monotonic()+budget
 work,home=(Path(os.path.realpath(p)) for p in (sys.argv[4] if len(sys.argv)>4 else "/workspace",Path.home()))
+shm=Path(sys.argv[5]) if len(sys.argv)>5 else Path("/dev/shm")
+roots=list(dict.fromkeys([work,home,shm]))
+saving=globals().get("saving",False)
+credentials=globals().get("credentials",False)
+loose,skipped=[],[]
+def skip(path,why,partial=False):
+    if saving: skipped.append(dict(path=str(path),reason=why,partial=partial))
+def exclusion(name):
+    name=name.lower()
+    if name in (".dw",".dot-bridge-lease","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
+    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs",".codex"): return "build or cache"
+    if not credentials and (name in (".ssh",".aws",".gnupg",".docker",".kube",".netrc",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","*secret*"))): return "credential"
+def path_exclusion(path):
+    return next((reason for part in path.parts if (reason:=exclusion(part))),None)
 declared={work/name for name in outputs}
 git=shutil.which("git")
 repos,data,unfinished,seen,queue=[],{},[],set(),[]
@@ -38,7 +52,7 @@ for key in (home/".local/state/dot-bridge-cloud-worker/leases"/handle/"host",Pat
     try: since=key.stat().st_mtime; break
     except OSError: pass
 def left(): return until-time.monotonic()
-def missed(path,why): unfinished.append(str(path)+" ("+why+")")
+def missed(path,why): unfinished.append(str(path)+" ("+why+")"); skip(path,why,True)
 def run(path,*argv):
     # A damaged repository must not be answered for by the one around it.
     env=dict(os.environ,GIT_OPTIONAL_LOCKS="0",GIT_TERMINAL_PROMPT="0",LC_ALL="C")
@@ -83,6 +97,8 @@ def check(path,bare=False):
                 made=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(since))
                 others=("--not",*tips,"--remotes")
                 commits+=run(path,"log","--format=%h %s","--since="+made,"--tags",*others).splitlines()
+            if not linked:
+                commits+=run(path,"log","--format=%h %s","--reflog","--not","--all",*head_of(path)).splitlines()
             row.update(unpushed=len(commits),commits=[line[:100] for line in commits[:5]])
         if not linked and run(path,"for-each-ref","refs/stash"):
             row["stashes"]=int(run(path,"rev-list","--walk-reflogs","--count","refs/stash"))
@@ -96,7 +112,7 @@ def check(path,bare=False):
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
 def inside(path,entry): return entry in ("node_modules","__pycache__") or path==home/"go/pkg"
-def walk(root,skip):
+def walk(root,omit):
     try: device=root.stat().st_dev
     except FileNotFoundError: return
     except OSError as exc: missed(root,exc.strerror or "unreadable"); return
@@ -104,15 +120,27 @@ def walk(root,skip):
     stack=[(root,True)]
     while stack:
         folder,count=stack.pop()
-        if left()<=0: missed(folder,"no time left"); return
-        if folder in declared: continue
+        if left()<=0:
+            for rest,_ in [(folder,count),*stack]: missed(rest,"no time left")
+            return
+        if folder in declared: skip(folder,"declared output"); continue
         try: entries=list(os.scandir(folder))
         except FileNotFoundError: continue
         except OSError as exc: missed(folder,exc.strerror or "unreadable"); continue
         if any(entry.name==".git" for entry in entries): check(folder); count=False
         for entry in entries:
             path=folder/entry.name
-            if entry.name==".git" or folder==root and skip(entry.name): continue
+            if entry.name==".git": continue
+            if path in roots and path!=root: continue
+            why=exclusion(entry.name)
+            if why=="credential" and count:
+                top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
+            if why or folder==root and omit(entry.name):
+                skip(path,why or "home or platform exclusion")
+                # Keep discovering embedded repositories even in dependency trees, as down always did.
+                if why=="build or cache" and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
+                    stack.append((path,False))
+                continue
             try:
                 folder_too=entry.is_dir(follow_symlinks=False)
                 if not count and not folder_too: continue
@@ -123,20 +151,26 @@ def walk(root,skip):
                     continue
             except FileNotFoundError: continue
             except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
-            if path in declared or max(info.st_mtime,info.st_ctime)<=since: continue
+            if path in declared: skip(path,"declared output"); continue
+            if max(info.st_mtime,info.st_ctime)<=since: skip(path,"predates lease"); continue
+            if saving: loose.append(path)
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
-if home!=work and work not in home.parents: walk(home,lambda name: name.startswith("."))
+if home!=work: walk(home,lambda name: name in (".local",".config") or name==".git")
+if shm not in (work,home): walk(shm,lambda name: False)
 while queue:
     if left()<=0: missed(queue[0][0],"no time left"); break
     check(*queue.pop())
 lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
+if saving:
+    for repo in repos:
+        if repo not in lost: skip(repo["path"],"clean repository")
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
-found=dict(looked_in=[str(work),str(home)],complete=not unfinished,unfinished=unfinished[:10],
+found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
 # A file name need not be UTF-8, but the report is.
-print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
+if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
 """
 
 

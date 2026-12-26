@@ -223,6 +223,7 @@ OWNERS = {
             "compute known-host": "compute known-host LEASE.dbr",
             "compute copy": "compute copy dev:/workspace/file ./file",
             "compute ssh-config": "compute ssh-config",
+            "compute save": "compute save LEASE --json",
             "compute checkpoint": "compute checkpoint LEASE --json",
             "compute status": "compute status LEASE --json",
             "compute reap": "compute reap LEASE --json",

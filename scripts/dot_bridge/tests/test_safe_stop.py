@@ -361,7 +361,17 @@ def work(tmp_path, monkeypatch):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "GIT_CONFIG_GLOBAL": os.devnull}
 
     def look(outputs=("outputs",), budget=30):
-        argv = [sys.executable, "-IB", "-c", LOOK, json.dumps(list(outputs)), str(budget), HANDLE, str(folder)]
+        argv = [
+            sys.executable,
+            "-IB",
+            "-c",
+            LOOK,
+            json.dumps(list(outputs)),
+            str(budget),
+            HANDLE,
+            str(folder),
+            str(tmp_path / "shm"),
+        ]
         return json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
 
     # The host key that the first start of the machine made, by the machine's clock.
@@ -593,7 +603,7 @@ def test_a_folder_that_cannot_be_read_makes_the_look_incomplete(work, tmp_path, 
     reason="needs a mounted folder",
 )
 def test_a_folder_on_another_file_system_makes_the_look_incomplete(work):
-    argv = [sys.executable, "-IB", "-c", LOOK, "[]", "30", HANDLE, "/dev"]
+    argv = [sys.executable, "-IB", "-c", LOOK, "[]", "30", HANDLE, "/dev", str(work.folder / "shm")]
     env = {**os.environ, "HOME": str(work.home)}
     found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
     assert not found["complete"] and "/dev/shm (another file system)" in found["unfinished"], found

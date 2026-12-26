@@ -210,6 +210,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute repair",
                 "dot_bridge compute down",
                 "dot_bridge compute checkpoint",
+                "dot_bridge compute save",
                 "dot_bridge compute extend",
                 "dot_bridge compute keep",
             ):
@@ -806,6 +807,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         ("extend", "Extend an owned compute lease and verify the service deadline."),
         ("status", "Inspect the creation receipt and service deadline for an owned compute draft."),
         ("reap", "Reconcile pending cleanup for one compute draft."),
+        ("save", "Save unsaved lease work to this PC."),
         ("checkpoint", "Copy verified workspace outputs to the profile."),
         ("down", "Checkpoint and retire one owned compute draft."),
     ):
@@ -815,6 +817,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             **({"nargs": "?"} if verb == "reap" else {}),
             help=lease_help,
         )
+        if verb == "save":
+            action.add_argument("directory", nargs="?", metavar="DIR", help="Local recovery directory.")
+        if verb in ("save", "down"):
+            action.add_argument(
+                "--include-credentials", action="store_true", help="Include credential-like files in the save."
+            )
         if verb == "status":
             action.add_argument("--show-ids", action="store_true", help=raw_id_help)
         if verb in ("extend", "reap", "down"):
@@ -825,6 +833,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.description = CLOCK_CHECK_SCOPE
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "down":
+            action.add_argument("--save", nargs="?", const="", metavar="DIR", help="Save unsaved work before retiring.")
             action.description = (
                 "It first looks in the lease for uncommitted files, commits that no remote has, stashes and files "
                 "outside the declared outputs. Bridge limit (fixed): 45 seconds. It lists what would be lost and asks "
@@ -3832,6 +3841,10 @@ def main(argv: list[str] | None = None) -> int:
                     report, code = keep_lease(
                         manager, args.handle, duration=args.keep_for, until=args.until, off=args.off
                     )
+                elif args.compute_action == "save":
+                    from .compute_save import save
+
+                    report, code = save(manager, args.handle, args.directory, credentials=args.include_credentials)
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
                     from .compute_unsaved import guard, terminal_question
@@ -3843,8 +3856,21 @@ def main(argv: list[str] | None = None) -> int:
 
                     tell_before_end(manager, args.handle, say)
                     options = {"skip_copy": True} if args.skip_copy else {}
-                    refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say, **options)
-                    report, code = refused or down(manager, args.handle, say, **options)
+                    if args.save is not None:
+                        from .compute_save import save
+
+                        report, code = save(
+                            manager, args.handle, args.save, credentials=args.include_credentials, **options
+                        )
+                        if not code:
+                            receipt = report
+                            report, code = down(manager, receipt["handle"], say, **options)
+                            report["save"] = receipt
+                    else:
+                        if args.include_credentials:
+                            raise ValidationError("--include-credentials requires --save.")
+                        refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say, **options)
+                        report, code = refused or down(manager, args.handle, say, **options)
                     if not code:
                         from .compute_autostart import settle_quietly
 
