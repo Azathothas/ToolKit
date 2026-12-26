@@ -686,3 +686,16 @@ def test_foreground_worker_gateway_serves_a_machine(place, monkeypatch):
         status, body = ask(place, "POST", "/v1/responses", "c" * 64, b"work")
         assert status == 200 and b"model says work" in body
     assert not list(root.glob("serve-*.json"))
+
+
+def test_busy_foreground_gateway_keeps_the_machine_on_its_profile(tmp_path, monkeypatch):
+    from dot_bridge import gateway
+
+    row = dict(port=18444, settings={})
+    monkeypatch.setattr(machines, "foreground_gateway", lambda _: row)
+    monkeypatch.setattr(machines, "foreground_token", lambda _: "test")
+    monkeypatch.setattr(gateway, "_probe", lambda *args: None)
+    monkeypatch.setattr(gateway, "manage", lambda *args, **kwargs: pytest.fail("started another gateway"))
+    with pytest.raises(BridgeError) as refused:
+        machines.require_gateway(tmp_path)
+    assert refused.value.code == "gateway_busy"

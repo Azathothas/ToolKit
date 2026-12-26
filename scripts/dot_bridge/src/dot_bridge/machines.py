@@ -435,8 +435,12 @@ def require_gateway(home):
     from .gateway import _probe, _reusable_token, _saved_settings, manage, require_dot_settings
 
     root = home / ".dot_bridge"
-    if (row := foreground_gateway(root)) and _probe(row["port"], foreground_token(row), None):
-        return dict(row["settings"], port=row["port"])
+    if row := foreground_gateway(root):
+        proof = _probe(row["port"], foreground_token(row), None)
+        if proof is None:
+            raise BridgeError("The foreground worker gateway is busy. Retry shortly.", code="gateway_busy")
+        if proof:
+            return dict(row["settings"], port=row["port"])
     settings = _saved_settings(home)
     require_dot_settings(settings)
     row = read_json(root / "managed.json")
