@@ -757,10 +757,31 @@ def test_a_request_of_eight_hours_starts_with_a_first_grant_of_six(machine, monk
     m._store(HANDLE, row)
     out, code = admission.launch(m, RESUME)
     assert code == 0 and out["state"] == "ready" and out["short_grant"] and machine.passes == 1, out
+    until = f"renewed by itself until {time.strftime('%H:%M', time.gmtime(now + 8 * 3600))} UTC (in 8 h)"
+    assert out["lifetime"].endswith(until) and f"| expires {out['expires_at']}, {until}" in admission.ready_line(out)
+    assert until in lifecycle.command(m, "status", HANDLE)[0]["lifetime"]
     assert admission.connect(m, args_for()) == (None, 0)
     row = m.record(HANDLE)
     assert not lifecycle.renewal_due(row, machine.grant, now + 60)
     assert lifecycle.renewal_due(row, machine.grant, machine.grant - 500)  # Then the rest of the 8 hours.
+
+
+@pytest.mark.parametrize(
+    "command, code, told",
+    [
+        (["echo ok $(id -un)"], 127, True),
+        (["echo", "ok"], 127, False),
+        (["echo ok"], 1, False),
+        (["nosuch"], 127, False),
+    ],
+)
+def test_one_quoted_command_is_explained_when_the_machine_does_not_find_it(machine, capsys, command, code, told):
+    """`compute ssh dev -- 'echo ok'` looks for a program with a space in its name."""
+    session.ssh.return_value = subprocess.CompletedProcess([], code, b"", b"")
+    assert admission.connect(machine.m, args_for(command=command)) == (None, code)
+    said = capsys.readouterr()
+    assert ("as the name of one program" in said.err and "sh -c '" in said.err) is told and not said.out
+    assert list(session.ssh.call_args.args[4]) == command  # What runs is not changed.
 
 
 def test_after_an_extension_to_eight_hours_logins_go_on(machine):
