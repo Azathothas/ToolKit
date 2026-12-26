@@ -459,3 +459,28 @@ def test_half_a_letter_does_not_end_the_visits_of_the_timer(machine, monkeypatch
     watched(machine.m, monkeypatch, **{**FULL, **lie})
     machine.visit()
     assert machine.m.record(HANDLE)["compute"]["machine"]["cpus"] == FULL["cpus"]
+
+
+def test_each_runs_once_per_profile_even_when_aliases_match(live, tmp_path, monkeypatch, capsys):  # noqa: F811
+    from dot_bridge import compute_calls
+    from threading import Barrier
+
+    facts(live.m)
+    second = tmp_path / "second"
+    registry = second / ".dot_bridge/env/leases.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_bytes(live.m.path.read_bytes())
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: {live.m.home: "first", second: "second"})
+    together = Barrier(2)
+    seen = []
+
+    def run(manager, handle, argv):
+        seen.append((manager.home, handle, argv))
+        together.wait(timeout=5)
+        return {"exit_code": int(manager.home == second), "stdout": "answer", "stderr": ""}, 0
+
+    monkeypatch.setattr(compute_calls, "run", run)
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "each", "--", "printf", "%s", "a b"]) == 1
+    results = json.loads(capsys.readouterr().out)["machines"]
+    assert [(r["profile"], r["exit_code"]) for r in results] == [("first", 0), ("second", 1)]
+    assert sorted(seen) == sorted((p, HANDLE, ["printf", "%s", "a b"]) for p in (live.m.home, second))

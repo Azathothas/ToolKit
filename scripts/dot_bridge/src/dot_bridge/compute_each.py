@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: 0BSD
+"""Run one bounded SSH command per lease, through the owning profile."""
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import compute_calls, compute_top
+from .asb import AsbClient
+from .auth import AuthManager
+from .backend import DotsBackendClient
+from .env_access import Environments
+
+
+def each(home, args):
+    errors, work = {}, []
+    for place, profile in compute_top.homes(home).items():
+        if args.this_profile and place != home:
+            continue
+        rows, unread = compute_top.profile_machines(place, profile, time.time())
+        errors.update(unread)
+        work.extend((place, profile, row) for row in rows)
+
+    def run(item):
+        place, profile, row = item
+        target = dict(profile=profile, name=row["name"], handle=row["handle"])
+        if row["state"] in compute_top.GONE or any(w["reason"] == "other_build" for w in row["warnings"]):
+            return dict(target, reason="lease_unavailable", state=row["state"], warnings=row["warnings"])
+        try:
+            auth = AuthManager(place, allow_direct_refresh=args.allow_direct_refresh)
+            with (
+                DotsBackendClient(auth, base_url=args.base_url) as backend,
+                AsbClient(auth, asb_url=args.asb_url) as asb,
+            ):
+                result, _ = compute_calls.run(Environments(place, backend, asb), row["handle"], args.argv)
+            return {**target, **result}
+        except Exception as exc:  # One failed profile or machine must not hide the results from its neighbours.
+            return dict(target, reason=getattr(exc, "code", type(exc).__name__), detail=compute_calls.scrub(exc))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(run, work))
+    return {"machines": results, "errors": errors}, int(bool(errors) or any(r.get("exit_code") != 0 for r in results))

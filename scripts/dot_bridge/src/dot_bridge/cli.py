@@ -753,6 +753,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
+    each = compute_actions.add_parser(
+        "each",
+        parents=[sub_globals],
+        help="Run a command on each leased machine of every profile and print the results as JSON.",
+        description="Runs up to four commands at once. Each result has its profile, handle, exit code and bounded "
+        "output, or a reason the command could not run. A failed machine makes the command exit unsuccessfully.",
+    )
+    each.add_argument("--this-profile", action="store_true", help="Only the leases of the selected profile.")
+    each.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the remote command and its arguments.")
     top = compute_actions.add_parser(
         "top",
         parents=[sub_globals],
@@ -3714,6 +3723,13 @@ def main(argv: list[str] | None = None) -> int:
             report = autostart_command(pctx.codex_home, args.autostart_action, dry_run=args.dry_run, say=tell)
             _emit(report, as_json=args.as_json)
             return int(bool(report.get("refused")))
+
+        if args.command == "compute" and args.compute_action == "each":
+            from .compute_each import each
+
+            report, code = each(pctx.codex_home, args)
+            _emit(report, as_json=True)
+            return code
 
         if args.command == "compute" and args.compute_action == "top":
             from .compute_top import show

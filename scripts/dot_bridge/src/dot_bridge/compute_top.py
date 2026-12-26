@@ -94,29 +94,38 @@ def machine(home, profile, handle, row, now):
     }
 
 
-def look(home, *, only=False):
-    """The answer of `compute top`: all machines, and the profiles whose records could not be read."""
+def profile_machines(place, profile, now):
     from .env_access import Environments
 
-    now, machines, errors = time.time(), [], {}
-    for place, profile in ({home: homes(home)[home]} if only else homes(home)).items():
-        if not (place / ".dot_bridge" / "env" / "leases.json").is_file():
+    machines = []
+    if not (place / ".dot_bridge" / "env" / "leases.json").is_file():
+        return [], {}
+    unread = {}
+    try:
+        rows = Environments(place, None, None).records(errors=unread)
+    except Exception as exc:  # noqa: BLE001
+        rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
+    for handle, row in rows.items():
+        if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
             continue
-        unread = {}
         try:
-            rows = Environments(place, None, None).records(errors=unread)
+            one = machine(place, profile, handle, row, now)
+            table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
+            machines.append(one)
         except Exception as exc:  # noqa: BLE001
-            rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
-        for handle, row in rows.items():
-            if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
-                continue
-            try:
-                one = machine(place, profile, handle, row, now)
-                table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
-                machines.append(one)
-            except Exception as exc:  # noqa: BLE001
-                unread["lease " + handle] = getattr(exc, "code", type(exc).__name__)
-        errors.update({f"{profile}: {what}": code for what, code in unread.items()})
+            unread["lease " + handle] = getattr(exc, "code", type(exc).__name__)
+    return machines, {f"{profile}: {what}": code for what, code in unread.items()}
+
+
+def look(home, *, only=False):
+    """The answer of `compute top`: all machines, and the profiles whose records could not be read."""
+    now, machines, errors = time.time(), [], {}
+    for place, profile in homes(home).items():
+        if only and place != home:
+            continue
+        rows, unread = profile_machines(place, profile, now)
+        machines.extend(rows)
+        errors.update(unread)
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))
     return {"schema": SCHEMA, "at": utc(now), "machines": machines, "errors": errors}
 
