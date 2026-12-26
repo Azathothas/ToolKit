@@ -236,3 +236,21 @@ def test_compute_ssh_waits_for_a_guest_that_stands_still(tmp_path):
     options = dict(argv[i + 1].split("=", 1) for i, word in enumerate(argv) if word == "-o")
     allowed = int(options["ServerAliveInterval"]) * int(options.get("ServerAliveCountMax", 3))
     assert allowed >= 600, "a guest whose disk is busy is given up"
+
+
+def test_proxy_exits_cleanly_after_receiver_closes_its_pipe():
+    import subprocess
+    import sys
+
+    program = """
+import io, os, sys
+from unittest.mock import Mock
+from dot_bridge.compute_socket import pump
+reader, writer = os.pipe()
+os.close(reader)
+os.dup2(writer, sys.stdout.fileno())
+os.close(writer)
+pump(Mock(recv=lambda: b"ssh"), io.BytesIO(), sys.stdout.buffer, 1024)
+"""
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, timeout=15)
+    assert (done.returncode, done.stderr) == (0, b"")

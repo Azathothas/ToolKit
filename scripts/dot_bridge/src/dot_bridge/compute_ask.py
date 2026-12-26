@@ -168,6 +168,18 @@ class Stdin:
         return self.kept.pop(0) if self.kept else self.raw.read(size)
 
 
+def write_chunk(sink, data):
+    try:
+        sink.write(data)
+        sink.flush()
+    except OSError:
+        if sink is getattr(sys.stdout, "buffer", None):
+            # A failed flush can leave SSH bytes buffered. Python flushes stdout again at exit.
+            with open(os.devnull, "wb") as discarded:
+                os.dup2(discarded.fileno(), sink.fileno())
+        raise
+
+
 def stdio():
     """Unbuffered binary stdio, as OpenSSH expects from a ProxyCommand."""
     if left:  # Its thread reads stdin already, and on Windows setmode would wait until that read ends: for ever.
@@ -245,8 +257,7 @@ def carry(sock):
                 stdin.answered()
                 until = None
             try:
-                sink.write(data)
-                sink.flush()
+                write_chunk(sink, data)
             except (OSError, ValueError):
                 return 0  # The SSH client is gone.
     except OSError as exc:

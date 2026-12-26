@@ -194,6 +194,8 @@ class PortalSocket:
 
 def pump(ws, source, sink, chunk):
     """Copy source -> ws in coalesced frames and ws -> sink until either side ends. Returns why it was lost, if so."""
+    from .compute_ask import write_chunk
+
     finished = threading.Event()
 
     def upload():
@@ -213,8 +215,7 @@ def pump(ws, source, sink, chunk):
             if not isinstance(data, bytes):
                 lost = "the portal sent text"
                 break
-            sink.write(data)
-            sink.flush()
+            write_chunk(sink, data)
     except ConnectionClosed:
         lost = None if finished.wait(FINISH_S) else ws.lost
     except (OSError, ValueError):
