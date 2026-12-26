@@ -134,6 +134,7 @@ from .provider_bridge import (
     FALLBACK_PLANES,
     PLANES,
     ROUTE_ROOM,
+    Exchange,
     Out,
     ProviderRequest,
     RequestDefaults,
@@ -1305,6 +1306,10 @@ def create_http_server(
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
     confirm_wait(config.confirm_wait_seconds)
     limit_wait_seconds(config.limit_wait_seconds)
+    if config.hedge_first_output and not all(
+        callable(getattr(Exchange, name, None)) for name in ("open_spare", "adopt_spare")
+    ):
+        raise ValidationError("First-output hedging requires exclusive spare and handoff support.")
     if not 0 <= config.hedge_first_output < math.inf:
         raise ValidationError("Invalid hedge delay.")
     if config.pool_slots < 1:
@@ -4229,8 +4234,10 @@ def create_http_server(
                     client_home=self._client_home,
                     account=account,
                     pool=state.dot_pool.config.id if turn else None,
-                    # An admitted turn can still be refused. A second submission would spend it twice.
-                    seconds=0,
+                    # A key suppresses racing even on the first, primary attempt.
+                    seconds=0
+                    if keyed or dot_limits.forced() or dot_limits.health(pctx.codex_home).get("state") == "refused"
+                    else config.hedge_first_output,
                     started=started,
                     deadline=started + config.worker_turn_timeout_s,
                     disconnected=self._abandoned,

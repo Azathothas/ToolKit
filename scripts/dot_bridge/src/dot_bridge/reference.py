@@ -268,7 +268,7 @@ Check the failed gateway condition before reopening the client.
 
 Streaming waits up to eight seconds for confirmation before headers.
 Set `--confirm-wait-seconds` on `serve`, `gateway start` or `gateway configure --port PORT` to change the wait.
-Zero skips confirmation read-ahead. Admission can still delay headers.
+Zero skips confirmation read-ahead. Admission and active hedge selection can still delay headers.
 The gateway waits through admission to preserve typed failures and `Retry-After`.
 
 Early failures can still return an HTTP error. After headers, inspect the stream for errors and late confirmation.
@@ -1725,7 +1725,7 @@ The gateway reserves eight reader slots beyond producer capacity. A full reader 
 Stored replies and joins appear in the access log as local work without billing.
 
 Identical streaming retries join the running request on the same gateway. Keep the same request key.
-With stream sharing enabled, identical concurrent tool-free requests in one explicit conversation share one worker.
+With hedging, identical concurrent tool-free requests in one explicit conversation can share the winning stream.
 
 After the last reader leaves, the gateway allows 12 seconds to reconnect. It then interrupts the turn.
 Responses sends response.in_progress and Messages sends ping during silence. A missing terminal means delivery failed.
@@ -1741,7 +1741,7 @@ Three consecutive missing or unreadable checks trigger recovery. A running resul
 
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
-The gateway interrupts timed-out turns and names the limit in the error.
+Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
 
 MCP workers use the assignment's `timeout_s`. A `worker_wait` timeout ends only that wait.
 
@@ -1843,8 +1843,16 @@ delays.
 
 Check `reset_at` for a recorded worker clock. Without one, `retry_after` can reflect bridge backoff.
 
-The legacy `--hedge-first-output` option shares matching live streams. While a service decision is pending,
-the gateway sends the turn to one worker.
+Opt in with `--hedge-first-output 8` only with approval for extra Dot spend.
+
+A slow first output or overload in the previous 20 minutes can enable one race after eight silent seconds.
+
+Only fresh isolated tool-free Dot turns without environment, retry or fallback qualify.
+
+An immediately ready same-account spare shares the deadline. First text, summary or validated generated image wins.
+
+Headers wait for selection. x-dot-bridge-hedged set to 1 marks a race. Disconnect cancels both. Startup retries
+guarded archive receipts.
 
 Use `dot_bridge analytics --group-by surface` or `dot_bridge usage --offline --source bridge --by account`.
 

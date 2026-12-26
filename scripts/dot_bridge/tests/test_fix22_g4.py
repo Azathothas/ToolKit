@@ -931,7 +931,7 @@ def test_eof_never_publishes_success(h, monkeypatch, path):
 
 
 def test_matching_hedge_readers_share_one_refusal(h, monkeypatch):
-    h.config["hedge_first_output"] = 0.02
+    h.config["hedge_first_output"] = 60
     h.restart()
     monkeypatch.setattr(hedge, "degraded", lambda *_: True)
     h.asb.script = lambda *_: []
@@ -950,6 +950,52 @@ def test_matching_hedge_readers_share_one_refusal(h, monkeypatch):
         )
         assert first.read() == retry.read()
         assert "response.failed" in first.text and len(h.asb.added) == 1
+
+
+def test_hedge_retry_sees_only_winner(h, monkeypatch):
+    h.config["hedge_first_output"] = 0.02
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+
+    def spare(self, key, *, primary, **kwargs):
+        return self.acquire(
+            key,
+            model=MODEL,
+            effort=primary.requested.get("effort"),
+            tools=[],
+            fresh=True,
+            context_window=primary.requested.get("context_window"),
+            developer_instructions=None,
+        )
+
+    monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", spare)
+
+    def script(t, u, text):
+        if len(h.asb.added) == 1:
+            return []
+        return [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="winner")]
+
+    h.asb.script = script
+    headers = {"Authorization": "Bearer " + TOKEN, "thread-id": "hedge"}
+    body = dict(model=MODEL, input="hello", stream=True)
+    with (
+        httpx.Client(base_url=h.base, trust_env=False, headers=headers, timeout=4) as client,
+        client.stream("POST", RESPONSES, json=body) as first,
+    ):
+        assert first.headers["x-dot-bridge-hedged"] == "1"
+        with client.stream("POST", RESPONSES, json=body) as retry:
+            assert retry.headers["x-dot-bridge-replayed"] == "true"
+            # Zero-wait headers can precede selection. Wait for the loser interrupt before injecting late output.
+            from test_runtime_hardening import _until
+
+            _until(lambda: len(h.asb.added) == 2 and bool(h.asb.interrupts))
+            assert len(h.asb.added) == 2
+            a, b = h.asb.added
+            h.asb.feed(a["thread"]).put(
+                notif("itemAgentMessageDelta", threadId=a["thread"], turnId=a["turn"], delta="late")
+            )
+            h.asb.feed(b["thread"]).put(done(b["thread"], b["turn"]))
+            assert retry.read() == first.read() and "winner" in retry.text and "late" not in retry.text
 
 
 @pytest.mark.parametrize("matching", [True, False])
@@ -1263,13 +1309,26 @@ def test_agent_wait_does_not_end_quiet_worker(h, monkeypatch, tmp_path):
         dispatcher.close()
 
 
-def test_quiet_hedge_keeps_one_turn_until_decision(h, monkeypatch):
+def test_quiet_hedge_keeps_both_until_a_winner(h, monkeypatch):
     from test_runtime_hardening import _until
 
     clock, drivers = _clocked_worker(h, monkeypatch, hedge_delay=0.02)
     monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+
+    def spare(self, key, *, primary, **kwargs):
+        return self.acquire(
+            key,
+            model=MODEL,
+            effort=primary.requested.get("effort"),
+            tools=[],
+            fresh=True,
+            context_window=primary.requested.get("context_window"),
+            developer_instructions=None,
+        )
+
+    monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", spare)
     with _clocked_request(h, drivers, RESPONSES, "max") as result:
-        _until(lambda: len(drivers) == 1 and drivers[0]._admitted_at)
+        _until(lambda: len(drivers) == 2 and all(d._admitted_at for d in drivers))
         try:
             for _ in range(14):
                 clock.t += 45
@@ -1283,7 +1342,7 @@ def test_quiet_hedge_keeps_one_turn_until_decision(h, monkeypatch):
         reply = result.result(5)
     assert "winner" in reply.text and "response.completed" in reply.text
     rows(h)
-    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    assert drivers[0].turn_id in h.asb.interrupts and winner.turn_id not in h.asb.interrupts
 
 
 def test_running_turn_survives_exhausted_attach_budget(h, monkeypatch):
