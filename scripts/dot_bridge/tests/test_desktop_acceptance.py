@@ -537,3 +537,31 @@ def test_cold_catalog_repair_names_the_gateway_and_exits_partial(tmp_path, capsy
     assert main(["--codex-home", str(home), "use", "dots", "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "partial" and "catalog" in result["warning"]
+
+
+def test_doctor_repair_targets_the_exact_profile_path(tmp_path, monkeypatch):
+    import os
+    import shlex
+    import shutil
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    from dot_bridge import doctor
+
+    shell = shutil.which("sh")
+    if os.name != "posix" or not shell:
+        pytest.skip("POSIX shell argument round trip")
+    home = tmp_path / 'profile "$HOME"'
+    root = home / ".dot_bridge"
+    root.mkdir(parents=True)
+    (root / "managed.json").touch()
+    cfg = tmp_path / "profiles.json"
+    cfg.write_text('{"profiles":{"example":{}}}')
+    owner = SimpleNamespace(name="example", codex_home=home, share_codex_home=False)
+    profile = SimpleNamespace(codex_home=home, config_path=cfg, discovered=[owner])
+    monkeypatch.setattr(doctor, "managed_owner", lambda *_: dict(running=True, port=18444))
+    command = doctor.unconfigured_gateway(profile).split("Run dot_bridge ", 1)[1]
+    capture = "exec " + shlex.quote(sys.executable) + " -c 'import sys,json;print(json.dumps(sys.argv[1:]))' "
+    args = json.loads(subprocess.check_output([shell, "-c", capture + command]))
+    assert args == ["--codex-home", str(home), "gateway", "stop", "--if-unused"]

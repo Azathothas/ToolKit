@@ -118,12 +118,12 @@ def _profile_arg(profile: str | None) -> str:
 def _cold_catalog_repair(home, state):
     import re
 
-    from .post_install import _shell_path
+    from .remote_mcp import _quote
 
     base = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1/?", state.get("base_url") or "")
     if not base:
         return "Restore this provider's model list and set model_catalog_json to its file."
-    command = f"dot_bridge --codex-home {_shell_path(home)}"
+    command = f"dot_bridge --codex-home {_quote(str(home))}"
     return f"Run {command} gateway start --port {base[1]}, then {command} use dots."
 
 

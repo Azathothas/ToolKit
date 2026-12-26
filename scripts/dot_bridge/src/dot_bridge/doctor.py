@@ -30,7 +30,9 @@ def unconfigured_gateway(profile: ProfileContext) -> str | None:
         message = f"Managed gateway on port {owner['port']} has no gateway entry."
         if owner.get("in_use"):
             message += " The active provider uses this gateway."
-        return f'{message} Run dot_bridge --codex-home "{home}" gateway stop --if-unused'
+        from .remote_mcp import _quote
+
+        return f"{message} Run dot_bridge --codex-home {_quote(str(home))} gateway stop --if-unused"
     return None
 
 
