@@ -152,6 +152,9 @@ def test_a_changed_bridge_program_is_refused_and_named(host, path, change):
         host.write(path, b"something else")
     with pytest.raises(cwe.CloudEnvConfigError) as refusal:
         host.verify()
+    from dot_bridge.compute_session import failure_line
+
+    assert failure_line("proxy", refusal.value, host.home, HANDLE).endswith(f"compute repair {HANDLE}")
     text = str(refusal.value)
     assert "Changed since the bake" in text and Path(path).name in text and "compute repair" in text
     assert ("missing" if change == "removed" else "digest") in text and host.pin not in text

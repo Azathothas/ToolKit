@@ -1605,7 +1605,7 @@ def guest_manifest(env, environment_id, *, expected=None, guest=False, relay_dig
         unfinished = result.get("exit_code") is None  # The service ended the check, so it says nothing.
         raise CloudEnvConfigError(
             "Snapshot executable or manifest verification failed." + detail,
-            details={"reason": "check_unfinished"} if unfinished else None,
+            details={"reason": "check_unfinished"} if unfinished else {"repairable": bool(detail) and not guest},
         )
     return actual
 

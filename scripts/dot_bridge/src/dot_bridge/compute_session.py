@@ -919,6 +919,8 @@ def failure_line(verb, exc, home=None, host=None):
         advice = "Trying again does not help."
         if home is not None and host:
             action = "down" if code == "environment_replaced" else "status"
+            if code == "cloud_env_config_error" and (getattr(exc, "details", None) or {}).get("repairable"):
+                action = "repair"
             name = host.removesuffix(SUFFIX)
             advice += " Next: " + command_text(
                 [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
