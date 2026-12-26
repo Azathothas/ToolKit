@@ -8,6 +8,7 @@ Application" dialog on the operator's desktop during every Windows test run (202
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import pe_header
@@ -20,13 +21,17 @@ windows = pytest.mark.skipif(os.name != "nt", reason="the image loader check is 
 
 @windows
 def test_session_suppresses_windows_error_dialogs():
-    import ctypes
-
     flags = 0x0001 | 0x0002 | 0x8000
-    assert ctypes.windll.kernel32.GetErrorMode() & flags == flags
-    # Skip sitecustomize in the child so only the inherited mode can pass.
+    # Python itself changes the mode for a moment while it loads a library, so another thread of the session can leave
+    # it changed. A process of its own shows what the hook sets. Its child skips sitecustomize and inherits the mode.
     child = "import ctypes; print(ctypes.windll.kernel32.GetErrorMode())"
-    assert int(subprocess.check_output([sys.executable, "-I", "-S", "-c", child])) & flags == flags
+    session = (
+        "import subprocess, sys; sys.path.insert(0, sys.argv[1]); import conftest; conftest.pytest_sessionstart(None)\n"
+        f"{child}\nprint(subprocess.check_output([sys.executable, '-I', '-S', '-c', {child!r}], text=True))"
+    )
+    argv = [sys.executable, "-c", session, str(Path(__file__).parent)]
+    modes = subprocess.run(argv, capture_output=True, text=True, check=True).stdout.split()
+    assert len(modes) == 2 and all(int(mode) & flags == flags for mode in modes), modes
 
 
 @windows

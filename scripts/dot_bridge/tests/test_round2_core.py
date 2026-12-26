@@ -406,7 +406,7 @@ def test_early_parts_and_parallel_sends(tmp_path, backend):
     try:
         tool(d, "spawn", name="batch", backend=backend, assignments=PAIR)
         assert started.wait(2)
-        ready = tool(d, "wait", names=["a"], timeout=1)["structuredContent"]["ready"]
+        ready = wait_ready(d, ["a"])
         assert ready and ready[0]["name"] == "a"
         assert tool(d, "result", name="a")["structuredContent"]["status"] == "completed"
         queued = tool(d, "send", name="b", message="again b")["structuredContent"]
