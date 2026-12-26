@@ -1,5 +1,6 @@
 """The door of a shared machine with a real OpenSSH server and client: `share_door` as it runs on a machine."""
 
+import contextlib
 import json
 import os
 import secrets
@@ -27,6 +28,23 @@ PYTHON = "/usr/bin/python3"  # as on a machine
 A, B = secrets.token_hex(8), secrets.token_hex(8)
 
 
+HELD = "sleep 306"
+# A job of root on a machine whose sudo asks for a password: the system refuses each signal to it.
+HOLDS = """LOOK_S = 1
+def refusing(real, pid_of):
+    def signalled(target, number):
+        if Path("PLACE").exists():
+            with contextlib.suppress(FileNotFoundError):
+                if Path(f"/proc/{pid_of(target)}/cmdline").read_bytes() == b"sleep\\x00306\\x00":
+                    raise PermissionError
+        return real(target, number)
+    return signalled
+os.kill = refusing(os.kill, int)
+signal.pidfd_send_signal = refusing(signal.pidfd_send_signal, lambda handle: next(
+    line.split()[1] for line in Path(f"/proc/self/fdinfo/{handle}").read_text().splitlines() if line[:4] == "Pid:"))
+"""
+
+
 @pytest.fixture
 def machine(tmp_path):
     """A home folder with the program, and the keys of two receivers."""
@@ -39,11 +57,17 @@ def machine(tmp_path):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(tmp_path / who)], check=True)
         keys[who] = share_folder.public_key((tmp_path / f"{who}.pub").read_text())
     said, revision = {}, [0]
+    held = tmp_path / "held"  # While it is there, nobody ends a program with the words of HELD.
 
     def apply(shares, rev=None):
         revision[0] = rev or revision[0] + 1
         spec = json.dumps({"revision": revision[0], "shares": shares})
-        argv = [PYTHON, "-IB", "-c", compute_share.PROGRAM.read_text(), "apply", spec]
+        program = compute_share.PROGRAM.read_text()
+        if held.exists():
+            program = program.replace("LOOK_S = 30", HOLDS.replace("PLACE", str(held))).replace(
+                '"sudo", "-n"', '"false"'
+            )
+        argv = [PYTHON, "-IB", "-c", program, "apply", spec]
         done = subprocess.run(argv, env=env, cwd="/tmp", capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
         out = json.loads(done.stdout)
@@ -68,7 +92,8 @@ def machine(tmp_path):
         return run(argv, env=env, **pipes, **options)
 
     top = home / ".local/state/dot-bridge-shares"
-    yield SimpleNamespace(home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=top, env=env)
+    yield SimpleNamespace(home=home, apply=apply, door=door, ssh=ssh, keys=keys, top=top, env=env, held=held)
+    held.unlink(missing_ok=True)
     apply({})
 
 
@@ -79,6 +104,13 @@ def until(check, seconds=15):
             return True
         time.sleep(0.1)
     return False
+
+
+def commands():
+    for name in os.listdir("/proc"):
+        if name.isdigit() and running(name):
+            with contextlib.suppress(OSError):
+                yield Path(f"/proc/{name}/cmdline").read_bytes()
 
 
 def running(pid):
@@ -185,6 +217,41 @@ def test_a_connection_that_left_a_job_is_no_open_one(machine):
     assert until(lambda: not seen()["sessions"], 5) and seen()["logins"] == 1 and running(job)
     os.kill(job, signal.SIGKILL)
     assert until(lambda: not list((machine.top / A / "run").iterdir()), 5) and seen()["logins"] == 1
+
+
+@pytest.mark.parametrize("way", ["taken back", "taken back while connected", "its time"])
+def test_a_job_that_cannot_be_ended_is_told_until_it_is_gone(machine, way):
+    """The door alone, with a process that takes no signal of its user. `withdrawn` must not be said while it runs."""
+    machine.held.touch()
+    machine.apply({A: machine.door("bob", minutes=0.05 if way == "its time" else 10), B: machine.door("eve")})
+    start = f"env -i sh -c 'nohup {HELD} >/dev/null 2>&1 & echo $!'"
+    if way == "taken back while connected":
+        session = machine.ssh(A, "bob", start + "; sleep 60", popen=True)
+        job = int(session.stdout.readline())
+    else:
+        job = int(machine.ssh(A, "bob", start).stdout)
+    if way == "its time":
+        time.sleep(5)  # The time is over, and the door has tried it by itself.
+    for _ in range(3):
+        out = machine.apply({B: machine.door("eve")})
+        assert running(job) and "1 of its programs did not end" in out["failed"].get(A, "told as ended"), out
+        assert machine.ssh(A, "bob", "true").returncode == 255 and machine.ssh(B, "eve", "true").returncode == 0
+    if way == "taken back while connected":
+        assert session.wait(15) != 0 and session.communicate()
+    machine.held.unlink()
+    out = machine.apply({B: machine.door("eve")})
+    assert out["failed"] == {} and not (machine.top / A).exists() and until(lambda: not running(job), 5)
+    assert not any(b"door.py" in line and A.encode() in line for line in commands())
+
+
+def test_the_door_ends_such_a_job_by_itself_as_soon_as_it_can(machine):
+    machine.held.touch()
+    machine.apply({A: machine.door("bob", minutes=0.05)})
+    job = int(machine.ssh(A, "bob", f"env -i sh -c 'nohup {HELD} >/dev/null 2>&1 & echo $!'").stdout)
+    time.sleep(5)
+    assert running(job)
+    machine.held.unlink()
+    assert until(lambda: not running(job), 8) and until(lambda: not list((machine.top / A / "run").glob("*.jobs")), 5)
 
 
 @pytest.mark.parametrize("roots", [False, True])
