@@ -1658,6 +1658,7 @@ Supervisor checkpoints under `$CODEX_HOME/supervise`, and agent and delegation r
 - Room route: the model picker is cosmetic, cancellation does not interrupt the Dot, and messages from other triggers can appear in a reply.
 - Forks cannot use the Dot's own workspace. The bridge shares the account fork slot across profiles. Each owned configuration has a draft slot. See [cloud environments](#cloud-environments) for proxy and PC access limits.
 - Online containers use an egress proxy. Verify installed tools on the selected image.
+- A start whose request got no answer can leave a machine that nobody can find or end. It ends by itself at most about 6 hours later. The start says so with the time.
 - Check recent refusals in `agent_capabilities.quota.limits`. They give no account balance.
 - The Codex-credit quota gate uses a cached preflight. After the credit reset time shown by `doctor`, the cache may still refuse until it expires. Recheck with `doctor --live`.
 - Each spawn accepts up to <!--fact:agents.assignments-->4<!--/fact--> assignments. Each MCP session can run up to <!--fact:agents.running_workers-->8<!--/fact--> workers.
@@ -6429,15 +6430,16 @@ platform.
 Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
 question. `env stop` asks by the same rule if the handle is a compute lease.
 
-If the reply to the request for a container is lost, the start reports that one may exist. Bridge limit (fixed): 180
-seconds after the request, the lease timer or `compute reap HANDLE` settles it. If the configuration has no container,
-the name and the configuration are free again.
+If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
+record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute
+reap HANDLE` and `compute down HANDLE` say so with the time. Bridge limit (fixed): 180 seconds after the request, the
+lease timer or `compute reap HANDLE` frees the name and the configuration, and you can start again.
 
-If it has one, the bridge looks into it first, because another computer of yours can have started it. The lease of
-another computer is left alone, and this start is over. A container with programs or new files, or one that does not
-answer, is left alone too, and the start stays open until that container ends. A stopped container can come back with
-its files, so it counts as ended only when its grant is over. Only a container from the time of the request that nobody
-marked or used within 10 minutes is ended.
+If the configuration shows a container, the bridge looks into it first, because another computer of yours can have
+started it. The lease of another computer is left alone, and this start is over. A container with programs or new
+files, or one that does not answer, is left alone too, and the start stays open until that container ends. A stopped
+container can come back with its files, so it counts as ended only when its grant is over. Only a container from the
+time of the request that nobody marked or used within 10 minutes is ended.
 
 That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
 not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the

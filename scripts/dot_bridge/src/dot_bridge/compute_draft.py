@@ -6,7 +6,7 @@ import time
 
 from .cloud_env import PHASE_STOPPED
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
-from .compute_record import LeaseRow, clock_text, reconcile, step
+from .compute_record import LeaseRow, clock_text, reconcile, soon_text, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 from .runtime_env import server_clock_offset
 
@@ -259,30 +259,48 @@ def reply_lost(row):
     return create_unconfirmed(row) and not (waiting and age < DRAFT_SETTLE_S)
 
 
+def unseen_until(row):
+    """A request that got no answer can have made a machine, and no read finds it: the service names no draft for a
+    configuration whose machine runs (measured 2026-12-26). No record extends such a machine, so it ends with its first
+    grant. The request does not say how long that one is. This is the longest."""
+    from .env_access import DRAFT_SETTLE_S
+    from .found_container import GRANT_S
+
+    return row.get("create_at", row.get("created", 0)) + DRAFT_SETTLE_S + GRANT_S
+
+
+def unseen_text(until):
+    """`until` is None for a record without a usable time."""
+    ends = "" if until is None else f" It ends by itself at {soon_text(until)} at the latest."
+    return "The start got no answer. A machine may exist that nobody can find." + ends
+
+
 def unconfirmed_text(row, worker):
     from .env_access import DRAFT_SETTLE_S
     from .found_container import text
 
     if found := text(row):
         return "The service did not confirm the new container. " + found
-    started = row.get("create_at", row.get("created", 0))
-    return (
-        "The service did not confirm the new container, so one may exist. "
-        f"From {clock_text(started + DRAFT_SETTLE_S)} on, the lease timer or dot_bridge compute reap {worker} settles "
-        "it. A container that somebody else marked or uses is left alone."
+    free = row.get("create_at", row.get("created", 0)) + DRAFT_SETTLE_S
+    who = f"he lease timer or dot_bridge compute reap {worker} frees its name and its configuration."
+    return f"{unseen_text(unseen_until(row))} " + (
+        f"From {soon_text(free)} on, t{who}" if free > time.time() else f"T{who}"
     )
 
 
 def settle_lost_create(manager, worker, row):
     """The rule for every draft with a lost reply (Environments._reconcile_draft). Some minutes after the request the
-    configuration shows no draft, or the marked one of another lease: then this start has none. A draft from the time of
-    this request that nobody has marked or used is taken over only to end it. Anything else stays open."""
+    configuration shows no draft, or the marked one of another lease: then this start is given up, and the user hears
+    that a machine may run unseen (unseen_until). A draft from the time of this request that nobody has marked or used
+    is taken over only to end it. Anything else stays open."""
     if not create_unconfirmed(row):
         return
     check_row(manager, worker, row)
     if manager._reconcile_draft(worker, row):
         row["create_intent"] = False
         row["compute"]["rejected"] = True
+        if not row.get("create_look"):
+            row["compute"]["unseen_until"] = unseen_until(row)
         manager._store(worker, row)
     elif create_unconfirmed(row):
         raise BridgeError(
@@ -662,6 +680,8 @@ def stop(manager, worker, row):
                 require(not slot.owns(worker), "The original reservation is still held.")
                 manager._store(worker, None)
         found = {"left_alone": text(row)} if row.get("create_look") else {}
+        if until := row["compute"].get("unseen_until"):
+            found = {"left_alone": unseen_text(until) + " You can start again now."}
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft"), **found}
     guest = "guest_options" in row["compute"]
     replaced = bool(row["compute"].get("replaced"))

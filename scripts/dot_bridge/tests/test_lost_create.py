@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_steady_start import NAME, start  # noqa: F401
@@ -412,12 +413,22 @@ def test_the_look_on_linux(tmp_path):
     assert look()["changed"]
 
 
+def utc(seconds):
+    return datetime.fromtimestamp(seconds, UTC).strftime("%H:%M UTC")
+
+
+UNSEEN = "The start got no answer. A machine may exist that nobody can find. It ends by itself at "
+
+
 def test_the_refusal_says_what_happens_next_and_when(lost):
     out, code = lost.first
     row = lost.m.record(HANDLE)
     due = lifecycle.clock_text(row["create_at"] + DRAFT_SETTLE_S)
     assert code == 1 and len(lost.creates) == 1 and draft.create_unconfirmed(row)
-    assert "one may exist" in out["detail"] and due in out["detail"] and "compute reap" in out["detail"], out
+    end, free = utc(row["create_at"] + DRAFT_SETTLE_S + 6 * 3600), utc(row["create_at"] + DRAFT_SETTLE_S)
+    assert f"{UNSEEN}{end} (in 6 h) at the latest. From {free} (in 3 min) on, " in out["detail"], out
+    assert f"compute reap {HANDLE} frees its name and its configuration" in out["detail"]
+    assert "start again now" not in out["detail"]  # They are held for these minutes.
     out, code = lost.up()  # the same command again makes no second container
     assert code == 1 and out["reason"] == "compute_name_taken" and due in out["detail"] and len(lost.creates) == 1
     assert lifecycle.projection(lost.m.home, HANDLE, row)["condition"] == "unconfirmed"
@@ -438,6 +449,37 @@ def test_a_request_that_made_nothing_frees_name_and_configuration(lost, monkeypa
         assert lifecycle.command(lost.m, action, handle)[1] == 0
     assert lost.m.record(HANDLE) is None and lost.lease.slot.release.called
     assert "DISCARD_ONBOARDING" not in lost.calls() and len(lost.creates) == 1
+
+
+@pytest.mark.parametrize("way", ["reap", "down", "timer"])
+def test_who_ends_a_start_without_an_answer_reads_that_a_machine_may_run_unseen(lost, way):
+    """The service names no draft for a configuration whose machine runs. So the read is no proof of anything."""
+    end = lost.m.record(HANDLE)["create_at"] + DRAFT_SETTLE_S + 6 * 3600
+    lost.later(DRAFT_SETTLE_S + 600)
+    if way == "timer":
+        assert lost.m._check_lease(HANDLE, lost.m.record(HANDLE))
+    else:
+        out, code = lifecycle.command(lost.m, way, HANDLE)
+        assert code == 0 and out["state"] == "released", out
+        assert out["detail"] == f"{UNSEEN}{utc(end)} (in 6 h) at the latest. You can start again now."
+    assert lost.m.released_status(HANDLE)["unseen_until"] == end
+    # The timer can have been first. Then nobody has read it yet.
+    assert lifecycle.command(lost.m, "reap", HANDLE)[0]["detail"].startswith(UNSEEN)
+    assert not env_access.doctor_cleanup(lost.m.home, None)["pending"]
+    lost.later(DRAFT_SETTLE_S + 6 * 3600 + 60)
+    assert not lifecycle.command(lost.m, "reap", HANDLE)[0].get("detail")
+    (lost.m.path.parent / "released" / HANDLE).write_text("{")
+    assert lifecycle.command(lost.m, "reap", HANDLE)[1] == 0
+
+
+def test_a_request_that_never_left_this_pc_says_nothing_of_a_machine(start):  # noqa: F811
+    away = AsbRpcError("The service is not reachable.")
+    away.__cause__ = httpx.ConnectError("no route")
+    start.faults["create"] = [away] * 20
+    args = dict(config_name=NAME, name="dev", plain=True, ttl="2h", route="auto", output=None, keep=None, resume=None)
+    out, code = admission.launch(start.m, SimpleNamespace(**args))
+    assert code == 1 and "may exist" not in out["detail"], out
+    assert not any(draft.create_unconfirmed(row) for row in start.m.records().values())
 
 
 @pytest.mark.parametrize("way", ["timer", "reap", "down"])
@@ -472,7 +514,7 @@ def test_a_container_of_somebody_else_is_never_touched(lost, offset):
 def test_nothing_is_decided_before_the_service_can_know(lost):
     reads = lost.service.read.call_count
     out, code = lifecycle.command(lost.m, "reap", HANDLE)
-    assert code == 1 and out["reason"] == "cleanup_pending" and "one may exist" in out["detail"], out
+    assert code == 1 and out["reason"] == "cleanup_pending" and UNSEEN in out["detail"], out
     assert lost.service.read.call_count == reads and draft.create_unconfirmed(lost.m.record(HANDLE))
 
 

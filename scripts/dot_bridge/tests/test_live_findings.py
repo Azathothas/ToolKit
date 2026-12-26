@@ -173,7 +173,7 @@ def test_managed_spawn_with_a_lost_create_says_the_outcome_is_unknown(first_use)
     assert page["error_code"] == "cloud_env_config_error"
     error = page["error"]
     assert error.startswith("Cloud setup failed (timeout). The task was not sent.") and command in error
-    assert "one may exist" in error and "only this request" in error and " UTC, run " in error
+    assert "A machine may exist" in error and "only this request" in error and " UTC, run " in error
     assert "asb_rpc_error" not in error
     assert page["container"] == "unknown"
     assert page["container_lease"]["id"] == lease and page["container_lease"]["command"] == command
@@ -596,7 +596,7 @@ def test_inventories_say_that_the_container_is_unknown(late, tmp_path):
         assert item["cause"] == "create_unconfirmed" and f"--recheck {lease}" in item["suggested_action"]
         report = owned_compute.inventory(tmp_path, late.backend, late.asb, offline=True)
         row = next(r for r in report["resources"] if r["kind"] == "lease")
-        assert row["action_argv"][-3:] == ["gc", "--recheck", lease] and "one may exist" in row["reason"]
+        assert row["action_argv"][-3:] == ["gc", "--recheck", lease] and "A machine may exist" in row["reason"]
 
 
 def test_closing_server_does_not_wait_for_a_create(first_use, tmp_path, monkeypatch):

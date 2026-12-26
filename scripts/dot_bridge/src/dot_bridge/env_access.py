@@ -1181,8 +1181,10 @@ def _unknown_create_action(row, worker):
     if age is not None and age <= DRAFT_SETTLE_S:
         due = dt.datetime.fromtimestamp(row.get("create_at", row.get("created")) + DRAFT_SETTLE_S + 1, dt.UTC)
         when = f"After {due:%H:%M:%S} UTC, run"
+    from .compute_draft import unseen_text, unseen_until
+
     return (
-        "The service did not confirm the new container, so one may exist. "
+        f"{unseen_text(None if age is None else unseen_until(row))} "
         f"{when} dot_bridge env gc --recheck {worker}. It checks only this request. "
         "An open worker server or gateway also checks by itself from then on."
     )
@@ -2452,8 +2454,10 @@ class Environments:
         return started - slack <= created - server_clock_offset() <= ended + slack
 
     def _reconcile_draft(self, worker, row):
-        """After the grace period verify absence, or recover the exact draft observed during creation.
+        """After the grace period give up the start, or recover the exact draft observed during creation.
 
+        A configuration without a draft is no proof that no machine exists: it names none for a running one either.
+        Nothing finds such a machine, so holding the reservation for it would help nobody (compute_draft.unseen_until).
         A container that is there is looked into first. The time alone never ends one (found_container)."""
         from .cloud_worker_env import ConfigService, _field
 
@@ -2858,8 +2862,10 @@ class Environments:
 
     def _remove_released(self, slot, worker):
         row = self.record(worker)
-        listed = ((row or {}).get("compute") or {}).get("draft_listed")
-        if row and row["mode"] == "draft" and (row.get("owner") or listed):
+        member = (row or {}).get("compute") or {}
+        # A draft that the service still shows after its end, and until when a machine can run that nobody finds.
+        left = {key: member[key] for key in ("draft_listed", "unseen_until") if member.get(key)}
+        if row and row["mode"] == "draft" and (row.get("owner") or left):
             from .sessions import _atomic_write_json
 
             directory = self.path.parent / "released"
@@ -2869,7 +2875,7 @@ class Environments:
                 {
                     "worker": worker,
                     "owner": row.get("owner"),
-                    **({"draft_listed": listed} if listed else {}),  # Ended, but the service still shows it.
+                    **left,
                     "status": "released",
                     "phase": "deleted",
                     "released_at": time.time(),

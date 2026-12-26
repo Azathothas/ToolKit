@@ -177,7 +177,9 @@ def test_taking_it_back_ends_everything_of_this_receiver_and_nothing_else(machin
 SUDO = "sudo -n" if subprocess.run(["sh", "-c", "sudo -n true"], capture_output=True).returncode == 0 else ""
 LOST = {
     "clean": "env -i /bin/sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'",
-    "own session": "env -i setsid /bin/sh -c 'setsid sleep 304 >/dev/null 2>&1 & sleep 0.3; pgrep -n -x sleep'",
+    # The job tells its own number. The newest `sleep` of the machine can be that of another test.
+    "own session": "env -i setsid /bin/sh -c '"
+    'setsid sh -c "echo \\$\\$; exec sleep 304 >/dev/null 2>&1" & sleep 0.3' + "'",
     **({"sudo": f"{SUDO} sh -c 'nohup sleep 304 >/dev/null 2>&1 & echo $!'"} if SUDO else {}),
 }
 
