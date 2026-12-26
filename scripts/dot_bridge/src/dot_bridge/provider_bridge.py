@@ -1306,6 +1306,10 @@ class Binding:
             if item.get("type") in OUTPUT_TYPES
             for digest in _output_fingerprints(item)
         }
+        if None in self.answer_proofs.values():
+            prefix = set(self.prefix)
+            legacy = {(cid, None) for cid, digest in results if digest in prefix}
+            results.update(legacy)
         return all(cid in declared and (cid, proof) in results for cid, proof in self.answer_proofs.items())
 
     def link_ids(self) -> set[str]:

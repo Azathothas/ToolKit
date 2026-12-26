@@ -383,3 +383,16 @@ def test_stale_receipt_preserves_newer_tool_pause(worker, tmp_path):
     with pytest.raises(bridge.BridgeError):
         owner.open(resolve_profile(codex_home=tmp_path), None, earlier.req, principal_id="p", plane="worker")
     assert binding.calls == calls and binding.paused["turn_id"] == current.handle.turn_id
+
+
+def test_restart_checks_legacy_tool_result_against_saved_prefix():
+    call = {"type": "function_call", "call_id": "c", "name": "look", "arguments": "{}"}
+    result = {"type": "function_call_output", "call_id": "c", "output": "completed"}
+    original = bridge.Binding("key", "header", "scope", prefix=[bridge.item_hash(call), bridge.item_hash(result)])
+    record = original.to_record()
+    del record["answer_proofs"]
+    record["emitted_calls"] = {"c": {"name": "look"}}
+    restored = bridge.Binding.from_record("key", record)
+    assert restored.can_replay_answers([call, result])
+    assert not restored.can_replay_answers([call, result | {"output": "changed"}])
+    assert not restored.can_replay_answers([result])
