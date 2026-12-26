@@ -172,11 +172,13 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
             require(row and row.get("state") == "running", "Save requires a running lease.")
             check_row(manager, worker, row)
             marker = dest / ".lease"
-            if not marker.exists():
+            identity_dir = dest / (".lease-" + worker)
+            if marker.exists():  # Previous saves used a regular file containing the handle.
+                require(marker.read_bytes() == worker.encode(), "This directory holds another lease.")
+            elif not identity_dir.is_dir():
                 require(all(p.name == ".save.lock" for p in dest.iterdir()), "Choose an empty save directory.")
                 require(restrict_to_owner(dest), "Cannot protect save directory.")
-                atomic(marker, worker.encode())
-            require(marker.read_bytes() == worker.encode(), "This directory holds another lease.")
+                identity_dir.mkdir(mode=0o700)
             check_machine(manager, worker, row)
             objects = dest / "objects"
             objects.mkdir(mode=0o700, exist_ok=True)

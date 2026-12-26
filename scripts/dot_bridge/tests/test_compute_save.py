@@ -553,3 +553,32 @@ def test_sparse_and_oversized_files(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/sparse").read_bytes() == (machine.work / "sparse").read_bytes()
     assert not (restored / "workspace/huge").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX process signals")
+def test_resume_after_kill_at_first_rename(machine, tmp_path):
+    import signal
+
+    (machine.work / "only").write_text("first save")
+    pid = os.fork()
+    if pid == 0:
+        original = os.replace
+
+        def interrupt(src, dst, **kwargs):
+            if machine.dest in Path(dst).parents:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return original(src, dst, **kwargs)
+
+        os.replace = interrupt
+        try:
+            machine.save()
+        finally:
+            os._exit(1)
+    assert os.waitpid(pid, 0)[1] == signal.SIGKILL
+    assert not (machine.dest / "manifest.json").exists()
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/only").read_text() == "first save"
