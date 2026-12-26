@@ -128,6 +128,9 @@ def register(home, say, *, off=False):
         if off:
             disable(home)
         if state(home) == OFF:
+            say(
+                f"Lease timer autostart is off. To restart it automatically after sign-in or a crash, run {hint(home, 'enable')}."
+            )
             return OFF
         Leases.require_ready(home, autostart.installed_command().absolute())
         with lock(home):

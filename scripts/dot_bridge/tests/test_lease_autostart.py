@@ -115,7 +115,8 @@ def test_no_autostart_holds_for_good(desk, capsys):
     said = len(desk.said)
     for _ in range(2):
         assert compute_autostart.register(desk.home, desk.say) == "off"
-    assert not desk.entries and len(desk.said) == said
+    assert not desk.entries and len(desk.said) == said + 2
+    assert all("autostart is off" in line and "compute autostart enable" in line for line in desk.said[-3:])
     desk.store({})
     compute_autostart.settle(desk.home)
     desk.store({HANDLE: LEASE})
