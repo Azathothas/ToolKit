@@ -23,13 +23,25 @@ def stamp(st):
     return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
+def redirects(info):
+    # Windows name-surrogate reparse tags include both symlinks and junctions.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
+def redirected_path(path):
+    try:
+        return redirects(path.lstat())
+    except FileNotFoundError:
+        return False
+
+
 def inventory(root):
     rows = []
 
     def visit(path, parts):
         info = path.lstat()
         directory = stat.S_ISDIR(info.st_mode)
-        if not directory and not stat.S_ISREG(info.st_mode):
+        if redirects(info) or (not directory and not stat.S_ISREG(info.st_mode)):
             raise ValueError(f"Expected a regular file or directory: {str(path)!r}")
         rows.append((parts, None if directory else info.st_size, stamp(info)))
         if directory:
@@ -122,7 +134,11 @@ def staging(target):
     except FileExistsError:
         created = False
     info = folder.lstat()
-    if not stat.S_ISDIR(info.st_mode) or (os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077)):
+    if (
+        redirects(info)
+        or not stat.S_ISDIR(info.st_mode)
+        or (os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
+    ):
         raise OSError("Unsafe copy staging directory")
     guard, part = folder / "lock", folder / "data"
 
@@ -189,7 +205,7 @@ def child(root, parts):
             raise ValueError("Invalid source path component")
         if os.name == "nt" and (name.endswith((" ", ".")) or ":" in name or windows_reserved(name)):
             raise ValueError("Source name cannot be represented on Windows")
-        if path.is_symlink():
+        if redirected_path(path):
             raise OSError("Symlink in destination tree")
         path = path / name
     return path
@@ -226,7 +242,7 @@ def receive(channels, target, manifest, event):
                     if identity(path) in published:
                         raise OSError("Two source entries have the same destination")
             if size is None:
-                if path.is_symlink():
+                if redirected_path(path):
                     raise OSError("Symlink in destination tree")
                 path.mkdir(mode=0o700, exist_ok=True)
                 published.add(identity(path))
@@ -237,7 +253,7 @@ def receive(channels, target, manifest, event):
                 # Already-published files of an interrupted tree can supply
                 # matching pieces too. Never follow a destination symlink.
                 basis = None
-                if not path.is_symlink() and path.is_file() and path.stat().st_size == size:
+                if not redirected_path(path) and path.is_file() and path.stat().st_size == size:
                     basis = stack.enter_context(path.open("rb", buffering=0))
                 file.truncate(size)
                 offsets = iter(range(0, size, PIECE))

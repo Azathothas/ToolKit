@@ -411,3 +411,19 @@ def test_new_destination_directory_is_private(folders):
         os.umask(before)
     for folder in (target, target / "private"):
         assert folder.stat().st_mode & 0o077 == 0
+
+
+def test_junction_metadata_is_rejected_before_directory_walk(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge import copy_files
+
+    # The Windows stat result for a directory junction has the directory mode
+    # and a mount-point reparse tag, including on Python 3.11.
+    before = tmp_path.stat()
+    info = SimpleNamespace(**{name: getattr(before, name) for name in dir(before) if name.startswith("st_")})
+    info.st_reparse_tag = 0xA0000003
+    monkeypatch.setattr(Path, "lstat", lambda self: info)
+    with pytest.raises(ValueError):
+        copy_files.inventory(tmp_path)
+    with pytest.raises(OSError):
+        copy_files.child(tmp_path, ["file"])
