@@ -2,6 +2,7 @@
 """Drift mutations use real readers and isolated client homes."""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,12 +15,20 @@ from dot_bridge.errors import ValidationError
 from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.profiles import ProfileContext
 
+# doc_contract.json has digests of the text of ast.dump, and each Python version prints that in its own way. The
+# check is for developers. CI and the installers use this version.
+recorded_with = (3, 13)
+same_syntax = pytest.mark.skipif(
+    sys.version_info[:2] != recorded_with, reason="The digests of doc_contract.json are of Python 3.13."
+)
+
 
 @pytest.fixture(scope="module")
 def spec():
     return doc_spec.extract()
 
 
+@same_syntax
 def test_reference_bytes_and_coverage(monkeypatch):
     from dot_bridge import asb
 
@@ -88,6 +97,7 @@ def test_local_work_dependencies():
         assert any(row[1] == endpoint for row in docs.OUTBOUND)
 
 
+@same_syntax
 def test_unregistered_flag(monkeypatch, spec):
     from dataclasses import replace
 
@@ -287,6 +297,7 @@ def test_legacy_targets_upgrade_without_touching_other_homes(tmp_path, target, m
     assert list(tmp_path.iterdir()) == [root]
 
 
+@same_syntax
 @pytest.mark.parametrize(
     "change",
     [
