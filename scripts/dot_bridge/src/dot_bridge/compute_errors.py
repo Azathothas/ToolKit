@@ -197,7 +197,7 @@ def classify_failure(exc, *, scope="proof"):
     if isinstance(
         exc,
         (
-            *([web.TransportError] if web else []),
+            getattr(web, "TransportError", ()),  # While another thread imports it, it can still be empty.
             TimeoutError,
             ConnectionError,
             BlockingIOError,  # A socket of this PC without buffer space, WinError 10035.

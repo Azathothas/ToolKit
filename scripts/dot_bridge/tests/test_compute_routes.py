@@ -1,7 +1,9 @@
 import copy
 import json
 import subprocess
+import sys
 import time
+import types
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -760,7 +762,7 @@ def test_concurrent_live_proof_prefers_a_refusal_over_an_outage(lease, monkeypat
     assert admission.live_proof(lease.m, HANDLE, lease.m.record(HANDLE)) == ({"boot_id": "boot-1"}, 123.0)
 
 
-def test_unavailable_classification():
+def test_unavailable_classification(monkeypatch):
     from dot_bridge.errors import AsbRpcError
 
     def rpc(code, status=200):
@@ -769,6 +771,9 @@ def test_unavailable_classification():
         return exc
 
     assert admission.unavailable(httpx.ConnectError("x"))
+    with monkeypatch.context() as patch:  # While another thread imports it for the first time.
+        patch.setitem(sys.modules, "httpx", types.ModuleType("httpx"))
+        assert admission.unavailable(ConnectionError("x")) and not admission.unavailable(ValueError("x"))
     assert admission.unavailable(rpc("UNAVAILABLE")) and admission.unavailable(rpc(14))
     assert admission.unavailable(rpc("INTERNAL", 503))
     # Throttling and internal service errors are the authority not answering, not a refusal (C8, live).
