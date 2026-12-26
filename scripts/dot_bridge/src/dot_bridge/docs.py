@@ -1236,13 +1236,14 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | I want to ... | Type this |
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
-| See which profiles are available | `dot_bridge profiles` |
 | Connect Claude Code to the worker tools | `dot_bridge install-mcp --target claude-code` |
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
 | [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
+| Connect to MCP on a Windows SSH host | `dot_bridge remote-mcp HOST --windows-host` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
@@ -1259,7 +1260,8 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Compare quota across profiles | `dot_bridge quota --all-profiles` |
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
-| Preview an update | `dot_bridge update --dry-run` |
+
+Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps
 

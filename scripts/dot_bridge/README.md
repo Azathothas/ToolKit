@@ -12,13 +12,14 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | I want to ... | Type this |
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
-| See which profiles are available | `dot_bridge profiles` |
 | Connect Claude Code to the worker tools | `dot_bridge install-mcp --target claude-code` |
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
 | [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
+| Connect to MCP on a Windows SSH host | `dot_bridge remote-mcp HOST --windows-host` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
@@ -35,7 +36,8 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Compare quota across profiles | `dot_bridge quota --all-profiles` |
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
-| Preview an update | `dot_bridge update --dry-run` |
+
+Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps
 
@@ -610,14 +612,14 @@ Create prompt.md on the PC with the instructions for the worker. From the signed
 
 ```sh
 dot_bridge machine add HOST --install-client
-dot_bridge machine run HOST NAME prompt.md --workdir '~/project'
+dot_bridge machine run HOST NAME prompt.md
 ```
 
 The first command installs Codex and its code-mode companion and checks the tunnel and gateway. Use `--ssh-program PROGRAM` to select an OpenSSH-compatible executable and `--ssh-config FILE` to select its host configuration. Workers share one gateway per profile and run on the machine with the SSH user's permissions. A running loopback `serve` with a single local principal and a raw `--token-file` can supply the worker gateway. Otherwise the profile can start its own managed worker gateway. The local client can keep its current provider.
 
 On `gateway_busy`, retry the readiness check. On `invalid_registry`, preserve the worker record and check its format and permissions. On `name_in_use`, choose another worker name.
 
-Use `dot_bridge machine status HOST` to see progress, `machine answer HOST NAME` to read the answer, `machine send HOST NAME next.md` to continue and `machine kill HOST NAME` to stop the current work. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
+Check progress with `dot_bridge machine status HOST` and read the result with `dot_bridge machine answer HOST NAME`. Put the next prompt in next.md and run `dot_bridge machine send HOST NAME next.md`. Use `dot_bridge machine kill HOST NAME` to stop the current turn. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
 
 ### Remote MCP over SSH
 
@@ -1176,7 +1178,7 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 | Choose CPU, RAM and disk (#116) | Request a UML guest with `dot_bridge compute up dev --size 4v24g53d`. Admission checks what fits. A managed fork has no size selector. Inspect its actual limits with `dot_bridge env exec --worker HANDLE -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max`. Neither route guarantees a particular physical CPU model. |
 | Keep outputs after release (#118) | For a managed container, pull files before release. On a lease, write under `/workspace/outputs` or declare workspace-relative paths with `compute up --output`. Run `dot_bridge compute checkpoint dev --json` and verify the local ZIP. A checkpoint saves declared files. Whole-disk restore, shared named volumes and persistent Docker caches across lease retirement remain open. |
 | Disconnect from a long shell job and return (#120) | On a lease, start the job in tmux with `dot_bridge compute attach dev`. Detach with Ctrl-B then D and reattach while the lease lives. On a retained managed container, redirect stdin, stdout and stderr and save the exit code in a file. Neither route exposes the requested `env job` handles or log cursors. |
-| Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy SRC DST`. See “Copy a file or directory” for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
+| Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy dev:/workspace/data ./data`. See “Copy a file or directory” for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
 | Stage a project, build it and collect results (#122) | On a lease, rsync the project, run `dot_bridge compute ssh dev -- make -C /workspace/project test`, then rsync back the artifacts or checkpoint declared outputs. On an env handle, push an archive, unpack it, exec the build and pull the results. The single `env run` command with automatic collection is still open. |
 | Inspect Docker or choose its storage (#126) | Use `dot_bridge env info --worker HANDLE --docker` for the driver, usage and free space. The measured managed daemon used rootless Docker with `vfs`. For control of the daemon, use a UML lease and check `docker info` inside it. Verify the active driver before budgeting disk. The bridge provides no managed overlay switch, registry-login helper or persistent layer cache. |
 
@@ -2223,7 +2225,7 @@ dot_bridge post-install --dry-run
 `Read changes already recorded by this profile.`
 
 ```sh
-dot_bridge events --since 30m
+dot_bridge events --all-profiles --follow
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2278,7 +2280,7 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 `Print a loopback gateway, reverse SSH tunnel and remote Codex setup.`
 
 ```sh
-dot_bridge remote-mcp HOST --windows-host
+dot_bridge remote-mcp HOST
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2972,7 +2974,7 @@ dot_bridge compute reap LEASE --json
 `Save unsaved lease work to this PC.`
 
 ```sh
-dot_bridge compute save LEASE --json
+dot_bridge compute save dev
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2999,7 +3001,7 @@ dot_bridge compute checkpoint LEASE --json
 `Checkpoint and retire one owned compute draft.`
 
 ```sh
-dot_bridge compute down LEASE --json
+dot_bridge compute down dev --save
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -4149,7 +4151,7 @@ dot_bridge acp
 `Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.`
 
 ```sh
-dot_bridge serve --pool-profiles p1,p2 --pool-slots 4 --share-history --token-file FILE
+dot_bridge serve --token-file FILE
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -6610,8 +6612,8 @@ the same keys for each lease, with `null` for an unknown value.
 To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
 
-Start in one profile with `dot_bridge compute each --this-profile -- uptime`. To run on every configured profile,
-use `dot_bridge compute each -- uptime`. The bridge runs up to four commands at a time. Put each argument after
+Run `dot_bridge compute each -- uptime` across profiles. To limit it to this profile,
+use `dot_bridge compute each --this-profile -- uptime`. The bridge runs up to four commands at a time. Put each argument after
 `--` as a separate shell word. Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.
 Check remote work before repeating a timed-out command.
 
@@ -6738,12 +6740,14 @@ outside the declared outputs. It searches /workspace, the home directory, /dev/s
 of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
 the outputs count as unsaved too.
 
-Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
-`dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
-Run `DIR/restore.sh EMPTY_DIRECTORY` on a machine with Git, tar, a POSIX shell and sha256sum or shasum to recover the files.
+Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
+`dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
+`dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
+Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+It selects the saved snapshot even after a later save. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
 lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
-`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `compute save LEASE --include-outputs`
+`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.

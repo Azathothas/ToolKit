@@ -2430,8 +2430,8 @@ the same keys for each lease, with `null` for an unknown value.
 To label a lease in this profile, run `dot_bridge compute assign LEASE "build team"`. The label appears in
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
 
-Start in one profile with `dot_bridge compute each --this-profile -- uptime`. To run on every configured profile,
-use `dot_bridge compute each -- uptime`. The bridge runs up to four commands at a time. Put each argument after
+Run `dot_bridge compute each -- uptime` across profiles. To limit it to this profile,
+use `dot_bridge compute each --this-profile -- uptime`. The bridge runs up to four commands at a time. Put each argument after
 `--` as a separate shell word. Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.
 Check remote work before repeating a timed-out command.
 
@@ -2558,12 +2558,14 @@ outside the declared outputs. It searches /workspace, the home directory, /dev/s
 of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
 the outputs count as unsaved too.
 
-Save that work on the PC with `dot_bridge compute save LEASE [DIR]`, or save and retire with
-`dot_bridge compute down LEASE --save [DIR]`. The default directory is PROFILE/.dot_bridge/saves/HANDLE.
-Run `DIR/restore.sh EMPTY_DIRECTORY` on a machine with Git, tar, a POSIX shell and sha256sum or shasum to recover the files.
+Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
+`dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
+`dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
+Create an empty directory and run the receipt’s `restore_argv` with that directory in place of EMPTY_DIRECTORY.
+It selects the saved snapshot even after a later save. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
 lease running, including with `--yes`. A failed save exits with 1. A completed save with routine exclusions reports
-`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `compute save LEASE --include-outputs`
+`saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
 to put them in the offline save. Credential screening uses filename patterns. File contents and Git history can contain
 secrets. Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
