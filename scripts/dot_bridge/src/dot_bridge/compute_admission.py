@@ -1902,7 +1902,8 @@ def launch(manager, args):
     if code and args.resume is not None and following[-3:-1] == ["up", "--resume"]:
         out["next_argv"] = [*following[:-3], "status", following[-1]]
         refused = out.get("error_class") == Outcome.REFUSED.value and out.get("state") == "refused"
-        if refused and was_admitted(manager.record(following[-1]) or {}):  # For the others see what_stays.
+        told = "compute down" in (out.get("detail") or "")
+        if refused and not told and was_admitted(manager.record(following[-1]) or {}):  # For the others: what_stays.
             out["detail"] = (
                 f"{(out.get('detail') or 'The lease was refused').rstrip('.')}. compute status says what the lease "
                 "timer sees. If it stays like this, compute down copies the outputs and ends the lease."
@@ -2247,10 +2248,14 @@ def connect(manager, args, *, attempt=0):
         program = getattr(args, "as_json", False) or captured
         standing = not program and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
+        proven = member.get("admission_revision", 0)
         with state(manager, worker):
             row = manager.record(worker)
             local(manager, worker, row)
             member = row["compute"]
+            if member.get("admission_revision", 0) != proven:
+                # Somebody saw a restart or a refusal after this proof. It is no reason to let a login in any more.
+                raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
             way = selected(manager.home, args.route)
             bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
             verification_route = "auto" if bulk else args.route

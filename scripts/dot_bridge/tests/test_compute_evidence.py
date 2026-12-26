@@ -856,6 +856,8 @@ def setup_call(site, f, patch, fail):
     def shell(manager, row, argv):
         if argv[0] == "mkdir":
             return ""
+        if session.GUEST_IDENTITY in argv:
+            return json.dumps({"boot_id": row["compute"]["ssh"].get("boot_id"), "host_fingerprint": "daemon"})
         if argv[2] == session.START:
             if site == "start":
                 fail()

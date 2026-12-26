@@ -168,7 +168,8 @@ GRANT_OVER = {"grant": 1.0}
     ],
     ids=["deleted", "stopped after its end", "stopped for long", "forgotten after its end"],
 )
-def test_a_machine_that_is_proven_to_be_gone_needs_no_question(box, fields, service):
+def test_a_machine_that_is_proven_to_be_gone_needs_no_question(box, monkeypatch, fields, service):
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: fields.get("grant", time.time() + 9000))
     box.change(**fields)
     box.service(service)
     assert guard(box.m, "dev", say=box.said.append) is None and not box.asked

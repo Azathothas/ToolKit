@@ -51,6 +51,7 @@ class Guest:
         with keys.directory(lease.m.home, HANDLE) as folder, folder.stage("portal-token", b"b" * 64, False) as one:
             one[0]()
         self.platform, self.machine_id = platform_key(0), "a" * 32
+        self.box, self.box_key = "box-1", keys.identity(lease.m.home, HANDLE[:-1] + "d")  # The container around it.
         self.life = {"life": "1000", "pid": 10, "birth": "100"}
         self.relay, self.codes, self.noted = dict(self.life), [], []
         listener = {**self.life, "port": 2022, "boot_id": self.machine_id, "host_key": self.host, "origin": ORIGIN}
@@ -60,10 +61,14 @@ class Guest:
             uml_identity={"name": "g", "machine_id": self.machine_id, "host_key": self.host},
             admitted_at=self.now - 600,
             checkpoint_required=True,
-            checkpoint={"verified_at": self.now + 86400, "files": 1},
+            checkpoint={"verified_at": self.now, "files": 1},
         )
         row["compute"]["publication"]["name"] = lease.cfg["name"] = "dot-bridge compute"
         row["compute"]["ssh"] = {**listener, "client_pin": keys.fingerprint(public)}
+        server = {"port": 20480, "pid": 7, "birth": "1", "host_key": self.box_key, "boot_id": self.box}
+        row["compute"].update(
+            workspace_id="ab" * 16, host_ssh={**server, "client_pin": keys.fingerprint(public)}, host_setup={"ok": True}
+        )
         row["compute"]["checks"]["guest_tailnet"] = {"ok": False, "reason": "skipped_unconfigured"}
         admission.stamp(row["compute"], HANDLE, {"boot_id": self.machine_id})
         row["compute"]["proof"]["live"] = True
@@ -88,7 +93,7 @@ class Guest:
             (compute_guest_tailnet, "asked", lambda *a: False),
             (compute_guest_tailnet, "settle", lambda *a: None),
             (compute_guest_tailnet, "enroll", lambda *a: "unconfigured"),
-            (compute_checkpoint, "copy_outputs", Mock(side_effect=AssertionError("no copy is due"))),
+            (compute_checkpoint, "copy_outputs", lambda *a: {"verified_at": self.now, "files": 1}),
             (compute_maintenance, "alive", lambda home: True),
             (session, "origin", lambda *a: ORIGIN),
             (session, "start_portal", self.start_portal),
@@ -111,8 +116,17 @@ class Guest:
         self.service()
         if argv[0] == "/bin/cat":
             return {"exit_code": 0, "stdout": self.platform}
-        if session.GUEST_IDENTITY in argv:  # Of the container. Nobody set up a server of ours in this one.
-            return {"exit_code": 0, "stdout": json.dumps({"boot_id": self.platform, "workspace": None})}
+        pin = keys.fingerprint(self.box_key)
+        if session.GUEST_IDENTITY in argv:  # Of the container.
+            passed = ("daemon", "complete_tables", "lease_listening", "lease_loopback_only", "lease_socket_owned")
+            seen = {"boot_id": self.box, "workspace": "ab" * 16, "host_fingerprint": pin, "port": 20480, "pid": 7}
+            seen.update(dict.fromkeys(passed, True), birth="1", penalty_exempt=[",".join(session.EXEMPT)])
+            return {"exit_code": 0, "stdout": json.dumps(seen)}
+        if argv[2:3] == [session.START]:
+            started = dict(handle=HANDLE, host_key=self.box_key, fingerprint=pin, port=20480, boot_id=self.box)
+            return {"exit_code": 0, "stdout": json.dumps(started)}
+        if argv[2:3] == [session.HOST]:
+            return {"exit_code": 0, "stdout": "256 " + pin}
         if argv[3:4] != [compute_guest.VERIFY]:
             return {"exit_code": 0, "stdout": ""}
         if argv[6] == "up" and self.why:
@@ -189,9 +203,9 @@ def reboot(guest):
     guest.boots()
 
 
-def container(guest):
+def container(guest, times=1):
     """The platform started the container again. The guest is off, and the platform has made a new key of its own."""
-    guest.why, guest.platform = OFF, platform_key(1)
+    guest.why, guest.platform, guest.box = OFF, platform_key(times), f"box-{times + 1}"
 
 
 @pytest.mark.parametrize("quiet", [2, 100, 250], ids="{}s after a proof".format)
@@ -207,13 +221,61 @@ def test_a_client_that_keeps_dialing_is_back_after_a_restart_without_help(guest,
     assert "does not help" not in said and guest.passes == 1
     assert guest.member["admission"] == "admitted" and guest.member["restarted"]["count"] == 1
     assert "restart" not in guest.member and "guest_repair_pending" not in guest.member
+    assert guest.member["host_setup"] == {"ok": True} and guest.member["host_ssh"]["boot_id"] == guest.box
+
+
+def test_a_container_that_restarts_during_two_passes_is_back_with_its_last_key(guest, monkeypatch):
+    def certify(*args):
+        guest.certify(*args)
+        if guest.passes < 3:
+            container(guest, guest.passes + 1)
+
+    monkeypatch.setattr(admission, "certify", certify)
+    container(guest)
+    codes = guest.until_back(40)
+    assert codes[-1] == 0 and guest.passes == 3 and "restart" not in guest.member, guest.noted
+    assert guest.member["host_ssh"]["boot_id"] == guest.box == "box-4"
+    assert guest.member["portal_host_key"] == keys.fingerprint(platform_key(3))
+
+
+def test_a_guest_without_a_record_of_its_container_is_refused_with_a_way_out(guest):
+    row = guest.m.record(HANDLE)
+    del row["compute"]["host_ssh"], row["compute"]["workspace_id"]
+    guest.m._store(HANDLE, row)
+    before = guest.member["portal_host_key"]
+    guest.now += 200
+    container(guest)
+    guest.visit()
+    assert guest.passes == 0 and guest.member["portal_host_key"] == before
+    assert "compute down copies the outputs and ends the lease" in str(guest.noted[-1])
+
+
+class Killed(BaseException):
+    """The timer process ends here."""
+
+
+def test_a_pass_from_before_the_timer_ended_is_not_admitted_hours_later(guest, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle, "commit_recovery", Mock(side_effect=Killed))
+        guest.now += 200
+        reboot(guest)
+        with pytest.raises(Killed):
+            guest.visit()
+    assert guest.passes == 1 and guest.member["recovery_certifying"]
+    guest.now += 3 * 3600
+    guest.visit()
+    assert guest.member["admission"] != "admitted" and "recovery_certifying" not in guest.member
+    guest.codes.clear()
+    codes = guest.until_back(10)
+    assert codes[-1] == 0 and guest.passes == 2 and guest.member["restarted"]["count"] == 1, guest.noted
 
 
 @pytest.mark.parametrize("copy", [90, "fails"])
 def test_a_pass_that_takes_longer_than_a_visit_is_not_forgotten(guest, monkeypatch, copy):
     """Seen on a real guest: a pass of 4 minutes and a copy of 90 s, in a visit of 5 minutes. Its last step came too
-    late, so the pass began again, for good."""
-    guest.takes, guest.budget = 240, compute_maintenance.VISIT_BUDGET_S
+    late, so the pass began again, for good. Here the pass alone takes longer than the visit."""
+    guest.budget = compute_maintenance.VISIT_BUDGET_S
+    guest.takes = guest.budget + 60
     monkeypatch.setattr(compute_maintenance, "_in_timer", True)
     row = guest.m.record(HANDLE)
     row["compute"]["checkpoint"]["verified_at"] = guest.now - 900
@@ -231,6 +293,7 @@ def test_a_pass_that_takes_longer_than_a_visit_is_not_forgotten(guest, monkeypat
     container(guest)
     codes = guest.until_back(12)
     assert codes[-1] == 0 and guest.passes == 1 and "restart" not in guest.member, guest.noted
+    assert not [e for e in guest.noted if "timed out" in str(e)]  # The visit of the pass has also admitted it.
     assert set(beside) == {"admitted"}  # Nobody waits for the copy with a login.
 
 
