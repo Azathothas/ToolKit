@@ -127,6 +127,7 @@ def test_serve_profiles_binds_its_bearer_and_slots(base, monkeypatch):
         with create(dispatcher, cfg) as server:
             router = server.state.dot_pool
             assert router.config.labels == ("one", "two") and router._capacity == 10
+            assert router.prefer_expiring_windows
             assert router.config.principals == {cfg.principals[0].principal_id}
         raise Checked
 
@@ -698,3 +699,31 @@ def test_enabled_canary_skips_cold_and_idle_members(config, monkeypatch):
     run(pool, request("first"))
     now += 86401
     run(pool, request("second"))
+
+
+def test_inline_pool_prefers_the_first_window_to_end_with_room(config):
+    from dot_bridge import dot_limits
+    from dot_bridge.analytics import AnalyticsLedger
+
+    pool = DotPool(config, prefer_expiring_windows=True, capacity=1)
+    later, earlier = config.members
+
+    def usage(member, ago, tokens):
+        AnalyticsLedger(member.profile.codex_home).record_turn(
+            profile=member.profile.name,
+            plane="worker",
+            status="completed",
+            ts=dot_limits._stamp(time.time() - ago),
+            usage={"total_tokens": tokens},
+        )
+
+    usage(later, 30, 10)
+    usage(earlier, 7200, 42)
+    with dispatch(pool, request("busy")) as first:
+        assert first.member == earlier
+        assert run(pool, request("another")).member == later
+        first.finish()
+    assert run(pool, request("new")).member == earlier
+    usage(earlier, 0, 500000000)
+    assert run(pool, request("more")).member == later
+    assert run(pool, request("new")).member == earlier  # pinned conversation

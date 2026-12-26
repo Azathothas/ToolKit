@@ -323,6 +323,7 @@ class DotPool:
         verify_login: Callable[[Member, dict], str] | None = None,
         test_limit: Callable[[Member, float], bool] | None = None,
         capacity: int = 8,
+        prefer_expiring_windows: bool = False,
         queue_s: float = 1.0,
     ):
         if config.probe and probe is None:
@@ -332,6 +333,7 @@ class DotPool:
         self.config = config
         self._store = Affinity(config.root)
         self._probe = probe if config.probe else None
+        self.prefer_expiring_windows = prefer_expiring_windows
         self._capacity = capacity
         self._queue_s = queue_s
         self._condition = threading.Condition()
@@ -476,12 +478,25 @@ class DotPool:
         finally:
             guard.release()
 
+    @staticmethod
+    def _window_priority(member):
+        # An estimate only orders eligible members. It never denies the last available route.
+        usage = dot_limits.worker_estimate(member.profile.codex_home)
+        if end := usage["estimated_end_at"]:
+            if usage["tokens"] < usage["estimated_limit_tokens"]:
+                return (0, end)
+            return (2, "")
+        return (1, "")
+
     @contextmanager
     def _reserve(self, candidates: list[Member], deadline: float | None, *, resume: bool) -> Iterator[Member]:
         """No network, callback or sleep while holding the load mutex."""
         end = time.monotonic() + self._queue_s
         if deadline is not None:
             end = min(end, deadline)
+        priority = {}
+        if self.prefer_expiring_windows and len(candidates) > 1:
+            priority = {m.account: self._window_priority(m) for m in candidates}
         while True:
             delays = []
             if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -491,10 +506,18 @@ class DotPool:
                 # Choose and reserve in one critical section. Health checks can block,
                 # so concurrent arrivals must already see this tentative reservation.
                 with self._condition:
-                    member = min(remaining, key=lambda m: (self._load[m.account].running, self._load[m.account].used))
-                    load = self._load[member.account]
-                    if load.running >= self._capacity:
+                    available = [m for m in remaining if self._load[m.account].running < self._capacity]
+                    if not available:
                         break
+                    member = min(
+                        available,
+                        key=lambda m: (
+                            priority.get(m.account),
+                            self._load[m.account].running,
+                            self._load[m.account].used,
+                        ),
+                    )
+                    load = self._load[member.account]
                     load.running += 1
                 remaining.remove(member)
                 try:

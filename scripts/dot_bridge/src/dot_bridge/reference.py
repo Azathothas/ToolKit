@@ -1775,6 +1775,7 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`.
+For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.

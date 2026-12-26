@@ -5072,6 +5072,7 @@ def create_http_server(
         state.dot_pool = pool.DotPool(
             pool_config,
             capacity=config.pool_slots,
+            prefer_expiring_windows=bool(config.pool_profiles),
             probe=probe,
             verify_login=verify_login,
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
