@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import math
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 import wave
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 
@@ -48,7 +50,11 @@ _TIMEOUT = 15
 _SLOTS = threading.BoundedSemaphore(2)
 _DECODERS = {}
 _DECODER_LOCK = threading.Lock()
-DECODER_QUEUE_S = 0.25
+# Several workers send pictures at the same moment, and each one takes a decoder for well under a second.
+DECODER_QUEUE_S = 10
+# A client sends its whole history each time. The verdict on a picture stays the same, so it needs one decoder run.
+_KNOWN_IMAGES: OrderedDict[tuple[str, bytes], dict] = OrderedDict()
+MAX_KNOWN_IMAGES = 2048
 
 
 def decoder_status():
@@ -339,6 +345,11 @@ def _worker():
 def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
     from .registry import process as bridge_env
 
+    picture = (mime, hashlib.sha256(data).digest()) if mime.startswith("image/") else None
+    with _DECODER_LOCK:
+        if known := _KNOWN_IMAGES.get(picture):
+            _KNOWN_IMAGES.move_to_end(picture)
+            return dict(known)
     ticket = object()
     if not _SLOTS.acquire(timeout=min(_TIMEOUT, DECODER_QUEUE_S)):
         error = MediaError("Media decoder busy.", code="media_busy", status_code=429)
@@ -367,7 +378,13 @@ def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
         if child.returncode == 2:
             raise MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
         if child.returncode == 0:
-            return json.loads(child.stdout)
+            info = json.loads(child.stdout)
+            if picture:
+                with _DECODER_LOCK:
+                    _KNOWN_IMAGES[picture] = dict(info)
+                    while len(_KNOWN_IMAGES) > MAX_KNOWN_IMAGES:
+                        _KNOWN_IMAGES.popitem(last=False)
+            return info
     except subprocess.TimeoutExpired:
         raise MediaError("Media decoder timed out.", code="media_timeout", status_code=413) from None
     except (OSError, ValueError):

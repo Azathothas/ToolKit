@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -150,6 +151,38 @@ def test_decoder_capacity(monkeypatch):
         assert exc.value.details["oldest_age_s"] >= 0
     monkeypatch.setattr(documents.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0, stdout=b"{}")))
     assert documents.inspect_media(b"x", "x", convert=True) == {}
+
+
+def test_twenty_workers_with_pictures_wait_for_a_decoder(monkeypatch):
+    """Each takes 0.1 s, and two run at once. The last ones wait for almost a second, and nobody is refused."""
+    runs = []
+
+    def decode(*_, input, **__):
+        runs.append(input)
+        time.sleep(0.1)
+        return SimpleNamespace(returncode=0, stdout=b'{"pixels": 4}')
+
+    monkeypatch.setattr(documents.subprocess, "run", decode)
+    pictures = [f"picture of worker {n}".encode() for n in range(20)]
+    with ThreadPoolExecutor(20) as pool:
+        for _ in range(2):  # The next request of each worker carries the same picture in its history.
+            found = list(pool.map(lambda data: documents.inspect_media(data, "image/png", convert=True), pictures))
+            assert found == [{"pixels": 4}] * 20
+    assert sorted(runs) == sorted(pictures)
+
+
+def test_only_good_pictures_are_remembered(monkeypatch):
+    run = Mock(return_value=SimpleNamespace(returncode=2, stdout=b""))
+    monkeypatch.setattr(documents.subprocess, "run", run)
+    for _ in range(2):
+        with pytest.raises(BridgeError):
+            documents.inspect_media(b"a broken picture", "image/png", convert=True)
+    assert run.call_count == 2
+    run.return_value = SimpleNamespace(returncode=0, stdout=b'{"pixels": 1}')
+    monkeypatch.setattr(documents, "MAX_KNOWN_IMAGES", 2)
+    for n in range(4):
+        documents.inspect_media(b"picture %d" % n, "image/png", convert=True)
+    assert len(documents._KNOWN_IMAGES) == 2
 
 
 def test_circuit_isolation():
@@ -551,6 +584,7 @@ def test_converters_stalled(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stdout=b"{}")
 
     monkeypatch.setattr(documents.subprocess, "run", stall)
+    monkeypatch.setattr(documents, "DECODER_QUEUE_S", 0.25)
     pool = [
         threading.Thread(target=documents.inspect_media, args=(b"x", "x"), kwargs={"convert": True}) for _ in range(2)
     ]
