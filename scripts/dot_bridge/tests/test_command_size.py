@@ -220,7 +220,7 @@ def test_a_repair_of_every_program_fits(lease, monkeypatch):  # noqa: F811
     from dot_bridge import compute_host as host
 
     script = cloud.build_spec().install_script
-    monkeypatch.setattr(host, "ConfigService", lambda asb: Mock(read=lambda ident: {"install_script": script}))
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.machine_spec", lambda manager, row: {"install_script": script})
     lease.row["compute"]["publication"]["recipe"] = hashlib.sha256(script.encode()).hexdigest()
     files = host.installer(lease.m, lease.row)
     program = dict(target=None, link=None, digest="a" * 64, mode=493)
