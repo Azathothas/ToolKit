@@ -6271,7 +6271,7 @@ minutes from now. The original allocation time stays fixed. The bridge verifies 
 needed, and reports the observed expiry and any shortfall.
 
 To renew a lease without further commands, use `compute up --keep 48h` or `compute keep HANDLE --for 48h`,
-`--until TIME` or `--off`. The lease timer renews the service grant 90 minutes before its end, without a terminal.
+`--until TIME` or `--off`. The lease timer renews the service grant about 3 hours before its end, without a terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
