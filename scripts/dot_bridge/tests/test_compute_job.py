@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dot_bridge import cli, compute_calls, compute_job
+from dot_bridge import cli, compute_calls, compute_job, compute_machine
 from dot_bridge.errors import BridgeError, ValidationError
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="The program of the machine needs Linux.")
@@ -220,6 +220,25 @@ def test_what_cannot_start_says_why_and_leaves_nothing(machine):
     assert machine("list")["jobs"] == []
 
 
+@LINUX
+def test_the_look_of_the_timer_names_the_jobs(machine):
+    machine.sh("exit 4", name="done")
+    machine.ended("done")
+    machine.sh("sleep 60", name="busy")
+    machine.sh("sleep 60", name="cut")
+    record = machine.folder("cut") / "job.json"
+    record.write_text(json.dumps(json.loads(record.read_text()) | {"boot": "another"}))
+    (machine.folder("cut").parent / "broken").mkdir()
+    (machine.folder("broken") / "job.json").write_text("{}")
+    argv = [PYTHON, "-IB", "-c", compute_machine.OBSERVE]
+    seen = json.loads(subprocess.run(argv, env=machine.env, capture_output=True, check=True, timeout=30).stdout)
+    assert sorted(compute_machine.told_jobs(seen["jobs"]).values()) == [
+        ["busy", "running"],
+        ["cut", "lost"],
+        ["done", 4],
+    ]
+
+
 # --- the side of the PC -----------------------------------------------------------------------------------------------
 
 
@@ -374,3 +393,38 @@ def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):
     assert len(json.loads(path.read_text())) == compute_job.CURSORS and compute_job.seen(tmp_path, "00000001") == 0
     path.write_text("broken")
     assert compute_job.seen(tmp_path, "00000008") == 0
+
+
+def test_the_feed_tells_each_end_once_and_no_stop(monkeypatch):
+    from dot_bridge.event_sources import lease_changes
+
+    def told(before, after):
+        old = {"alias": "dev", "machine": before}
+        return [c for c in lease_changes("h", old, {"alias": "dev", "machine": after}, 0) if c[0].startswith("job.")]
+
+    first = {
+        "at": 1,
+        "jobs": {"0000000a": ["build", "running"], "0000000b": ["old", 0], "0000000c": ["mine", "running"]},
+    }
+    ended = {
+        "0000000a": ["build", 2],
+        "0000000b": ["old", 0],
+        "0000000c": ["mine", "stopped"],
+        "0000000d": ["quick", 0],
+    }
+    second = {"at": 2, "jobs": ended | {"0000000e": ["cut", "lost"]}}
+    assert told(first, second) == [
+        ("job.finished", "dev/build", 2),
+        ("job.finished", "dev/quick", 0),
+        ("job.lost", "dev/cut", None),
+    ]
+    assert told(second, second) == told(second, second | {"at": 3}) == [] and told({}, second) == []
+
+
+def test_a_machine_in_other_hands_cannot_write_the_news():
+    good = {"0000000a": ["build", 0], "0000000b": ["b.1", "lost"]}
+    bad = {"x": ["a", 0], "0000000c": ["a b", 0], "0000000d": ["a", 999], "0000000e": ["a", "gone"], "0000000f": "a"}
+    assert compute_machine.told_jobs(bad | good) == good
+    assert compute_machine.told_jobs(["a"]) == compute_machine.told_jobs(None) == {}
+    many = {f"{n:08x}": ["a", 0] for n in range(50)}
+    assert len(compute_machine.told_jobs(many)) == 20

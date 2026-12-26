@@ -75,6 +75,14 @@ def lease_changes(worker, old, new, now):
         sample("lost", True, "machine.lost")
     elif facts.get("at") and facts["at"] != before.get("at"):
         sample("lost", False, "machine.lost")
+        # A job that ended since the last look, also one that began after it. Nobody needs news of a stop of their own.
+        for key, (name, job) in (facts.get("jobs") or {}).items() if before else ():
+            if ((before.get("jobs") or {}).get(key) or ("", "running"))[1] == "running" and job not in (
+                "running",
+                "stopped",
+            ):
+                kind = "job.lost" if job == "lost" else "job.finished"
+                changes.append((kind, f"{subject}/{name}", None if job == "lost" else job))
         used, free = facts.get("disk_used_bytes"), facts.get("disk_free_bytes")
         if used is not None and free is not None and used + free > 0:
             disk = percent(used, used + free, up=1)

@@ -704,6 +704,7 @@ dot_bridge events --until machine.back=NAME
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending` |
 | Disk | `disk.high` |
 | Memory | `memory.high` |
+| Job of `compute job` | `job.finished`, `job.lost`. The subject is `LEASE/JOB`. They come with the next look at the machine, within about 4 minutes |
 | Worker | `worker.finished`, `worker.failed`, `worker.question` |
 | Quota | `quota.estimate80`, `quota.estimate95` |
 | Gateway | `gateway.started`, `gateway.stopped`, `gateway.limited`, `gateway.open` |

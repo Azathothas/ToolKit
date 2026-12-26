@@ -35,6 +35,8 @@ MESSAGES = {
     "lease.ending": "lease ends within 30 minutes",
     "disk.high": "disk is {}% full",
     "memory.high": "memory is {}% in use",
+    "job.finished": "job ended with exit {}",
+    "job.lost": "job was lost: the machine restarted, or the keeper of the job was ended",
     "worker.finished": "worker finished",
     "worker.failed": "worker failed",
     "worker.question": "worker asks for input",

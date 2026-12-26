@@ -74,11 +74,22 @@ try:
     socket.create_connection(("127.0.0.1",8080),2).close(); portal=True
 except OSError: portal=False
 grows=os.access("/usr/lib/podos/vm-seed",os.X_OK) and any(Path("/sys/class/block").glob("ubd*/rescan"))
+boot=(words("/proc/sys/kernel/random/boot_id") or [""])[0]
+jobs={}
+for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
+    try:
+        meta=json.loads(one.read_text()); end=one.with_name("end.json"); keeper=text("/proc/%d/stat"%meta["keeper"]).rpartition(")")[2].split()
+        lives=meta["boot"]==boot and len(keeper)>19 and keeper[0]!="Z" and keeper[19]==meta["keeper_birth"]
+        done=json.loads(end.read_text()) if end.exists() else None
+        state="running" if lives and done is None else "lost" if done is None else "stopped" if done.get("stopped") else done["exit_code"]
+        jobs[meta["id"]]=[meta["started"],meta["name"],state]
+    except (OSError,ValueError,KeyError,TypeError): continue
+jobs={k:v[1:] for k,v in sorted(jobs.items(),key=lambda j:j[1][0])[-20:]}
 print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=(words("/proc/sys/kernel/random/boot_id") or [""])[0],grows=grows)))
+    boot=boot,grows=grows,jobs=jobs)))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
@@ -98,6 +109,22 @@ def number(value, least=0):
     if not least <= (found := int(value)) <= MOST:
         raise ValueError("senseless number")
     return found
+
+
+def told_jobs(said):
+    """The jobs of `compute job` that a machine named: {id: [name, state]}. It can be in other hands, so it is checked."""
+    if not isinstance(said, dict):
+        return {}
+    return {
+        key: value
+        for key, value in list(said.items())[-20:]
+        if re.fullmatch("[0-9a-f]{8}", key)
+        and isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[0], str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value[0])
+        and (value[1] in ("running", "stopped", "lost") or (type(value[1]) is int and 0 <= value[1] <= 255))
+    }
 
 
 def look(manager, row):
@@ -127,6 +154,8 @@ def look(manager, row):
     if seen.get("memory_largest"):
         name, size = seen["memory_largest"]
         facts["memory_largest"] = [printable(str(name)[:40]), number(size)]
+    if jobs := told_jobs(seen.get("jobs")):
+        facts["jobs"] = jobs
     return {
         **facts,
         "kernel": printable(str(seen["kernel"])[:80]),
