@@ -1408,7 +1408,8 @@ def test_pinned_completion_cannot_certify_a_different_draft(h, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["primary", "spare", "selected"])
-def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source):
+@pytest.mark.parametrize("path", [RESPONSES, MESSAGES, "/v1/chat/completions"])
+def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from dot_bridge.dot_limits import snapshot
@@ -1419,18 +1420,21 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source):
     monkeypatch.setattr(hedge, "degraded", lambda *_: True)
     h.asb.script = lambda *_: []
     req = dict(model=MODEL, input="same question", stream=True)
-    headers = {"thread-id": "original"}
+    if path != RESPONSES:
+        req = dict(model=MODEL, messages=[{"role": "user", "content": "same question"}], max_tokens=64, stream=True)
+    headers = {"thread-id": "original", **VERSION}
     sent_text = Event()
-    emit = http_server._SseWriter.emit
+    handler = h.server.RequestHandlerClass
+    emit = handler._write_sse
 
-    def observe(writer, kind, data):
-        emit(writer, kind, data)
-        if kind == "response.output_text.delta":
+    def observe(writer, data, **kwargs):
+        emit(writer, data, **kwargs)
+        if '"first"' in data:
             sent_text.set()
 
-    monkeypatch.setattr(http_server._SseWriter, "emit", observe)
+    monkeypatch.setattr(handler, "_write_sse", observe)
     with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(h.post, RESPONSES, req, headers)
+        future = pool.submit(h.post, path, req, headers)
         _until(lambda: len(h.asb.added) == 2)
         first, spare = h.asb.added
         row = first if source == "primary" else spare
@@ -1451,14 +1455,14 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source):
     assert reply.headers["x-dot-bridge-hedged"] == "1"
     assert "service reason" in reply.text
     if source == "selected":
-        assert reply.status_code == 200 and reply.text.count("event: response.failed") == 1
-        assert "invalid_prompt" in reply.text and "response.completed" not in reply.text
+        assert reply.status_code == 200 and reply.text.count('"invalid_prompt"') == 1
+        assert all(end not in reply.text for end in ("response.completed", "message_stop", "[DONE]"))
     else:
         assert reply.status_code == 400 and reply.json()["error"]["retryable"] is False
     assert (spare if source == "primary" else first)["turn"] in h.asb.interrupts
     # The logical binding survives cancellation of the worker that owned it.
     h.restart()
-    assert h.post(RESPONSES, req, headers).status_code == 400
+    assert h.post(path, req, headers).status_code == 400
     assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1
 
 

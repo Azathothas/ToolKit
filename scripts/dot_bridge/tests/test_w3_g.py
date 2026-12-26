@@ -759,3 +759,37 @@ def test_winner_waits_for_the_retired_turn_decision(setup):
     finally:
         release.set()
         race.close()
+
+
+def test_retired_refusal_suppresses_buffered_winner_text(setup):
+    from dot_bridge.errors import PolicyRefusal
+
+    _, _, ex, prepare = setup
+    release = threading.Event()
+    buffered = threading.Event()
+
+    def refuse():
+        assert release.wait(2)
+        raise PolicyRefusal("service reason")
+
+    ex.events = [refuse]
+    spare = ex.spare
+    spare.events = [
+        Out("text", text="selected"),
+        Out("text", text="queued"),
+        buffered.set,
+        lambda: spare.handle.interrupted.wait(2),
+        END,
+    ]
+    race = prepare()
+    try:
+        race.prime(0)
+        stream = race.stream(1)
+        assert next(stream).text == "selected" and buffered.wait(1)
+        release.set()
+        assert spare.handle.interrupted.wait(1)
+        remaining = list(stream)
+        assert len(remaining) == 1 and remaining[0].code == "cyber_policy"
+    finally:
+        release.set()
+        race.close()
