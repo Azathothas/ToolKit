@@ -573,3 +573,19 @@ def test_each_keeps_bytes_and_exit_codes_across_a_partial_fleet(live, monkeypatc
         assert row["stderr"] == "text"
         assert row.get("stdout_encoding") == "base64"
         assert base64.b64decode(row["stdout"], validate=True) == bytes(range(256))
+
+
+def test_fleet_refusal_keeps_the_enumerated_profile_and_name(live, monkeypatch, capsys):  # noqa: F811
+    facts(live.m)
+    read = compute_top.profile_machines
+
+    def retire_after_inventory(*args):
+        answer = read(*args)
+        live.m._store(HANDLE, None)
+        return answer
+
+    monkeypatch.setattr(compute_top, "profile_machines", retire_after_inventory)
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "each", "--this-profile", "--", "true"]) == 1
+    (row,) = json.loads(capsys.readouterr().out)["machines"]
+    assert row["name"] == "dev" and row["handle"] == HANDLE
+    assert row["profile"] != str(live.m.home) and row["reason"] == "no_active_record"
