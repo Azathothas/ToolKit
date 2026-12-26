@@ -238,6 +238,27 @@ def test_the_timer_removes_the_entry_as_it_ends_with_the_last_lease(desk, monkey
     assert not timer.is_alive() and not desk.entries
 
 
+@pytest.mark.parametrize("comes", [True, False])
+def test_a_lease_that_is_stored_while_the_last_timer_ends_gets_a_new_one(desk, monkeypatch, comes):
+    """The start found the lock of the old timer taken, so it started none itself."""
+    for name in ("AsbClient", "DotsBackendClient"):
+        module = {"AsbClient": "dot_bridge.asb", "DotsBackendClient": "dot_bridge.backend"}[name]
+        monkeypatch.setattr(f"{module}.{name}", lambda auth: nullcontext())
+    monkeypatch.setattr(maintenance, "AuthManager", lambda home: None)
+    monkeypatch.setattr(maintenance, "PASS_S", 0.05)
+    free = []
+    monkeypatch.setattr(maintenance, "spawn", lambda home: free.append(not maintenance.alive(home)))
+
+    def last(home):
+        if comes:
+            desk.store({HANDLE: LEASE})
+
+    monkeypatch.setattr(compute_autostart, "settle_quietly", last)
+    desk.store({})
+    maintenance.run(desk.home)
+    assert free == ([True] if comes else [])  # After the lock is free, and only if somebody came.
+
+
 def test_a_lease_that_comes_as_the_last_one_ends_keeps_the_entry(desk, monkeypatch):
     """The end of the last lease and a new start cross: the map is read under the lock."""
     compute_autostart.register(desk.home, desk.say)

@@ -726,13 +726,17 @@ def test_reserved_routes_refused_before_any_process(monkeypatch):
     run.assert_not_called()
 
 
-def test_short_grant_degrades_to_checkpoint(lease):  # noqa: F811
+def test_a_grant_shorter_than_the_request_is_named_and_only_its_end_degrades(lease):  # noqa: F811
+    """The service gives at most 6 hours at a time, and the timer renews. Until 2026-12-26 such a lease had no login."""
     row = admitted_row(lease)
     start = time.time() - 80
     row["create_at"] = start
     row["compute"]["grant"] = start + 5400
     out = admission.derive(lease.m, HANDLE, row)
-    assert out["short_grant"] and out["state"] == "degraded" and out["ssh_argv"] is None
+    assert out["short_grant"] and out["reason"] != "insufficient_lifetime" and out["ssh_argv"], out
+    row["compute"]["grant"] = time.time() + 30
+    out = admission.derive(lease.m, HANDLE, row)
+    assert out["state"] == "degraded" and out["reason"] == "insufficient_lifetime" and out["ssh_argv"] is None
     assert parse(out["next_argv"]).compute_action == "checkpoint"
 
 
