@@ -1939,6 +1939,12 @@ def create_http_server(
         def _rate_allowed(self, principal: TokenPrincipal) -> bool:
             allowed, retry_after = state.limiter.allow(principal.principal_id)
             if not allowed:
+                if principal.profile:
+                    from .profiles import _index_profiles
+
+                    target = _index_profiles(state.dispatcher.profile_ctx.discovered).get(principal.profile.casefold())
+                    if target:
+                        self._client_home = target.codex_home
                 self._rate_error(retry_after)
             return allowed
 
@@ -2125,6 +2131,7 @@ def create_http_server(
             self._local_wire = None
             self._requested_model = None
             self._producer = False
+            self._client_home = None
             self._limit = self._limit_request = None
             self._holding = self._message_started = False
             self._opened = None
@@ -2409,7 +2416,13 @@ def create_http_server(
 
         def _log_local(self, status, error_code=None):
             self._log_generation(
-                {"method": "POST", "path": self._path, "wire": self._local_wire, "body_bytes": self._last_body_bytes},
+                {
+                    "method": "POST",
+                    "path": self._path,
+                    "wire": self._local_wire,
+                    "body_bytes": self._last_body_bytes,
+                    "_home": self._client_home,
+                },
                 self._started,
                 route="local",
                 status=status,

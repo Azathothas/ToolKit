@@ -440,3 +440,25 @@ def test_cursor_never_crosses_a_broken_sequence(tmp_path, next_seq, rotate):
         print(json.dumps(dict(row, seq=next_seq)), file=stream)
     with pytest.raises(ValidationError, match="sequence"):
         events.read(tmp_path, 1)
+
+
+def test_gateway_rate_limiter_records_bound_profile(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from provider_harness import Harness, TOKEN
+    from dot_bridge.http_server import parse_token_specs
+    from dot_bridge.profiles import ProfileInfo
+
+    home = tmp_path / "selected"
+    home.mkdir()
+    gateway = Harness(tmp_path, principals=parse_token_specs(["selected=" + TOKEN]))
+    try:
+        gateway.dispatcher.profile_ctx = replace(
+            gateway.dispatcher.profile_ctx, discovered=(ProfileInfo("selected", home),)
+        )
+        monkeypatch.setattr(gateway.server.state.limiter, "allow", lambda principal: (False, 1))
+        for _ in range(2):
+            assert limited_request(gateway).status_code == 429
+        assert [r["kind"] for r in events.read(home, None)] == ["gateway.limited"]
+        assert not events.read(gateway.home, None)
+    finally:
+        gateway.stop()
