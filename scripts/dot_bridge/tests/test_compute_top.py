@@ -475,7 +475,7 @@ def test_each_runs_once_per_profile_even_when_aliases_match(live, tmp_path, monk
     together = Barrier(2)
     seen = []
 
-    def run(manager, handle, argv):
+    def run(manager, handle, argv, **options):
         seen.append((manager.home, handle, argv))
         together.wait(timeout=5)
         return {"exit_code": int(manager.home == second), "stdout": "answer", "stderr": ""}, 0
@@ -513,3 +513,38 @@ def test_fleet_capture_deadline_includes_ssh_helpers(wait_for_helper):
     with pytest.raises(subprocess.TimeoutExpired):
         Capture(0.6)([sys.executable, "-c", program, helper], None)
     assert time.monotonic() - started < 2.5
+
+
+def test_each_keeps_bytes_and_exit_codes_across_a_partial_fleet(live, monkeypatch, capsys):  # noqa: F811
+    import base64
+    from dot_bridge import compute_calls
+
+    handles = [f"env-{i:032x}" for i in range(30)]
+    rows = [
+        dict(name=str(i), handle=h, state="replaced" if i >= 27 else "running", warnings=[])
+        for i, h in enumerate(handles)
+    ]
+    monkeypatch.setattr(compute_top, "profile_machines", lambda *args: (rows, {}))
+    calls = []
+
+    def connect(manager, handle, argv, route, capture):
+        calls.append(handle)
+        code = handles.index(handle)
+        proc = capture([*argv, str(code)], None)
+        return None, proc.returncode, proc, handle
+
+    monkeypatch.setattr(compute_calls, "_connect", connect)
+    program = (
+        "import sys; assert not sys.stdin.buffer.read(1); "
+        "assert sys.argv[1:3] == ['a b\\nc', '-n']; "
+        "sys.stdout.buffer.write(bytes(range(256))); sys.stderr.write('text'); sys.exit(int(sys.argv[3]))"
+    )
+    args = ["--codex-home", str(live.m.home), "compute", "each", "--", sys.executable, "-c", program, "a b\nc", "-n"]
+    assert cli.main(args) == 1
+    machines = json.loads(capsys.readouterr().out)["machines"]
+    assert sorted(calls) == handles[:27]
+    assert [r.get("exit_code") for r in machines] == [*range(27), None, None, None]
+    for row in machines[:27]:
+        assert row["stderr"] == "text"
+        assert row.get("stdout_encoding") == "base64"
+        assert base64.b64decode(row["stdout"], validate=True) == bytes(range(256))

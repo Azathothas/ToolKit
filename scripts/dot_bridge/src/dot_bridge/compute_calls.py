@@ -13,6 +13,7 @@ process; `push` and `pull` hash the bytes on both sides with sha256. OpenSSH dia
 line before they leave this module.
 """
 
+import base64
 import hashlib
 import os
 import re
@@ -346,7 +347,7 @@ def reap(manager, lease=None, *, dry_run=False, visible=None):
     return compute_lifecycle.command(manager, "reap", lease, dry_run=dry_run, visible=visible)
 
 
-def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None):
+def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None, preserve_bytes=False):
     """`compute ssh LEASE -- ARGV`: exit code, stdout and stderr (capped), or the CLI's refusal report."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ValidationError("argv must be a non-empty list of strings.")
@@ -361,12 +362,19 @@ def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap
     out = dict(
         handle=handle,
         exit_code=proc.returncode,
-        stdout=proc.stdout.decode("utf-8", errors="replace"),
-        stderr=proc.stderr.decode("utf-8", errors="replace"),
         stdout_truncated=proc.stdout_bytes > cap,
         stderr_truncated=proc.stderr_bytes > cap,
         duration_ms=round((time.monotonic() - started) * 1000),
     )
+    for stream in ("stdout", "stderr"):
+        if stream == "stderr" and proc.returncode == SSH_FAILED:
+            continue
+        data = getattr(proc, stream)
+        try:
+            out[stream] = data.decode("utf-8", errors="strict" if preserve_bytes else "replace")
+        except UnicodeDecodeError:
+            out[stream] = base64.b64encode(data).decode("ascii")
+            out[stream + "_encoding"] = "base64"
     if proc.returncode == SSH_FAILED:
         # Exit 255 is OpenSSH's own failure in practice: its stderr is a transport diagnostic, not command output.
         out.update(

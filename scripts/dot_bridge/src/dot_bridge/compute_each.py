@@ -31,7 +31,9 @@ def each(home, args):
                 DotsBackendClient(auth, base_url=args.base_url) as backend,
                 AsbClient(auth, asb_url=args.asb_url) as asb,
             ):
-                result, _ = compute_calls.run(Environments(place, backend, asb), row["handle"], args.argv)
+                result, _ = compute_calls.run(
+                    Environments(place, backend, asb), row["handle"], args.argv, preserve_bytes=True
+                )
             return {**target, **result}
         except Exception as exc:  # One failed profile or machine must not hide the results from its neighbours.
             return dict(target, reason=getattr(exc, "code", type(exc).__name__), detail=compute_calls.scrub(exc))
