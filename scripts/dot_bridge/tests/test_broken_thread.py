@@ -21,6 +21,7 @@ class Service:
 
     def __init__(self, h):
         self.asb, self.broken, self.used, self.tool = h.asb, set(), [], False
+        self.tool_history = ()
         self.error = {"message": "synthetic"}
         h.asb.add_user_message, h.asb.on_tool = self.add, self.answer
 
@@ -39,6 +40,8 @@ class Service:
         row = dict(id=turn, clientUserMessageId=client_user_message_id, status="TURN_STATUS_IN_PROGRESS")
         self.asb.listed_turns.setdefault(thread, []).insert(0, row)
         wants_tool, self.tool = self.tool, False
+        if self.tool_history and thread != self.threads()[0]:
+            wants_tool = any(fragment not in text for fragment in self.tool_history)
         call = [tool_req(thread, turn, "call-1", "look", {})]
         for event in call if wants_tool else self.answer(thread, turn):
             self.asb.feed(thread).put(event)
@@ -142,6 +145,10 @@ def test_a_tool_step_is_not_repeated_on_the_new_thread(place):
     assert client.say().post() == "ok"
     (call,) = [i for i in client.items if i.get("type") == "function_call"]
     client.items.append(dict(type="function_call_output", call_id=call["call_id"], output="seen once"))
+    h.service.tool_history = (
+        f"[tool call look (call {call['call_id']})]",
+        f"[tool result (call {call['call_id']})]\nseen once",
+    )
     h.service.broken.add(first)
     assert [client.post() for _ in range(3)] == ["asb_rpc_error", "asb_rpc_error", "ok"]
     text = h.service.used[-1][1]
@@ -266,3 +273,23 @@ def test_unconfirmed_pause_does_not_trigger_thread_replacement(worker):
     following.handle.wait(2)
     following.close()
     assert following.session.thread_id == ex.session.thread_id
+
+
+def test_restart_requires_all_completed_tool_results(worker):
+    start, _, _ = worker
+    first = start()
+    first.handle.wait(2)
+    first.close()
+    binding = first.binding
+    binding.calls = {"a": "r1", "b": "r2"}
+    call = {"type": "function_call", "name": "look", "arguments": "{}", "call_id": "a"}
+    output = {"type": "function_call_output", "output": "ok", "call_id": "a"}
+    _, proofs = bridge.WorkerBridge._pause_results(binding, [call, output], [])
+    assert proofs["b"] == ""
+    binding.remember_answers(proofs)
+    binding.calls.clear()
+    binding.failed = 2
+    following = start(("first", call, output))
+    following.handle.wait(2)
+    following.close()
+    assert following.session.thread_id == first.session.thread_id

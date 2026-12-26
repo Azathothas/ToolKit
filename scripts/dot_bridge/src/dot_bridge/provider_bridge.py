@@ -1268,6 +1268,20 @@ class Binding:
             self.answer_proofs = dict(list(self.answer_proofs.items())[-MAX_ANSWER_PROOFS:])
             self.incomplete_call_history = True
 
+    def can_replay_answers(self, items) -> bool:
+        if self.incomplete_call_history:
+            return False
+        if not self.answer_proofs:
+            return True
+        declared = {item["call_id"] for item in items if item.get("type") in CALL_TYPES}
+        results = {
+            (item["call_id"], digest)
+            for item in items
+            if item.get("type") in OUTPUT_TYPES
+            for digest in _output_fingerprints(item)
+        }
+        return all(cid in declared and (cid, proof) in results for cid, proof in self.answer_proofs.items())
+
     def link_ids(self) -> set[str]:
         ids = set(self.paused.get("calls", {}))
         if self.last_response_id:
@@ -2783,7 +2797,12 @@ class WorkerBridge:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
                 receipt.answered()
-                if reported and receipt.safe and self._turn_failed(st, binding.handle, saved):
+                if (
+                    reported
+                    and receipt.safe
+                    and binding.can_replay_answers(req.items)
+                    and self._turn_failed(st, binding.handle, saved)
+                ):
                     self._rebuild(st, binding, req, environment, hashes, TurnLost())
                     rebuild, saved = True, {}
             if saved:
@@ -3627,6 +3646,7 @@ class WorkerBridge:
             and binding.environment == "none"
             and environment.mode == "none"
             and _whole_history(req)
+            and binding.can_replay_answers(req.items)
         ):
             # Only the thread stands in the way: the same history works on a new one. Each request gets one.
             log.warning("thread_restarted: %d turns in a row failed, new thread from the history", binding.failed)
