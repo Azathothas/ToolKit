@@ -1,0 +1,4 @@
+# ShellCheck 0.9.0, the version of CI and of the push proof, calls a function unreachable that is only called by its name
+# (SC2317). 0.11.0 has SC2329 for that, which guest_kit/tls_drill.sh switches off at the place. A comment there would
+# change the guest kit, and the program knows the kit by its digest. This file is outside of the package.
+disable=SC2317
