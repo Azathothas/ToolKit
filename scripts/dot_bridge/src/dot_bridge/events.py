@@ -13,11 +13,13 @@ import threading
 import time
 from collections import deque
 from datetime import UTC, datetime
+from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 
 from filelock import FileLock
 
-from .errors import BridgeError, ValidationError
+from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_replace
 
 LIMIT = 512 * 1024
@@ -49,6 +51,18 @@ def journal(home):
     return Path(home) / ".dot_bridge" / "events.jsonl"
 
 
+@lru_cache(maxsize=128)
+def _label(text):
+    from .compute_errors import redact_addresses
+
+    if text == redact_addresses(redact_text(text)) and text.isprintable():
+        try:
+            ip_address(text)
+        except ValueError:
+            return text[:128]
+    return "redacted-" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
 def _decode(line):
     try:
         row = json.loads(line)
@@ -68,6 +82,7 @@ def _decode(line):
         or ("value" in row and type(row["value"]) is not int)
     ):
         raise ValidationError("Invalid event journal record.")
+    row["subject"] = _label(row["subject"])
     return {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
 
 
@@ -101,7 +116,7 @@ def _append(home, kind, subject, value=None, *, once=None, at=None):
                     return
             seq = _tail(path, repair=True) or _tail(previous)
             row = dict(
-                version=1, seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=str(subject)[:128]
+                version=1, seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=_label(str(subject))
             )
             if value is not None:
                 row["value"] = value
@@ -309,10 +324,11 @@ def _run(args):
     for profile in profiles:
         home = profile.codex_home.resolve()
         key = hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:16]
-        homes.setdefault(key, (profile.name, home))
+        homes.setdefault(key, (_label(profile.name), home))
     positions, cutoff = _start(args.since, homes)
     following = args.follow or args.until is not None
-    if args.until and args.until.partition("=")[0] not in MESSAGES:
+    match_kind, qualified, match_subject = (args.until or "").partition("=")
+    if args.until is not None and match_kind not in MESSAGES:
         raise ValidationError("Use an event kind or kind=subject with --until.")
     first = True
     stamps = {}
@@ -348,7 +364,7 @@ def _run(args):
                     label = " ".join(f"{profile} {row['subject']}".split())
                     label = "".join(c for c in label if c.isprintable())
                     print(f"{stamp} {label} {message} [{cursor}]", flush=True)
-                if args.until in (row["kind"], f"{row['kind']}={row['subject']}"):
+                if match_kind == row["kind"] and (not qualified or _label(match_subject) == row["subject"]):
                     return 0
             if not following:
                 return 0

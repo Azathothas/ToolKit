@@ -281,3 +281,24 @@ def test_unreadable_generation_is_reported_and_preserved(tmp_path, capsys, updat
     output = capsys.readouterr()
     assert not output.out and json.loads(output.err)["error"]
     assert path.read_bytes() == original
+
+
+def test_private_labels_and_legacy_rows(tmp_path, capsys):
+    from ipaddress import IPv4Address
+    from dot_bridge.event_sources import worker_outcome
+
+    address = str(IPv4Address(2**24 * 10 + 1))
+    email = "private" + chr(64) + "example.invalid"
+    token = "sk-" + "x" * 40
+    home = tmp_path / email
+    worker_outcome(home, address, "completed", 1)
+    worker_outcome(home, token, "failed", 2)
+    events._flush(5)
+    path = events.journal(home)
+    assert all(word not in path.read_text() for word in (address, token))
+    with path.open("a") as out:
+        print(json.dumps(dict(seq=3, at=123, kind="worker.finished", subject=address, prompt="private body")), file=out)
+    for options in ([], ["--json"]):
+        assert events.quick(["events", "--codex-home", str(home), *options]) == 0
+        said = capsys.readouterr().out
+        assert said and all(word not in said for word in (address, email, token, "private body"))
