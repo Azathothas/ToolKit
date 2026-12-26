@@ -1656,7 +1656,7 @@ def create_http_server(
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
             if exc.code == PolicyRefusal.code:
-                if self._refusals:
+                if self._refusals and not getattr(exc, "replayed", False):
                     self._refusals.remember()
                 if self._live:
                     self._live.refuse(exc, headers)
@@ -3320,8 +3320,15 @@ def create_http_server(
                 self._client_home = pctx.codex_home
                 log["_home"] = pctx.codex_home
                 self._refusals = hedge.RefusalHistory(
-                    pctx.codex_home, principal.principal_id, req, state.unsaved_hedge_refusals
+                    pctx.codex_home,
+                    principal.principal_id,
+                    req,
+                    state.unsaved_hedge_refusals,
+                    project=body.get("project_id"),
+                    attachments=body.get("room_attachments"),
                 )
+                if not count and title is None:
+                    self._refusals.check_request()
                 self._limit_request = (
                     req,
                     [m.profile for m in state.dot_pool.config.members] if state.dot_pool else [pctx],

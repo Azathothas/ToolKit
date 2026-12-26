@@ -238,7 +238,7 @@ def test_tool_delivery_policy_never_becomes_turn_lost(tmp_path, keyed):
         h.stop()
 
 
-def test_distinct_threads_receive_the_service_decision(tmp_path):
+def test_new_thread_replays_the_service_decision(tmp_path):
     from provider_harness import Harness
     from test_worker_plane import notif
 
@@ -248,6 +248,8 @@ def test_distinct_threads_receive_the_service_decision(tmp_path):
     ]
     try:
         for name in ("first", "second"):
+            if name == "second":
+                h.restart()
             r = h.post("/v1/responses", {"model": "gpt-6.2-sol", "input": "same history"}, {"thread-id": name})
             message = r.json()["error"]["message"]
             assert r.status_code == 400
@@ -255,7 +257,7 @@ def test_distinct_threads_receive_the_service_decision(tmp_path):
                 message
                 == "The service declined this request under its rules. You can ask for help with a different task."
             )
-        assert len(h.asb.added) == len({r["thread"] for r in h.asb.added}) == 2
+        assert len(h.asb.added) == 1
     finally:
         h.stop()
 

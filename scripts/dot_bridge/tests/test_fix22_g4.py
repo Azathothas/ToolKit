@@ -1467,7 +1467,7 @@ def test_hedge_policy_on_the_wire(h, monkeypatch, available_spare, source, path)
     assert len(h.asb.added) == 2 and snapshot(h.home)["policy_refusals"]["count"] == 1
 
 
-def test_earlier_policy_suppresses_only_the_race(h, monkeypatch, available_spare):
+def test_earlier_policy_stops_repeat_and_suppresses_conversation_race(h, monkeypatch, available_spare):
     req = dict(model=MODEL, input="same question")
     headers = {"thread-id": "original"}
     h.asb.script = lambda t, u, _: [
@@ -1486,13 +1486,13 @@ def test_earlier_policy_suppresses_only_the_race(h, monkeypatch, available_spare
 
     monkeypatch.setattr(hedge._Race, "prime", observe)
     h.asb.script = lambda t, u, _: [done(t, u)]
-    assert h.post(RESPONSES, req, {"thread-id": "another"}).status_code == 200
+    assert h.post(RESPONSES, req, {"thread-id": "another"}).status_code == 400
     assert h.post(RESPONSES, req | {"input": "a new question"}, headers).status_code == 200
     assert h.post(RESPONSES, req | {"input": "independent"}, {"thread-id": "fresh"}).status_code == 200
     assert h.post(RESPONSES, req | {"input": "sdk repeat"}, {"x-stainless-retry-count": "1"}).status_code == 200
-    assert delays == [0, 0, 0.02, 0]
+    assert delays == [0, 0.02, 0]
     markers = list((h.home / ".dot_bridge" / "hedge-refusals").iterdir())
-    assert len(markers) == 2 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
+    assert len(markers) == 3 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
 
 
 def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, available_spare):

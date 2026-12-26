@@ -42,11 +42,27 @@ _JOURNAL = "hedge-cleanup"
 class RefusalHistory:
     """Private exact-identity markers used only to withhold a speculative submission."""
 
-    def __init__(self, home, principal, req, unsaved):
+    def __init__(self, home, principal, req, unsaved, *, project=None, attachments=None):
         self.root = home / ".dot_bridge" / "hedge-refusals"
         self.principal = principal
         self.req = req
         self.unsaved = unsaved
+        self.project = project
+        self.attachments = attachments
+
+    @cached_property
+    def exact(self):
+        work = [
+            self.principal,
+            self.project,
+            self.attachments,
+            self.req.previous_response_id,
+            self.req.instructions,
+            self.req.tools,
+            self.req.tool_note,
+            [item_hash(item) for item in self.req.items],
+        ]
+        return self.root / _digest("refused-work", json.dumps(work, sort_keys=True))
 
     @cached_property
     def paths(self):
@@ -56,7 +72,14 @@ class RefusalHistory:
         return [self.root / _digest("hedge-refusal", json.dumps([self.principal, kind, value])) for kind, value in keys]
 
     def known(self):
-        for path in self.paths:
+        return self._marked(self.paths)
+
+    def check_request(self):
+        if self._marked([self.exact]):
+            raise PolicyRefusal(replayed=True)
+
+    def _marked(self, paths):
+        for path in paths:
             if path in self.unsaved:
                 return True
             try:
@@ -69,7 +92,7 @@ class RefusalHistory:
         return False
 
     def remember(self):
-        for path in self.paths:
+        for path in [self.exact, *self.paths]:
             try:
                 _ensure_private_dir(path.parent)
                 path.touch(mode=0o600, exist_ok=True)
