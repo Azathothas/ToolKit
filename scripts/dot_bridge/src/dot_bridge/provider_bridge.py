@@ -3141,9 +3141,15 @@ class WorkerBridge:
                 end = min(end, deadline)
             last_check = end - 1 if keep_turn else end
             check_at = min(started + 2, last_check)
-            while status != "completed" and live.status not in TERMINAL_TURN_STATES and not live.pending_tool_calls():
+
+            def still_open():
+                # A reader also keeps the calls of earlier deliveries whose reply got lost. They prove nothing here.
+                return [c for c in live.pending_tool_calls() if c.request_id not in binding.answered]
+
+            # Output proves nothing either: a new reader repeats the older output of the turn before the open call.
+            while status != "completed" and live.status not in TERMINAL_TURN_STATES and not still_open():
                 now = time.monotonic()
-                if now >= end or (now >= started + 2 and live.first_output_ms is not None):
+                if now >= end:
                     break
                 if now < check_at:
                     time.sleep(min(0.025, check_at - now))
@@ -3164,8 +3170,8 @@ class WorkerBridge:
                 # The turn ended around a lost tool delivery. Its thread may lack the result.
                 raise TurnLost()
             if status != "completed":
-                # A reader also keeps the calls of earlier deliveries whose reply got lost. They prove nothing here.
-                calls = [c for c in live.pending_tool_calls() if c.request_id not in binding.answered]
+                calls = still_open()
+
                 originals = binding.paused.get("upstream", {})
                 by_call = {cid: rid for rid, cid in originals.items()}
                 # A fresh Attach advertising exactly the original request proves
@@ -3200,7 +3206,7 @@ class WorkerBridge:
                     st.store.save(binding, required=True)
                     receipt.recovery = "tool_redelivery"
                     return True
-                if not calls and live.status not in TERMINAL_TURN_STATES and live.first_output_ms is None:
+                if not calls and live.status not in TERMINAL_TURN_STATES:
                     if keep_turn:
                         # A confirmed running turn may stay silent for long. Without that confirmation,
                         # a few checks end the wait.

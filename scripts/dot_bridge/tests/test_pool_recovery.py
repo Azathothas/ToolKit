@@ -47,6 +47,7 @@ class Service:
     def __init__(self, asb):
         self.asb, self.steps = asb, 1
         self.turns, self.owner = {}, {}
+        self.taken = []  # each result that a tool call got here, also if the reply to it gets lost
         self.down = self.silent = self.unlisted = False
         self.pace = 0  # seconds that the model needs for each step
         self.limited = set()  # members whose turns end at the usage limit
@@ -152,6 +153,7 @@ class Service:
                 raise ThreadNotFoundError(
                     "gone", method=RPC_METHODS["RESPOND_SERVER_REQUEST"], rpc_code="NOT_FOUND", status_code=404
                 )
+            self.taken.append((rid, json.dumps(content_items)))
             turn.update(open=None, seen=turn["seen"] + 1)
             self.go_on(turn)
         return self.reply("RESPOND_SERVER_REQUEST", {})
@@ -480,23 +482,21 @@ def test_lost_stream_after_a_lost_delivery(h):
     assert max(Counter(client.ran).values()) == 1 and len(h.asb.added) == 1
 
 
+def results(h):
+    """What the service took: the call and the result, in order."""
+    return [(rid, re.findall(r"result of task-1-1 step \d+", text) or text) for rid, text in h.service.taken]
+
+
 @pytest.mark.parametrize("then", ["repeat", "new"])
 def test_result_after_a_lost_reply_reaches_the_model(h, then):
     """The reader still shows a call whose result got through without a reply. The next result meets a service that is
     offline. The old call is no proof that the service took that one too."""
     h.service.steps = 4
-    client, told = Client(h, stream=False).say(), []
-    real = h.asb.respond_server_request
-
-    def respond(thread, rid, *, content_items=None, **kw):
-        real(thread, rid, content_items=content_items, **kw)
-        told.append(json.dumps(content_items))
-
-    h.asb.respond_server_request = respond
+    client = Client(h, stream=False).say()
     client.take(client.send())
     h.service.lose["RESPOND_SERVER_REQUEST"] = 1
     client.take(client.send())
-    assert client.ran == ["task-1-1 step 0", "task-1-1 step 1"] and len(told) == 0
+    assert client.ran == ["task-1-1 step 0", "task-1-1 step 1"] and len(h.service.taken) == 1
     h.service.down = True
     assert client.post() is None
     h.service.down = False
@@ -509,7 +509,41 @@ def test_result_after_a_lost_reply_reaches_the_model(h, then):
         client.patience = 6.0
     assert client.work(20) == "finished after 4"
     assert client.ran == [f"task-1-1 step {step}" for step in range(4)]
-    assert not any("returned no result" in text for text in told)
+    if then == "repeat":
+        assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(4)]
+    assert not any("returned no result" in text for _, text in h.service.taken)
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])
+@pytest.mark.parametrize("shows", ["text", "old_call"])
+def test_older_output_is_no_proof_of_a_delivery(h, shows, restart):
+    """The result was not taken. A new reader repeats older output of the turn and shows the open call only later."""
+    h.service.steps = 3
+    client, attach, late = Client(h, stream=False).say(), h.asb.attach, []
+    client.take(client.send())
+    h.service.lose["RESPOND_SERVER_REQUEST"] = 1
+    client.take(client.send())
+
+    def replaying(thread, *, on_connected=None, **kw):
+        if late:
+            turn = [turn for turn in h.service.turns.values() if turn["thread"] == thread][-1]
+            on_connected()
+            on_connected = None
+            yield h.service.text(turn, "I look.") if shows == "text" else h.service.call(turn | {"open": "turn-1-0"})
+            time.sleep(2.5)  # The gateway asks for the state of the turn after two seconds.
+        yield from attach(thread, on_connected=on_connected, **kw)
+
+    h.asb.attach = replaying
+    h.service.down = True
+    late.append(True)
+    assert client.post() is None
+    h.service.down = False
+    if restart:
+        h.restart()
+    client.patience = 10.0
+    assert client.work(40) == "finished after 3"
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
+    assert results(h) == [(f"turn-1-{step}", [f"result of task-1-1 step {step}"]) for step in range(3)]
 
 
 def test_failed_turn_and_then_a_short_fault(h):
