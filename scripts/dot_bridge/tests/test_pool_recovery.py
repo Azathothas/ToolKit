@@ -596,30 +596,37 @@ def test_thread_that_nobody_may_read_goes_on_from_the_history(h, always):
     assert client.ran == [f"task-1-1 step {step}" for step in range(3)] and len(h.asb.added) == 2
 
 
-@pytest.mark.parametrize("writes", [True, False], ids=["writes", "silent"])
-def test_turn_that_still_writes_is_not_stopped_at_the_limit(h, monkeypatch, writes):
-    """The service took the result, but its reply got lost. No call follows, and the answer takes long."""
+@pytest.mark.parametrize("model", ["writes", "is silent", "wrote before"])
+def test_only_a_turn_that_still_writes_goes_on_at_the_limit(h, monkeypatch, model):
+    """The service took the result, but its reply got lost. No call follows until the limit."""
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 3.0)
     monkeypatch.setattr(provider_bridge, "DELIVERY_WAIT_S", 2)
-    monkeypatch.setattr(provider_bridge, "WRITING_S", 1)
-    client = Client(h).say()
+    monkeypatch.setattr(provider_bridge, "REPLAY_S", 0.5)
+    client, attach, finish = Client(h).say(), h.asb.attach, h.service.finish
     client.take(client.send())
-    finish = h.service.finish
 
     def slowly(turn, text):
         def write():
             end = time.monotonic() + 9
-            while writes and time.monotonic() < end and turn["row"]["status"] == RUNNING:
+            while time.monotonic() < end and turn["row"]["status"] == RUNNING:
                 h.asb.feed(turn["thread"]).put(h.service.text(turn, "word "))
                 time.sleep(0.1)
-            if writes and turn["row"]["status"] == RUNNING:
+            if turn["row"]["status"] == RUNNING:
                 finish(turn, text)
 
-        threading.Thread(target=write, daemon=True).start()
+        if model == "writes":
+            threading.Thread(target=write, daemon=True).start()
 
-    h.service.finish = slowly
+    def repeating(thread, *, on_connected=None, **kw):
+        if model == "wrote before":
+            on_connected and on_connected()
+            on_connected = None
+            yield h.service.text(next(iter(h.service.turns.values())), "I look.")
+        yield from attach(thread, on_connected=on_connected, **kw)
+
+    h.service.finish, h.asb.attach = slowly, repeating
     h.service.lose["RESPOND_SERVER_REQUEST"] = 1
-    if writes:
+    if model == "writes":
         client.patience = 30.0
         assert client.work(60).endswith("finished after 1") and not h.asb.interrupts and len(h.asb.added) == 1
     else:

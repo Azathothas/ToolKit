@@ -130,8 +130,8 @@ PAUSE_WAIT_S = 5.0
 UNCERTAIN_S = replay.MAX_UNCERTAIN_S
 # One request waits so long for the open call of a known turn whose result may not have arrived.
 DELIVERY_WAIT_S = 45
-# A turn that waits for a result is silent. One that wrote in the last minute has it.
-WRITING_S = 60
+# A new reader repeats older output at its start. What comes later is new.
+REPLAY_S = 10
 # New threads that one request may use, each after its own lost submission.
 MAX_REBUILDS = 3
 # A new Attach shows the open tool calls of a turn within this time.
@@ -3227,7 +3227,8 @@ class WorkerBridge:
                         not runs and checks < replay.MAX_CHECKS
                     ):
                         raise receipt.unresolved(schedule=False)
-                    if not runs or live.quiet_s > WRITING_S:
+                    # A turn that waits for a result is silent. One that still writes after all this time has it.
+                    if not runs or not live.wrote_since(started + REPLAY_S):
                         raise TurnLost(over=False)
         elif result.outcome != "admitted":
             raise receipt.unresolved()
