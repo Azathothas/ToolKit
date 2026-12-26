@@ -197,7 +197,7 @@ On Windows, finish open work before upgrading or removing the tool. Run `dot_bri
 If `install.ps1` detects a process in the installed tool directory, it exits with code 12.
 Close the listed processes before you retry.
 
-Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `agents`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
+Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `workers`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 
 After sign-in, `post-install` checks for a recognized cloud worker upgrade. The dry run checks local setup only.
 Use `--yes` to accept both local changes and an offered cloud upgrade. Exit 11 means a decision needs confirmation.
