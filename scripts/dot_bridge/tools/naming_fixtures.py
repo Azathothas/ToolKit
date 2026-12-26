@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dot_bridge import cli, machine_link, mcp_stdio
+from dot_bridge import cli, mcp_stdio, remote_mcp
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.delegate import DelegationManager, DelegationRecord
 from dot_bridge.env_access import EnvAccess, Target
@@ -265,7 +265,7 @@ def configured(stack):
         return access
 
     from dot_bridge import cloud_worker_env as cwe
-    from dot_bridge import contract, documentation, remote_mcp
+    from dot_bridge import contract, documentation
     from dot_bridge.usage_report import run_usage
 
     configs = []
@@ -738,8 +738,8 @@ def main():
             Path(cli.__file__).resolve().parents[2],
             Path(cli.__file__).resolve().parents[4] / "skills",
         )
-        # The name of a remote home holds a mark of this computer. The fixtures have to be the same on each one.
-        machine_link._computer = lambda: "fixture-computer"
+        # The name of a remote home holds a mark of this computer and of this folder. A fixture has to be the same everywhere.
+        remote_mcp.owner_mark = lambda home: "fixture-home"
         output_path = os.path.normcase(os.path.realpath(destination))
 
         rendering = True
