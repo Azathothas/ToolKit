@@ -658,3 +658,24 @@ def test_standalone_pool_recipe_starts_a_listener(base, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "create_http_server", listen)
     with pytest.raises(Listening):
         cli.main([*args, "--port", "0"])
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_slow_limit_probe_respects_the_request_deadline(config, monkeypatch, existing):
+    from dot_bridge import dot_limits, pool
+
+    waits = []
+    slow = threading.Event()
+
+    def probe(member, wait):
+        waits.append(wait)
+        return slow.wait(wait)
+
+    router = DotPool(config, test_limit=probe)
+    if existing:
+        run(router, request())
+    monkeypatch.setattr(pool, "TEST_WAIT_S", 0.25)
+    monkeypatch.setattr(dot_limits, "health", lambda _: {"probe_due": True})
+    with pytest.raises(PoolError):
+        run(router, request(), deadline=time.monotonic() + 0.1)
+    assert len(waits) == 1 and 0 < waits[0] <= 0.1

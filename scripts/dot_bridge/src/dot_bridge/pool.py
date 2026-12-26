@@ -352,6 +352,14 @@ class DotPool:
                 cancel.set()
             self._condition.notify_all()
 
+    def _wait_for_limit_probe(self, member, wait, deadline):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PoolError()
+            wait = min(wait, remaining)
+        return self._test_limit(member, wait)
+
     def _check(self, member: Member, deadline: float | None) -> bool:
         """Bound even an uncooperative probe. Its worker retains the single-flight lock until close."""
         health = self._store.health(member.account)
@@ -698,7 +706,7 @@ class DotPool:
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     if testable and self._test_limit:
                         # The small test turn of the gateway decides about this member, not the request.
-                        self._test_limit(current, TEST_WAIT_S)
+                        self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
                         evidence = dot_limits.health(current.profile.codex_home)
                     if dot_limits.blocked(evidence):
                         if not can_move or not _portable(req):
@@ -729,7 +737,7 @@ class DotPool:
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
-                            finished = self._test_limit(m, 0 if spare else TEST_WAIT_S)
+                            finished = self._wait_for_limit_probe(m, 0 if spare else TEST_WAIT_S, deadline)
                             evidence = dot_limits.health(m.profile.codex_home)
                             if dot_limits.blocked(evidence):
                                 limited.append(evidence)
