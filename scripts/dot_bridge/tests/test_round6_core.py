@@ -552,7 +552,7 @@ def test_dead_owner_managed_history(tmp_path, managed, monkeypatch, stage):
             next_pool = second.team._worker_pool(managed)
             monkeypatch.setattr(next_pool, "managed_slot_busy", REAL_SLOT_CHECK.__get__(next_pool))
             tool(second, "send", name="test", message="follow")
-            answer = tool(second, "wait", names=["test"], timeout=2)["structuredContent"]["ready"][0]
+            answer = wait_ready(second, ["test"])[0]
             assert answer["turn"] == 2 and answer["error_code"] == ("worker_lost" if stage == "lost" else None)
             assert len(managed.asb.forks) == 1
     finally:
