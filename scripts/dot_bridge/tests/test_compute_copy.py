@@ -312,3 +312,12 @@ def test_resumed_file_is_published_privately(folders):
     with relay() as (_, grant):
         run_pair(source, target, grant)
     assert target.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("store", [{}, {"base_url": "https://relay.invalid"}])
+def test_copy_without_operator_credentials(tmp_path, monkeypatch, capsys, store):
+    monkeypatch.setattr(copy.rdvlib, "load_store", lambda: store)
+    code = cli.main(["--codex-home", str(tmp_path), "compute", "copy", "first:/data", "second:/data"])
+    assert code != 0
+    message = capsys.readouterr().err
+    assert "operator store" in message and "local path" in message

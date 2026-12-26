@@ -2152,6 +2152,9 @@ Give the source first and the destination second. Reverse the operands to copy t
 A PC copy uses the profile's pinned SSH route. Between remote endpoints, SSH carries setup and progress through
 the PC and the file travels through the existing rendezvous Worker. Keep the command running on the PC. This route
 needs the configured rendezvous operator store, outbound WebSocket access from both ends and OpenSSL on the lease.
+Without the store, stage a lease-to-lease transfer in a fresh local path. For example, run
+`dot_bridge compute copy dev:/workspace/data ./staged-data`, then
+`dot_bridge compute copy ./staged-data other:/workspace/data`. For an outside SSH host, use scp for its leg.
 For an outside host, use an SSH alias with a known host key and noninteractive login, or `ssh://user@host:port/path`.
 SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper and its WebSocket
 library and releases the pairing at the end.

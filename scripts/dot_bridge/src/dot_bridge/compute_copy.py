@@ -91,11 +91,21 @@ def bundle(relay):
 
 @contextlib.contextmanager
 def pairing(streams):
-    origin = rdvlib.base_url()
-    if not origin.startswith("https://"):
-        raise ValidationError("Copy requires an HTTPS rendezvous origin.")
+    store_hint = (
+        "Remote-to-remote copy needs a configured rendezvous operator store. "
+        "Stage the transfer on the PC with a local path. Use stock scp for an outside SSH host."
+    )
     try:
+        origin = rdvlib.base_url()
+        if not origin.startswith("https://"):
+            raise ValidationError("Copy requires an HTTPS rendezvous origin.")
         grant = rdvlib.mint(origin=origin, ttl_s=3600, max_clients=streams, max_legs=streams)
+    except rdvlib.MissingOrigin as exc:
+        raise ValueError(store_hint) from exc
+    except KeyError as exc:
+        if exc.args != ("mint_key",):
+            raise
+        raise ValueError(store_hint) from exc
     except rdvlib.MintLedgerError as exc:
         rdvlib.revoke(exc.minted["lease"], exc.minted["client_token"], origin=origin)
         raise
