@@ -1492,3 +1492,89 @@ def test_earlier_policy_suppresses_only_the_race(h, monkeypatch, available_spare
     assert delays == [0, 0, 0.02, 0]
     markers = list((h.home / ".dot_bridge" / "hedge-refusals").iterdir())
     assert len(markers) == 2 and all(len(p.name) == 64 and p.read_bytes() == b"" for p in markers)
+
+
+def test_spare_admission_policy_survives_cleanup_failure(h, monkeypatch, available_spare):
+    from threading import Event
+    from dot_bridge.errors import PolicyRefusal
+
+    h.config.update(hedge_first_output=0.02)
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    h.asb.script = lambda *_: []
+    start = worker_plane.WorkerSession.start_turn
+    release = worker_plane.WorkerPool.release
+    submissions = []
+    interrupted = Event()
+    interrupt = h.asb.interrupt_turn
+
+    def observe(*args, **kwargs):
+        interrupted.set()
+        return interrupt(*args, **kwargs)
+
+    def submit(session, *args, **kwargs):
+        submissions.append(session.key)
+        if session.key.startswith("gw1:hedge:"):
+            raise PolicyRefusal("spare admission reason")
+        return start(session, *args, **kwargs)
+
+    def broken(pool, key, **kwargs):
+        if key.startswith("gw1:hedge:"):
+            # Refusal interrupts the primary before attempting potentially slow cleanup.
+            if not interrupted.wait(1):
+                row = h.asb.added[0]
+                h.asb.feed(row["thread"]).put(done(row["thread"], row["turn"]))
+            raise BridgeError("archive unavailable")
+        return release(pool, key, **kwargs)
+
+    monkeypatch.setattr(h.asb, "interrupt_turn", observe)
+    monkeypatch.setattr(worker_plane.WorkerSession, "start_turn", submit)
+    monkeypatch.setattr(worker_plane.WorkerPool, "release", broken)
+    reply = h.post(RESPONSES, dict(model=MODEL, input="question"), {"thread-id": "original"})
+    assert reply.status_code == 400 and "spare admission reason" in reply.text
+    assert len(submissions) == 2 and rows(h)[0]["error_code"] == "cyber_policy"
+
+
+def test_prior_refusal_during_spare_acquisition_prevents_submission(h, monkeypatch, available_spare):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    h.config["hedge_first_output"] = 0.02
+    h.restart()
+    monkeypatch.setattr(hedge, "degraded", lambda *_: True)
+    acquired, resume, released = Event(), Event(), Event()
+    acquire = worker_plane.WorkerPool.acquire_spare
+    release = worker_plane.WorkerPool.release
+
+    def wait_for_decision(pool, key, **kwargs):
+        session = acquire(pool, key, **kwargs)
+        acquired.set()
+        assert resume.wait(3)
+        return session
+
+    def archive(pool, key, **kwargs):
+        if key.startswith("gw1:hedge:"):
+            released.set()
+        return release(pool, key, **kwargs)
+
+    monkeypatch.setattr(worker_plane.WorkerPool, "acquire_spare", wait_for_decision)
+    monkeypatch.setattr(worker_plane.WorkerPool, "release", archive)
+    h.asb.script = lambda t, u, _: []
+    req = dict(model=MODEL, input="same history")
+    with ThreadPoolExecutor(1) as executor:
+        primary = executor.submit(h.post, RESPONSES, req, {"thread-id": "original"})
+        try:
+            assert acquired.wait(2)
+            h.asb.script = lambda t, u, _: [
+                notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyber_policy"})
+            ]
+            assert h.post(RESPONSES, req, {"thread-id": "other", "idempotency-key": "key"}).status_code == 400
+            resume.set()
+            assert released.wait(2)
+        finally:
+            resume.set()
+            if h.asb.added:
+                row = h.asb.added[0]
+                h.asb.feed(row["thread"]).put(done(row["thread"], row["turn"]))
+        assert primary.result(3).status_code == 200
+    assert len(h.asb.added) == 2

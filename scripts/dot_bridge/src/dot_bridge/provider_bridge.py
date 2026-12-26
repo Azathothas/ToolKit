@@ -1800,6 +1800,8 @@ class Exchange:
         self._input: WorkerInput | None = None
         self.fresh = False
         self._spare_of: Exchange | None = None
+        self.on_spare_refusal: Callable[[PolicyRefusal], None] | None = None
+        self.prior_hedge_refusal: Callable[[], bool] | None = None
         self.timings: dict[str, int] = {}
         self.recovery = None
 
@@ -1828,9 +1830,11 @@ class Exchange:
         if session is None or session is self.session or session.key != key or session.pool is not self.state.pool:
             return None
         other = None
+        refusal = None
         try:
             if (
                 cancel.is_set()
+                or (self.prior_hedge_refusal and self.prior_hedge_refusal())
                 or time.monotonic() >= deadline
                 or session.origin != "fork"
                 or session.isolation != "isolated"
@@ -1861,9 +1865,19 @@ class Exchange:
             other._spare_of = self
             other.response_id = self.response_id
             return other
+        except PolicyRefusal as exc:
+            refusal = exc
+            if self.on_spare_refusal:
+                self.on_spare_refusal(exc)
+            raise
         finally:
             if other is None:
-                self.state.pool.release(key, binding=session.binding())
+                try:
+                    self.state.pool.release(key, binding=session.binding())
+                except Exception:
+                    if refusal is None:
+                        raise
+                    log.warning("Spare cleanup failed after a service policy refusal")
 
     def adopt_spare(self, other: Exchange) -> None:
         """Transfer the locked logical binding without changing the loser's session."""

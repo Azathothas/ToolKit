@@ -435,7 +435,14 @@ class _Race:
                 return
             with worker_timings() as timings:
                 self.spare_timings = timings
-                ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
+                # Admission may acquire a lease before the service refuses the submission.
+                # Notify the other worker before releasing that lease, even if release stalls.
+                primary.on_spare_refusal = lambda error: self._refuse(error, None)
+                primary.prior_hedge_refusal = self.history.known if self.history else None
+                try:
+                    ex = primary.open_spare(key, deadline=self.deadline, cancel=self.cancel)
+                finally:
+                    primary.on_spare_refusal = primary.prior_hedge_refusal = None
         except Exception as exc:
             if isinstance(exc, BridgeError) and exc.code == PolicyRefusal.code:
                 self._refuse(exc, None)
