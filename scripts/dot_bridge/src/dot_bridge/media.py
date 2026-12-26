@@ -263,6 +263,23 @@ def validate_parts(parts: Iterable[MediaPart], *, converted=False) -> None:
         usage.add(part, derived=converted)
 
 
+def newest_media(parts: list[MediaPart]) -> list[MediaPart]:
+    """What one message can carry. A note takes the place of each older attachment that does not fit."""
+    kept, full = [], False
+    for part in reversed(parts):
+        if part.kind != "text" and not full:
+            try:
+                validate_parts([*(p for p in kept if p.kind != "text"), part], converted=True)
+            except MediaError as exc:
+                if exc.code != "media_too_large":
+                    raise
+                full = True
+        if part.kind != "text" and full:
+            part = text_part("[An older attachment was here. It does not fit into one message to the worker.]")
+        kept.append(part)
+    return kept[::-1]
+
+
 # No default opener, proxy environment, cookies, netrc, authorization or redirected headers.
 _FETCH_SECONDS = 10
 _FETCH_SLOTS = threading.BoundedSemaphore(4)
@@ -539,7 +556,11 @@ def normalize_parts(
 
     budget = budget or MediaBudget()
     result = []
-    for block in content if isinstance(content, (list, tuple)) else [content]:
+    blocks = content if isinstance(content, (list, tuple)) else [content]
+    media = sum(isinstance(b, dict) and isinstance(b.get("type"), str) and b["type"] in _MEDIA_TYPES for b in blocks)
+    # Refuse too many before the first one takes a decoder.
+    check_limit("Source media count", budget.source.count + media, MAX_PARTS)
+    for block in blocks:
         if isinstance(block, str):
             result.append(text_part(block, role=role, call_id=call_id))
             continue
@@ -552,7 +573,6 @@ def normalize_parts(
             continue
         if typ not in _MEDIA_TYPES:
             raise _unsupported()
-        check_limit("Source media count", budget.source.count + 1, MAX_PARTS)
         data, mime, detail = _payload(block, files, allow_https)
         check_limit("Source total bytes", len(data) + budget.source.size, MAX_TOTAL_BYTES)
         mime = mime if mime is not None else _sniff(data)

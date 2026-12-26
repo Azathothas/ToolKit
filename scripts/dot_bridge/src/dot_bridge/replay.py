@@ -813,7 +813,8 @@ class Receipt:
             self.data.get("phase"), "Submission"
         )
         exc = BridgeError(
-            f"{stage} outcome unknown. Retry the same request after {delay} seconds.",
+            f"{stage} outcome unknown. Retry the same request after {delay} seconds, several times if necessary. "
+            "Do not move it to a new conversation: the open turn can still run beside it.",
             code="upstream_unavailable",
             details={"reconcile_after": delay, "operator_action": self.command()},
         )

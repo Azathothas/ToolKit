@@ -643,6 +643,53 @@ def test_other_refusals_get_no_note_about_the_size(h, fault):
     assert len(h.service.taken) == 1 and all(success for _, _, success in h.service.offered)
 
 
+def lost_delivery_after_a_change(h, change, taken):
+    """One account. The client changes something during the turn, and then the reply to its tool result gets lost."""
+    without_pool(h, "dot")
+    h.service.steps = 3
+    client, respond = Client(h).say(), h.asb.respond_server_request
+    client.take(client.send())
+    client.take(client.send())
+    if change == "instructions":
+        client.body["instructions"] = "It is 12:01 now."
+    elif change == "tools":
+        client.body["tools"] = [dict(type="function", name="more", parameters={"type": "object", "properties": {}})]
+
+    def lose(*args, **kwargs):
+        h.asb.respond_server_request = respond
+        if taken:
+            respond(*args, **kwargs)
+        raise AsbRpcError("no reply", method=RPC_METHODS["RESPOND_SERVER_REQUEST"], status_code=504)
+
+    h.asb.respond_server_request = lose
+    assert client.post() is None and client.failures == [(503, "upstream_unavailable", "1")]
+    return client
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["taken", "not_taken"])
+@pytest.mark.parametrize("change", ["nothing", "instructions", "tools"])
+def test_first_repeat_settles_a_lost_delivery(h, change, taken, monkeypatch):
+    """The worker is ours and still in this turn. New instructions or tools do not make it somebody else's."""
+    monkeypatch.setattr(replay, "MAX_UNCERTAIN_S", 20)
+    monkeypatch.setattr(provider_bridge, "UNCERTAIN_S", 20)
+    client = lost_delivery_after_a_change(h, change, taken)
+    assert client.work() == "finished after 3" and len(client.failures) == 1
+    assert client.ran == [f"task-1-1 step {step}" for step in range(3)]
+    assert [rid for rid, _ in results(h)] == ["turn-1-0", "turn-1-1", "turn-1-2"] and len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["taken", "not_taken"])
+def test_a_new_conversation_beside_a_lost_delivery_repeats_no_finished_step(h, taken):
+    """The history holds the result, so the new turn goes on after it. Nobody runs what the open turn still asks for."""
+    client = lost_delivery_after_a_change(h, "nothing", taken)
+    assert "Do not move it to a new conversation" in client.message
+    other = Client(h, 2)
+    other.body["input"] = client.body["input"]
+    assert other.work() == "finished after 3"
+    assert client.ran + other.ran == [f"task-1-1 step {step}" for step in range(3)]
+    assert len(h.service.running()) == 1 and h.service.running()[0]["open"]
+
+
 @pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])
 @pytest.mark.parametrize("shows", ["text", "old_call"])
 def test_older_output_is_no_proof_of_a_delivery(h, shows, restart):

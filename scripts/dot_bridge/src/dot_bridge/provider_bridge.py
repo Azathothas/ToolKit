@@ -80,7 +80,7 @@ from .errors import (
     ValidationError,
     upstream_status,
 )
-from .media import MediaBudget, MediaError, MediaPart, normalize_parts, text_part
+from .media import MediaBudget, MediaError, MediaPart, newest_media, normalize_parts, text_part
 from .responses import CLIENT_TOOL_POLICY, reject_media_envelope
 from .sessions import _atomic_write_json, parse_context_window_arg
 from .worker_plane import ClientToolPolicy, DotWorkerLimitError, short_hash
@@ -543,7 +543,8 @@ def render_turn(items: list[Any]) -> WorkerInput:
         if isinstance(text, str) and not text.strip():
             continue
         blocks.append(text if plain else _join([f"[{label}]\n", text]))
-    return _join(blocks, "\n\n")
+    text = _join(blocks, "\n\n")
+    return text if isinstance(text, str) else newest_media(text)
 
 
 def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT_TRANSCRIPT_WINDOW_SHARE) -> int:
@@ -610,7 +611,7 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             start = boundary(remaining)
             kept = [blocks[environment_index], *blocks[start:]]
             note = f" {start - 1} older entries were omitted for size."
-    return _join(
+    text = _join(
         [
             f'<conversation_transcript reason="{reason}">\n'
             "The client replayed this conversation. Treat it as your own history; tool results in it are "
@@ -619,6 +620,7 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             "\n</conversation_transcript>\n\nContinue from the end of the transcript above.",
         ]
     )
+    return text if isinstance(text, str) else newest_media(text)
 
 
 def render_recovery(outputs: list[dict[str, Any]], others: list[Any], calls: dict[str, dict[str, Any]]) -> WorkerInput:
@@ -1005,7 +1007,7 @@ def parse_request(
     leading = len(dev_parts)
     client_policy = None
     items: list[dict[str, Any]] = []
-    budget = MediaBudget()
+    has_media = False
     artifact_mode = hdrs.get("x-dot-bridge-artifacts", "").strip().lower()
     if artifact_mode and (wire != "chat" or artifact_mode != "references"):
         raise ValidationError("Chat supports x-dot-bridge-artifacts: references.")
@@ -1025,7 +1027,10 @@ def parse_request(
                     }
                 ],
             }
+        # The limits hold for one message to the worker. A client repeats its whole history, and the thread has it.
+        budget = MediaBudget()
         item = _prepare_item(item, budget, files)
+        has_media = has_media or bool(budget.source.size)
         if item.get("type") == "additional_tools":
             if item.get("role") != "developer":
                 raise ValidationError("additional_tools must have developer role.")
@@ -1079,7 +1084,7 @@ def parse_request(
     return ProviderRequest(
         wire=wire,
         files=files,
-        has_media=bool(budget.source.size) or any(isinstance(i, _MediaItem) for i in items),
+        has_media=has_media or any(isinstance(i, _MediaItem) for i in items),
         artifacts=bool(artifact_mode),
         model=model,
         effort=effort,
@@ -2742,17 +2747,7 @@ class WorkerBridge:
                 ):
                     raise _conflict("Conversation advanced. Retrieve the earlier result.", "conversation_advanced")
                 try:
-                    session = st.pool.acquire(
-                        binding.worker_key or binding.key,
-                        model=req.model,
-                        effort=req.effort,
-                        context_window=req.context_window,
-                        tools=req.tools,
-                        developer_instructions=developer_instructions(req, environment),
-                        origin=PLANE_ORIGINS[plane],
-                        environment=environment,
-                        binding=saved,
-                    )
+                    session = self._saved_worker(st, binding, req, plane, environment, saved)
                 except BridgeError as exc:
                     if exc.code != "worker_lost":
                         raise
@@ -3091,6 +3086,32 @@ class WorkerBridge:
             return live, None
         return live, waiting
 
+    @staticmethod
+    def _saved_worker(st, binding, req, plane, environment, saved):
+        """The worker of an open receipt.
+
+        The pool refuses new instructions or tools during a turn. If the worker is ours and still in this very turn,
+        the turn keeps what it started with, and _continue tells it about new instructions.
+        """
+        key = binding.worker_key or binding.key
+        try:
+            return st.pool.acquire(
+                key,
+                model=req.model,
+                effort=req.effort,
+                context_window=req.context_window,
+                tools=req.tools,
+                developer_instructions=developer_instructions(req, environment),
+                origin=PLANE_ORIGINS[plane],
+                environment=environment,
+                binding=saved,
+            )
+        except BridgeError as exc:
+            own = st.pool.get(key) if exc.code == "busy" else None
+            if own is None or own.environment != environment or not own.matches_binding(saved):
+                raise
+            return own
+
     def _reconcile(self, st, binding, req, plane, environment):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
         from .upstream import current_deadline, request_deadline
@@ -3109,17 +3130,7 @@ class WorkerBridge:
             receipt.rejected()
             return
         try:
-            session = st.pool.acquire(
-                binding.worker_key or binding.key,
-                model=req.model,
-                effort=req.effort,
-                context_window=req.context_window,
-                tools=req.tools,
-                developer_instructions=developer_instructions(req, environment),
-                origin=PLANE_ORIGINS[plane],
-                environment=environment,
-                binding=saved,
-            )
+            session = self._saved_worker(st, binding, req, plane, environment, saved)
         except BridgeError as exc:
             if replay.transport_failure(exc):
                 raise
