@@ -597,3 +597,13 @@ def test_old_credentials_cannot_hide_in_a_new_save(machine, tmp_path):
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/.env").read_text() == "private fixture"
+
+
+def test_final_receipt_names_each_omitted_path(machine):
+    for name in (".env", os.fsdecode(b"token-\xff")):
+        (machine.work / name).touch()
+    code, receipt = machine.save()
+    assert code == 2
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert receipt["excluded"] == manifest["skipped"]
+    assert receipt["omissions"]["credential"] == 2

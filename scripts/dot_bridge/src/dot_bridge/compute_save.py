@@ -241,6 +241,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False):
         return dict(
             state="partial" if partial else "saved_with_exclusions" if omissions else "saved",
             omissions=omissions,
+            excluded=manifest["skipped"],
             handle=worker,
             path=str(dest),
             manifest=str(dest / "manifest.json"),

@@ -2163,12 +2163,10 @@ def _defer_json(enabled):
 
 
 def _emit(payload: Any, *, as_json: bool) -> None:
-    if as_json:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    elif isinstance(payload, str):
-        sys.stdout.write(payload + "\n")
-    else:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    if as_json or not isinstance(payload, str):
+        # POSIX filenames may contain surrogate-escaped bytes. Keep them round-trippable in JSON.
+        payload = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8")
+    sys.stdout.write(payload + "\n")
     sys.stdout.flush()
 
 
