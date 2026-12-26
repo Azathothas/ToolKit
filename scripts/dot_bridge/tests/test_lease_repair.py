@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -217,7 +217,7 @@ def test_one_look_without_a_lease_does_not_end_the_timer(tmp_path, monkeypatch):
 
 def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     (tmp_path / ".dot_bridge/env").mkdir(parents=True)
-    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}, {}]
+    replies = [BridgeError("Cannot read environment leases.", code="invalid_registry"), {}, {}, {}]
     reads = []
 
     def records(errors=None):
@@ -230,7 +230,8 @@ def test_the_timer_outlives_an_unreadable_lease_map(tmp_path, monkeypatch):
     monkeypatch.setattr(maintenance.time, "sleep", lambda s: None)
     thread = run_timer(monkeypatch, SimpleNamespace(home=tmp_path, records=records))
     thread.join(10)
-    assert len(reads) == 3 and not thread.is_alive()  # Two looks without a lease end it.
+    # Two looks without a lease end it. One more comes after its lock is free.
+    assert len(reads) == 4 and not thread.is_alive()
 
 
 def test_freshness_follows_the_number_of_leases(live, monkeypatch):  # noqa: F811
@@ -741,6 +742,134 @@ def test_a_pause_of_the_timer_ends_when_the_clock_goes_back(live):  # noqa: F811
         assert visits.visit.called is visited
 
 
+def test_a_request_of_eight_hours_starts_with_a_first_grant_of_six(machine, monkeypatch):
+    """`compute up --ttl 8h`: the service gives 6 hours at first. The start was never admitted, and so never renewed."""
+    m, now = machine.m, time.time()
+    monkeypatch.setattr(
+        admission, "wait_for_timer", lambda manager, worker, _: machine.visit() or manager.record(worker)
+    )
+    row = m.record(HANDLE)
+    row["create_at"] = now
+    for key in ("admitted_at", "checks", "routes", "checks_completed_at"):
+        row["compute"].pop(key, None)
+    machine.grant = now + 6 * 3600
+    row["compute"].update(admission="allocating", ttl_seconds=8 * 3600, grant=machine.grant)
+    m._store(HANDLE, row)
+    out, code = admission.launch(m, RESUME)
+    assert code == 0 and out["state"] == "ready" and out["short_grant"] and machine.passes == 1, out
+    assert admission.connect(m, args_for()) == (None, 0)
+    row = m.record(HANDLE)
+    assert not lifecycle.renewal_due(row, machine.grant, now + 60)
+    assert lifecycle.renewal_due(row, machine.grant, machine.grant - 500)  # Then the rest of the 8 hours.
+
+
+def test_after_an_extension_to_eight_hours_logins_go_on(machine):
+    row = machine.m.record(HANDLE)
+    row["compute"]["ttl_seconds"] = 48 * 3600
+    machine.m._store(HANDLE, row)
+    assert admission.connect(machine.m, args_for()) == (None, 0)
+
+
+UNREADABLE = [{}, {"spec": {}}, {"spec": {"install_script": "x", "lease_expires_at": "soon"}}]
+
+
+@pytest.mark.parametrize("phase", ["stopped", None])
+@pytest.mark.parametrize("answer", [*UNREADABLE, "later", "refused", "outage"], ids=str)
+def test_an_answer_that_nobody_can_read_ends_no_machine(lease, phase, answer):  # noqa: F811
+    """Another PC has extended the lease, so the stored end is an old one."""
+    m = lease.m
+    row = admitted_row(lease, checkpoint_required=True, grant=time.time() - 120)
+    m.service.status.return_value = {"status": "unknown", "phase": phase}
+    faults = {
+        "refused": AsbRpcError("no", rpc_code="PERMISSION_DENIED", status_code=403),
+        "outage": httpx.ConnectError("no route"),
+    }
+    m.asb.unary.side_effect = faults.get(answer) if isinstance(answer, str) else None
+    m.asb.unary.return_value = spec(row, int(time.time()) + 9000) if answer == "later" else answer
+    for ends in (lambda: m._check_lease(HANDLE, m.record(HANDLE)), lambda: lifecycle.command(m, "reap", HANDLE)):
+        with suppress(BridgeError, httpx.HTTPError):
+            ends()
+        assert m.record(HANDLE)["state"] == "running" and not discards(lease)
+    # The service says itself that the end has passed, or that it knows no such machine.
+    gone = AsbRpcError("unknown", rpc_code="NOT_FOUND", status_code=404)
+    for m.asb.unary.side_effect in (None, gone):
+        m.asb.unary.return_value = spec(row, int(time.time()) - 60)
+        assert draft.has_ended(m, HANDLE, row, draft.environment_status(m, row, "env-id", running=False)["phase"])
+
+
+def test_a_fault_of_this_program_is_no_end_and_no_silence(lease, monkeypatch):  # noqa: F811
+    """A name that is not there looked like "the grant is over", and at another place like a silent service."""
+    row = admitted_row(lease, grant=time.time() - 120)
+    monkeypatch.setattr(lifecycle, "grant_deadline", Mock(side_effect=NameError("a lost import")))
+    with pytest.raises(NameError):
+        draft.grant_over(lease.m, row)
+    row.update(discard_ack=True, discard_revision=1)
+    lease.service.read.side_effect = AttributeError("a lost method")
+    with pytest.raises(AttributeError):
+        draft.draft_ended(lease.m, row, {"phase": "deleted"})
+
+
+@pytest.mark.parametrize("over", [False, True], ids=["grant runs", "grant is over"])
+def test_the_end_of_a_stopped_machine_without_a_draft_is_not_claimed(lease, over):  # noqa: F811
+    """Its configuration was deleted while the platform had stopped it. It can come back until its grant is over."""
+    m = lease.m
+    grant = time.time() + (-120 if over else 9000)
+    row = admitted_row(lease, grant=grant)
+    gone = AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
+    lease.service._call.side_effect = gone
+    lease.service.read.side_effect = gone
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    m.asb.unary.return_value = spec(row, int(grant))
+    out, code = lifecycle.command(m, "down", HANDLE, skip_copy=True)
+    assert code == 0 and out["state"] == "released" and m.record(HANDLE) is None, out
+    said = out.get("detail") or ""
+    assert ("there was nothing to end" in said) is not over
+    assert over or f"it ends by itself with its grant, at {lifecycle.clock_text(int(grant))}"[:-4] in said, said
+
+
+def test_a_visit_renews_before_work_that_can_outlast_the_grant(running, monkeypatch):
+    """31 minutes are left, so no renewal is due yet. A repair of 45 minutes begins, and nothing renews meanwhile."""
+    m = running.m
+    row = m.record(HANDLE)
+    row["compute"].update(guest_options={}, ttl_seconds=30_000, grant=10_000 + 1860)
+    m._store(HANDLE, row)
+    assert not lifecycle.renewal_due(row, 11_860, 10_000)
+    m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    seen = []
+    monkeypatch.setattr(m, "_check_lease", lambda *a, **k: seen.append(m.record(HANDLE)["compute"]["grant"]))
+    visits = maintenance.Visits(lambda: m)
+    visits.visit(HANDLE, m.record(HANDLE))
+    assert seen == [31_600]
+    # A service that does not extend it is not asked at every visit while there is time.
+    row = m.record(HANDLE)
+    row["compute"].update(grant=10_000 + 5000, renewal={})
+    m._store(HANDLE, row)
+    m.asb.unary.side_effect = lambda method, *a, **k: spec(row, 15_000) if "Read" in method else {}
+    m.asb.unary.reset_mock()
+    for _ in range(5):
+        visits.visit(HANDLE, m.record(HANDLE))
+        running.now[0] += 30
+    assert sum("Resume" in call.args[0] for call in m.asb.unary.call_args_list) == 1
+
+
+def test_a_restarted_machine_whose_last_step_failed_is_tried_again(machine, monkeypatch):
+    """The last step finds no tick of the timer (R8). The pass ends incomplete, and a later visit begins another one."""
+    real = admission.lease_timer_check
+    stale = {"ok": False, "at": time.time(), "reason": "timer_stale"}
+    monkeypatch.setattr(admission, "lease_timer_check", lambda *a: dict(stale))
+    machine.restart("boot-2")
+    assert not machine.visit()
+    saved = machine.compute()
+    assert machine.passes == 1 and saved["restart"]["incomplete"] == 1 and "recovery_certifying" not in saved
+    assert saved["admission"] == "admitted"  # A machine without a guest keeps this word, so the gate stays open.
+    monkeypatch.setattr(admission, "lease_timer_check", real)
+    row = machine.m.record(HANDLE)
+    for record, key in ((row["compute"]["restart"], "at"), (row["compute"], "checks_completed_at")):
+        record[key] -= 1000
+    machine.m._store(HANDLE, row)
+    assert not machine.visit() and machine.passes == 2 and "restart" not in machine.compute()
+
+
 @pytest.mark.parametrize("by", ["prove", "standing_proof"])
 def test_a_login_that_a_restart_overtakes_gets_no_session(machine, monkeypatch, by):
     """Somebody sees the restart between the proof of this login and its ticket."""
@@ -1043,6 +1172,7 @@ def test_an_expired_lease_frees_its_slot_without_a_command(lease, replaced):  # 
         row["compute"]["replaced"] = {"at": 1, "changed": ["boot_id"]}
         lease.m._store(HANDLE, row)
     lease.m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    lease.m.asb.unary.return_value = spec(row, int(row["compute"]["grant"]))
     lease.service._call.side_effect = lambda name, req: lease.reply if name == "READ_ONBOARDING" else {}
     assert lease.m._check_lease(HANDLE, lease.m.record(HANDLE))
     assert lease.m.record(HANDLE) is None

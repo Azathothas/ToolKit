@@ -387,7 +387,8 @@ def test_a_probe_that_dies_after_a_stored_stop_loses_nothing(lease, monkeypatch,
     m._store(HANDLE, row)
     collection(lease, zip_bytes(data=b"early"))
     assert compute_lifecycle.command(m, "checkpoint", HANDLE)[1] == 0
-    collection(lease, zip_bytes(data=b"written later"))
+    later = zip_bytes(data=b"written later")  # Made once: a second one can have another time in it.
+    collection(lease, later)
     request = m._stop_request(HANDLE)
     request.write_text("1")
 
@@ -407,7 +408,7 @@ def test_a_probe_that_dies_after_a_stored_stop_loses_nothing(lease, monkeypatch,
     monkeypatch.setattr(m, "_wait", lambda *a, **kw: {"phase": "deleted"})
     assert m._check_lease(HANDLE, m.record(HANDLE))
     copies = [path.read_bytes() for path in m.home.rglob("*.zip")]
-    assert zip_bytes(data=b"written later") in copies
+    assert later in copies
     assert any(c.args[0] == "DISCARD_ONBOARDING" for c in lease.service._call.call_args_list)
     assert m.record(HANDLE) is None and not slot.owns(HANDLE) and not request.exists()
 

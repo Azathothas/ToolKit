@@ -633,7 +633,7 @@ def derive(manager, worker, row):
     out.update(compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], member["grant"], time.time()))
     if compute_lifecycle.is_kept(row, time.time()):
         out["short_grant"] = False  # The timer renews a kept lease again and again; each grant is short.
-    if out["short_grant"] or out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
+    if out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
         out.update(state="degraded", reason="insufficient_lifetime", next_argv=pre + ["checkpoint", worker])
     elif not session_admitted(member) and comes_back(member):
         out.update(state="degraded", reason="lease_restarted", next_argv=pre + ["up", "--resume", worker])
@@ -1389,9 +1389,9 @@ def admit(manager, worker, row):
             compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
         member["checkpoint_required"] = True
         manager._store(worker, row)
-    now = time.time()
-    short = grant < row["create_at"] + member["ttl_seconds"] and not compute_lifecycle.is_kept(row, now)
-    if short or grant <= now + compute_lifecycle.checkpoint_margin(row):
+    # A grant that is shorter than the request is no reason to stop here: the service gives at most 6 hours at a time,
+    # and the timer renews an admitted lease.
+    if grant <= time.time() + compute_lifecycle.checkpoint_margin(row):
         if member.get("checkpoint_required"):
             from .compute_checkpoint import copy_outputs
 

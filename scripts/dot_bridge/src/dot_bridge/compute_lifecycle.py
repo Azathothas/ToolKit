@@ -226,7 +226,8 @@ def lifetime_text(row, grant, now):
     return f"expires in {left // 60} h {left % 60} min" if left >= 60 else f"expires in {left} min"
 
 
-def renewal_due(row, grant, now):
+def renewal_due(row, grant, now, ahead=0):
+    """`ahead`: how long the work can take that begins now, because nothing renews the lease meanwhile."""
     from .compute_admission import was_admitted
 
     member = row["compute"]
@@ -239,8 +240,9 @@ def renewal_due(row, grant, now):
     if is_kept(row, now):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
-        if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
-            return False  # There is time: ask a service that did not extend it again later.
+    lead += ahead
+    if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
+        return False  # There is time: ask a service that did not extend it again later.
     since = service_time(previous.get("attempt_at", now))
     retry_window = 60 if "guest_options" not in member else min(60, (grant - since) / 2)
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
@@ -249,10 +251,10 @@ def renewal_due(row, grant, now):
     return grant < requested and 0 < left <= lead and not just_attempted
 
 
-def renew_if_due(manager, worker, row, grant, now):
+def renew_if_due(manager, worker, row, grant, now, ahead=0):
     """Renew a short service grant only within the user's requested lifetime."""
     member = row["compute"]
-    if not renewal_due(row, grant, now):
+    if not renewal_due(row, grant, now, ahead):
         return grant
     from .compute_admission import authority_check
 
@@ -265,8 +267,9 @@ def renew_if_due(manager, worker, row, grant, now):
     return resume_grant(manager, worker, row, grant, now)
 
 
-def renew(manager, worker, now=None):
-    """The timer's first step for a lease. It needs no work lock, so a running repair never costs the lease."""
+def renew(manager, worker, now=None, ahead=0):
+    """The timer's first step for a lease. It needs no work lock, so the repair of another program never costs the
+    lease. The timer's own work does not renew, so what it can take is added (`ahead`)."""
     from .compute_admission import AdmissionEvidence
 
     row = manager.record(worker)
@@ -274,11 +277,11 @@ def renew(manager, worker, now=None):
         return False
     member, now = row["compute"], time.time() if now is None else now
     grant = member.get("grant")
-    if grant is None or not renewal_due(row, grant, now):
+    if grant is None or not renewal_due(row, grant, now, ahead):
         return False
     if member.get("replaced") and not is_kept(row, now):
         return False
-    observed = renew_if_due(manager, worker, row, grant, now)
+    observed = renew_if_due(manager, worker, row, grant, now, ahead)
     AdmissionEvidence.partial(member, observed).apply(manager, worker, row, renew_grant=True)
     return observed > grant
 
@@ -1075,7 +1078,7 @@ def retired_report(manager, worker, retired):
         out["retirement"]["incomplete_copy"] = loss
         out["detail"] = redact_text(copy_loss_text(loss))[:400]
     if retired.get("left_alone"):
-        out["detail"] = retired["left_alone"]
+        out["detail"] = " ".join(filter(None, [out.get("detail"), retired["left_alone"]]))
     return out
 
 
@@ -1230,8 +1233,10 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                 out["warning"] = warning
             if is_kept(row, time.time()):
                 out["short_grant"] = False
-            if out["short_grant"] or out["remaining_seconds"] <= checkpoint_margin(row):
-                out.update(state="degraded", reason="short_grant" if out["short_grant"] else "checkpoint_due")
+            # The timer renews a lease with an admission. An older one ends with the grant that it has.
+            short = out["short_grant"] and "admission" not in row["compute"]
+            if short or out["remaining_seconds"] <= checkpoint_margin(row):
+                out.update(state="degraded", reason="short_grant" if short else "checkpoint_due")
                 out["next_argv"] = out["next_argv"][:-2] + ["checkpoint", worker]
                 return out, 1
         else:
