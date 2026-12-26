@@ -1032,6 +1032,11 @@ class TurnHandle:
             fields.setdefault("first_output_ms", max(0, int((self._driver._admitted_at - start) * 1000) + value))
         return value
 
+    @property
+    def quiet_s(self) -> float:
+        """Seconds since the service last sent something about this turn."""
+        return max(0.0, self._driver._clock() - self._driver._last_event_at)
+
     def events(self, *, timeout: float | None = None) -> Iterator[TurnEvent]:
         for event in self._driver.events(timeout=timeout):
             if event.kind == "subAgentActivity" and self.session.subagents.get("policy") == "client":

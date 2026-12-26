@@ -866,6 +866,8 @@ class DotPool:
         except (BridgeError, OSError) as exc:
             if how := closed_turn(exc):
                 raise _Restart(exc, how) from None
+            if getattr(exc, "code", None) in AUTH_FAILURES:
+                raise  # Only a person can help. The intent stays, and the same request goes on after the sign-in.
             # A refusal during lookup says nothing about the original submission.
             raise _uncertain(exc) from None
 
