@@ -14,7 +14,7 @@ TEXT = (Path(__file__).parents[1] / "install.ps1").read_text(encoding="utf-8")
 def test_uninstall_checks_running_processes_and_replacement_stages_separately():
     main = TEXT.split("function Assert-BridgeIdle", 1)[1].split("\n}\n", 1)[1]
     removal = main.split("if ($Uninstall) {", 1)[1].split("& $uv tool uninstall", 1)[0]
-    assert "Assert-BridgeIdle" in removal
+    assert removal.index("Stop-BridgeHelper") < removal.index("Assert-BridgeIdle")
     assert "check_handles(active / " in main
     assert "install(candidate, private_bin)" in main
 
@@ -35,8 +35,9 @@ function Stop-Process {
     Write-Output "ended $Id" | Out-Host
     $script:all = @($script:all | Where-Object ProcessId -ne $Id)
 }
-function Assert-BridgeIdleBODY
+FUNCTIONS
 }
+Stop-BridgeHelper
 Assert-BridgeIdle
 'idle'
 """
@@ -56,10 +57,11 @@ HELPER = r"pythonw.exe -I -m dot_bridge.compute_spare C:\home env-1"
 )
 def test_the_helper_that_waits_for_a_login_stops_no_uninstall(commands, ended, idle):
     """Nobody can close it, and it lives for 10 minutes after the last login."""
-    body = TEXT.split("function Assert-BridgeIdle", 1)[1].split("\n}\n", 1)[0]
+    begin = TEXT.index("function Stop-BridgeHelper")
+    functions = TEXT[begin : TEXT.index("\n}\n", TEXT.index("function Assert-BridgeIdle"))]
     names = ("ProcessId", "ExecutablePath", "CommandLine")
     rows = [dict(zip(names, (n, ROOT + r"\Scripts\x.exe", line), strict=True)) for n, line in enumerate(commands)]
-    script = MOCKS.replace("ROWS", json.dumps(rows)).replace("BODY", body)
+    script = MOCKS.replace("ROWS", json.dumps(rows)).replace("FUNCTIONS", functions)
     shell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     call = [shell, "-NoProfile", "-NonInteractive", "-Command", script]
     done = subprocess.run(call, capture_output=True, text=True, timeout=60)

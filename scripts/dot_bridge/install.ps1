@@ -145,19 +145,24 @@ function Assert-BridgeTool {
     }
     $script:Receipt = $current
 }
-# Windows cannot replace files in use. uv removes half of the tool then and leaves a broken command.
-function Assert-BridgeIdle {
+# The helper that opens connections ahead waits up to 10 minutes for the next login, and nobody can close it.
+# A login that it carries is a process of its own. So nothing is ended if anything else runs.
+function Stop-BridgeHelper {
     $root = (Get-BridgeRoot).TrimEnd('\') + '\'
-    for ($look = 0; ; $look++) {
+    for ($look = 0; $look -lt 20; $look++) {
         $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
                 Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
-        # The helper that opens connections ahead waits up to 10 minutes for the next login, and nobody can close it.
-        # A login that it carries is a process of its own in this list, and then nothing is ended.
         $helpers = @($inUse | Where-Object { $_.CommandLine -match ' -m dot_bridge\.compute_spare ' })
-        if (!$helpers.Count -or $helpers.Count -lt $inUse.Count -or $look -ge 20) { break }
+        if (!$helpers.Count -or $helpers.Count -lt $inUse.Count) { return }
         $helpers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 250
     }
+}
+# Windows cannot replace files in use. uv removes half of the tool then and leaves a broken command.
+function Assert-BridgeIdle {
+    $root = (Get-BridgeRoot).TrimEnd('\') + '\'
+    $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
     if ($inUse.Count) {
         Write-Output "dot-bridge is in use (process $(($inUse | ForEach-Object { $_.ProcessId }) -join ', ')). Nothing changed."
         Write-Output 'Finish open work, run dot_bridge gateway stop, quit Codex and Claude Code, then run this script again.'
@@ -911,6 +916,7 @@ if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
         if ($LASTEXITCODE -ne 0 -or $DryRun) { exit $LASTEXITCODE }
+        Stop-BridgeHelper
         Assert-BridgeIdle
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
