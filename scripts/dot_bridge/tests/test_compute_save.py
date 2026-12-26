@@ -389,3 +389,23 @@ def test_stash_list_matches_source(machine, tmp_path):
     after = restored / "workspace/project"
     for args in (("fsck", "--full"), ("stash", "list"), ("status", "--porcelain"), ("log", "--all")):
         assert git_bytes(after, *args) == git_bytes(project, *args)
+
+
+def test_hard_links_and_private_alias(machine, tmp_path):
+    a = machine.work / "a"
+    a.write_text("linked bytes")
+    os.link(a, machine.home / "b")
+    private = machine.work / ".env"
+    private.write_text("private alias fixture")
+    os.link(private, machine.work / "innocent")
+    code, receipt = machine.save()
+    assert code == 2
+    rows = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert "workspace/innocent" not in {row["path"] for row in rows["files"]}
+    assert receipt["omissions"]["hard link with uncollected or changed aliases"] == 1
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/a").samefile(restored / "home/b")
+    assert (restored / "home/b").read_bytes() == a.read_bytes()
+    assert all(b"private alias fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())

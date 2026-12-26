@@ -92,7 +92,13 @@ def prepare_restore(dest, manifest, data, atomic):
                     item = tarfile.TarInfo(file["path"])
                     item.mode, item.size = file["mode"], file["bytes"]
                     with (dest / "objects" / file["sha256"]).open("rb") as stream:
-                        if file.get("type") == "symlink":
+                        if "hardlink" in file:
+                            target = file["hardlink"]
+                            if target not in archive.getnames():
+                                raise ValueError("Missing hard link target.")
+                            item.type, item.linkname, item.size = tarfile.LNKTYPE, target, 0
+                            archive.addfile(item)
+                        elif file.get("type") == "symlink":
                             target = os.fsdecode(stream.read())
                             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(item.name), target))
                             if resolved.split("/")[0] != item.name.split("/")[0]:

@@ -42,6 +42,7 @@ class Collection:
         self.scan = scan
         self.until = until
         self.total = 0
+        self.hardlinks = {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -122,9 +123,10 @@ class Collection:
                     value = source.read(before.st_size + 1)
                     if len(value) != before.st_size or signature(before) != signature(path.lstat()):
                         raise ValueError("changed during read")
-            self.manifest["files"].append(
-                dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
-            )
+            row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
+            self.manifest["files"].append(row)
+            if before.st_nlink > 1:
+                self.hardlinks.setdefault((before.st_dev, before.st_ino), []).append((path, before, row))
         except (OSError, ValueError, RuntimeError) as exc:
             self.omit(path, str(exc), True)
 
@@ -386,6 +388,22 @@ class Collection:
                 self.omit(repo, self.problem(exc), True)
         for path in self.scan["loose"]:
             self.file(path)
+        withheld = set()
+        for group in self.hardlinks.values():
+            first = group[0][2]
+            if any(
+                info.st_nlink != len(group)
+                or signature(info) != signature(group[0][1])
+                or row["sha256"] != first["sha256"]
+                for _, info, row in group
+            ):
+                for path, _, row in group:
+                    self.omit(path, "hard link with uncollected or changed aliases", True)
+                    withheld.add(row["path"])
+            else:
+                for _, _, row in group[1:]:
+                    row["hardlink"] = first["path"]
+        self.manifest["files"] = [row for row in self.manifest["files"] if row["path"] not in withheld]
         return self.manifest
 
 
