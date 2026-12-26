@@ -709,7 +709,9 @@ def stop(manager, worker, row):
     step("checking the service's record of the lease")
     if guest or row["compute"].get("checkpoint_required"):
         _, observed = retirement_proof(manager, worker, row)
-        ended = has_ended(manager, worker, row, observed.get("phase"), patience=True)  # The end was decided before.
+        ended = has_ended(
+            manager, worker, row, observed.get("phase"), patience=not replaced
+        )  # The end was decided before.
         terminal_loss = observed.get("phase") in PHASE_STOPPED
         if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
             row["state"] = "cleanup_pending"
@@ -717,10 +719,18 @@ def stop(manager, worker, row):
             for name in ("final_copy_failures", "final_copy_first_failure"):
                 row["compute"].pop(name, None)  # Nothing is known yet about the machine that comes back.
             manager._store(worker, row)
-            until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
-            raise BridgeError(
+            message = (
                 "The platform stopped the container before its lease ended, and can start it again with its files. "
-                f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy.",
+            )
+            if replaced:
+                message += "The timer retries the final copy if the replacement returns during its grant."
+            else:
+                until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
+                message += (
+                    f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy."
+                )
+            raise BridgeError(
+                message,
                 code="cloud_env_offline",
                 details={"reason": CONTAINER_STOPPED},
             )

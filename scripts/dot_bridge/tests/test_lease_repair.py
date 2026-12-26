@@ -1887,3 +1887,16 @@ def test_replacement_does_not_inherit_unlimited_renewal(lease, monkeypatch):  # 
     renew.assert_not_called()
     assert not lifecycle.renewal_due(row, grant, now)
     assert lifecycle.projection(m.home, HANDLE, row)["kept_until"] is None
+
+
+def test_temporarily_stopped_replacement_preserves_unread_outputs(lease):  # noqa: F811
+    m = replaced_lease(lease)
+    m.service.execute.side_effect = lambda *a, **k: {"exit_code": 1, "stdout": "", "stderr": ""}
+    assert lifecycle.command(m, "down", HANDLE)[1]
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    row = m.record(HANDLE)
+    row["compute"]["stopped_since"] = time.time() - 1800
+    m._store(HANDLE, row)
+    out, code = lifecycle.command(m, "reap", HANDLE)
+    assert code and m.record(HANDLE) and not discards(lease), out
+    assert "--skip-copy" in out["detail"]
