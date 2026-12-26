@@ -298,3 +298,25 @@ def test_capability_refresh_pool_closes_with_dispatcher(remote, monkeypatch):
     assert any(team._pool is pool for team in dispatcher._http_diagnostics.values())
     dispatcher.close()
     pool.close.assert_called_once_with(keep_adoptable=True)
+
+
+@pytest.mark.parametrize("action", ["spawn", "send"])
+def test_remote_policy_refusal(remote, action):
+    client, _, service = remote
+    client.headers["Mcp-Session-Id"] = initialize(client, "test")
+    if action == "send":
+        call(client, "spawn", name="job", prompt="setup")
+        call(client, "wait", names=["job"], timeout=4)
+    before = len(service.added)
+    service.script = lambda t, u, _: [
+        notif(
+            "error", threadId=t, turnId=u, willRetry=False, error={"code": "cyber_policy", "message": "service reason"}
+        )
+    ]
+    call(client, action, name="job", **({"prompt": "test"} if action == "spawn" else {"message": "test"}))
+    waited = call(client, "wait", names=["job"], timeout=4)
+    page = call(client, "result", name="job")
+    for view in (waited, waited["ready"][0], page):
+        assert view["outcome"] == "refused" and view["retry_safe"] is False
+        assert not view.get("retry_call")
+    assert "service reason" in page["error"] and len(service.added) == before + 1

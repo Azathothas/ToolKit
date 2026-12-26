@@ -193,8 +193,18 @@ def decide(facts):
     return None, DELIVERED
 
 
+def policy_guidance():
+    from .errors import PolicyRefusal
+
+    return dict(
+        outcome="refused", retryable=False, retry_safe=False, next_call=None, suggested_action=PolicyRefusal.message
+    )
+
+
 def guidance(facts):
     """Project the decision without choosing a different operation for smaller replies."""
+    if any(i.get("policy_refused") for i in facts.get("items", ())):
+        return policy_guidance()
     if transfer := facts.get("transfer"):
         return transfer.copy()
     call, reason = decide(facts)

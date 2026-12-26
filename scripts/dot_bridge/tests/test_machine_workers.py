@@ -387,3 +387,15 @@ def test_worker_finishes_with_a_faulty_journal(tmp_path, journal_fault):
             box["row"] = {"version": 1, "turns": [{"id": "1", "state": "done", "turn": 1, "status": "completed"}]}
         assert time.monotonic() - start < 1
         assert json.loads(workers._path("unit").read_text())["turns"][0]["state"] == "done"
+
+
+@pytest.mark.parametrize("mode", ["policy", "stream policy"])
+def test_machine_policy_refusal_ends_the_turn(farm, mode):
+    farm.add("m1")
+    farm.gateway.mode = mode
+    farm.spawn(prompt="MODEL x\nMODEL x")
+    page = farm.one()
+    assert "service reason" in (page.get("error") or "")
+    assert page["error_code"] == "cyber_policy" and page["outcome"] == "refused"
+    assert page["retry_safe"] is False and not page.get("suggested_action")
+    assert len([r for r in farm.gateway.seen if r[0] == "/v1/responses"]) == 1

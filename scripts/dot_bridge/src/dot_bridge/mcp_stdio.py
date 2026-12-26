@@ -2997,11 +2997,15 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
         and (name == "worker_result" or not (structured.get("written") or structured.get("saved_artifacts")))
     ):
         if is_worker_tool(name):
-            structured["outcome"] = "rpc_failure"
+            structured["outcome"] = "refused" if structured.get("error_code") == "cyber_policy" else "rpc_failure"
         return True
     pages = structured.get("ready", []) if name == "worker_wait" else [structured]
     outcomes = set()
     for page in pages:
+        if page.get("error_code") == "cyber_policy":
+            page.update(outcome="refused", retry_safe=False, retryable=False)
+            outcomes.add("refused")
+            continue
         if not page.get("partial") and page.get("status") not in (
             "failed",
             "partial_failure",
@@ -3068,8 +3072,10 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
             structured["outcome"] = "mixed"
             return False
     if outcomes:
-        priority = ("usable_draft", "worker_failure", agent_spec.CANCELLED_BY_REQUEST)
+        priority = ("refused", "usable_draft", "worker_failure", agent_spec.CANCELLED_BY_REQUEST)
         structured["outcome"] = next(outcome for outcome in priority if outcome in outcomes)
+        if structured["outcome"] == "refused":
+            structured.update(retry_safe=False, retryable=False)
     return False
 
 

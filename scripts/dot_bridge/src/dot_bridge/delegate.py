@@ -53,6 +53,7 @@ from .errors import (
     FORBIDDEN_MESSAGES,
     BridgeError,
     DelegationError,
+    PolicyRefusal,
     UpstreamClientError,
     ValidationError,
     classify_upstream,
@@ -147,7 +148,7 @@ def public_error(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, BridgeError):
         # The shared status classifier: a 4xx becomes a typed, bridge-written refusal (errors.classify_upstream).
         exc = classify_upstream(exc)
-        if isinstance(exc, UpstreamClientError):
+        if isinstance(exc, (PolicyRefusal, UpstreamClientError)):
             return exc.code, str(exc)
     code = getattr(exc, "code", None)
     code = code if isinstance(code, str) and code else "internal_error"
@@ -605,6 +606,8 @@ def send_room_message(
         check_time()
         try:
             found = backend.find_message_by_request_id(room_id, request_id)
+        except PolicyRefusal:
+            raise
         except Exception as exc:
             # A broken lookup cannot settle a post that may already have arrived.
             if not attempted:
@@ -655,6 +658,8 @@ def send_room_message(
                         sleep_fn(RECONCILE_DELAY)
                     else:
                         cancel_event.wait(RECONCILE_DELAY)
+        except PolicyRefusal:
+            raise
         except Exception as exc:
             raise original from exc
         # Empty history is not proof of non-admission.

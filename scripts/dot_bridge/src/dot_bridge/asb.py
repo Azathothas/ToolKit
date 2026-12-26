@@ -2446,6 +2446,8 @@ class AsbClient:
             try:
                 with _half_budget():
                     turns_res = self.list_turns(thread_id, limit=20, **options)
+            except PolicyRefusal:
+                raise
             except Exception as exc:
                 found = None
                 if not isinstance(exc, (AuthError, UpstreamForbidden, ThreadNotFoundError)):
@@ -2484,6 +2486,8 @@ class AsbClient:
                 return "running", "", None, None
             dur = turn.get("durationMs")
             dur_int = int(dur) if isinstance(dur, (int, float)) else None
+            if status_class == "failed" and _policy_refusal(turn.get("error")):
+                return "failed", "", dur_int, turn["error"]
             if dot_limits.daily_notice(turn):
                 return "failed", "", dur_int, {"server_notice": dot_limits.DAILY}
             if images is None and (verify_history or partial_view(turn)):
@@ -2803,6 +2807,8 @@ class AsbClient:
                     continue
 
                 if kind == "error":
+                    if isinstance(payload, PolicyRefusal):
+                        raise payload
                     payload = _uncertain_limit(payload)
                 refused = (
                     kind == "error"
@@ -5087,6 +5093,10 @@ class AsbTurnDriver:
 
     def _on_turn_completed(self, body: dict[str, Any]) -> None:
         turn = body.get("turn") if isinstance(body.get("turn"), dict) else body
+        if refusal := _policy_refusal(turn.get("error"), method=RPC_METHODS["ATTACH"]):
+            self.upstream_error = refusal
+            self._finish(TURN_FAILED, code=refusal.code, message=str(refusal))
+            return
         if dot_limits.daily_notice(body, turn):
             self._finish(TURN_FAILED, code=dot_limits.DAILY, message=dot_limits.DAILY_MESSAGE)
             return

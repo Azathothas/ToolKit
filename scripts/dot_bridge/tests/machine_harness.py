@@ -127,6 +127,20 @@ class Gateway:
                 outer.now -= 1
                 if self.headers.get("Authorization") != "Bearer " + outer.token:
                     return self.send(401, dict(error=dict(code="invalid_bearer_token")))
+                if outer.mode == "policy":
+                    return self.send(
+                        400, dict(error=dict(code="cyber_policy", message="service reason", retryable=False))
+                    )
+                if outer.mode == "stream policy":
+                    event = dict(
+                        type="response.failed",
+                        response=dict(
+                            error=dict(
+                                code="invalid_prompt", reason="cyber_policy", message="service reason", retryable=False
+                            )
+                        ),
+                    )
+                    return self.send(200, b"data: " + json.dumps(event).encode() + b"\n\n", "text/event-stream")
                 if outer.mode == "limit":
                     return self.send(400, dict(error=dict(code="dot_worker_limit", message="refused")))
                 if outer.mode == "stream limit":

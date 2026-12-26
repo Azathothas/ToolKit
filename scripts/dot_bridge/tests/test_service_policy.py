@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 import pytest
 
+from test_round3_core import dispatcher as dispatcher
+
 from dot_bridge import asb
 from dot_bridge.errors import BridgeError
 
@@ -39,8 +41,193 @@ def test_refused_history_is_never_rebuilt(tmp_path, keyed):
     ]
     headers = {"thread-id": "same", **({"idempotency-key": "same"} if keyed else {})}
     try:
-        for _ in range(4):
+        for attempt in range(4):
+            if attempt == 2:
+                h.restart()
             h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "question"}, headers)
         assert len(h.asb.added) == 1
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize("route", ["responses", "messages", "chat/completions"])
+@pytest.mark.parametrize("late", [False, True])
+def test_wire_refusal(tmp_path, route, late):
+    import json
+    from provider_harness import Harness
+    from test_worker_plane import notif
+
+    h = Harness(tmp_path, confirm_wait_seconds=0, fallback_plane="room")
+
+    def script(t, u, _):
+        before = [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="started")] if late else []
+        return [
+            *before,
+            notif(
+                "error",
+                threadId=t,
+                turnId=u,
+                error={"code": "cyber_policy", "message": "service reason"},
+                willRetry=False,
+            ),
+        ]
+
+    h.asb.script = script
+    try:
+        body = (
+            {"input": "question"}
+            if route == "responses"
+            else {"messages": [{"role": "user", "content": "question"}], "max_tokens": 64}
+        )
+        r = h.post("/v1/" + route, dict(body, model="gpt-6.2-sol", stream=True), {"anthropic-version": "2023-06-01"})
+        assert len(h.asb.added) == 1
+        h.bundle.delegates.delegate.assert_not_called()
+        if late:
+            assert r.status_code == 200
+            final = json.loads([s[6:] for s in r.text.splitlines() if s.startswith("data: ")][-1])
+            error = final.get("response", final)["error"]
+            assert error["code"] == "invalid_prompt" and error["reason"] == "cyber_policy"
+        else:
+            assert r.status_code == 400 and r.headers["x-should-retry"] == "false"
+            error = r.json()["error"]
+            assert error["code"] == "cyber_policy"
+        assert error["retryable"] is False and "service reason" in error["message"]
+    finally:
+        h.stop()
+
+
+def test_batch_with_refused_assignment_keeps_service_reason(dispatcher, tmp_path, monkeypatch):
+    import test_default_model as models
+    from test_fix_f import tool, finish_batch
+
+    d, bundle = dispatcher
+    monkeypatch.setattr(models, "ERROR", {"code": "cyber_policy", "message": "service reason"})
+    sent = models.account(d, bundle, tmp_path / "home", models.MODEL)
+    assignments = [
+        dict(name="one", prompt="first", model=models.MODEL),
+        dict(name="two", prompt="second", model=models.SAME_CLASS),
+    ]
+    tool(d, "spawn", name="team", assignments=assignments)
+    finish_batch(d, "team")
+    for name in ("team", "one"):
+        page = tool(d, "result", name=name, turn=1)["structuredContent"]
+        assert page["outcome"] == "refused" and page["retry_safe"] is False
+        assert "service reason" in page["error"] and not page.get("next_call")
+    assert sorted(sent()) == sorted([models.MODEL, models.SAME_CLASS])
+
+
+@pytest.mark.parametrize("action", ["spawn", "send"])
+def test_agent_policy_ends_without_alternative(dispatcher, tmp_path, monkeypatch, action):
+    import test_default_model as models
+    from test_fix_f import tool, finish_batch
+
+    d, bundle = dispatcher
+    monkeypatch.setattr(models, "ERROR", {"code": "cyber_policy", "message": "service reason"})
+    if action == "send":
+        tool(d, "spawn", name="job", prompt="setup")
+        finish_batch(d, "job")
+    submitted = models.account(d, bundle, tmp_path / "home", models.MODEL)
+    before = len(submitted())
+    tool(d, action, name="job", **({"prompt": "question"} if action == "spawn" else {"message": "question"}))
+    turn = 1 if action == "spawn" else 2
+    finish_batch(d, "job", turn)
+    page = tool(d, "result", name="job", turn=turn)["structuredContent"]
+    assert len(submitted()) == before + 1
+    assert page["error_code"] == "cyber_policy" and page["outcome"] == "refused", page
+    assert page["retry_safe"] is False and not page.get("next_call")
+    assert "service reason" in page["error"], page["error"]
+    row = d.team._load(d.team._path("job"))
+    accepted = bundle.asb.added[-1]
+    evidence = {"job": {"thread_id": accepted["thread"], "turn_id": accepted["turn"]}}
+    recovered = d.team._recover_turn(row, turn, {"submission_evidence": evidence}, ["job"])
+    assert recovered["error_code"] == "cyber_policy" and "service reason" in recovered["error"]
+    assert len(submitted()) == before + 1
+
+
+@pytest.mark.parametrize("route", ["responses", "messages", "chat/completions"])
+@pytest.mark.parametrize("late", [False, True])
+def test_room_refusal(tmp_path, route, late, monkeypatch):
+    import json
+    import threading
+
+    import httpx
+    from dot_bridge.delegate import public_error
+    from dot_bridge.errors import PolicyRefusal
+    from test_room_transport import _backend
+    from provider_harness import Harness
+
+    h = Harness(tmp_path, force_plane="room", sse_keepalive_seconds=0.05 if late else 5)
+    opened = threading.Event()
+    start = h.server.RequestHandlerClass._start_sse
+
+    def open_stream(handler, headers):
+        start(handler, headers)
+        opened.set()
+
+    monkeypatch.setattr(h.server.RequestHandlerClass, "_start_sse", open_stream)
+    requests = []
+
+    def service(request):
+        requests.append(request.method)
+        if late:
+            assert opened.wait(3)
+        return httpx.Response(503, json={"error": {"code": "cyberpolicy", "message": "service reason"}})
+
+    backend = _backend(tmp_path, service, room_prepare=False)
+
+    def delegate(prompt, **kwargs):
+        with pytest.raises(PolicyRefusal) as caught:
+            backend.send_message(prompt)
+        code, message = public_error(caught.value)
+        return dict(status="failed", error_code=code, error=message)
+
+    try:
+        h.bundle.delegates.delegate.side_effect = delegate
+        body = (
+            {"input": "question"}
+            if route == "responses"
+            else {"messages": [{"role": "user", "content": "question"}], "max_tokens": 64}
+        )
+        r = h.post("/v1/" + route, dict(body, model="dot:primary", stream=True), {"anthropic-version": "2023-06-01"})
+        h.bundle.delegates.delegate.assert_called_once()
+        assert requests == ["POST"]
+        if late:
+            assert r.status_code == 200
+            event = json.loads([line[6:] for line in r.text.splitlines() if line.startswith("data: ")][-1])
+            error = event.get("response", event)["error"]
+            assert error["code"] == "invalid_prompt" and error["reason"] == "cyber_policy"
+        else:
+            assert r.status_code == 400
+            error = r.json()["error"]
+            assert error["code"] == "cyber_policy"
+        assert error["retryable"] is False and "service reason" in error["message"]
+        assert error["message"].count(PolicyRefusal.message) == 1
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_tool_delivery_policy_never_becomes_turn_lost(tmp_path, keyed):
+    from provider_harness import Harness
+    from test_broken_thread import Service, Client
+
+    h = Harness(tmp_path)
+    try:
+        service = Service(h)
+        service.tool = True
+        client = Client(h, "turn" if keyed else "thread").say()
+        assert client.post() == "ok"
+        call = next(i for i in client.items if i.get("type") == "function_call")
+        client.items.append(dict(type="function_call_output", call_id=call["call_id"], output="ok"))
+        sent = []
+
+        def refuse(*args, **kw):
+            sent.append(1)
+            raise asb._unwrap_asb_error("RespondServerRequest", 400, {"code": "cyber_policy"})
+
+        h.asb.respond_server_request = refuse
+        for _ in range(3):
+            assert client.post() == "cyber_policy"
+        assert sent == [1] and len(service.used) == 1
     finally:
         h.stop()

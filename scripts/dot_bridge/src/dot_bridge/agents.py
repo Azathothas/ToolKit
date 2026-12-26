@@ -68,7 +68,15 @@ from .dots_workers import (
     validate_environment,
     worker_key,
 )
-from .errors import CLOUD_ENV_BUSY_RETRY_S, BridgeError, SignInMissing, ValidationError, redact_text, require_sign_in
+from .errors import (
+    CLOUD_ENV_BUSY_RETRY_S,
+    BridgeError,
+    PolicyRefusal,
+    SignInMissing,
+    ValidationError,
+    redact_text,
+    require_sign_in,
+)
 from .fileio import read_shared
 from .input_files import member_files
 from .registry import process as bridge_env
@@ -1095,6 +1103,8 @@ def _member_status(info, default="completed"):
 
 def _member_error_text(info):
     """A member's error message; batch_aborted names the sibling whose failed start stopped the batch."""
+    if info["error_code"] == "cyber_policy" and info.get("policy_error"):
+        return info["policy_error"]
     if info["error_code"] == "model_unavailable" and info.get("model_error"):
         return info["model_error"]
     if info["error_code"] == "input_upload_failed" and info.get("staging_error"):
@@ -1128,7 +1138,7 @@ QUEUE_EXPIRED = "The queue wait expired before admission."
 def _turn_error(t, advice):
     """A turn's cause is independent of the current delivery decision."""
     code = t.get("error_code")
-    if code == "model_unavailable":
+    if code in ("model_unavailable", "cyber_policy"):
         return t.get("error") or spec_mod.error_text(code)
     if t.get("failed_members") and not t.get("assignment"):
         return f"Every assignment failed ({code})." if t["status"] == "failed" else "Some assignments failed."
@@ -1208,6 +1218,9 @@ def _batch_failure(row, number, parts, settings):
             error = " ".join(dict.fromkeys(_member_error_text(confirmed[m["name"]]) for m in failed))
         elif code != "batch_failed":
             error = f"Every assignment failed ({code}). " + error
+    policy_errors = [_member_error_text(confirmed[m["name"]]) for m in failed if m["error_code"] == "cyber_policy"]
+    if policy_errors:
+        code, error = "cyber_policy", " ".join(dict.fromkeys(policy_errors))
     return dict(
         status=status,
         error_code=code,
@@ -2406,6 +2419,8 @@ class AgentTeam:
 
     @staticmethod
     def _apply_rescue(page, decision, *, number=None, member=None):
+        if page.get("error_code") == "cyber_policy":
+            decision = decisions.policy_guidance()
         decision = AgentTeam._scoped_transfer(decision, number, member)
         for field in (
             "next_call",
@@ -3844,6 +3859,8 @@ class AgentTeam:
                     parts[helper] = getattr(exc, "partial", "")
                     evidence = (getattr(exc, "settings", None) or {}).get("confirmed", {}).get(helper, {})
                     confirmed[helper] = {**evidence, "status": "failed", "error_code": exc.code}
+                    if exc.code == "cyber_policy":
+                        confirmed[helper]["policy_error"] = str(exc)
                     if exc.code == "input_upload_failed":
                         confirmed[helper]["staging_error"] = error_message(exc, exc.code)
                     update("failed", error_code=exc.code, **_routing(one, evidence))
@@ -4007,6 +4024,8 @@ class AgentTeam:
             info.update(
                 route="codex_subagent", model_accepted=outcome["status"] == "completed", effort_evidence="requested"
             )
+            if outcome.get("error_code") == "cyber_policy" and outcome.get("exc"):
+                info["policy_error"] = str(outcome["exc"])
             if outcome.get("artifacts"):
                 info["artifacts"] = outcome["artifacts"]
             if mapping := helper_settings(row, helper).get("model_alias"):
@@ -5123,8 +5142,8 @@ class AgentTeam:
                     cancel_archive = "not_needed"
             except Exception as exc:
                 failure = exc
-                status = "cancelled" if stop.is_set() else "failed"
                 error_code = exc.code if isinstance(exc, BridgeError) else "worker_failed"
+                status = "cancelled" if stop.is_set() and error_code != "cyber_policy" else "failed"
                 settings = getattr(exc, "settings", None)
                 text = getattr(exc, "partial", "") or ""
                 if status == "failed" and not getattr(exc, "limit_fields", None):
@@ -5713,6 +5732,8 @@ class AgentTeam:
             data["usage_partial"] = True
         info = ((t.get("settings") or {}).get("confirmed") or {}).get(member) or {}
         code = t.get("error_code") or info.get("error_code")
+        if code == "cyber_policy":
+            return {**data, **decisions.policy_guidance()}
         state = _terminal_state(row, t, member, dict(info, diagnostics=data), waited, code, admission_action(data))
         if state:
             data["terminal_state"] = state
@@ -6681,7 +6702,12 @@ class AgentTeam:
                     thread, remote, images=images, propagate_error=True, verify_history=True
                 )
                 if found:
-                    status, text, duration, _ = found
+                    status, text, duration, error = found
+                    if status == "failed":
+                        from .asb import _policy_refusal
+
+                        if refusal := _policy_refusal(error):
+                            raise refusal
                     info = {"status": status, "diagnostics": {"submission": "admitted", "remote_turn_created": True}}
                     if status == "running":
                         if time.time() < deadline:
@@ -6699,6 +6725,8 @@ class AgentTeam:
                         info["duration_ms"] = duration
                     info["recovered"] = True
                     return text, info
+            except PolicyRefusal:
+                raise
             except Exception as exc:
                 if not evidence.get("state") and isinstance(exc, BridgeError) and exc.code == "stream_lost":
                     # Preserve the 0.1.4 failure contract for legacy Codex records.
@@ -6741,7 +6769,17 @@ class AgentTeam:
                 confirmed[h] = known[h]
                 parts[h] = (previous.get("parts") or {}).get(h, previous.get("text") or "")
             else:
-                parts[h], confirmed[h] = self._recover_member(row, number, h, evidence.get(h, {}))
+                try:
+                    parts[h], confirmed[h] = self._recover_member(row, number, h, evidence.get(h, {}))
+                except PolicyRefusal as exc:
+                    parts[h] = ""
+                    confirmed[h] = dict(
+                        status="failed",
+                        error_code=exc.code,
+                        policy_error=str(exc),
+                        recovered=True,
+                        diagnostics=dict(retry_safe=False, retryable=False),
+                    )
                 if confirmed[h].get("recovered") or evidence.get(h, {}).get("confirmed"):
                     for field in (
                         "model",
@@ -6810,6 +6848,8 @@ class AgentTeam:
                 error_code=info.get("error_code"),
                 diagnostics=info.get("diagnostics", {}),
             )
+            if info.get("policy_error"):
+                record["error"] = info["policy_error"]
             if info.get("duration_ms") is not None:
                 record["duration_ms"] = info["duration_ms"]
         else:

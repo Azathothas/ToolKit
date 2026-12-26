@@ -365,6 +365,9 @@ def observations(row, store):
             plan = row.get("captures", {}).get(key, {}).get(h, {})
             text_outputs = row.get("text_outputs", {}).get(key, {}).get(h, [])
             item = dict(name=h, turn=number)
+            if code == "cyber_policy":
+                yield dict(item, policy_refused=latest[h] == number)
+                continue
             body = answer(t, h)
             cancelled = t.get("outcome") == "cancelled_by_request" or info.get("outcome") == "cancelled_by_request"
             unsent = (

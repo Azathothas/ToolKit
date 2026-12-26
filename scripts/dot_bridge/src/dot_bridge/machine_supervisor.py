@@ -34,6 +34,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from .errors import PolicyRefusal, redact_text
 from .fileio import atomic_write_text
 from .machine_link import (
     BOOT,
@@ -472,6 +473,22 @@ class Supervisor:
             async with self.slots.setdefault(name, asyncio.Semaphore(MAX_REQUESTS)):
                 await self.pace(name)
                 self.authorize(name, asked["token"])  # The machine can be removed while its request waits.
+                if asked["turn"] and asked["method"] == "POST":
+                    previous = read_json(outcome_path(self.root, name, asked["turn"]))
+                    if previous.get("code") == PolicyRefusal.code:
+                        answered = True
+                        await self.reply(
+                            writer,
+                            400,
+                            dict(
+                                error=dict(
+                                    code=PolicyRefusal.code,
+                                    retryable=False,
+                                    message=previous.get("message") or PolicyRefusal.message,
+                                )
+                            ),
+                        )
+                        return
                 way = await self.gateway.connect()
                 answered = True
                 await self.relay(name, asked, way, reader, writer)
@@ -546,24 +563,28 @@ class Supervisor:
         status = int(start.split(b" ")[1])
         lines = [f"{key}: {value}" for key, value in pairs if key not in ("connection", "keep-alive")]
         writer.write(start + b"\r\n" + "\r\n".join([*lines, "connection: close"]).encode("latin-1") + b"\r\n\r\n")
-        code, line = None, b""
+        failure, line = None, b""
         stream = "event-stream" in headers.get("content-type", "")
         while data := await far.read(1 << 16):
-            writer.write(data)
-            await writer.drain()
             if status >= 400:
                 line = (line + data)[: 1 << 18]
-            if status >= 400 or not stream:
-                continue
-            # Only the typed end of a turn counts here, never the words of the model.
-            *full, line = (line + data).split(b"\n")
-            line = line if len(line) < 1 << 18 else b""
-            for item in full:
-                if item.startswith(b"data:") and b"error" in item:
-                    code = self.failure(item[5:]) or code
-        if status >= 400:
-            code = self.failure(line, whole=True) or f"http_{status}"
-        self.note(name, turn, status, code, headers.get("retry-after"))
+                failure = self.failure(line, whole=True)
+            elif stream:
+                # Only a typed terminal event can refuse a turn.
+                *full, line = (line + data).split(b"\n")
+                line = line if len(line) < 1 << 18 else b""
+                for item in full:
+                    if item.startswith(b"data:") and b"error" in item:
+                        failure = self.failure(item[5:]) or failure
+            if failure and failure[0] == PolicyRefusal.code:
+                # Publish before the client sees the refusal and can send another request.
+                self.note(name, turn, status, failure[0], None, failure[1])
+            writer.write(data)
+            await writer.drain()
+        if status >= 400 and not failure:
+            failure = (f"http_{status}", None)
+        code, message = failure or (None, None)
+        self.note(name, turn, status, code, headers.get("retry-after"), message)
 
     @staticmethod
     def failure(raw, whole=False):
@@ -573,17 +594,24 @@ class Supervisor:
                 return None
             error = data.get("error") or (data.get("response") or {}).get("error") or {}
             code = error.get("code") or error.get("type")
-            return code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"
+            if code == PolicyRefusal.code or (code == "invalid_prompt" and error.get("reason") == PolicyRefusal.code):
+                reason = error.get("message")
+                reason = redact_text(reason)[:1000] if isinstance(reason, str) else ""
+                message = reason if reason.startswith(PolicyRefusal.message) else str(PolicyRefusal(reason))
+                return PolicyRefusal.code, message
+            return (code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"), None
         except (ValueError, AttributeError):
             return None
 
-    def note(self, name, turn, status, code, retry_after):
+    def note(self, name, turn, status, code, retry_after, message=None):
         """The last typed refusal of a turn. A later success clears it. A machine cannot fill the disk with them."""
         if not turn:
             return
         path = outcome_path(self.root, name, turn)
         notes = self.notes.setdefault(name, collections.OrderedDict())
         try:
+            if read_json(path).get("code") == PolicyRefusal.code:
+                return
             if code is None:
                 notes.pop(path, None)
                 path.unlink(missing_ok=True)
@@ -593,6 +621,8 @@ class Supervisor:
             if len(notes) > MAX_NOTES:
                 notes.popitem(last=False)[0].unlink(missing_ok=True)
             row = dict(at=time.time(), status=status, code=code, retry_after=retry_after)
+            if message:
+                row["message"] = message
             atomic_write_text(path, json.dumps(row), private=True)
         except OSError as exc:
             log.warning("outcome reason=%s", type(exc).__name__)

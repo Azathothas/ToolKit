@@ -422,6 +422,8 @@ class MachineWorkers:
         with self.edit(row["name"], row["id"]) as box:
             row = box["row"]
             now = next(item for item in row["turns"] if item["id"] == turn["id"])
+            if now.get("error_code") == "cyber_policy":
+                return self.page(row, now)
             if refused := now.get("submission") == "not_submitted":
                 # The caller learns it here, so no failed turn and no used name stays behind.
                 row["turns"].remove(now)
@@ -542,6 +544,12 @@ class MachineWorkers:
         turn.update(usage=now.get("usage"), exit_code=now.get("exit_code"), answer_bytes=now.get("answer_bytes", 0))
         ended = now.get("ended_at")
         state = now["state"]
+        seen = read_json(self._note(row, turn))
+        if seen.get("code") == "cyber_policy":
+            self._finish(
+                turn, "failed", "cyber_policy", seen.get("message") or agent_spec.error_text("cyber_policy"), ended
+            )
+            return
         if state == "interrupted":
             self._finish(turn, "interrupted", "interrupted", self._text("interrupted", row), ended)
         elif state == "stopped":
@@ -553,15 +561,14 @@ class MachineWorkers:
         elif now.get("terminal") == "completed" and now.get("exit_code") == 0:
             self._finish(turn, "completed", None, None, ended)
         else:
-            self._finish(turn, "failed", *self._cause(row, turn, now), ended)
+            self._finish(turn, "failed", *self._cause(row, turn, now, seen), ended)
         self._note(row, turn).unlink(missing_ok=True)
 
     def _note(self, row, turn):
         return outcome_path(machines.folder(self.home), row["machine"], turn["id"])
 
-    def _cause(self, row, turn, now):
+    def _cause(self, row, turn, now, seen):
         """The code comes from the gateway's typed refusal of this turn, never from the words of an answer."""
-        seen = read_json(self._note(row, turn))
         code = seen.get("code")
         if code == dot_limits.WORKER:
             health = dot_limits.health(self.home)
@@ -791,7 +798,9 @@ class MachineWorkers:
             page["usage_total"] = turn["usage"]
         if turn.get("answer_bytes", 0) > min(ANSWER_CAP, len(text.encode())):
             page["answer_cut"] = f"The answer has {turn['answer_bytes']} bytes. The whole file is on the machine."
-        if turn.get("error"):
+        if turn.get("error_code") == "cyber_policy":
+            page.update(outcome="refused", retry_safe=False, retryable=False)
+        elif turn.get("error"):
             lost = turn["error_code"] == "worker_lost"
             page["suggested_action"] = (
                 "Call worker_close, then worker_spawn." if lost else "Continue the same conversation with worker_send."

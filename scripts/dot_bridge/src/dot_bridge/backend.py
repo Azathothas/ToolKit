@@ -704,6 +704,14 @@ class DotsBackendClient:
 
             self._capture_codex_headers(resp.headers)
 
+            if resp.status_code >= 400:
+                from .asb import _policy_refusal
+
+                body = _json_or_none(resp)
+                if isinstance(body, dict):
+                    for field in (body.get("error"), body.get("detail"), body):
+                        if refusal := _policy_refusal(field):
+                            raise refusal
             if room_call and resp.status_code == 403 and _server_detail_code(_json_or_none(resp)) in ROOM_ERROR_CODES:
                 record_failure(self.auth, "room_forbidden")
                 raise room_error_from_response(403, _json_or_none(resp))

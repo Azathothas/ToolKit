@@ -3297,7 +3297,7 @@ class WorkerBridge:
         try:
             session = self._saved_worker(st, binding, req, plane, environment, saved)
         except BridgeError as exc:
-            if replay.transport_failure(exc) or exc.code == "conversation_conflict":
+            if isinstance(exc, PolicyRefusal) or replay.transport_failure(exc) or exc.code == "conversation_conflict":
                 raise
             receipt.answered()
             if exc.code != "busy":
@@ -3375,6 +3375,8 @@ class WorkerBridge:
                 if status != "in_progress" or now >= last_check:
                     break
                 check_at = min(time.monotonic() + 5, last_check)
+            if getattr(live, "error_code", None) == PolicyRefusal.code:
+                raise live.upstream_error or PolicyRefusal()
             if status != "completed" and self._turn_failed(st, live, saved):
                 # The turn ended around a lost tool delivery. Its thread may lack the result.
                 raise TurnLost()
@@ -3915,6 +3917,8 @@ class WorkerBridge:
                 handle = session.start_turn(
                     text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
                 )
+        except PolicyRefusal:
+            raise
         except BridgeError as exc:
             if isinstance(exc, AsbRpcError) and req.receipt and req.receipt.data.get("phase") == "dispatching":
                 exc.method = exc.method or RPC_METHODS["ADD_USER_MESSAGE"]

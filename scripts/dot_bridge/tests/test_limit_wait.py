@@ -826,3 +826,30 @@ def test_due_check_skips_a_member_that_recovered_before_dispatch(tmp_path, monke
 
     monkeypatch.setattr(worker_plane, "probe_worker", lambda *args, **kwargs: pytest.fail("unneeded turn"))
     assert limit_wait.probe(SimpleNamespace(home=tmp_path), "model") == "skipped"
+
+
+@pytest.mark.parametrize("admission", [True, False])
+def test_policy_refusal_keeps_the_pool_member_and_never_waits(h, clock, monkeypatch, tmp_path, admission):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    error = {"code": "cyber_policy", "message": "service reason"}
+    calls = []
+    if admission:
+
+        def refuse(*args, **kw):
+            calls.append(1)
+            raise _unwrap_asb_error(RPC_METHODS["ADD_USER_MESSAGE"], 429, error)
+
+        h.asb.add_user_message = refuse
+    else:
+
+        def refuse(thread, turn):
+            calls.append(1)
+            return [notif("error", threadId=thread, turnId=turn, error=error, willRetry=False)]
+
+        h.service.refuse = refuse
+        limited.update(a=True, b=True)
+    for _ in range(2):
+        reply = h.post(PATH, SIMPLE, {"idempotency-key": "refused", "thread-id": "same"})
+        assert reply.status_code == 400 and reply.json()["error"]["code"] == "cyber_policy", reply.text
+    assert calls == [1] and len(served) <= 1
+    assert not waits(h).get("waiting")

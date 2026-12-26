@@ -25,6 +25,7 @@ from pathlib import Path
 from .capabilities import INDEX
 from .cloud_env import TOOL_OUTPUT_NOTE
 from .distribution import resource
+from .errors import PolicyRefusal
 from .result_files import MAX_RESULT_FILE_BYTES
 
 # --- defaults ---
@@ -162,6 +163,7 @@ ENV_DRAFT_HINT = "A separate draft slot may be free for direct commands. Try dot
 # Every error_code a worker_* tool returns. Results show these messages instead of server text (which can
 # name internal paths). A code not listed gets UNLISTED_MESSAGE, which still names the code.
 ERROR_CODES: dict[str, str] = {
+    PolicyRefusal.code: PolicyRefusal.message,
     # credits and backends
     "codex_credits_disabled": "backend=codex spends Codex credits, which this server does not allow. Use "
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
@@ -315,6 +317,7 @@ OWN_MESSAGE_CODES = frozenset(
         "execution_deadline",
         "validation_error",
         "unsupported_effort",
+        PolicyRefusal.code,
         "model_unavailable",
         "unsupported_service_tier",
         "name_in_use",

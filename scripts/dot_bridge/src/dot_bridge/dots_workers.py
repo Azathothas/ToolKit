@@ -25,6 +25,7 @@ from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_toke
 from .arguments import assignment_setting, check_assignment_names
 from .asb import (
     WorkerStartup,
+    _policy_refusal,
     _validate_context_window,
     known_efforts,
     max_context_window,
@@ -32,7 +33,7 @@ from .asb import (
     rejected_before_commit,
     retry_rpc,
 )
-from .errors import BridgeError, ModelUnavailableError, ValidationError
+from .errors import BridgeError, ModelUnavailableError, PolicyRefusal, ValidationError
 from .model_health import refused_empty_turn
 from .room_outcome import TurnEvidence
 from .sessions import _utc_now_iso
@@ -409,9 +410,13 @@ def settled(session, handle, stop) -> bool:
         try:
             with request_deadline(end):
                 found = session.pool.asb._try_recover_completed_turn(session.thread_id, turn_id, propagate_error=True)
+        except PolicyRefusal:
+            raise
         except (BridgeError, OSError, httpx.TransportError):
             found = None
         if found and found[0] == "failed":
+            if refusal := _policy_refusal(found[3]):
+                raise refusal
             return True
         if (found and found[0] != "running") or time.monotonic() >= end or stop.wait(0.5):
             return False
@@ -836,8 +841,10 @@ def _receipt(row, name, startup, code=None, exc=None):
                 fork_cleanup_pending=True,
                 retry_after_ms=max(1000, data.get("retry_after_ms") or 0),
             )
-        safe = data["submission"] == "rejected" and (
-            archive not in ("failed", "unknown") or data.get("fork_cleanup_pending") is True
+        safe = (
+            code != "cyber_policy"
+            and data["submission"] == "rejected"
+            and (archive not in ("failed", "unknown") or data.get("fork_cleanup_pending") is True)
         )
         retryable = safe and code in RETRYABLE_START_CODES
         data.update(
@@ -1625,6 +1632,9 @@ def run_dot_workers(
             observe(None, None, confirmed_update=(name, "model_finished", details))
             if activity:
                 activity(name, "status", "model completed, collecting result")
+        if handle.error_code == "cyber_policy":
+            outcomes[name] = dict(status="failed", error_code=handle.error_code, text=handle.partial_text or "")
+            return
         if (steered_at_boundary or stop.is_set()) and handle.status != "completed":
             outcomes[name] = {
                 "status": "cancelled",
@@ -1701,6 +1711,8 @@ def run_dot_workers(
         )
         if outcome.get("text_complete") is False:
             info["partial"] = bool(outcome["text"])
+        if info.get("error_code") == "cyber_policy" and startups[name].cause:
+            info["policy_error"] = str(startups[name].cause)
         if info.get("error_code") == "model_unavailable" and startups[name].cause:
             info["model_error"] = str(startups[name].cause)
         info.update({k: outcome[k] for k in ("cause", "retry_after_s") if outcome.get(k)})
@@ -1865,6 +1877,7 @@ def run_dot_workers(
             "status": stages[name],
             "error_code": diagnostics[name]["error_code"],
             "completed_at": outcomes[name]["completed_at"],
+            **({"policy_error": str(isolated[name])} if diagnostics[name]["error_code"] == "cyber_policy" else {}),
             **({"model_error": str(isolated[name])} if diagnostics[name]["error_code"] == "model_unavailable" else {}),
             "diagnostics": diagnostics[name],
         }

@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import itertools
 import json
+from itertools import chain
 import logging
 import math
 import re
@@ -239,8 +240,15 @@ class _GenerationTimeout(_GenerationFailed):
     code = "timeout_error"
 
 
+def _check_room_policy(res):
+    if res.get("error_code") == PolicyRefusal.code:
+        reason = redact_text(str(res.get("error") or ""))
+        raise PolicyRefusal(reason.removeprefix(PolicyRefusal.message).removeprefix(" Service reason: "))
+
+
 def _room_text_or_raise(res: dict[str, Any]) -> str:
     """A room result's text, or the typed failure. `complete: false` is a failure, never an answer."""
+    _check_room_policy(res)
     if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
         raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
     status = res.get("status")
@@ -264,6 +272,7 @@ _CLIENT_ERROR_CODES = {
 }
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
+    PolicyRefusal.code: 400,
     dot_limits.DAILY: 429,
     "dot_worker_limit": 400,
     "model_unavailable": 400,
@@ -350,6 +359,9 @@ def _rpc_message(fields):
 
 
 def _worker_failure(ex, code, message, headers, *, pooled=False):
+    if code == PolicyRefusal.code:
+        cause = getattr(ex.handle, "upstream_error", None)
+        return str(cause or message or PolicyRefusal()), {"retryable": False, "reason": code}
     if code == "turn_timeout":
         return message, {}
     if code == "model_unavailable":
@@ -1562,7 +1574,7 @@ def create_http_server(
         ) -> None:
             if self._local_wire:
                 self._log_local(self._wire_status(status, self._pool_error), err_code or err_type)
-            if self._rpc and self._pool_error and err_code != "model_unavailable":
+            if self._rpc and self._pool_error and err_code not in ("model_unavailable", PolicyRefusal.code):
                 if (
                     err_code in (dot_limits.WORKER, dot_limits.DAILY)
                     or self._pool_error.reason
@@ -1594,7 +1606,7 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
-                if err_code in (dot_limits.WORKER, "model_unavailable"):
+                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code):
                     body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
@@ -1633,7 +1645,7 @@ def create_http_server(
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
-            if self._limit and self._stream_started:
+            if self._stream_started and (self._limit or exc.code == PolicyRefusal.code and self._held_writer):
                 self._write_held_error(exc)
                 return
             if self._held_writer is not None:
@@ -1656,7 +1668,11 @@ def create_http_server(
             if isinstance(retry_after, (int, float)) and retry_after > 0:
                 extra["Retry-After"] = str(max(1, math.ceil(retry_after)))
             status = _status_for(exc)
-            if exc.code == dot_limits.WORKER:
+            if exc.code == PolicyRefusal.code:
+                self._send_error(
+                    400, str(exc), err_code=exc.code, limit_fields={"retryable": False}, extra_headers=extra
+                )
+            elif exc.code == dot_limits.WORKER:
                 fields = _limit_fields(exc, extra)
                 self._send_error(
                     400,
@@ -3211,9 +3227,12 @@ def create_http_server(
                 fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
                 message = dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=bool(state.dot_pool))
                 message = limit_wait.over_text(self._limit, message)
+            if code == PolicyRefusal.code:
+                fields.update(reason=code, retryable=False)
+            wire_code = "invalid_prompt" if code == PolicyRefusal.code else code
             if self._route == _Route.MESSAGES:
                 body = anthropic.error_response(self._wire_status(status, exc), message)
-                body["error"].update(fields, code=code)
+                body["error"].update(fields, code=wire_code)
                 self._write_sse(json.dumps(body), event="error")
             elif self._held_writer:
                 # The coding client repeats every code of a failed response, except a few. This one is final
@@ -3224,7 +3243,7 @@ def create_http_server(
                 for kind, data in events:
                     self._held_writer.emit(kind, data)
             else:
-                self._write_sse(json.dumps({"error": {"message": message, "type": code, "code": code, **fields}}))
+                self._write_sse(json.dumps({"error": {"message": message, "type": code, "code": wire_code, **fields}}))
 
         def _generate(self, principal, body, *, wire):
             started = time.monotonic()
@@ -4266,10 +4285,14 @@ def create_http_server(
                 log["reason"] = refusal_reason(exc)
                 failure = _for_client(exc)
                 status = self._wire_status(_status_for(failure), failure)
-                client_gone = failure.code != "model_unavailable"
+                client_gone = failure.code not in ("model_unavailable", PolicyRefusal.code)
                 if candidate := unrun_alternative(exc):
                     return candidate
-                if not self._stream_started or self._limit:
+                if self._stream_started and failure.code == PolicyRefusal.code:
+                    if self._opened:
+                        self._held_encoder, self._held_writer = self._opened
+                    self._write_held_error(failure)
+                elif not self._stream_started or self._limit:
                     self._send_classified_error(failure, extra)
                 elif req.wire == "messages":
                     message = _rpc_message(self._rpc) if self._rpc else "Message interrupted. Check the prior result."
@@ -4376,6 +4399,9 @@ def create_http_server(
                     ex.recovery = "reader_timeout"
                     ex.abandon()
                     raise ConnectionAbortedError
+                if out.kind == "end" and out.code == PolicyRefusal.code and not self._stream_started:
+                    cause = getattr(ex.handle, "upstream_error", None)
+                    raise cause if isinstance(cause, PolicyRefusal) else BridgeError(out.message, code=out.code)
                 if out.kind == "end" and out.code == "turn_timeout":
                     out = replace(out, message=worker_timeout_message(config.worker_turn_timeout_s))
                 if (
@@ -4475,7 +4501,8 @@ def create_http_server(
                             hdrs.setdefault("Retry-After", "2")
                         message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
                         failed = (code, message)
-                        events, result = enc.failed(*failed, provider_usage(usage))
+                        terminal_code = "invalid_prompt" if code == PolicyRefusal.code else code
+                        events, result = enc.failed(terminal_code, message, provider_usage(usage))
                         result["error"].update(fields)
                 if writer is not None:
                     for kind, data in events:
@@ -4498,19 +4525,34 @@ def create_http_server(
                     self._send_json(200, result, hdrs)
             return usage
 
+        def _start_outputs(self, ex, req, hdrs, send):
+            outputs = self._outputs(ex, await_headers=req.stream)
+            if req.stream:
+                first = next(outputs)
+                send(self._start_sse, hdrs)
+                return chain((first,), outputs)
+            return outputs
+
         def _respond_messages(self, ex, req, hdrs):
             enc = anthropic.MessagesEncoder(self._messages, ex.response_id, reasoning=config.reasoning_summaries)
             receipt = req.receipt
             send = receipt.send if receipt else _send_direct
-            if req.stream:
-                send(self._start_sse, hdrs)
+            outputs = self._start_outputs(ex, req, hdrs, send)
             try:
-                for event in enc.events(self._outputs(ex)):
+                for event in enc.events(outputs):
                     if event["type"] == "error":
                         ex.error_code = enc.error_code
                         ex.final_status = "failed"
                         if enc.error_code == "turn_timeout":
                             event["error"]["message"] = worker_timeout_message(config.worker_turn_timeout_s)
+                        elif enc.error_code == PolicyRefusal.code:
+                            message, fields = _worker_failure(ex, enc.error_code, None, hdrs)
+                            event["error"].update(
+                                type="invalid_request_error",
+                                code="invalid_prompt" if req.stream else enc.error_code,
+                                message=message,
+                                **fields,
+                            )
                         elif enc.error_code == "model_unavailable":
                             event["error"].update(type="invalid_request_error", code=enc.error_code, retryable=False)
                         elif enc.error_code in GATEWAY_SIGN_IN_TEXT:
@@ -4544,6 +4586,9 @@ def create_http_server(
             if not req.stream:
                 if enc.error:
                     status = {"rate_limit_error": 429, "overloaded_error": 529}.get(enc.error["error"]["type"], 500)
+                    if enc.error_code == PolicyRefusal.code:
+                        status = 400
+                        hdrs["X-Should-Retry"] = "false"
                     if enc.error_code == dot_limits.WORKER:
                         status = 400
                         hdrs["X-Should-Retry"] = "false"
@@ -4559,11 +4604,10 @@ def create_http_server(
             enc = ChatEncoder(ex.response_id, req.model, artifacts=req.artifacts)
             include_usage = req.include_usage
             send = req.receipt.send if req.receipt else _send_direct
-            if req.stream:
-                send(self._start_sse, hdrs)
+            outputs = self._start_outputs(ex, req, hdrs, send)
             usage: dict[str, Any] = {}
             failed: tuple[str, str] | None = None
-            for out in self._outputs(ex):
+            for out in outputs:
                 chunks: list[dict[str, Any]] = []
                 if out.kind == "keepalive":
                     if req.stream:
@@ -4610,7 +4654,16 @@ def create_http_server(
             if req.stream:
                 if failed is not None:
                     self._write_sse(
-                        json.dumps({"error": {"message": failed[1], "type": failed[0], "code": failed[0], **fields}})
+                        json.dumps(
+                            {
+                                "error": {
+                                    "message": failed[1],
+                                    "type": failed[0],
+                                    "code": "invalid_prompt" if failed[0] == PolicyRefusal.code else failed[0],
+                                    **fields,
+                                }
+                            }
+                        )
                     )
                 else:
                     if req.receipt and self._output_items is not None:
@@ -4689,6 +4742,7 @@ def create_http_server(
                     log.update(fallback_from=source, fallback_reason=reason)
                 if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
                     raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
+                _check_room_policy(res)
                 _require_completed(res.get("status"), res.get("error"))
                 return str(res.get("text") or ""), model, dict(res.get("usage") or {})
             res = bundle.delegates.delegate(
@@ -4824,14 +4878,20 @@ def create_http_server(
             writer = _SseWriter(self) if req.stream else None
             status = 200
             error_code: str | None = None
+
+            def open_room_stream():
+                if writer is None or self._stream_started:
+                    return
+                self._start_sse(hdrs)
+                if req.wire == "responses":
+                    writer.emit("response.created", {"response": enc.base()})
+                    writer.emit("response.in_progress", {"response": enc.base()})
+
             try:
                 if writer is not None:
-                    self._start_sse(hdrs)
-                    if req.wire == "responses":
-                        writer.emit("response.created", {"response": enc.base()})
-                        writer.emit("response.in_progress", {"response": enc.base()})
 
                     def heartbeat():
+                        open_room_stream()
                         if req.wire == "responses":
                             writer.emit("response.in_progress", {"response": enc.base()})
                         elif req.wire == "messages":
@@ -4869,6 +4929,7 @@ def create_http_server(
                 done_ev.set()
                 if ka_thread is not None:
                     ka_thread.join()
+                open_room_stream()
                 enc.model = chat.model = label
                 items = turn.outputs(text, f"msg_{secrets.token_hex(10)}")
                 item = items[0]
@@ -4933,20 +4994,33 @@ def create_http_server(
                 log.update(self._rpc)
                 exc = _for_client(exc)
                 error_code = exc.code
-                if writer is None:
+                if writer is None or (exc.code == PolicyRefusal.code and not self._stream_started):
                     status = self._wire_status(_status_for(exc), exc)
                     self._send_classified_error(exc, hdrs)
                     return
-                message = _rpc_message(self._rpc) if self._rpc else redact_text(str(exc))
+                open_room_stream()
+                message = (
+                    _rpc_message(self._rpc) if self._rpc and exc.code != PolicyRefusal.code else redact_text(str(exc))
+                )
+                code = _client_error_code(exc.code, log["plane"])
+                fields = {}
+                if exc.code == PolicyRefusal.code:
+                    code, fields = "invalid_prompt", {"reason": exc.code, "retryable": False}
                 try:
                     if req.wire == "responses":
-                        events, _ = enc.failed(_client_error_code(exc.code, log["plane"]), message)
+                        events, result = enc.failed(code, message)
+                        result["error"].update(fields)
                         for kind, data in events:
                             writer.emit(kind, data)
                     elif req.wire == "messages":
-                        self._write_sse(json.dumps(anthropic.error_response(_status_for(exc), message)), event="error")
+                        event = anthropic.error_response(_status_for(exc), message)
+                        if fields:
+                            event["error"].update(code=code, **fields)
+                        self._write_sse(json.dumps(event), event="error")
                     else:
-                        self._write_sse(json.dumps({"error": {"message": message, "type": exc.code, "code": exc.code}}))
+                        self._write_sse(
+                            json.dumps({"error": {"message": message, "type": exc.code, "code": code, **fields}})
+                        )
                 except OSError:
                     pass
             finally:

@@ -82,6 +82,8 @@ def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, 
         # Local validation and lifecycle failures carry specific corrective instructions.
         message = str(exc)
     payload: dict[str, Any] = {"error": message, "code": code, "error_code": code}
+    if code == "cyber_policy":
+        return dict(payload, error=str(exc), retryable=False, retry_safe=False, outcome="refused")
     if code == dot_limits.DAILY:
         payload.update(error=dot_limits.DAILY_MESSAGE, source="server_notice")
     if code in (dot_limits.WORKER, "usage_limit_exceeded"):

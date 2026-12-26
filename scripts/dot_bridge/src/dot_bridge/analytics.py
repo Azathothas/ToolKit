@@ -433,7 +433,7 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
         upstream += " RPC " + rpc
     # Local validation messages can contain entire caller-supplied values.
     detail = upstream_detail(exc) if exc and upstream != "local" else safe_detail(getattr(exc, "code", code))
-    if isinstance(exc, ValidationError):
+    if code == "cyber_policy" or isinstance(exc, ValidationError):
         detail = safe_detail(code)
     elif isinstance(exc, ModelUnavailableError):
         detail = safe_detail(exc.reason)
@@ -456,6 +456,10 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
 
 def action_for(data):
     code = data.get("error_code")
+    if code == "cyber_policy":
+        from .errors import PolicyRefusal
+
+        return PolicyRefusal.message
     if data.get("remote_archive") == "failed":
         return "Retry worker_close to confirm cleanup before resubmitting."
     if data.get("remote_archive") == "unknown" or (
