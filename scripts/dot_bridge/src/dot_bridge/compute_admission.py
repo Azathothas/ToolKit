@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from filelock import Timeout
 
 from . import (
+    compute_draft,
     compute_keys,
     compute_lifecycle,
     compute_machine,
@@ -592,6 +593,27 @@ TIMER_DOWN = (
 )
 
 
+UNFINISHED = "All checks pass now, but the start was never finished"
+
+
+def unfinished(row, name):
+    """A start that ended only because no visit of the lease timer came: what to say about it, or None. Nobody can log
+    in to that machine, and the timer renews no start that was never admitted."""
+    member = row["compute"]
+    # Its checks are those of the machine before a restart.
+    other = any(member.get(key) for key in ("admitted_at", "replaced", "restart"))
+    if member.get("admission") != "incomplete" or other:
+        return None
+    checks = {**member.get("checks", {}), "R8": timer_check(member, row)}
+    if not all(checks.get(key, {}).get("ok") for key in core_names(member)) or not guest_checks_pass(member, checks):
+        return None
+    end = compute_draft.own_end(member.get("grant"))
+    return (
+        f"{UNFINISHED}. Nobody can log in, and nothing renews the machine: it ends {end}. Run dot_bridge compute up "
+        f"--resume {name}."
+    )
+
+
 def derive(manager, worker, row):
     member = row["compute"]
     out = compute_lifecycle.projection(manager.home, worker, row)
@@ -702,6 +724,8 @@ def derive(manager, worker, row):
                 error_class=causes[0]["error_class"],
                 detail=", ".join(f"{cause['check']} ({cause['detail']})" for cause in causes),
             )
+        elif unfinished(row, worker):
+            out["detail"] = f"{UNFINISHED}."
     return out
 
 

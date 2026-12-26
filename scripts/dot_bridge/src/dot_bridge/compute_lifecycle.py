@@ -217,11 +217,18 @@ def is_kept(row, now):
 RENEWED = "renewed by itself until "
 
 
+def promised(row):
+    """`kept_until`, if the timer does it: it renews no start that was never admitted, whatever was asked for."""
+    from .compute_admission import was_admitted
+
+    return kept_until(row) if "admission" not in row["compute"] or was_admitted(row) else None
+
+
 def lifetime_text(row, grant, now):
     """`kept until TIME` or `expires in 2 h 5 min`, for people. A grant that is shorter than the request is renewed."""
     from .compute_admission import was_admitted
 
-    until = kept_until(row)
+    until = promised(row)
     if until == FOREVER:
         return "kept until you turn it off"
     if until is not None and until > max(now, grant):
@@ -937,6 +944,7 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_admission import unfinished
     from .compute_maintenance import held
     from .compute_platform import shown_routes
     from .compute_platform import warnings as route_warnings
@@ -968,7 +976,7 @@ def projection(home, worker, row):
         now = time.time()
         out.update(lifetime(row["create_at"], member["ttl_seconds"], member["grant"], now))
         out["lifetime"] = lifetime_text(row, deadline, now)
-        if (until := kept_until(row)) is not None and until > now:
+        if (until := promised(row)) is not None and until > now:
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now):
             out["warning"] = warning
@@ -995,7 +1003,7 @@ def projection(home, worker, row):
     out["routes"] = shown_routes(member)
     if compute_switch.is_off(home):
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
-    if text := held(home, row, out["name"] or worker):
+    if text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), text)))
     if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))

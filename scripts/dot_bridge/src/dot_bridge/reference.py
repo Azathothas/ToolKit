@@ -2325,7 +2325,8 @@ The service grant alone ends a lease; the requested `--ttl` never does. Status a
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
 
 The timer does not renew a start that never passed its checks. That machine ends with its first grant, and the report
-of the start says when.
+of the start says when. If only the timer was missing, `compute status` and `list` say that all checks pass now. Then
+`compute up --resume NAME` finishes the start.
 
 The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
