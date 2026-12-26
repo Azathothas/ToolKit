@@ -5,6 +5,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -15,6 +16,7 @@ from dot_bridge import compute_guest as guest
 from dot_bridge.cloud_env import ARGUMENT_BYTES as LIMIT
 from dot_bridge.cloud_env import COMMAND_BYTES, EnvService, check_command
 from dot_bridge.errors import CommandTooLong
+from dot_bridge.guest_kit import stage
 
 posix = pytest.mark.skipif(sys.platform != "linux", reason="The limit is one of Linux.")
 
@@ -87,6 +89,30 @@ def test_a_kit_file_that_changed_on_its_way_is_refused(machine, monkeypatch):
     with pytest.raises(guest.BridgeError, match="incomplete guest kit"):
         guest.prepare(machine.m, HANDLE, machine.row, "podnet")
     assert not (machine.workspace / HANDLE).exists()
+
+
+class OtherPython:
+    """Another version of Python can have another compressor, so its packed bytes and their length differ."""
+
+    def __init__(self, level):
+        self.level, self.error = level, zlib.error
+
+    def compress(self, data, level):
+        return zlib.compress(data, self.level)
+
+
+@pytest.mark.parametrize("level", [0, 1, 6])
+def test_another_compressor_gives_the_same_kit(monkeypatch, level):
+    files, known, usual = guest.payload(), guest.known_digests({}), guest.packed_kit(None, None)
+    monkeypatch.setattr(guest, "zlib", OtherPython(level))
+    written = []
+    service = Mock(write_file=lambda environment, path, data: written.append(data))
+    kit = guest.packed_kit(Mock(service=service), {"environment_id": "env"})
+    assert kit != usual and guest.known_digests({}) == known
+    # Without any compression it is too long for an argument, and goes through the file by itself.
+    assert kit.startswith("file:") is bool(written) is (level == 0)
+    assert len(kit) <= guest.KIT_ARGUMENT_BYTES
+    assert stage.received(written[0].decode() if written else kit) == files
 
 
 def test_the_kit_has_room_to_grow_before_it_needs_a_file():
