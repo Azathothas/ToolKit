@@ -49,6 +49,28 @@ def journal(home):
     return Path(home) / ".dot_bridge" / "events.jsonl"
 
 
+def _decode(line):
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        raise ValidationError("Cannot read the event journal record.") from None
+    if not isinstance(row, dict):
+        raise ValidationError("Invalid event journal record.")
+    version = row.get("version", 1)
+    if type(version) is not int or version != 1 or not isinstance(row.get("kind"), str) or row["kind"] not in MESSAGES:
+        raise ValidationError("Unsupported event journal format. Check the bridge version.")
+    if (
+        type(row.get("seq")) is not int
+        or row["seq"] < 1
+        or not isinstance(row.get("subject"), str)
+        or type(row.get("at")) not in (int, float)
+        or not -62135596800 <= row["at"] < 253402300799
+        or ("value" in row and type(row["value"]) is not int)
+    ):
+        raise ValidationError("Invalid event journal record.")
+    return {key: row[key] for key in ("seq", "at", "kind", "subject", "value") if key in row}
+
+
 def _tail(path, *, repair=False):
     if not path.exists():
         return 0
@@ -58,11 +80,12 @@ def _tail(path, *, repair=False):
         f.seek(start)
         data = f.read()
         end = data.rfind(b"\n") + 1
+        if not end and start:
+            raise ValidationError("Incomplete event journal record is too long.")
+        seq = _decode(data[:end].splitlines()[-1])["seq"] if end else 0
         if repair and end < len(data):
             f.truncate(start + end)
-        if not end:
-            return 0
-        return json.loads(data[:end].splitlines()[-1])["seq"]
+        return seq
 
 
 def _append(home, kind, subject, value=None, *, once=None, at=None):
@@ -77,7 +100,9 @@ def _append(home, kind, subject, value=None, *, once=None, at=None):
                 if marker.exists() and marker.read_text() == str(once):
                     return
             seq = _tail(path, repair=True) or _tail(previous)
-            row = dict(seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=str(subject)[:128])
+            row = dict(
+                version=1, seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=str(subject)[:128]
+            )
             if value is not None:
                 row["value"] = value
             line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
@@ -172,7 +197,7 @@ def read(home, after, offsets=None):
                 first = stream.readline()
                 if not first.endswith(b"\n"):
                     continue
-                begin = json.loads(first)["seq"]
+                begin = _decode(first)["seq"]
                 if earliest is None:
                     earliest = begin
                 last, offset = (offsets or {}).get(begin, (begin - 1, 0))
@@ -180,7 +205,7 @@ def read(home, after, offsets=None):
                 for line in stream:
                     if not line.endswith(b"\n"):
                         break
-                    row = json.loads(line)
+                    row = _decode(line)
                     last, offset = row["seq"], stream.tell()
                     if after is None or last > after:
                         rows.append(row)

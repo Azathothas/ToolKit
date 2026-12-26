@@ -265,3 +265,19 @@ def test_follow_duration_survives_clock_rollback(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(events.time, "sleep", rollback)
     assert quick(["events", "--codex-home", str(tmp_path), "--since", "1s", "--until", "machine.back", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["seq"] == 2
+
+
+@pytest.mark.parametrize(
+    "update", [{"version": 2}, {"kind": "future.kind"}, {"seq": None}, {"at": 10**80}, {"subject": []}]
+)
+def test_unreadable_generation_is_reported_and_preserved(tmp_path, capsys, update):
+    row = dict(seq=1, at=123, kind="worker.finished", subject="unit") | update
+    path = events.journal(tmp_path)
+    path.parent.mkdir()
+    original = (json.dumps(row) + "\n").encode()
+    path.write_bytes(original)
+    events.publish(tmp_path, "machine.back", "unit")
+    assert events.quick(["events", "--codex-home", str(tmp_path), "--json"]) == 1
+    output = capsys.readouterr()
+    assert not output.out and json.loads(output.err)["error"]
+    assert path.read_bytes() == original
