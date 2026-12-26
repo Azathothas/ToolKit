@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=a1ff332efee7a09349b24a8edf0b41f0ae9669544734574feab137bfdcf3d67f -->
+<!-- bridge-sha256: PinnedSha256=1a022b400667101727f30815a9c84ded0433383a6fdfc3b4a2e096308a205e24 -->
 
 # dot-bridge-cloud
 
@@ -93,7 +93,7 @@ All others stay as they are and usable. For the new setup, run `dot_bridge cloud
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
 
-If another computer updates the configuration of your lease, you can stop the lease but no longer use it.
+Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
 If somebody deletes the configuration, the machine ends with its grant. The bridge settles the lease then.
 
 A worker can keep its container for follow-ups.
@@ -1307,7 +1307,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Upload the current sources as a new configuration revision and publish it.`
+`Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
 dot_bridge cloudenv update

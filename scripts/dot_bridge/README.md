@@ -3546,7 +3546,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Upload the current sources as a new configuration revision and publish it.`
+`Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
 dot_bridge cloudenv update
