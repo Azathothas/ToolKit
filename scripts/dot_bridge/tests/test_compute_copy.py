@@ -425,8 +425,9 @@ def test_junction_metadata_is_rejected_before_directory_walk(tmp_path, monkeypat
     monkeypatch.setattr(Path, "lstat", lambda self: info)
     with pytest.raises(ValueError):
         copy_files.inventory(tmp_path)
-    with pytest.raises(OSError):
-        copy_files.child(tmp_path, ["file"])
+    monkeypatch.setattr(copy_files.Directory, "existing", lambda self, name: info)
+    with pytest.raises(OSError, match="junction"):
+        copy_files.receive([None], tmp_path, {"entries": [([], None)]}, lambda event: None)
 
 
 def test_explicit_zero_port_cannot_select_default_host_port():
@@ -483,3 +484,147 @@ def test_cleanup_error_preserves_transfer_outcome(monkeypatch, capsys, published
             raise OSError("source changed")
     if not published:
         assert "revoke" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor-relative rename")
+def test_parent_replaced_with_link_at_publication(tmp_path, monkeypatch):
+    from dot_bridge import copy_files
+
+    root = tmp_path / "destination"
+    parent = root / "parent"
+    parent.mkdir(parents=True)
+    moved = root / "moved"
+    other = tmp_path / "other"
+    other.mkdir()
+    replace = os.replace
+
+    def swap_then_replace(src, dst, **kwargs):
+        assert os.path.samestat(os.fstat(kwargs["dst_dir_fd"]), parent.stat())
+        assert os.path.samestat(os.fstat(kwargs["src_dir_fd"]), next(parent.glob(".dot-bridge-copy-*")).stat())
+        assert src == "data" and dst == "output"
+        parent.rename(moved)
+        parent.symlink_to(other, target_is_directory=True)
+        replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", swap_then_replace)
+
+    class Pieces:
+        def send(self, request):
+            if request:
+                _, self.offset, _ = copy_files.REQUEST.unpack(request)
+
+        def recv(self):
+            if self.offset == copy_files.VERIFY:
+                return b"verified"
+            return hashlib.sha256(b"verified").digest() + b"verified"
+
+    events = []
+    rows = [([], None), (["parent"], None), (["parent", "output"], 8)]
+    copy_files.receive([Pieces()], root, {"entries": rows}, events.append)
+    assert events[-1]["published"]
+    assert list(other.iterdir()) == []
+    assert list(moved.iterdir()) == [moved / "output"]
+    assert (moved / "output").read_bytes() == b"verified"
+
+
+def test_destination_parent_link_is_refused(tmp_path):
+    from dot_bridge import copy_files
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    with pytest.raises(OSError), copy_files.staging(link / "file"):
+        pass
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native NTFS directory and file handles")
+def test_windows_publication_holds_parent_and_checks_handle(tmp_path, monkeypatch):
+    from dot_bridge import copy_files, copy_windows
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    target = parent / "output"
+    target.write_bytes(b"old")
+    checks = []
+    check_path = copy_windows.check_path
+
+    def record(fd, path):
+        check_path(fd, path)
+        checks.append((fd, path))
+
+    monkeypatch.setattr(copy_windows, "check_path", record)
+    with copy_files.staging(target) as partial:
+        fd = partial.fileno()
+        data = next(parent.glob(".dot-bridge-copy-*/data"))
+        with pytest.raises(PermissionError):
+            parent.rename(tmp_path / "moved")
+        checks.clear()
+        partial.write(b"verified")
+    assert checks == [(fd, data), (fd, target)]
+    assert target.read_bytes() == b"verified"
+    assert list(parent.iterdir()) == [target]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native NTFS junction")
+def test_windows_junction_parent_is_refused(tmp_path):
+    import _winapi
+    from dot_bridge import copy_files
+
+    other = tmp_path / "other"
+    other.mkdir()
+    link = tmp_path / "junction"
+    _winapi.CreateJunction(str(other), str(link))
+    with pytest.raises(OSError), copy_files.staging(link / "output"):
+        pass
+    assert list(other.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows handle verification")
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_windows_handle_check_failure_withholds_receipt(tmp_path, monkeypatch, after_rename):
+    from dot_bridge import copy_files, copy_windows
+
+    target = tmp_path / "output"
+    target.write_bytes(b"old")
+    events = []
+    check_path = copy_windows.check_path
+    verified = False
+
+    class Verify:
+        def send(self, request):
+            pass
+
+        def recv(self):
+            nonlocal verified
+            verified = True
+            return b"verified"
+
+    def reject(fd, path):
+        check_path(fd, path)
+        if verified and path.name == ("output" if after_rename else "data"):
+            raise OSError("Unexpected destination handle path")
+
+    monkeypatch.setattr(copy_windows, "check_path", reject)
+    with pytest.raises(OSError, match="handle path"):
+        copy_files.receive([Verify()], target, {"entries": [([], 0)]}, events.append)
+    assert not any(event.get("published") for event in events)
+    assert target.read_bytes() == (b"" if after_rename else b"old")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="outside Linux helper")
+def test_bundled_receiver_refuses_linked_destination_parent(folders):
+    source, parent = folders
+    item = source / "item"
+    item.write_bytes(b"verified")
+    other = parent / "other"
+    other.mkdir()
+    link = parent / "redirect"
+    link.symlink_to(other, target_is_directory=True)
+    with relay() as (_, grant), pytest.raises(OSError):
+        run_pair(item, link / "output", grant)
+    assert list(other.iterdir()) == []

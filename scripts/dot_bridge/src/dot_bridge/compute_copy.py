@@ -74,7 +74,7 @@ def endpoint(value):
 def bundle(relay):
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("copy_peer.py", "copy_files.py"):
+        for name in ("copy_peer.py", "copy_files.py", "copy_windows.py"):
             archive.write(Path(__file__).with_name(name), name)
         if relay:
             from importlib.metadata import distribution

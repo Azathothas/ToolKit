@@ -28,13 +28,6 @@ def redirects(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
-def redirected_path(path):
-    try:
-        return redirects(path.lstat())
-    except FileNotFoundError:
-        return False
-
-
 def inventory(root):
     rows = []
 
@@ -115,58 +108,166 @@ def lock(file):
         fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@contextlib.contextmanager
-def staging(target):
-    def destination_stat():
+if os.name == "nt":
+    if __package__:
+        from . import copy_windows
+    else:
+        import copy_windows
+
+
+class Directory:
+    """Operations on single names in a held destination directory."""
+
+    def __init__(self, path, fd):
+        self.path = path
+        self.fd = fd
+
+    def at(self, name):
+        return self.path / name if os.name == "nt" else name
+
+    @property
+    def dir_fd(self):
+        return None if os.name == "nt" else self.fd
+
+    def stat(self, name):
+        return os.stat(self.at(name), dir_fd=self.dir_fd, follow_symlinks=False)
+
+    def existing(self, name):
         try:
-            return target.lstat()
+            return self.stat(name)
         except FileNotFoundError:
             return None
 
-    original = destination_stat()
+    def links_to_directory(self, name):
+        try:
+            return stat.S_ISDIR(os.stat(self.at(name), dir_fd=self.dir_fd).st_mode)
+        except FileNotFoundError:
+            return False
+
+    def mkdir(self, name):
+        try:
+            os.mkdir(self.at(name), 0o700, dir_fd=self.dir_fd)
+        except FileExistsError:
+            return False
+        return True
+
+    def unlink(self, name):
+        os.unlink(self.at(name), dir_fd=self.dir_fd)
+
+    def open(self, name, flags, *, share_delete=False):
+        if os.name == "nt":
+            return copy_windows.open_fd(self.at(name), flags, share_delete=share_delete)
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=self.fd)
+
+    @contextlib.contextmanager
+    def subdir(self, name):
+        path = self.path / name
+        if os.name == "nt":
+            fd = copy_windows.open_fd(path, 0, directory=True)
+        else:
+            fd = os.open(name, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.fd)
+        try:
+            if os.name == "nt":
+                info = path.lstat()
+                if redirects(info) or not stat.S_ISDIR(info.st_mode):
+                    raise OSError("Symlink or junction in destination tree")
+            yield Directory(path, fd)
+        finally:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def parent_of(path):
+    path = path.absolute()
+    with contextlib.ExitStack() as stack:
+        anchor = Path(path.anchor)
+        directory = stack.enter_context(Directory(anchor, None).subdir(path.anchor))
+        for name in path.parent.parts[1:]:
+            directory = stack.enter_context(directory.subdir(name))
+        yield directory, path.name or "."
+
+
+@contextlib.contextmanager
+def staging(target):
+    with parent_of(target) as (parent, name), stage_at(parent, name) as file:
+        yield file
+
+
+@contextlib.contextmanager
+def stage_at(parent, name):
+    original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
-    tag = hashlib.sha256(os.fsencode(target.name)).hexdigest()[:32]
-    folder = target.parent / (".dot-bridge-copy-" + tag)
-    try:
-        folder.mkdir(mode=0o700)
-        created = True
-    except FileExistsError:
-        created = False
-    info = folder.lstat()
-    if (
-        redirects(info)
-        or not stat.S_ISDIR(info.st_mode)
-        or (os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
-    ):
-        raise OSError("Unsafe copy staging directory")
-    guard, part = folder / "lock", folder / "data"
+    tag = hashlib.sha256(os.fsencode(name)).hexdigest()[:32]
+    dirname = ".dot-bridge-copy-" + tag
+    created = parent.mkdir(dirname)
 
-    def private(path, flags=os.O_CREAT):
-        fd = os.open(path, os.O_RDWR | flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    def remove_directory(info):
+        with contextlib.suppress(OSError):
+            if os.path.samestat(info, parent.stat(dirname)):
+                os.rmdir(parent.at(dirname), dir_fd=parent.dir_fd)
+
+    with contextlib.ExitStack() as cleanup, parent.subdir(dirname) as folder:
+        info = os.fstat(folder.fd)
+        if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise OSError("Unsafe copy staging directory")
+        if created:
+            cleanup.callback(remove_directory, info)
+        with staged_file(name, folder, created) as (file, remove):
+            if remove and not created:
+                cleanup.callback(remove_directory, info)
+            yield file
+            if os.name != "nt":
+                os.fchmod(file.fileno(), 0o600)
+            os.fsync(file.fileno())
+            current = parent.existing(name)
+            if (current and stamp(current)) != (original and stamp(original)):
+                raise OSError("Destination changed during copy")
+            if not os.path.samestat(os.fstat(file.fileno()), folder.stat("data")):
+                raise OSError("Staged file changed during copy")
+            if os.name == "nt":
+                copy_windows.check_path(file.fileno(), folder.path / "data")
+            os.replace(folder.at("data"), parent.at(name), src_dir_fd=folder.dir_fd, dst_dir_fd=parent.dir_fd)
+            if os.name == "nt":
+                copy_windows.check_path(file.fileno(), parent.path / name)
+
+
+@contextlib.contextmanager
+def staged_file(name, folder, created):
+    def private(entry, flags=os.O_CREAT):
+        fd = folder.open(entry, os.O_RDWR | flags, share_delete=(entry == "data"))
         file = os.fdopen(fd, "r+b", buffering=0)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not os.path.samestat(st, path.lstat()):
+        try:
+            st = os.fstat(fd)
+            entry_stat = folder.stat(entry)
+            if (
+                redirects(entry_stat)
+                or not stat.S_ISREG(st.st_mode)
+                or st.st_nlink != 1
+                or not os.path.samestat(st, entry_stat)
+            ):
+                raise OSError("Unsafe copy staging file")
+        except BaseException:
             file.close()
-            raise OSError("Unsafe copy staging file")
+            raise
         return file
 
     try:
-        guard_file = private(guard, os.O_CREAT | os.O_EXCL)
+        guard_file = private("lock", os.O_CREAT | os.O_EXCL)
         fresh = True
     except FileExistsError:
-        guard_file = private(guard, 0)
+        guard_file = private("lock", 0)
         fresh = False
     with guard_file as held:
         lock(held)
-        if not os.path.samestat(guard.lstat(), os.fstat(held.fileno())):
+        if not os.path.samestat(folder.stat("lock"), os.fstat(held.fileno())):
             raise OSError("Concurrent copy to destination")
-        marker = b"dot_bridge compute copy v1\n" + os.fsencode(target.name)
+        marker = b"dot_bridge compute copy v1\n" + os.fsencode(name)
         keep_dir = marker + b"\x00keep directory"
         stored = held.read(len(keep_dir) + 1)
         if fresh:
             try:
-                if part.exists():
+                if folder.existing("data") is not None:
                     raise OSError("Destination staging name is already in use")
                 stored = marker if created else keep_dir
                 if held.write(stored) != len(stored):
@@ -175,30 +276,17 @@ def staging(target):
             except OSError:
                 # This attempt created the guard and has not opened any data file.
                 held.close()
-                guard.unlink()
-                if created:
-                    with contextlib.suppress(OSError):
-                        folder.rmdir()
+                folder.unlink("lock")
                 raise
         elif stored not in (marker, keep_dir):
             raise OSError("Destination staging name is already in use")
-        with private(part) as file:
-            yield file
-            if os.name != "nt":
-                os.fchmod(file.fileno(), 0o600)
-            os.fsync(file.fileno())
-        current = destination_stat()
-        if (current and stamp(current)) != (original and stamp(original)):
-            raise OSError("Destination changed during copy")
-        os.replace(part, target)
+        with private("data") as file:
+            yield file, stored == marker
         if os.name != "nt":
-            guard.unlink()
+            folder.unlink("lock")
     if os.name == "nt":
         with contextlib.suppress(PermissionError, FileNotFoundError):
-            guard.unlink()
-    if stored == marker:
-        with contextlib.suppress(OSError):
-            folder.rmdir()
+            folder.unlink("lock")
 
 
 def windows_reserved(name):
@@ -214,16 +302,31 @@ def child(root, parts):
             raise ValueError("Invalid source path component")
         if os.name == "nt" and (name.endswith((" ", ".")) or ":" in name or windows_reserved(name)):
             raise ValueError("Source name cannot be represented on Windows")
-        if redirected_path(path):
-            raise OSError("Symlink in destination tree")
         path = path / name
     return path
 
 
 def receive(channels, target, manifest, event):
     rows = manifest["entries"]
-    if target.is_dir() and rows[0][1] is not None:
-        target = child(target, [manifest["name"]])
+    tree = rows[0][1] is None
+    if rows[0][0] or (not tree and len(rows) != 1):
+        raise ValueError("Invalid source manifest root")
+    with contextlib.ExitStack() as stack:
+        parent, name = stack.enter_context(parent_of(target))
+        if tree:
+            parent.mkdir(name)
+        info = parent.existing(name)
+        if info and redirects(info):
+            # A link to a directory used to be rejected before appending the source name.
+            if tree or stat.S_ISDIR(info.st_mode) or parent.links_to_directory(name):
+                raise OSError("Symlink or junction in destination tree")
+        if tree or (info and stat.S_ISDIR(info.st_mode)):
+            parent = stack.enter_context(parent.subdir(name))
+            name = "." if tree else child(Path(), [manifest["name"]]).name
+        receive_at(channels, parent, name, rows, event)
+
+
+def receive_at(channels, root, name, rows, event):
     total = sum(size or 0 for _, size in rows)
     done = moved = 0
     started = last = time.monotonic()
@@ -242,31 +345,39 @@ def receive(channels, target, manifest, event):
     # Actual filesystem identity also catches Unicode and short-name aliases.
     published = set()
 
-    def identity(path):
-        info = path.lstat()
-        return (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(os.path.realpath(path))
+    def identity(info):
+        if not info.st_ino:
+            raise OSError("Cannot verify destination file identity")
+        return info.st_dev, info.st_ino
+
+    @contextlib.contextmanager
+    def entry(parts):
+        relative = child(Path(), parts)
+        with contextlib.ExitStack() as parents:
+            parent = root
+            for component in relative.parts[:-1]:
+                parent = parents.enter_context(parent.subdir(component))
+            yield parent, relative.name or name
 
     with ThreadPoolExecutor(max_workers=len(channels)) as pool:
         for index, (parts, size) in enumerate(rows):
-            path = child(target, parts)
-            if published:
-                with contextlib.suppress(FileNotFoundError):
-                    if identity(path) in published:
-                        raise OSError("Two source entries have the same destination")
-            if size is None:
-                if redirected_path(path):
-                    raise OSError("Symlink in destination tree")
-                path.mkdir(mode=0o700, exist_ok=True)
-                published.add(identity(path))
-                progress()
-                continue
-            with contextlib.ExitStack() as stack:
-                file = stack.enter_context(staging(path))
-                # Already-published files of an interrupted tree can supply
-                # matching pieces too. Never follow a destination symlink.
+            with entry(parts) as (parent, leaf), contextlib.ExitStack() as stack:
+                current = parent.existing(leaf)
+                if current and identity(current) in published:
+                    raise OSError("Two source entries have the same destination")
+                if size is None:
+                    parent.mkdir(leaf)
+                    with parent.subdir(leaf) as directory:
+                        published.add(identity(os.fstat(directory.fd)))
+                    progress()
+                    continue
+                file = stack.enter_context(stage_at(parent, leaf))
+                result = identity(os.fstat(file.fileno()))
                 basis = None
-                if not redirected_path(path) and path.is_file() and path.stat().st_size == size:
-                    basis = stack.enter_context(path.open("rb", buffering=0))
+                if current and not redirects(current) and stat.S_ISREG(current.st_mode) and current.st_size == size:
+                    basis = stack.enter_context(os.fdopen(parent.open(leaf, os.O_RDONLY), "rb", buffering=0))
+                    if not os.path.samestat(current, os.fstat(basis.fileno())):
+                        raise OSError("Destination changed during copy")
                 file.truncate(size)
                 offsets = iter(range(0, size, PIECE))
 
@@ -306,7 +417,7 @@ def receive(channels, target, manifest, event):
                 channels[0].send(REQUEST.pack(index, VERIFY, bytes(32)))
                 if channels[0].recv() != b"verified":
                     raise OSError("Source verification failed")
-            published.add(identity(path))
+            published.add(result)
             progress()
     if rows[0][1] is None:
         channels[0].send(REQUEST.pack(0, VERIFY, bytes(32)))
