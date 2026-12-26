@@ -877,3 +877,18 @@ def test_unstaged_tracked_file_with_excluded_alias(machine, tmp_path):
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     assert (restored / "workspace/project/a").read_bytes() == git_bytes(project, "show", "HEAD:a")
     assert all(b"private unstaged bytes" not in obj.read_bytes() for obj in (machine.dest / "objects").iterdir())
+
+
+def test_tracked_sparse_file_discloses_dense_restore(machine, tmp_path):
+    project = repository(machine.work / "project")
+    sparse = project / "holes"
+    with sparse.open("wb") as stream:
+        stream.truncate(1 << 20)
+    git(project, "add", "holes")
+    git(project, "commit", "-qm", "sparse file")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["omissions"]["sparse file restored densely"] == 1, receipt
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/project/holes").read_bytes() == sparse.read_bytes()

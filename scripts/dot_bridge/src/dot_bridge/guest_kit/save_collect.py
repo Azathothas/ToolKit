@@ -411,6 +411,8 @@ class Collection:
                     if name in raw or tracked_info.st_nlink > 1:
                         self.file(path, replace_tracked=repo)
                     else:
+                        if tracked_info.st_blocks * 512 < tracked_info.st_size:
+                            self.omit(path, "sparse file restored densely", True)
                         row["modes"][os.fsdecode(name)] = mode & 0o777
         if index_before != (signature(index.stat()) if index.exists() else None):
             raise ValueError("index changed during read")
