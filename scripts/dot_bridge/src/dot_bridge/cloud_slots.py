@@ -211,6 +211,11 @@ def update(
             code = 130
         except CloudEnvBusyError as exc:
             row.update(action="skip", reason=str(exc))
+            if _pending_record(_snapshot_pending(home, name)).get("config") == by_name[name]:
+                # The setup is written before the image is built, and only the build needs the slot.
+                said = "Its new setup is written, so older releases cannot use it. Its image is not built yet"
+                row.update(action="unfinished", reason=f"{said}: {exc} Run the same command again.")
+                code = 1
         except (BridgeError, Timeout, OSError, httpx.HTTPError) as exc:
             exc = name_update_error(exc, name)
             row.update(action="failed", reason=str(exc), error_code=getattr(exc, "code", type(exc).__name__))

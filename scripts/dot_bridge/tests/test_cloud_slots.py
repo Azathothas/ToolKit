@@ -2,6 +2,7 @@
 """Numbered configurations: update their setup, delete them, name one for a draft. A stop is never lost (issue 192)."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ from dot_bridge import cloud_slots as slots
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
 from dot_bridge.container_lock import ContainerLock, compute_root
-from dot_bridge.errors import AsbRpcError, BridgeError, ValidationError
+from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 
 POOL = "dot-bridge vm-pool"
 
@@ -513,6 +514,23 @@ def test_one_that_must_stay_keeps_all(pool, name, reason):
     assert code == 1 and report["status"] == "refused" and not asb.deleted
     (kept,) = [row for row in report["configurations"] if row["action"] == "keep"]
     assert kept["name"] == name and reason in kept["reason"]
+
+
+def test_an_update_without_a_slot_for_its_image_does_not_say_skip(pool, monkeypatch):
+    """Measured on 2026-12-26: "skip, updated 0", and the configuration had the new setup already."""
+    home, asb = pool
+
+    def written(asb, home, service, ident, name, *args):
+        pending = cloud._snapshot_pending(home, name)
+        cloud._bind_pending(pending, replace(cloud.build_spec(), name=name), ident)
+        raise CloudEnvBusyError("The draft slot is occupied.", retry_after=120)
+
+    monkeypatch.setattr(slots, "_update_one", written)
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True, not_in_use=True)
+    (row,) = report["configurations"]
+    assert code == 1 and row["action"] == "unfinished" and report["updated"] == 0
+    assert "new setup is written" in row["reason"] and "slot is occupied" in row["reason"]
+    assert report["status"] == "failed" and f'"{POOL} 2"' in report["next_call"]
 
 
 def test_the_default_needs_its_own_word(pool):
