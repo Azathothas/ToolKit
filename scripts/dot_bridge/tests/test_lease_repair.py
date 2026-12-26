@@ -1909,3 +1909,11 @@ def test_failed_ssh_never_suggests_retiring_a_reusable_or_invalid_name(tmp_path,
     assert "compute down" not in line and len(line.splitlines()) == 1
     if host == "build.dbr":
         assert "compute status build" in line
+
+
+def test_slow_pc_still_retries_within_a_minute(cut_off):
+    cut_off.wake(6000, httpx.ConnectError("no route"))
+    runtime_env.note_clock_offset(1200, "test")
+    cut_off.visits.failures[HANDLE] = 6
+    cut_off.visit()
+    assert abs(cut_off.visits.due[HANDLE] - time.time() - 60) < 2

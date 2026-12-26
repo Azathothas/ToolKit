@@ -237,7 +237,7 @@ class Visits:
 
     def visit(self, worker, row):
         from .compute_admission import unavailable
-        from .compute_draft import CONTAINER_STOPPED
+        from .compute_draft import CONTAINER_STOPPED, service_time
         from .compute_lifecycle import must_renew_first, renew
 
         manager = self.manager()
@@ -284,7 +284,7 @@ class Visits:
             self.due[worker] = time.time() + RECHECK_S
             return
         count = self.failures[worker] = self.failures.get(worker, 0) + 1
-        grant = (row["compute"].get("grant") or 0) - time.time()
+        grant = (row["compute"].get("grant") or 0) - service_time()
         limit = 60 if 0 < grant < 5400 else BACKOFF_S
         self.due[worker] = time.time() + min(limit, 10 * 2 ** min(count - 1, 6))
 
