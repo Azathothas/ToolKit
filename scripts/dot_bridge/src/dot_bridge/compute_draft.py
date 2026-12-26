@@ -385,7 +385,8 @@ def has_ended(manager, worker, row, phase, *, patience=False):
         if member.pop("stopped_since", None) is not None:
             manager._store(worker, row)
         return False
-    if grant_ended(row, 0) and grant_over(manager, row):
+    # A start that ended right after its machine was made has read no grant yet. Then only the service knows it.
+    if (member.get("grant") is None or grant_ended(row, 0)) and grant_over(manager, row):
         return True
     since = member.get("stopped_since")
     if since is None:

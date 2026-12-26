@@ -1283,7 +1283,7 @@ def test_a_short_stop_of_the_platform_ends_nothing(lease, monkeypatch):  # noqa:
 
 
 @pytest.mark.parametrize("service", ["a later end", "no answer", "over"])
-@pytest.mark.parametrize("stored", ["running", "over"])
+@pytest.mark.parametrize("stored", ["running", "over", "unknown"])
 @pytest.mark.parametrize("how", ["timer", "reap", "up"])
 def test_a_machine_that_stays_stopped_keeps_its_lease_until_its_grant_is_over(lease, how, stored, service):  # noqa: F811
     """The platform can start it again with its files. Another PC can have extended it, and only the service knows."""
@@ -1291,6 +1291,8 @@ def test_a_machine_that_stays_stopped_keeps_its_lease_until_its_grant_is_over(le
     admitted_row(lease, checkpoint_required=True, stopped_since=now - 5 * draft.STOPPED_PATIENCE_S)
     row = m.record(HANDLE)
     row["compute"]["grant"] = now + 3000 if stored == "running" else now - 100
+    if stored == "unknown":  # The start ended after its machine was made, and before it read the grant.
+        del row["compute"]["grant"]
     m._store(HANDLE, row)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
     end = int(now) + 3000 if service == "a later end" else int(now) - 100
@@ -1305,7 +1307,7 @@ def test_a_machine_that_stays_stopped_keeps_its_lease_until_its_grant_is_over(le
             lifecycle.command(m, "reap", None)
         else:
             env_access.free_ended(m, row["environment_config_id"])
-    ended = service == "over" and (stored == "over" or how == "reap")
+    ended = service == "over" and (stored != "running" or how == "reap")
     assert (m.record(HANDLE) is None) is ended and bool(discards(lease)) is ended
     if not ended:
         assert m.record(HANDLE)["state"] == "running"
