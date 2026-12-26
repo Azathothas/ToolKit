@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: 0BSD
+"""A thread at the service on which each turn fails does not end its conversation."""
+
+import json
+
+import pytest
+from provider_harness import Harness, sse_events
+from test_worker_plane import done, notif, tool_req
+
+from dot_bridge import asb
+from dot_bridge.errors import GRPC_NAMES
+
+TOOLS = [{"type": "function", "name": "look", "parameters": {"type": "object", "properties": {}}}]
+# Dot workers with a turn ID get their new thread from the receipt. All others need the count.
+PLACES = [("dot", "thread"), ("other", "turn"), ("other", "thread")]
+
+
+class Service:
+    """Each turn on a broken thread ends with `error`. The others answer, after one tool call if `tool` is set."""
+
+    def __init__(self, h):
+        self.asb, self.broken, self.used, self.tool = h.asb, set(), [], False
+        self.error = {"message": "synthetic"}
+        h.asb.add_user_message, h.asb.on_tool = self.add, self.answer
+
+    def answer(self, thread, turn, *_):
+        row = self.asb.listed_turns[thread][0]
+        if thread in self.broken:
+            row.update(status="TURN_STATUS_FAILED", error=self.error)
+            return [notif("error", threadId=thread, turnId=turn, error=self.error, willRetry=False)]
+        row.update(status="TURN_STATUS_COMPLETED", items=[{"agentMessage": {"text": "fine"}}])
+        return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="fine"), done(thread, turn)]
+
+    def add(self, thread, text, *, client_user_message_id=None, **_):
+        turn = f"turn-{len(self.used) + 1}"
+        self.used.append((thread, str(text)))
+        self.asb.added.append(dict(thread=thread, turn=turn, text=text))
+        row = dict(id=turn, clientUserMessageId=client_user_message_id, status="TURN_STATUS_IN_PROGRESS")
+        self.asb.listed_turns.setdefault(thread, []).insert(0, row)
+        wants_tool, self.tool = self.tool, False
+        call = [tool_req(thread, turn, "call-1", "look", {})]
+        for event in call if wants_tool else self.answer(thread, turn):
+            self.asb.feed(thread).put(event)
+        return {"turn": {"id": turn}, "admissionOutcome": asb.ADMISSION_STARTED}
+
+    def threads(self):
+        return [thread for thread, _ in self.used]
+
+
+class Client:
+    def __init__(self, h, identity):
+        self.h, self.identity, self.items, self.turn = h, identity, [], 0
+
+    def say(self, text="go on"):
+        self.turn += 1
+        self.items.append({"role": "user", "content": f"{text} {self.turn}"})
+        return self
+
+    def post(self, **body):
+        headers = {"thread-id": "conversation", "session-id": "conversation"}
+        if self.identity == "turn":
+            headers["x-codex-turn-id"] = f"turn-id-{self.turn}"
+        body = {"model": "gpt-6.3-astra", "input": self.items, "tools": TOOLS, "stream": True} | body
+        reply = self.h.post("/v1/responses", body, headers)
+        if reply.status_code != 200:
+            return json.loads(reply.text)["error"]["code"]
+        last = sse_events(reply.text)[-1]
+        if last["type"] != "response.completed":
+            return last["response"]["error"]["code"]
+        self.items += last["response"]["output"]
+        self.last = last["response"]
+        return "ok"
+
+
+@pytest.fixture
+def place(request, tmp_path):
+    route, identity = request.param
+    other = dict(force_plane="subagent", allow_codex_credits=True) if route == "other" else {}
+    h = Harness(tmp_path, fallback_plane="none", **other)
+    h.service = Service(h)
+    client = Client(h, identity).say()
+    assert client.post() == "ok"
+    h.service.broken.add(h.service.threads()[0])
+    yield h, client
+    h.stop()
+
+
+everywhere = pytest.mark.parametrize("place", PLACES, indirect=True, ids="-".join)
+
+
+@everywhere
+@pytest.mark.parametrize("code", [None, "INTERNAL"])
+def test_repeats_of_a_request_leave_a_broken_thread(place, code, caplog):
+    """Without this, the same request fails again on the same thread for as long as somebody repeats it."""
+    h, client = place
+    h.service.error = {"message": "synthetic"} | ({"code": code} if code else {})
+    assert code is None or code in GRPC_NAMES
+    client.say()
+    assert [client.post() for _ in range(3)] == ["asb_rpc_error", "asb_rpc_error", "ok"]
+    old, new = h.service.threads()[0], h.service.threads()[-1]
+    assert h.service.threads() == [old, old, old, new] and new != old
+    assert "go on 1" in h.service.used[-1][1] and "go on 2" in h.service.used[-1][1]
+    assert sum(r.getMessage().startswith("thread_restarted") for r in caplog.records) == 1
+    # The conversation stays on its new thread.
+    assert client.say().post() == "ok" and h.service.threads()[-1] == new
+
+
+@everywhere
+def test_new_messages_leave_a_broken_thread(place):
+    h, client = place
+    assert [client.say().post() for _ in range(4)] == ["asb_rpc_error", "asb_rpc_error", "ok", "ok"]
+    assert len(set(h.service.threads())) == 2
+
+
+@pytest.mark.parametrize("place", [("dot", "turn")], indirect=True, ids="-".join)
+def test_new_messages_with_a_turn_id_leave_a_broken_thread(place):
+    """Each message gets one try. The receipt of the earlier one does not help it."""
+    h, client = place
+    assert [client.say().post() for _ in range(4)] == ["asb_rpc_error", "asb_rpc_error", "ok", "ok"]
+    assert len(set(h.service.threads())) == 2
+
+
+@everywhere
+def test_a_request_gets_one_new_thread_only(place):
+    """The new thread fails as well: then the thread is not the reason. A later message may try again."""
+    h, client = place
+    h.service.broken = type("All", (), {"__contains__": lambda *_: True})()
+    client.say()
+    assert {client.post() for _ in range(6)} == {"asb_rpc_error"} and len(set(h.service.threads())) == 2
+    h.service.broken = set(h.service.threads())
+    assert client.say().post() == "ok" and len(set(h.service.threads())) == 3
+
+
+@everywhere
+def test_a_tool_step_is_not_repeated_on_the_new_thread(place):
+    """The turn fails after the client ran the tool. The new thread gets the call with its result."""
+    h, client = place
+    first = h.service.threads()[0]
+    h.service.broken.clear()
+    h.service.tool = True
+    assert client.say().post() == "ok"
+    (call,) = [i for i in client.items if i.get("type") == "function_call"]
+    client.items.append(dict(type="function_call_output", call_id=call["call_id"], output="seen once"))
+    h.service.broken.add(first)
+    assert [client.post() for _ in range(3)] == ["asb_rpc_error", "asb_rpc_error", "ok"]
+    text = h.service.used[-1][1]
+    assert h.service.threads()[-1] != first and "seen once" in text and call["call_id"] in text
+    assert len([i for i in client.items if i.get("type") == "function_call"]) == 1
+
+
+@everywhere
+def test_single_failures_keep_the_thread(place):
+    h, client = place
+    first = h.service.threads()[0]
+    for _ in range(3):
+        h.service.broken = {first}
+        client.say()
+        assert client.post() == "asb_rpc_error"
+        h.service.broken = set()
+        assert client.post() == "ok"
+    assert set(h.service.threads()) == {first}
+
+
+@everywhere
+@pytest.mark.parametrize("reason", ["final", "no history"])
+def test_failures_that_a_new_thread_cannot_help_keep_the_thread(place, reason):
+    """The service refuses the content, or the request does not carry the history that a new thread needs."""
+    h, client = place
+    extra = {}
+    if reason == "final":
+        h.service.error = {"message": "synthetic", "codexErrorInfo": "contextWindowExceeded"}
+        client.say()
+    else:
+        h.service.broken.clear()
+        client.items = [{"role": "user", "content": "short"}]
+        assert client.post(store=True) == "ok"
+        h.service.broken = set(h.service.threads())
+        extra, client.items = dict(previous_response_id=client.last["id"]), [{"role": "user", "content": "more"}]
+    before = len(set(h.service.threads()))
+    assert "ok" not in [client.post(**extra) for _ in range(4)]
+    assert len(set(h.service.threads())) == before

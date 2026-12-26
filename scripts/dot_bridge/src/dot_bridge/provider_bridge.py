@@ -136,6 +136,8 @@ REPLAY_S = 10
 OVERSIZE_FLOOR = 1 << 20
 # New threads that one request may use, each after its own lost submission.
 MAX_REBUILDS = 3
+# So many turns in a row that the service ends with an error make a thread useless for its conversation.
+BROKEN_THREAD_TURNS = 2
 # A new Attach shows the open tool calls of a turn within this time.
 ATTACH_WAIT_S = 2.0
 # Everything that the new reader queued before this signal is older than its Attach.
@@ -379,6 +381,29 @@ FINAL_SERVICE_ERRORS = frozenset({"contextwindowexceeded", "badrequest", "unauth
 READER_LOSS_CODES = frozenset(
     {"stream_lost", "upstream_unavailable", "asb_rpc_error", "timeout", "turn_stalled", "rate_limit_exceeded"}
 )
+
+
+def _final_failure(handle: Any) -> bool:
+    """A new turn would only repeat this failure."""
+    cause = getattr(handle, "upstream_error", None)
+    # A failure that recovery has already named carries the service's word in its details.
+    named = cause.details.get("service_code") if isinstance(cause, BridgeError) else None
+    info = str(getattr(cause, "codex_error_info", None) or named or "").replace("_", "").lower()
+    info = info.removeprefix("codexerrorinfostring")
+    return (
+        handle.error_code in FINAL_TURN_CODES
+        or isinstance(cause, UsageLimitExceededError)
+        or info in FINAL_SERVICE_ERRORS
+    )
+
+
+def _ended_with_error(handle: Any) -> bool:
+    """The service itself ended this turn with an error that a new thread can avoid. A lost reader proves nothing."""
+    cause = getattr(handle, "upstream_error", None)
+    if handle.status != "failed" or not isinstance(cause, BridgeError) or _final_failure(handle):
+        return False
+    typed = isinstance(cause, AsbRpcError) and cause.status_code is None and cause.__cause__ is None
+    return bool(cause.details.get("turn_failed")) or typed and handle.error_code == "asb_rpc_error"
 
 
 def _no_history() -> BridgeError:
@@ -1255,6 +1280,10 @@ class Binding:
     # Requests without a receipt: the last one that got no answer, how often it went out, since when,
     # and whether it may have effects at the service.
     unanswered: tuple[list[str], int, float, bool] | None = field(default=None, repr=False)
+    # Turns in a row that the service ended with an error on the present thread, and the request that already
+    # got a new thread for that reason.
+    failed: int = 0
+    restarted: list[str] | None = field(default=None, repr=False)
 
     def live_handle(self) -> Any:
         h = self.handle
@@ -2188,6 +2217,7 @@ class Exchange:
                 self.binding.paused = {}
                 self.binding.leading_text = None
                 self.binding.handle = None
+                self.binding.failed = self.binding.failed + 1 if _ended_with_error(self.handle) else 0
             # Capture the verdict while the binding lock still excludes the next request.
             self._final_effort = self._effort()
             self._final_model = self._model_evidence()
@@ -2823,15 +2853,9 @@ class WorkerBridge:
     @staticmethod
     def _turn_failed(st, handle, saved):
         """The service reports this turn as failed, for a reason that a new turn can avoid."""
-        if handle.status not in ("failed", "interrupted") or handle.error_code in FINAL_TURN_CODES:
+        if handle.status not in ("failed", "interrupted") or _final_failure(handle):
             return False
         cause = getattr(handle, "upstream_error", None)
-        # A failure that recovery has already named carries the service's word in its details.
-        named = cause.details.get("service_code") if isinstance(cause, BridgeError) else None
-        info = str(getattr(cause, "codex_error_info", None) or named or "").replace("_", "").lower()
-        info = info.removeprefix("codexerrorinfostring")
-        if isinstance(cause, UsageLimitExceededError) or info in FINAL_SERVICE_ERRORS:
-            return False
         if isinstance(cause, BridgeError) and cause.details.get("turn_failed"):
             return True
         return replay.lookup(st.pool.asb, handle.session.thread_id, saved.copy()).status in ("failed", "interrupted")
@@ -3512,6 +3536,18 @@ class WorkerBridge:
             binding.calls = {}
             binding.handle = None
 
+        if (
+            state == "matched"
+            and binding.failed >= BROKEN_THREAD_TURNS
+            and binding.restarted != full_hashes
+            and environment.mode == "none"
+            and _whole_history(req)
+        ):
+            # Only the thread stands in the way: the same history works on a new one. Each request gets one.
+            log.warning("thread_restarted: %d turns in a row failed, new thread from the history", binding.failed)
+            binding.restarted = full_hashes
+            raise TurnLost()
+
         instructions = developer_instructions(req, environment)
 
         def bootstrap_chars(window):
@@ -3705,6 +3741,7 @@ class WorkerBridge:
         if state != "matched":
             binding.answer_prefix_start = None
         if fresh:
+            binding.failed = 0
             binding.answer_proofs.clear()
             binding.incomplete_call_history = False
             binding.emitted_calls.clear()
