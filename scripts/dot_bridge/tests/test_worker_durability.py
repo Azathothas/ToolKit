@@ -660,7 +660,7 @@ def quick(monkeypatch):
 
 def tombstone(d, name):
     path = d.team._tomb_path(name)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return json.loads(read_shared(path)) if path.exists() else None
 
 
 def stuck_container(d, managed, name="ci", **close):
