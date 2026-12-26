@@ -734,7 +734,7 @@ class _ServerState:
     dot_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
     limit_waits: limit_wait.LimitWaits | None = None
-    unsaved_hedge_refusals: set[Path] = field(default_factory=set)
+    unsaved_hedge_refusals: dict[Path, float] = field(default_factory=dict)
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
     catalog: ModelCatalog = field(default_factory=ModelCatalog)

@@ -265,3 +265,34 @@ def test_new_thread_replays_the_service_decision(tmp_path):
 def test_only_service_error_codes_can_refuse():
     cause = asb._unwrap_asb_error("Attach", None, {"message": "cyber_policy", "code": "UNKNOWN"})
     assert cause.code != "cyber_policy"
+
+
+def test_marker_pressure_and_expiry(tmp_path, monkeypatch):
+    import os
+    import time
+    from types import SimpleNamespace
+    from dot_bridge import hedge
+
+    def history(text):
+        req = SimpleNamespace(
+            items=[text], instructions="", tools=[], tool_note=None, conv_id=None, previous_response_id=None
+        )
+        return hedge.RefusalHistory(tmp_path, "caller", req, {})
+
+    first = history("first")
+    first.remember()
+    monkeypatch.setattr(hedge, "MARKER_LIMIT", 4, raising=False)
+    for i in range(10):
+        history(str(i)).remember()
+    markers = list(first.root.iterdir())
+    assert sum(len(p.name) == 64 for p in markers) <= 4
+    assert first.known()
+    with pytest.raises(BridgeError):
+        history("first").check_request()
+    old = time.time() - 8 * 86400
+    for path in markers:
+        os.utime(path, (old, old))
+    history("fresh").remember()
+    assert not first.known()
+    first.check_request()
+    assert len(list(first.root.iterdir())) == 2
