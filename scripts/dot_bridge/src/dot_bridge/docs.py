@@ -1230,6 +1230,27 @@ use the credits of your Dot, not your Codex credits.
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
+| I want to ... | Type this |
+| --- | --- |
+| Set up a client after installation | `dot_bridge post-install` |
+| See which profiles are available | `dot_bridge profiles` |
+| Check the models for workers | `dot_bridge models --workers` |
+| Connect Claude Code to the worker tools | `dot_bridge install-mcp --target claude-code` |
+| Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
+| Read messages in a Dot room | `dot_bridge dot read` |
+| [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
+| [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
+| Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
+| Run a shell command on every lease | `dot_bridge compute each -- uptime` |
+| See lease health and assignments | `dot_bridge compute top` |
+| Register a Linux SSH host and install the worker client | `dot_bridge machine add HOST --install-client` |
+| [Start a worker on that host](#run-workers-on-your-linux-machine) | `dot_bridge machine run HOST review prompt.md` |
+| Compare quota across profiles | `dot_bridge quota --all-profiles` |
+| [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
+| [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
+| Preview an update | `dot_bridge update --dry-run` |
+
 ### First success in five steps
 
 1. Install it.
@@ -1260,17 +1281,6 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 The answer takes 10 to 30 seconds and uses Dot credits.
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
-
-### Where to go next
-
-| You want to | Read |
-| --- | --- |
-| See your use and what is left | `dot_bridge usage`, `dot_bridge quota` and [Usage and quota](#usage-and-quota) |
-| Use a Dot as the model of a program | [Gateway](#gateway) |
-| Give work to several workers at once | [MCP agents](#mcp-agents) |
-| Get a Linux machine in the cloud | [Cloud environments](#cloud-environments) |
-| Repair something | `dot_bridge doctor`, then [Diagnostics and resilience](#diagnostics-and-resilience) |
-| Update or remove it | [Install](#install) |
 
 The rest of this file is the full reference, written for operators and for the agents that use these tools."""
 

@@ -360,3 +360,19 @@ def test_worker_adoption_guide_covers_a_live_http_owner():
     manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
     guide = manual.split("### worker_adopt\n", 1)[1].split("\n### ", 1)[0]
     assert "same bearer" in guide and "`worker_close`" in guide
+
+
+def test_guide_task_table_and_section_openings(spec):
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    table = manual.split("| I want to ... | Type this |\n", 1)[1].split("\n\n", 1)[0]
+    rows = table.splitlines()[1:]
+    assert 1 <= len(rows) <= 25
+    for row in rows:
+        assert examples(row, spec, set()) == 1
+    for heading, commands in {
+        "## Standalone compute and checkpoints": ("compute copy", "compute each"),
+        "### Run workers on your Linux machine": ("machine run",),
+        "## Usage and quota": ("quota --all-profiles",),
+    }.items():
+        opening = manual.split(f"\n{heading}\n", 1)[1].splitlines()[:12]
+        assert all(any(command in line for line in opening) for command in commands)
