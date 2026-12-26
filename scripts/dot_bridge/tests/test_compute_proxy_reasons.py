@@ -27,10 +27,10 @@ WHERE = {
     "compute_admission.py": "_authorize authorize lease_busy replaced_error live_proof commit_read apply enough_time "
     "current_observation for_session",
     "compute_draft.py": "context check_row local check_dispatch identities check_binding field proof "
-    "environment_status verify_publication lease_manifest",
+    "environment_status start_publication lease_manifest",
     "compute_guest.py": "execute control seen direct",
     "compute_keys.py": "directory read_pins fingerprint",
-    "compute_lifecycle.py": "grant_deadline timestamp",
+    "compute_lifecycle.py": "grant_deadline machine_spec timestamp",
     "compute_machine.py": "observe listener_ended",
     "compute_platform.py": "server_argv _unopened opening connect dialed race last_try",
     "compute_portal.py": "host_key_pin session_cookie",
@@ -123,12 +123,8 @@ NEEDS_SOMEBODY = {
         Create response differs from lease identities.
         Conflicting draft identity.
         Invalid compute publication.
-        Compute publication is unfinished.
-        Stale or foreign compute publication. Verify the exact configuration.
-        Stale or foreign compute publication.
-        Missing bound install script.
-        Draft owner, config or version changed.
-        The current config points to a replacement draft.
+        This build does not know the setup of this lease.
+        Draft owner or sharing changed.
         Draft matches an account computer.
         Draft allocation changed.
         Lease changed.

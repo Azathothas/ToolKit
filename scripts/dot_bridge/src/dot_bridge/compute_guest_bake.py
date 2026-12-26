@@ -152,7 +152,7 @@ def _digest(exclude=()):
     if contents is None:
         return None
     inventory = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items() if name not in exclude}
-    inventory["release_cache.py"] = hashlib.sha256(CACHE_PROGRAM.read_bytes()).hexdigest()
+    inventory["release_cache.py"] = hashlib.sha256(CACHE_PROGRAM.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     inventory["bake_program"] = hashlib.sha256(FINISH.encode()).hexdigest()
     inventory["tool_pins"] = filesystem_tool_pins()
     return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()

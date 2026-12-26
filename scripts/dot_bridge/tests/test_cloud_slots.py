@@ -2,6 +2,7 @@
 """Numbered configurations: update their setup, delete them, name one for a draft. A stop is never lost (issue 192)."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -84,7 +85,12 @@ def make(one_snapshot, monkeypatch):  # noqa: F811
     cloud._snapshot_pending(home).unlink()
 
     def build(*configs):
-        return home, Service(home, *configs)
+        asb = Service(home, *configs)
+        for cfg in configs:
+            record = cloud.made_here(asb, home, cfg["id"])
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.touch()
+        return home, asb
 
     return build
 
@@ -118,6 +124,15 @@ def pool(make, releases):
     )
 
 
+@pytest.fixture
+def elsewhere(pool, tmp_path, monkeypatch):
+    """The same account on another computer. The service shows no machine, although one can run on each of them."""
+    away = tmp_path / "another computer"
+    (away / ".codex" / ".dot_bridge").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: away)
+    return away / ".codex", pool[1]
+
+
 PLAN = {
     f"{POOL} 2": "update",
     f"{POOL} 3": "skip",
@@ -130,7 +145,7 @@ PLAN = {
 def test_dry_run_names_each_step_and_changes_nothing(pool):
     home, asb = pool
     report, code = slots.update(asb, home, dry_run=True)
-    assert code == 0 and report["to_update"] == 2 and "80 to 140 seconds" in report["build_time"]
+    assert code == 0 and report["to_update"] == 2 and report["build_time"] == "usually 2 to 4 minutes for each"
     assert actions(report) == PLAN and "cannot use" in report["warning"]
     assert [row["reason"] for row in report["configurations"]][:4] == [
         "has an older setup",
@@ -148,7 +163,8 @@ def test_without_a_name_the_question_names_every_one(pool):
     assert code == 1 and report["status"] == "declined" and actions(report) == PLAN
     (question,) = asked
     assert f"'{POOL} 2', '{POOL} 6'?" in question and f"{POOL} 3" not in question
-    assert "80 to 140 seconds" in question and "cannot use" in question
+    assert "usually 2 to 4 minutes" in question and "cannot use" in question
+    assert "whether another computer runs a machine" in question and "keeps the setup of its start" in question
     # Nobody can answer.
     report, code = slots.update(asb, home)
     assert code == 11 and report["next_call"] == f"{slots.UPDATE} --yes" and set(asb.names()) == {"ListConfigs"}
@@ -169,10 +185,58 @@ def test_all_updates_one_after_the_other_and_only_what_it_may(pool):
 
 def test_a_name_updates_exactly_that_one(pool):
     home, asb = pool
+    # The name says which one. It does not say that no other computer uses it.
     report, code = slots.update(asb, home, [f"{POOL} 6"])
+    assert code == 11 and report["next_call"] == f'{slots.UPDATE} "{POOL} 6" --yes' and builds(asb) == 0
+    report, code = slots.update(asb, home, [f"{POOL} 6"], yes=True)
     assert code == 0 and actions(report) == {f"{POOL} 6": "updated"}
     report, code = slots.update(asb, home, [f"{POOL} 3"])
     assert code == 1 and actions(report) == {f"{POOL} 3": "skip"} and builds(asb) == 1
+
+
+def test_another_computer_changes_nothing(elsewhere):
+    """The service never says which configuration a running machine uses. Only a record of this computer counts."""
+    home, asb = elsewhere
+    old = [f"{POOL} {n}" for n in (2, 6)]
+    for options in ({"dry_run": True}, {"yes": True}, {"names": old, "yes": True}):
+        report, code = slots.update(asb, home, **options)
+        assert report["to_update"] == 0 and code == int("names" in options)
+        reasons = {row["name"]: row["reason"] for row in report["configurations"]}
+        assert all("no record that it made it" in reasons[name] for name in old)
+        assert "whether another computer runs a machine" in reasons[old[0]]
+        assert "cloudenv pool add 1" in report["suggested_action"]
+        assert actions(report).get(f"{POOL} 4", "current") == "current"
+    for options in ({"dry_run": True}, {"yes": True}, {"ask": lambda text: pytest.fail("nothing to ask")}):
+        report, code = slots.delete(asb, home, [f"{POOL} 4"], **options)
+        assert code == 1 and report["status"] == "refused" and "no record" in report["configurations"][0]["reason"]
+    assert slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, yes=True)[1] == 1
+    assert set(asb.names()) == {"ListConfigs"} and not asb.deleted
+
+
+def test_a_configuration_made_here_has_a_record_until_it_is_deleted(tmp_path):
+    asb = Listed()
+    asb.asb_url, asb.deleted = "https://service.invalid/grpc", []
+
+    def rest(verb, url, **kw):
+        asb.configs = [cfg for cfg in asb.configs if not url.endswith(cfg["id"])]
+        return httpx.Response(204, request=httpx.Request(verb, url))
+
+    asb._client, asb._headers = SimpleNamespace(request=rest), lambda accept: ({}, "token")
+    asb.auth = SimpleNamespace(codex_home=tmp_path, read=lambda **kw: SimpleNamespace(account_id="fixture"))
+    assert cloud.cloudenv_command(asb, tmp_path, "pool", value=2)[1] == 0
+    one, two = asb.configs
+    record = cloud.made_here(asb, tmp_path, one["id"])
+    assert record.exists() and cloud.made_here(asb, tmp_path, two["id"]).exists()
+    assert slots.delete(asb, tmp_path, [one["name"]], yes=True)[0]["deleted"] == 1
+    assert not record.exists() and [cfg["id"] for cfg in asb.configs] == [two["id"]]
+
+
+@pytest.mark.parametrize("shown", ["environment_id", "threadId"])
+def test_a_machine_that_the_service_shows_counts(pool, shown):
+    home, asb = pool
+    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two")[shown] = "machine"
+    assert slots.update(asb, home, [f"{POOL} 2"], yes=True)[0]["configurations"][0]["reason"] == "has a machine"
+    assert slots.delete(asb, home, [f"{POOL} 2"], yes=True)[0]["configurations"][0]["reason"] == "has a machine"
 
 
 @pytest.mark.parametrize("name", [cloud.CONFIG_NAME, "dot-bridge compute 2", "my own"])
@@ -215,6 +279,35 @@ def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
     assert not list((home / ".dot_bridge").glob("cloud-snapshot.*"))
 
 
+@pytest.mark.parametrize(
+    "step, goes_on", [("UpdateConfigDraft", False), ("CreateOnboardingDraft", True), ("ReadEnvironmentOperation", True)]
+)
+def test_a_build_that_this_computer_began_needs_no_record(pool, step, goes_on):
+    """The setup is already written, so only the end of the build is missing. Before that nothing has changed yet."""
+    home, asb = pool
+    name = f"{POOL} 2"
+    asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, [name], yes=True)[1] == 130
+    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
+    cloud.made_here(asb, home, "asenvcfg_two").unlink()
+    row = slots.update(asb, home, [name], dry_run=True)[0]["configurations"][0]
+    assert (row["reason"] != slots.NO_RECORD) == goes_on
+    if step == "ReadEnvironmentOperation":
+        asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
+        assert slots.update(asb, home, [name], yes=True)[0]["updated"] == 1 and setups(asb)[name]
+
+
+def test_a_journal_of_an_earlier_configuration_with_the_same_name_opens_nothing(pool):
+    """The first one was deleted, and another computer made this one."""
+    home, asb = pool
+    asb.fail["ReadEnvironmentOperation", "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, [f"{POOL} 2"], yes=True)[1] == 130
+    old = next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two")
+    asb.configs[asb.configs.index(old)] = {k: v for k, v in old.items() if k != "draft"} | {"id": "asenvcfg_later"}
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
+    assert code == 1 and report["configurations"][0]["reason"] == slots.NO_RECORD
+
+
 @pytest.mark.parametrize("fault", [AsbRpcError("broken", status_code=500), httpx.ConnectError("refused")])
 def test_one_that_fails_each_time_keeps_no_other_from_its_update(pool, fault):
     home, asb = pool
@@ -243,7 +336,7 @@ def test_a_draft_that_appears_meanwhile_is_left_alone(pool, monkeypatch):
         return out
 
     monkeypatch.setattr(slots, "_owned", then_a_draft)
-    report, code = slots.update(asb, home, [f"{POOL} 2"])
+    report, code = slots.update(asb, home, [f"{POOL} 2"], yes=True)
     assert code == 1 and actions(report)[f"{POOL} 2"] == "skip" and "UpdateConfigDraft" not in asb.names()
 
 
@@ -254,6 +347,7 @@ def test_delete_asks_and_then_deletes(pool):
     assert code == 1 and report["status"] == "declined" and not asb.deleted
     report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], ask=lambda text: asked.append(text) or True)
     assert code == 0 and report["deleted"] == 2 and "cannot be restored" in asked[1] and f"'{POOL} 6'" in asked[1]
+    assert "whether another computer runs a machine" in asked[1] and "no longer be used or stopped" in asked[1]
     assert asb.deleted == [("DELETE", f"/v1/environment-configs/asenvcfg_{one}") for one in ("two", "six")]
 
 
@@ -437,6 +531,79 @@ def test_a_stranger_cannot_store_a_stop(leased, monkeypatch):
     with other._operation(started["worker"]), pytest.raises(BridgeError):
         manager.stop(started["worker"], owner="somebody else")
     assert manager.gc()["active"] == [started["worker"]]
+
+
+# --- a machine at work is no cleanup ---
+
+
+@pytest.mark.parametrize("fault", ["busy", "no answer"])
+@pytest.mark.parametrize("automatic", [True, False], ids=["doctor", "gc"])
+def test_a_machine_at_work_is_never_a_cleanup(leased, monkeypatch, fault, automatic):
+    """The doctor sent people to `env gc` while another process worked on the machine."""
+    manager, started = leased
+    worker = started["worker"]
+    other = env.Environments(manager.home, manager.backend, manager.asb)
+    if fault == "busy":
+        with other._operation(worker):
+            report = manager.gc(automatic=automatic)
+    else:
+        row = dict(manager.records()[worker], guarded=False)
+        manager._store(worker, row)
+        monkeypatch.setattr(manager, "_leaving", lambda *a: (_ for _ in ()).throw(BridgeError("no answer")))
+        report = manager.gc(automatic=automatic)
+    assert report["active"] == [worker] and report["pending"] == [] and "status" not in report
+    assert "env gc" not in json.dumps(report)
+
+
+def test_a_start_in_another_process_is_no_cleanup_but_a_killed_one_is(leased):
+    manager, started = leased
+    worker = started["worker"]
+    path = manager.path
+    rows = json.loads(path.read_text(encoding="utf8"))
+    rows[worker]["state"] = "starting"
+    path.write_text(json.dumps(rows), encoding="utf8")
+    offline = SimpleNamespace(local_only=True)
+    with env.Environments(manager.home, manager.backend, manager.asb)._operation(worker):
+        assert manager.gc()["active"] == [worker]
+        report = env.doctor_cleanup(manager.home, offline)
+        assert report["active"] == [worker] and not report["pending"]
+    assert env.doctor_cleanup(manager.home, offline)["pending"] == [worker]
+    assert manager.gc()["released"] == [worker]
+
+
+def test_a_stored_stop_stays_a_cleanup(leased, monkeypatch):
+    manager, started = leased
+    worker = started["worker"]
+    monkeypatch.setattr(env, "STOP_WAIT_S", {"stop": 0.05, "close": 0.05})
+    other = env.Environments(manager.home, manager.backend, manager.asb)
+    with other._operation(worker):
+        with pytest.raises(BridgeError):
+            manager.stop(worker)
+        report = manager.gc()
+    assert report["pending"] == [worker] and not report["active"]
+
+
+# --- a configuration that somebody deleted under a draft ---
+
+
+def test_a_draft_ends_with_its_machine_if_its_configuration_was_deleted(leased, monkeypatch):
+    manager, started = leased
+    worker, asb = started["worker"], manager.asb
+    answer, gone = asb.unary, AsbRpcError("environment config not found", rpc_code="5", status_code=404)
+
+    def deleted(method, request=None, **kw):
+        if method.split("/")[-1] in ("ReadConfig", "ReadOnboardingDraft", "DiscardOnboardingDraft"):
+            raise gone
+        return answer(method, request, **kw)
+
+    monkeypatch.setattr(asb, "unary", deleted)
+    with pytest.raises(BridgeError, match="Its configuration was deleted") as error:
+        manager.stop(worker)
+    assert error.value.details["cleanup"]["next_call"] is None
+    # The machine ends with its grant. Until then the lease stays on record, and then it is settled.
+    assert manager.records()[worker]["state"] == "cleanup_pending"
+    asb.stopped.add("machine1")
+    assert manager.gc()["released"] == [worker] and worker not in manager.records()
 
 
 def test_an_old_copy_never_makes_an_ending_lease_run_again(leased):

@@ -526,6 +526,26 @@ def test_only_the_lines_that_the_bridge_writes_ask(tmp_path, argv, short):
     assert (ask.plain([str(tmp_path) if word == "HOME" else word for word in argv]) is not None) is short
 
 
+def test_after_an_update_the_selected_release_asks_the_helper(tmp_path, monkeypatch):
+    """OpenSSH still starts the first installation. If that one asked, each login would end the helper of the release
+    that is in use, because its version is another one."""
+    from dot_bridge import __main__, login_entry
+
+    argv = ["--codex-home", str(tmp_path), "compute", "proxy", "dev.dbr"]
+    monkeypatch.setattr(sys, "argv", ["dot_bridge", *argv])
+    asked = Mock(side_effect=ConnectionError("the helper was asked"))
+    monkeypatch.setattr(ask, "ask", asked)
+    seen = []
+    monkeypatch.setattr(login_entry, "hand_over", lambda words: seen.append(words) or 7)
+    with pytest.raises(SystemExit) as end:
+        __main__.run()
+    assert end.value.code == 7 and seen == [argv] and asked.call_count == 0
+    # Also when the hand-over is not possible at this moment: the ordinary way takes the selected release then.
+    (tmp_path / ".bridge-versions").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    assert ask.login(argv) is None and asked.call_count == 0
+
+
 # --- the start ------------------------------------------------------------------------------------------------------
 
 

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=8f633e4ff87127f8a961f6be5713d97a2aa819cfd9bc92fbaa14a39731ff10a5 -->
+<!-- bridge-sha256: PinnedSha256=1a022b400667101727f30815a9c84ded0433383a6fdfc3b4a2e096308a205e24 -->
 
 # dot-bridge-cloud
 
@@ -82,14 +82,19 @@ For direct commands, try `dot_bridge env start --draft`. A draft slot may be fre
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
 
 `dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
-Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
+Without `--dry-run` it names them, asks and updates one after the other. Each one usually takes 2 to 4 minutes.
 Press Ctrl+C to stop. Run it again to go on.
-
-Without a name it takes every numbered one with an older setup and no draft. It names them and asks first.
 Releases before this one cannot use an updated configuration.
+
+The service does not say which configuration a running machine uses. A machine of another computer stays unseen.
+Update and delete therefore change only configurations that this computer made, and the question names the risk.
+All others stay as they are and usable. For the new setup, run `dot_bridge cloudenv pool add 1`.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
 One with a draft, a lease or a selection stays. Then the command deletes none.
+
+Another computer can update the configuration of your lease. Your machine keeps its setup and stays usable.
+If somebody deletes the configuration, the machine ends with its grant. The bridge settles the lease then.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.
@@ -1243,7 +1248,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv pool update
 
-`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+`Give numbered worker configurations the setup of this version, one after the other. Each one usually takes 2 to 4 minutes. Only configurations that this computer made are changed, because the service does not show the machines of other computers. One with a draft, a lease or a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
 
 ```sh
 dot_bridge cloudenv pool update --dry-run
@@ -1252,13 +1257,13 @@ dot_bridge cloudenv pool update --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations for good. Only one that this computer made can go. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -1302,7 +1307,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Upload the current sources as a new configuration revision and publish it.`
+`Upload the current sources as a new configuration revision and publish it. Machines and workers of other computers can run on the configuration. What runs keeps its setup.`
 
 ```sh
 dot_bridge cloudenv update

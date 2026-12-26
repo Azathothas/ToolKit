@@ -954,6 +954,12 @@ FILES = {
         "container_lock",
         "Owned draft selection lock",
     ),
+    "~/.dot_bridge/compute/{account}/made-configurations/{hash}": FileFamily(
+        "~/.dot_bridge/compute/{account}/made-configurations/{hash}",
+        "Workers and cloud",
+        "cloud_worker_env",
+        "Record that this computer made a configuration. Only such a one is updated or deleted",
+    ),
     "~/.dot-bridge-proxy.sh": FileFamily(
         "~/.dot-bridge-proxy.sh", "Workers and cloud", "env_access", "Guest shell proxy setup"
     ),

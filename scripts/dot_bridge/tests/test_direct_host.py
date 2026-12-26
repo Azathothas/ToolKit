@@ -299,13 +299,12 @@ def lease(host, monkeypatch):
         "environment_config_id": "config",
         "compute": {"publication": {"manifest": host.manifest, "recipe": recipe}},
     }
-    manager = SimpleNamespace(home=host.home, service=host, asb=None, record=lambda handle: row)
+    # The service still has the installer in the machine's own specification, whatever its configuration became.
+    asb = SimpleNamespace(unary=lambda method, request, **_: {"spec": {"install_script": host.script}})
+    manager = SimpleNamespace(home=host.home, service=host, asb=asb, record=lambda handle: row)
     manager._operation = lambda handle: contextlib.nullcontext(SimpleNamespace())
     monkeypatch.setattr(compute_host, "operation", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(compute_host, "proof", lambda *a, **k: (1, {}))
-    monkeypatch.setattr(
-        cwe, "ConfigService", lambda asb: SimpleNamespace(read=lambda _: {"install_script": host.script})
-    )
     monkeypatch.setitem(cwe.BOUND_RECIPES, recipe, ("0" * 16, host.pin))
     host.row = row
     host.repair = lambda **kw: compute_host.repair(manager, HANDLE, **kw)
@@ -396,7 +395,7 @@ def test_repair_refuses_another_installer(lease):
     lease.write(".local/bin/rootbox", b"edited")
     lease.script += "# other\n"
     out, code = lease.repair(apply=True)
-    assert code == 1 and out["state"] == "refused" and "installer changed" in out["detail"]
+    assert code == 1 and out["state"] == "refused" and "configuration changed" in out["detail"]
     assert (lease.home / ".local/bin/rootbox").read_bytes() == b"edited"
 
 
@@ -405,10 +404,9 @@ def test_repair_reads_the_rendered_installer(monkeypatch):
 
     spec = cwe.build_spec()
     recipe = hashlib.sha256(spec.install_script.encode()).hexdigest()
-    row = {"environment_config_id": "config", "compute": {"publication": {"recipe": recipe}}}
-    service = SimpleNamespace(read=lambda _: {"install_script": spec.install_script})
-    monkeypatch.setattr(cwe, "ConfigService", lambda asb: service)
-    files = compute_host.installer(SimpleNamespace(asb=None), row)
+    row = {"environment_id": "env", "compute": {"publication": {"recipe": recipe}}}
+    asb = SimpleNamespace(unary=lambda method, request, **_: {"spec": {"install_script": spec.install_script}})
+    files = compute_host.installer(SimpleNamespace(asb=asb), row)
     assert set(compute_host.RELAY_SOURCES) <= files.keys()
     assert files["session.go"] == cwe._read_text(cwe.SOURCE_DIR / "relay/session.go")
     request = {"files": [], "relay": {n: files[n] for n in compute_host.RELAY_SOURCES}}
