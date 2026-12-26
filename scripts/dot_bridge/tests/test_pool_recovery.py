@@ -1631,3 +1631,14 @@ def test_sixteen_clients_survive_three_cuts(h, monkeypatch):
         assert client.ran == steps
     assert not intents(h) and not h.service.running()
     assert sum(row.get("replay_outcome") == "isolated_rebuild" for row in h.log(1)) >= 3
+
+
+def test_unkeyed_delivery_outage_expires(tmp_path):
+    bridge = provider_bridge.WorkerBridge(lambda *_: None, clock=lambda: replay.MAX_OUTAGE_S + 1, janitor=False)
+    binding = provider_bridge.Binding("k", "header", "scope", paused={"uncertain_since": 1, "calls": {"a": "1"}})
+    store = provider_bridge.BindingStore(tmp_path)
+    from types import SimpleNamespace
+
+    error = bridge._delivery_unknown(SimpleNamespace(store=store), binding, "unreachable")
+    assert error.code == "conversation_conflict"
+    assert binding.paused["calls"] == {"a": "1"}

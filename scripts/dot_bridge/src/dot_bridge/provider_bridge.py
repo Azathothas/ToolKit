@@ -3026,6 +3026,11 @@ class WorkerBridge:
         since = min(paused.get("uncertain_since", now), now)
         paused["uncertain_since"] = since
         st.store.save(binding)
+        if status == "unreachable" and now - since >= replay.MAX_OUTAGE_S:
+            return _conflict(
+                "Tool delivery could not be verified. Check the original turn before resubmitting.",
+                "tool_delivery_unverified",
+            )
         if now - since >= UNCERTAIN_S and status != "unreachable":
             return TurnLost(over=False)
         action = (
