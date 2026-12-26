@@ -103,8 +103,7 @@ def test_a_start_after_a_lost_answer_brings_a_file_of_its_own(machine, monkeypat
 
 def test_a_command_with_a_lost_answer_is_never_sent_again():
     """So nobody asks a second time for the file that the first command has deleted."""
-    from dot_bridge.asb import is_idempotent_method, normalize_rpc_method
-    from dot_bridge.wire import RPC_METHODS
+    from dot_bridge.asb import RPC_METHODS, is_idempotent_method, normalize_rpc_method
 
     for name in ("EXECUTE_COMMAND", "WRITE_FILE"):
         assert not is_idempotent_method(normalize_rpc_method(RPC_METHODS[name]))

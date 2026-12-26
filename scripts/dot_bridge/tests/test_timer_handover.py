@@ -131,7 +131,7 @@ def test_a_new_build_takes_the_leases_within_seconds(installed):
     first = installed.start()
     until(lambda: len(installed.log()) > 3, 60, lambda: (first.poll(), installed.said()))
     note = json.loads((installed.home / f".dot_bridge/env/{WORKER}.work").read_text())
-    assert note["pid"] == int(installed.log()[0].split()[1]) and note["build"]
+    assert note["pid"] == int(installed.log()[0].split()[1]) and note["build"] and note["timer"] is True
     installed.build("two")
     replaced = time.monotonic()
     until(lambda: installed.log()[-1].startswith("two"), 40, installed.log)
@@ -223,14 +223,17 @@ def test_the_entry_point_starts_the_timer_for_the_program_before_it(tmp_path, mo
     assert end.value.code == 0 and started == [tmp_path]
 
 
+@pytest.mark.parametrize("timer", [True, False])
 @pytest.mark.parametrize("other", ["another", "without a name", None])
-def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp_path, other):
+def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp_path, other, timer):
     clock = [0.0]
     monkeypatch.setattr(admission.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(admission.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + 10))
     work = dict(action="lease check by the timer", pid=4120, since=1.0, repairing=True)
     if other != "without a name":  # A timer from before this rule writes none.
         work["build"] = "0" * 12 if other else distribution.running_build()
+    if timer:
+        work["timer"] = True
     row = {"state": "running", "compute": {"schema": "x", "admission": "allocating", "publication": {}}}
     manager = SimpleNamespace(home=tmp_path, record=lambda w: row, work_holder=lambda w: work)
     monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
@@ -240,7 +243,10 @@ def test_up_waits_a_bounded_time_for_the_timer_of_another_build(monkeypatch, tmp
         admission.resume(manager, WORKER, SimpleNamespace(), None, said.append)
     assert refused.value.code == "lease_busy"
     if other:
-        assert clock[0] <= admission.OTHER_BUILD_S + 20 and "End process 4120" in str(refused.value)
+        assert clock[0] <= admission.OTHER_BUILD_S + 20
+        # A command in a terminal or an app is never named as a process to end.
+        assert ("End process 4120" in str(refused.value)) is timer
+        assert ("not the lease timer" in str(refused.value)) is not timer
         assert "process 4120, another build of dot_bridge" in said[0]
     else:
         assert clock[0] >= admission.JOIN_S and "another build" not in said[0]
