@@ -649,6 +649,30 @@ HTTP workspace callbacks are a separate server permission. Codex workers require
 
 Over HTTP, a configured `serve --mcp-result-root DIR` points to a directory on the **server**. Without it, send UTF-8 text directly in `worker_spawn` or `worker_send`, for example `"files":[{"path":"src/main.py","content":"print(42)\n"}]`. Use relative names. Workers without a container accept up to <!--fact:agents.inline_kib-->256<!--/fact--> KiB of text in total. To bring changes back, use `extract_files:true`, validate each returned path under your client workspace and check its SHA-256 before writing. Path inputs and `save_to` require a server root.
 
+## Follow changes
+
+The lease timer, gateway and workers record changes in each profile's home. The feed reads those local files. A line identifies the profile and the affected machine, worker, gateway port or sign-in. A machine restart includes its restart count. Lost contact, recovery, disk above 90% and high memory use require two observations. The gateway records orderly shutdowns. For a managed gateway, its supervisor also records a listener crash before restarting it. Sign-in warnings appear when the bridge uses a sign-in in its final 30 minutes.
+
+Follow new changes across all configured profiles. Press Ctrl-C to finish.
+
+```sh
+dot_bridge events --all-profiles --follow
+```
+
+Show what happened in the selected profile over the last 24 hours, with one JSON object per change.
+
+```sh
+dot_bridge events --since 1d --json
+```
+
+Wait for a machine to answer again. Replace `NAME` with its lease alias or, for an unnamed lease, its handle. The command prints new changes and exits successfully after printing the matching recovery.
+
+```sh
+dot_bridge events --until machine.back=NAME
+```
+
+Save the last line's cursor and pass it to `--since` with the same profiles to resume after that line. You can combine `--since` and `--follow` to catch up first. Each home retains the current 512 KiB journal and its previous generation. An expired cursor gives an error. Run `dot_bridge events` to read the history still available. For automation, pipe `--json` output to your program.
+
 ## Gateway
 
 ```powershell
