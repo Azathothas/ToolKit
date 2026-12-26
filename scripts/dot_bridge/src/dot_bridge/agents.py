@@ -118,6 +118,8 @@ RELEASE_RETRY_S = 15.0
 RELEASE_RETRY_MAX_S = 300.0
 # How long worker_wait and worker_list compete for a held registry lock before they read without it.
 REGISTRY_GRACE_S = 1.0
+# Who only looks at the lock of an owner holds it for a moment. A living owner keeps it longer than this.
+OWNER_LOOK_S = 1.0
 REGISTRY_BUSY_NOTE = (
     "Other sessions hold the worker registry. No news was collected. agents shows the last saved state. "
     "Call worker_wait again, or worker_result for a finished turn."
@@ -1737,13 +1739,14 @@ class AgentTeam:
             except OSError:
                 continue
 
-    def _absent(self, row):
+    def _absent(self, row, wait=0):
+        """Whether the owner of a row is gone. Without `wait`, another look at its lock can hide that for a moment."""
         if row["owner"] == self.session:
             return False
         if not (self.root / (row["owner"] + ".owner")).exists():
             return True
         try:
-            with FileLock(str(self.root / (row["owner"] + ".owner")), timeout=0):
+            with FileLock(str(self.root / (row["owner"] + ".owner")), timeout=wait):
                 return True
         except Timeout:
             return False
@@ -10564,7 +10567,7 @@ class AgentTeam:
                     raise BridgeError("Session closed.", code="closed")
                 if original:
                     self._check_generation(original, args)
-                orphan = original is not None and self._absent(original)
+                orphan = original is not None and self._absent(original, OWNER_LOOK_S)
                 if recovery and (not orphan or original.get("owner_recovery") != recovery):
                     return None
                 if original and self._adoption_pending(original):
@@ -10928,7 +10931,10 @@ class AgentTeam:
                     }
                 raise self._unknown(name)
             # worker_close adopts a worker whose owner process is gone (a fresh server of the same client).
-            absent_before = action in ("adopt", "close") and self._absent(row)
+            # An owner that was gone above does not come back, so its lock needs no second look.
+            absent_before = action in ("adopt", "close") and (
+                (orphan and row["owner"] == original["owner"]) or self._absent(row)
+            )
             if action in ("adopt", "close") and (
                 original is None or original["id"] != row["id"] or (absent_before and (not orphan or row != original))
             ):
