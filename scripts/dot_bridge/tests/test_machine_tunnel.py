@@ -699,3 +699,21 @@ def test_busy_foreground_gateway_keeps_the_machine_on_its_profile(tmp_path, monk
     with pytest.raises(BridgeError) as refused:
         machines.require_gateway(tmp_path)
     assert refused.value.code == "gateway_busy"
+
+
+@linux
+def test_ssh_program_diagnostics_keep_private_output_out_of_logs(place, caplog):
+    import logging
+
+    program = place.folder / "ssh wrapper"
+    private = "synthetic-private-wrapper-diagnostic"
+    program.write_text(f"#!/bin/sh\necho 'Permission denied: {private}' >&2\nexit 255\n")
+    program.chmod(0o700)
+    machines.add(place.home, "m", ssh_program=str(program))
+    caplog.set_level(logging.INFO, logger=machine_supervisor.log.name)
+    place.supervisor = LocalSupervisor(place.home)
+    until(lambda: place.supervisor.value.states.get("m", {}).get("state") == "waiting")
+    with pytest.raises(BridgeError) as refused:
+        machines.call(place.home, "m", "check", alone=True)
+    assert private not in str(refused.value) and private not in caplog.text
+    assert "permission denied" in str(refused.value).lower()

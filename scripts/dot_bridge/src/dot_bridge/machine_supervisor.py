@@ -50,6 +50,7 @@ from .machine_link import (
     program_id,
     read_json,
     ssh_argv,
+    ssh_diagnostic,
     words,
 )
 
@@ -419,8 +420,8 @@ class Supervisor:
             if child.returncode is None:
                 child.kill()
             await child.wait()
-            if detail:
-                log.info("ssh machine=%s said=%r", name, detail.decode("utf8", "replace").strip()[-300:])
+            if reason := ssh_diagnostic(detail):
+                log.info("ssh machine=%s reason=%s", name, reason)
 
     # --- the control channel
 

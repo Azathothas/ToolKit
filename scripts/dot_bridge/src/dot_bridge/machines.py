@@ -34,7 +34,7 @@ from .machine_link import (
     program_id,
     read_json,
     ssh_argv,
-    words,
+    ssh_diagnostic,
 )
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -297,11 +297,13 @@ def _by_ssh(name, row, request, timeout):
     if child.returncode == 127:
         text = f"Machine {name} has no python3. Install Python 3.10 or newer there, then run machine check."
         raise BridgeError(text, code="machine_not_ready", details=dict(retryable=False))
-    said = redact_text(words(bytes(err).decode("utf8", "replace").strip()[-200:], 200))
+    said = ssh_diagnostic(err)
     if not answers and child.returncode not in (0, 255) and child.returncode > 0:
         # ssh itself ends with 255. Any other code came from the machine's shell, before our program ran.
         raise BridgeError(
-            f"Machine {name} did not run the worker program (exit {child.returncode}: {said}).",
+            f"Machine {name} did not run the worker program (exit {child.returncode}"
+            + (f": {said}" if said else "")
+            + ").",
             code="machine_not_ready",
             details=dict(retryable=False),
         )

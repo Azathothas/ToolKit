@@ -107,6 +107,23 @@ def _base(row):
     return [row["ssh"], *(["-F", row["ssh_config"]] if row.get("ssh_config") else [])]
 
 
+def ssh_diagnostic(stderr):
+    """Only a recognized reason from the SSH program belongs in a log or receipt."""
+    text = stderr.lower()
+    for reason in (
+        "permission denied",
+        "host key verification failed",
+        "could not resolve hostname",
+        "connection refused",
+        "connection timed out",
+        "no route to host",
+        "remote port forwarding failed",
+    ):
+        if reason.encode() in text:
+            return reason
+    return ""
+
+
 def ssh_argv(row, remote, *options):
     """A connection of our own: no shared master, no prompt, our command, and nothing of this PC lent to the machine."""
     argv = [*_base(row), "-T"]
