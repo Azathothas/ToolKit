@@ -7099,6 +7099,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-profiles/{root-hash}.json` | `Setup and client` | `hosts` | `Claude Code user config directory` |
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
+| `D/cloud-config.work` | `Workers and cloud` | `compute_record` | `Which process builds an image now` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
