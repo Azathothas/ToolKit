@@ -2014,7 +2014,8 @@ keys of the lease for at most an hour, readable by you alone.
 
 After a login over the portal a small helper of the bridge opens one connection to that machine ahead, which makes the
 next login about 1.5 seconds shorter. It ends 10 minutes after the last login. `open_ahead = false` under
-`[dot_bridge.compute]` in config.toml turns it off.
+`[dot_bridge.compute]` in config.toml turns it off. Where the end of the app that starts it would end it too, there is
+no helper.
 
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
 owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most

@@ -49,18 +49,6 @@ def environments(home):
     return Environments(home, Clients(auth, backend), Clients(auth, asb))
 
 
-def skip_metadata():
-    """websockets imports importlib.metadata as it starts, 30 ms, and a released version of it never uses that."""
-    name = "importlib.metadata"
-    if name in sys.modules:
-        return
-    sys.modules[name] = types.ModuleType(name)
-    try:
-        import websockets  # noqa: F401
-    finally:
-        del sys.modules[name]
-
-
 class FirstRecord(logging.Handler):
     """Sets up the log when there is something to log. The web clients that it traces take 0.2 s to import."""
 
@@ -121,7 +109,6 @@ def quick(argv):
     if (args := recognize(argv)) is None:
         return None
     prepare_log()
-    skip_metadata()
     from .compute_session import UNUSABLE, run_known_host, run_proxy
     from .errors import BridgeError, redact_text
     from .profiles import resolve_profile

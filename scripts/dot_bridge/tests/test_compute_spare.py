@@ -18,6 +18,7 @@ from test_compute_dial import proven
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_proxy_contract import helper, helper_argv, standing  # noqa: F401
 from test_compute_proxy_contract import peer as peer
+from test_renewal_reuse import closing_job
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_ask as ask
@@ -26,6 +27,7 @@ from dot_bridge import compute_session as session
 from dot_bridge import compute_spare as spare
 from dot_bridge import compute_switch as switch
 from dot_bridge import compute_transport as transport
+from dot_bridge import renewal
 from dot_bridge.errors import AuthError
 
 SRC = Path(ask.__file__).parents[1]
@@ -531,7 +533,8 @@ def test_only_the_lines_that_the_bridge_writes_ask(tmp_path, argv, short):
 def test_the_first_login_starts_the_helper(desk, monkeypatch, why):
     monkeypatch.undo()
     home, started = desk.m.home, Mock()
-    monkeypatch.setattr(maintenance, "detached", started)
+    monkeypatch.setattr(renewal, "start_outside", started)
+    monkeypatch.setattr(spare, "UNITS", home / "no-systemd")
     monkeypatch.setattr(spare, "START_S", 0)
     monkeypatch.setenv(ask.TICKET, "secret")
     if why and why.startswith("older portal"):
@@ -550,7 +553,8 @@ def test_of_many_logins_at_the_same_moment_one_starts_it(desk, monkeypatch):
     """Of 40 logins 33 had started a process of 45 MB each, at the moment when the PC has the most to do."""
     monkeypatch.undo()
     started = Mock()
-    monkeypatch.setattr(maintenance, "detached", started)
+    monkeypatch.setattr(renewal, "start_outside", started)
+    monkeypatch.setattr(spare, "UNITS", desk.m.home / "no-systemd")
     monkeypatch.setattr(spare, "START_S", 1)
     logins = [threading.Thread(target=spare.start, args=(desk.m.home, HANDLE, "boot-1")) for _ in range(40)]
     for one in logins:
@@ -558,6 +562,124 @@ def test_of_many_logins_at_the_same_moment_one_starts_it(desk, monkeypatch):
     for one in logins:
         one.join()
     assert started.call_count == 1
+
+
+# --- all logins live in one process, so nobody's end may be its end --------------------------------------------------
+
+
+def app(held, portal, job=None, **env):
+    """A login of an app whose first one starts a real helper. `job`: the job of that app."""
+    argv = helper_argv(held.home, portal, "compute", "proxy", held.handle)
+    env = {**os.environ, "PEER_HELPER": "1", "PEER_PROOF_S": "0.1", "LOCALAPPDATA": str(held.home / "local"), **env}
+    flags = {"creationflags": 0x4} if job else {}  # Suspended until it is in the job.
+    login = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, **flags)
+    if job:
+        job.take(login)
+    assert said(login, b"hello") == b"hello"
+    return login
+
+
+def said(login, data):
+    """What the machine sends back, without its greeting."""
+    login.stdin.write(data)
+    login.stdin.flush()
+    got = b""
+    while len(got) < len(data):
+        part = login.stdout.read1(len(data) - len(got) + 11)
+        if not part:
+            raise ConnectionError("the login ended")
+        got += part
+        got = got.removeprefix(b"SSH-2.0-x\r\n")
+    return got
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows has jobs.")
+def test_the_app_that_started_the_helper_can_close(held, peer):  # noqa: F811
+    """App A has a job that nothing can leave and that ends everything in it. App B logs in through the helper."""
+    portal, job = lazy(peer), closing_job()
+    first = app(held, portal, job)
+    try:
+        wait_for(lambda: spare.door(held.home).is_file() and portal.ahead == 1, 60)
+    except AssertionError:
+        pytest.skip("This computer does not let a service of Windows start a process.")
+    time.sleep(0.5)
+    other = app(held, portal)
+    assert len(portal.upgrades) - portal.ahead == 1  # Only the first one has dialed by itself.
+    copied, over = [], threading.Event()
+
+    def copy():
+        while not over.is_set():
+            data = os.urandom(100_000)
+            with suppress(OSError):
+                copied.append(said(other, data) == data)
+                continue
+            return copied.append(False)
+
+    running = threading.Thread(target=copy)
+    running.start()
+    time.sleep(0.5)
+    job.close()
+    assert first.wait(10) is not None
+    before = len(copied)
+    time.sleep(2)
+    over.set()
+    running.join()
+    assert all(copied) and len(copied) > before + 3 and other.poll() is None
+    other.stdin.close()
+    assert other.wait(20) == 0
+    assert held_login(held, portal) == b"SSH-2.0-x\r\nhello"  # And the helper still opens the next one.
+    switch.command(held.home, "off")
+    wait_for(lambda: not spare.door(held.home).exists())
+
+
+def held_login(held, portal):
+    wait_for(lambda: len(portal.upgrades) - portal.ahead == 1 and portal.ahead == 2)
+    done = helper(held.home, "compute", "proxy", held.handle, peer=portal, stdin=b"hello")
+    assert len(portal.upgrades) - portal.ahead == 1
+    return done.stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows has jobs.")
+def test_without_a_way_out_of_the_job_there_is_no_helper(held, peer):  # noqa: F811
+    """This PC has forbidden such a start an hour ago. So each login goes as before, and nobody is asked again."""
+    portal, job = lazy(peer), closing_job()
+    note = held.home / "local/DotBridge/renewal-start-open"
+    note.parent.mkdir(parents=True)
+    note.touch()
+    os.utime(note, (time.time() - 3600,) * 2)
+    first = app(held, portal, job)
+    time.sleep(5)
+    assert portal.ahead == 0 and not spare.door(held.home).exists()
+    other = app(held, portal)
+    job.close()
+    assert first.wait(10) is not None and said(other, b"goes on") == b"goes on"
+    other.stdin.close()
+    assert other.wait(20) == 0 and portal.ahead == 0
+
+
+SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
+
+
+@pytest.mark.parametrize(
+    "units, kills, words",
+    [
+        ("0::/", None, []),
+        ("0::/user.slice/user-1000.slice/session-3.scope", b"b false", []),
+        ("0::/user.slice/user-1000.slice/session-3.scope", b"b true", SCOPE),
+        ("0::/user.slice/user-1000.slice/session-3.scope", None, SCOPE),
+        ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-x.scope", b"b false", SCOPE),
+        ("12:pids:/system.slice/gateway.service\n0::/system.slice/gateway.service", b"b false", SCOPE),
+        (None, None, []),
+    ],
+    ids=["no systemd", "a terminal", "a terminal that ends", "not known", "an app", "a service", "no Linux"],
+)
+def test_the_helper_leaves_the_unit_of_its_starter(tmp_path, monkeypatch, units, kills, words):
+    monkeypatch.setattr(spare, "UNITS", tmp_path / "cgroup")
+    if units:
+        (tmp_path / "cgroup").write_text(units + "\n")
+    asked = Mock(return_value=SimpleNamespace(stdout=kills or b""), side_effect=None if kills else OSError("none"))
+    monkeypatch.setattr(spare.subprocess, "run", asked)
+    assert spare.unit_of_its_own() == words
 
 
 # --- the short start ------------------------------------------------------------------------------------------------
@@ -574,9 +696,7 @@ def test_the_start_of_a_login_stays_short():
     asks = modules("import dot_bridge.__main__, dot_bridge.compute_ask")
     assert not asks & {"dataclasses", "inspect", "argparse", "asyncio", "json", "subprocess"}
     names = "compute_session, compute_admission, compute_lifecycle, compute_maintenance, compute_socket, compute_spare"
-    dials = modules(
-        f"from dot_bridge import compute_dial; compute_dial.skip_metadata(); from dot_bridge import {names}"
-    )
+    dials = modules(f"from dot_bridge import compute_dial, {names}")
     heavy = "asb backend worker_plane agents agent_spec analytics install_mcp distribution cloud_worker_env network"
     assert not dials & {f"dot_bridge.{name}" for name in heavy.split()}
-    assert not dials & {"httpx", "httpcore", "h2", "importlib.metadata"} and "websockets" in dials
+    assert not dials & {"httpx", "httpcore", "h2"} and "websockets" in dials

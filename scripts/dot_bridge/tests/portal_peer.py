@@ -110,7 +110,11 @@ def main():
 
     db_offline_guard.install()  # Nothing here leaves the loopback.
     port = int(sys.argv.pop(1))
-    compute_spare.start = lambda *args: None  # Its process would ask the real service.
+    if os.environ.get("PEER_HELPER"):  # The real start, of a helper whose portal is this stand-in too.
+        here = [sys.executable, os.path.abspath(__file__), str(port), "--helper"]
+        compute_spare.command = lambda home, worker: [*here, str(home), worker]
+    else:
+        compute_spare.start = lambda *args: None  # Its process would ask the real service.
     dial, client = compute_socket.PortalSocket.__init__, httpx.Client
 
     class Local(httpx.HTTPTransport):
@@ -130,9 +134,7 @@ def main():
         self, f"ws://127.0.0.1:{port}/" + uri.split("/", 3)[3], **options
     )
     if sys.argv[1] == "--helper":
-        from pathlib import Path
-
-        return compute_spare.run(Path(sys.argv[2]), sys.argv[3])
+        return compute_spare.main(sys.argv[2:])
     run()
 
 

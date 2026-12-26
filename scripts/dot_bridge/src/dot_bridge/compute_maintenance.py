@@ -84,24 +84,19 @@ def spawn(home):
     # Simultaneous starts are arbitrated again inside the child before any work.
     if alive(home):
         return None
-    return detached([sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(home.resolve())])
-
-
-def detached(argv, env=None):
-    """A process without a window that outlives the one that starts it."""
     options = dict(
-        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         cwd=str(Path(sys.executable).absolute().parent),
         close_fds=True,
     )
+    argv = [sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(home.resolve())]
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **options)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     try:
-        # An app can end its whole process job when it closes. This one has to outlive the app that started it.
+        # An app can end its whole process job when it closes. The timer has to outlive the app that started it.
         return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
     except OSError:  # The job does not allow it.
         return subprocess.Popen(argv, creationflags=flags, **options)

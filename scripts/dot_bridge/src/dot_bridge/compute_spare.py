@@ -7,6 +7,9 @@ proof of the lease young. The next login asks for the connection (compute_ask) a
 decides about each login with the rules of every other one (compute_admission.authorize), and it never asks the service
 for that: a login that needs more than a standing proof goes its own way.
 
+All logins of a profile live in this one process. So it runs only where the end of the program that happened to start
+it cannot end it (`start`). Else there is no helper, and each login dials for itself.
+
 It ends KEEP_S after the last login, with the last one that it carries, and with its home. `open_ahead = false` under
 [dot_bridge.compute] in config.toml turns it off.
 """
@@ -14,8 +17,10 @@ It ends KEEP_S after the last login, with the last one that it carries, and with
 import contextvars
 import json
 import os
+import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -32,6 +37,7 @@ from . import (
     compute_switch,
     compute_transport,
     registry,
+    renewal,
 )
 from .compute_ask import DATA, END, SAY, TALK, frame, pack, read_frame, unpack
 from .fileio import atomic_write_text
@@ -43,6 +49,7 @@ QUIET_S = 45  # podportal pings each 20 s. After this long without one the conne
 AGAIN_S = 60  # After a fault.
 SETUP_S = 120
 START_S = 3  # Until a new helper has its lock.
+UNITS = Path("/proc/self/cgroup")
 
 
 def door(home):
@@ -70,6 +77,27 @@ def wanted(home):
         return False
 
 
+def unit_of_its_own():
+    """The words before a command that take it out of our systemd unit, whose end ends every program in it. [] if we
+    are in none, or in a session that logind leaves alone."""
+    try:
+        units = re.findall(r"[^/\n]+\.(?:service|scope)", UNITS.read_text(encoding="utf-8"))
+    except OSError:
+        return []  # No Linux.
+    if units and units[-1].startswith("session-"):
+        login = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"]
+        asked = ["busctl", "--system", "get-property", *login, "KillUserProcesses"]
+        with suppress(OSError, subprocess.SubprocessError):
+            if subprocess.run(asked, capture_output=True, timeout=START_S).stdout.strip() == b"b false":
+                return []
+    # Without a manager of this user it ends at once and starts nothing.
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] if units else []
+
+
+def command(home, worker):
+    return [renewal.python(), "-I", "-m", "dot_bridge.compute_spare", str(home.resolve()), worker]
+
+
 def start(home, worker, boot):
     """After a login over the portal, beside it: start the helper if none runs. A running one was asked before."""
     with suppress(Exception):
@@ -81,10 +109,9 @@ def start(home, worker, boot):
                 pass
             if not wanted(home):
                 return
-            argv = [sys.executable, "-I", "-m", "dot_bridge.compute_spare", str(home.resolve()), worker]
             env = {name: value for name, value in registry.process.copy().items() if name != compute_ask.TICKET}
-            compute_maintenance.detached(argv, env=env)
-            time.sleep(START_S)
+            if renewal.start_outside([*unit_of_its_own(), *command(home, worker)], env=env, wait=False) is not None:
+                time.sleep(START_S)
 
 
 class Wire:
@@ -355,13 +382,20 @@ def run(home, worker):
             atomic_write_text(door(home), f"{port} {helper.secret}", private=True)
             helper.serve(server, compute_maintenance.Home(held).gone)
             helper.drop()
-            if helper.none:
-                atomic_write_text(door(home), json.dumps({"none": helper.none}))
+            known = helper.manager().records(errors={}) if helper.none else {}
+            if none := {worker: boot for worker, boot in helper.none.items() if worker in known}:
+                atomic_write_text(door(home), json.dumps({"none": none}))
             else:
                 door(home).unlink(missing_ok=True)
     finally:
         held.release()
 
 
+def main(argv):
+    if "--by-windows" in argv:
+        renewal.runs_by_windows()
+    run(Path(argv[0]), argv[1])
+
+
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), sys.argv[2])
+    main(sys.argv[1:])
