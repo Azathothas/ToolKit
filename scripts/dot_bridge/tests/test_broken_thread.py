@@ -293,3 +293,16 @@ def test_restart_requires_all_completed_tool_results(worker):
     following.handle.wait(2)
     following.close()
     assert following.session.thread_id == first.session.thread_id
+
+
+def test_binding_reload_preserves_failure_and_restart_budget(worker):
+    start, service, _ = worker
+    service.broken = type("All", (), {"__contains__": lambda *_: True})()
+    first = start()
+    first.binding.restarted = list(first.binding.prefix)
+    first.handle.wait(2)
+    first.close()
+    restored = bridge.Binding.from_record(first.binding.key, first.binding.to_record())
+    assert restored.failed == 1
+    assert restored.restarted == first.binding.prefix
+    assert restored.last_counted_turn == first.binding.last_counted_turn

@@ -1329,6 +1329,9 @@ class Binding:
             "kind": self.kind,
             "paused": self.paused,
             "answered": self.answered,
+            "failed": min(self.failed, BROKEN_THREAD_TURNS),
+            "restarted": self.restarted,
+            "last_counted_turn": self.last_counted_turn,
             "answer_proofs": dict(self.answer_proofs),
             "answer_prefix_start": self.answer_prefix_start,
             "incomplete_call_history": self.incomplete_call_history
@@ -1385,7 +1388,28 @@ class Binding:
             }
             # The old writer had no truncation bit. A full display cache may have wrapped.
             incomplete = len(emitted) >= MAX_EMITTED_CALLS
+        failed = data.get("failed", 0)
+        restarted = data.get("restarted")
+        turn = data.get("last_counted_turn")
+        if (
+            type(failed) is not int
+            or not 0 <= failed <= BROKEN_THREAD_TURNS
+            or restarted is not None
+            and not (isinstance(restarted, list) and all(isinstance(h, str) for h in restarted))
+            or turn is not None
+            and not (
+                isinstance(turn, (list, tuple))
+                and len(turn) == 3
+                and turn[0] == data.get("thread_tag")
+                and turn[1] == data.get("generation")
+                and isinstance(turn[2], str)
+            )
+        ):
+            raise BridgeError("Malformed binding failure record.", code="invalid_binding")
         return cls(
+            failed=failed,
+            restarted=restarted,
+            last_counted_turn=tuple(turn) if turn else None,
             answer_prefix_start=start if type(start) is int and 0 <= start <= len(prefix) else None,
             answer_proofs=proofs,
             incomplete_call_history=incomplete,
