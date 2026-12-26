@@ -607,7 +607,10 @@ class PolicyRefusal(AsbRpcError):
 
     code = "cyber_policy"
     retryable = False
-    message = "The rules of the service refused this request."
+    message = (
+        "The service refused this request under its rules. Repeating it, including in a new thread, "
+        "will also be refused and may have consequences for your account."
+    )
 
     def __init__(self, reason="", **rpc):
         message = self.message + (" Service reason: " + reason if reason else "")

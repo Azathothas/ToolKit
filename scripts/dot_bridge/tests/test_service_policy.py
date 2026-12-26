@@ -231,3 +231,27 @@ def test_tool_delivery_policy_never_becomes_turn_lost(tmp_path, keyed):
         assert sent == [1] and len(service.used) == 1
     finally:
         h.stop()
+
+
+def test_distinct_threads_receive_the_service_decision(tmp_path):
+    from provider_harness import Harness
+    from test_worker_plane import notif
+
+    h = Harness(tmp_path)
+    h.asb.script = lambda t, u, _: [
+        notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyberpolicy"})
+    ]
+    try:
+        for name in ("first", "second"):
+            r = h.post("/v1/responses", {"model": "gpt-6.2-sol", "input": "same history"}, {"thread-id": name})
+            message = r.json()["error"]["message"]
+            assert r.status_code == 400 and "rules" in message and "account" in message
+            assert "new thread" in message and "also be refused" in message
+        assert len(h.asb.added) == len({r["thread"] for r in h.asb.added}) == 2
+    finally:
+        h.stop()
+
+
+def test_only_service_error_codes_can_refuse():
+    cause = asb._unwrap_asb_error("Attach", None, {"message": "cyber_policy", "code": "UNKNOWN"})
+    assert cause.code != "cyber_policy"
