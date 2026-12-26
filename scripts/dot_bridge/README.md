@@ -6235,8 +6235,12 @@ three slices, such as a container with a `--cgroup-parent` of its own there. Any
 parent does the same.
 
 The price is a slower `fork()`. MEASURED on a guest whose host was not quiet, medians of runs in turns: `configure` of
-GNU sed took 62 s in place of 46 s. `make -j4` of 400 small C files took 12.2 s in place of 11.8 s. One job can run
-without the limit. A program in it with more than about 65,000 memory areas can then read wrong data:
+GNU sed took 62 s in place of 46 s. `make -j4` of 400 small C files took 12.2 s in place of 11.8 s.
+
+A program with about 65,000 memory areas, such as a very large link or LTO step, runs about five times slower while it
+is there. Do such a step on a plain machine (`compute up NAME --plain`) or on another Linux.
+
+One job can run without the limit. A program in it with more than about 65,000 memory areas can then read wrong data:
 
 ```sh
 sudo -E systemd-run --quiet --scope --slice=fast.slice runuser -u "$USER" -- env HOME="$HOME" PATH="$PATH" ./configure
