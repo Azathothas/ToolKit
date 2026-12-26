@@ -512,7 +512,9 @@ def test_terminal_evidence(tmp_path, lost, items):
         assert driver.status == "failed" and driver.error_code == "stream_lost"
         rpc.list_items.assert_called_once()
     else:
-        assert driver.status == "completed" and driver.text == ("alphabet" if items else "alpha")
+        # Without a final message the stored history decides. It names this turn, and it has another text.
+        assert driver.status == ("completed" if items else "failed")
+        assert not items or driver.text == "alphabet"
         if items:
             rpc.list_items.assert_not_called()
         else:

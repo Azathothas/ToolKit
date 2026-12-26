@@ -224,6 +224,7 @@ def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
     monkeypatch.setattr(lifecycle, "time", clock)
     monkeypatch.setattr(admission, "local", lambda manager, worker, row: None)
     monkeypatch.setattr(lifecycle, "local", lambda manager, worker, row: None)
+    monkeypatch.setattr("dot_bridge.compute_draft.local", lambda manager, worker, row: None)
     monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
     for count in (1, 2):
         for others in itertools.product(EVENTS, repeat=count):

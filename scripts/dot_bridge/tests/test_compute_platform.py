@@ -773,13 +773,26 @@ def test_a_login_into_a_pipe_of_ours_gets_no_such_note(lease, monkeypatch, token
     seen = []
     done = subprocess.CompletedProcess([], 0, b"", b"")
     started = SimpleNamespace(**vars(subprocess))
-    started.run = started.Popen = lambda argv, **options: seen.append(options.get("env")) or done
+    started.run = lambda argv, **options: seen.append(options.get("env")) or done
+
+    class Started(Exception):
+        """The child would run now."""
+
+    def popen(argv, **options):
+        seen.append(options.get("env"))
+        raise Started
+
+    started.Popen = popen
     monkeypatch.setattr(session, "subprocess", started)
     monkeypatch.setattr(calls, "subprocess", started)
     row = lease.m.record(HANDLE)
     with session.ticket(token):
         session.ssh(lease.m, HANDLE, row, "portal", ["true"], capture_output=True)
-        calls._spawn(*session.ssh_invocation(lease.m, HANDLE, row, "portal", ["true"]), None)
+        with (
+            pytest.raises(Started),
+            calls._spawn(*session.ssh_invocation(lease.m, HANDLE, row, "portal", ["true"]), None),
+        ):
+            pass
         session.ssh(lease.m, HANDLE, row, "portal", ["true"])
     has = [NOTE.upper() in {name.upper() for name in (os.environ if env is None else env)} for env in seen]
     assert has == [False, False, True]

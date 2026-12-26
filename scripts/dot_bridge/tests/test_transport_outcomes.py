@@ -117,9 +117,14 @@ def test_acp_terminal_status(adapter, project, status):
 # Worker-plane failures (the old "direct" source) are covered in test_provider_bridge.
 @pytest.mark.parametrize("source", ["project", "room"])
 @pytest.mark.parametrize("status,code", [("failed", 502), ("timeout", 504), ("cancelled", 499)])
-def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
-    monkeypatch.setattr(http, "GatewayServer", lambda address, handler: handler)
+def test_http_terminal_status(tmp_path, monkeypatch, route, stream, source, status, code):
+    def server(address, handler):
+        handler.server_port = address[1]
+        return handler
+
+    monkeypatch.setattr(http, "GatewayServer", server)
     dispatcher = Mock()
+    dispatcher.profile_ctx.codex_home = tmp_path
     bundle = dispatcher._get_clients.return_value
     result = {"status": status, "text": "partial", "error": None, "usage": {}, "model": "m"}
 
@@ -135,7 +140,7 @@ def test_http_terminal_status(monkeypatch, route, stream, source, status, code):
     handler = http.create_http_server(dispatcher, config)
     h = object.__new__(handler)
     h.server = Mock()
-    h._artifact_account = None
+    h._artifact_account, h._stream_started, h._held_writer, h._limit = None, False, None, None
     bundle.backend.auth.read.return_value.account_id = "transport-fixture"
     h.headers, h._req_id_cached, h._last_body_bytes = {}, None, 0
     body = {"messages": [{"role": "user", "content": "hello"}], "input": "hello", "stream": stream}

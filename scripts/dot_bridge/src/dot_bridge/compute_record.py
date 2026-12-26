@@ -95,6 +95,9 @@ RULES = {
     "stopped_since": _present,
     "host_route": lambda mine, theirs, before: mine,
     "platform": _latest("at"),
+    # Notes for the feed of changes. Each store works them out again from the stored ones, so they never collide.
+    "event_state": lambda mine, theirs, before: theirs,
+    "first_look_missed_at": _present,
     "deadline_warnings": lambda mine, theirs, before: {
         **(theirs if isinstance(theirs, dict) else {}),
         **(mine if isinstance(mine, dict) else {}),

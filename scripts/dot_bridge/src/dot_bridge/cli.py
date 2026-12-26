@@ -4341,10 +4341,10 @@ def main(argv: list[str] | None = None) -> int:
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
-                usage = snap["dot"]["worker_usage"]
-                usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
-                if not args.as_json:
-                    print(_worker_estimate_text(usage))
+                if usage := (snap.get("dot") or {}).get("worker_usage"):
+                    usage["new_warnings"] = dot_limits.new_warnings(pctx.codex_home, usage, "quota")
+                    if not args.as_json:
+                        print(_worker_estimate_text(usage))
                 _emit_quota_report(snap, args.as_json)
                 return 0
 

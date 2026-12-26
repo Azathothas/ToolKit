@@ -1097,6 +1097,8 @@ PARALLEL = (
     "shares",
     "shares_revision",
     "group",
+    "event_state",
+    "first_look_missed_at",
 )
 
 

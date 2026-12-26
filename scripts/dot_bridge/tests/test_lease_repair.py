@@ -2084,6 +2084,17 @@ def test_timer_reports_failure_before_a_new_resume(cut_off):
     assert [r["kind"] for r in read(cut_off.m.home, None)].count("lease.renewal_failed") == 1
 
 
+def test_a_note_for_the_feed_is_no_change_of_the_lease():
+    from dot_bridge.compute_record import LeaseRow, reconcile
+
+    row = LeaseRow(dict(state="running", compute=dict(event_state={"lost_pending": True}, first_look_missed_at=1)))
+    stored = dict(state="running", compute=dict(event_state={"lost": True}, first_look_missed_at=2))
+    row["compute"].update(event_state={}, first_look_missed_at=3, admission="admitted")
+    assert reconcile(row, stored)
+    assert row["compute"] == dict(event_state={"lost": True}, first_look_missed_at=3, admission="admitted")
+    assert {"event_state", "first_look_missed_at"} <= set(admission.PARALLEL)
+
+
 def test_damaged_event_state_cannot_change_renewal(cut_off):
     from dot_bridge.events import read
 

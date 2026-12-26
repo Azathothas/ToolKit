@@ -344,7 +344,7 @@ def test_copy_guide_covers_all_three_routes(spec):
     guide = manual.split("### Copy a file or directory\n", 1)[1].split("For a bulk transfer", 1)[0]
     for destination in ("./data", "other:/workspace/data", "ssh://host/data"):
         assert f"`dot_bridge compute copy dev:/workspace/data {destination}`" in guide
-    assert examples(guide, spec, set()) == 3
+    assert examples(guide, spec, set()) == 5  # Three routes, and the two halves of a copy by way of the PC.
 
 
 def test_machine_quickstarts_cover_a_new_profile():

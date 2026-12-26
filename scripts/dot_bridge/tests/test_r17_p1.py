@@ -308,6 +308,8 @@ def test_g4_close_cancels_delayed_pool_probe(gateway, monkeypatch):
     import time
     from concurrent.futures import ThreadPoolExecutor
 
+    from test_w3_f import prior_canary_failure
+
     from dot_bridge import http_server
     from dot_bridge.profiles import Member, PoolConfig
     from dot_bridge.upstream import current_deadline
@@ -319,6 +321,7 @@ def test_g4_close_cancels_delayed_pool_probe(gateway, monkeypatch):
         "probe", "rev", (member,), frozenset([h.config["principals"][0].principal_id]), True, h.tmp / "pool"
     )
     monkeypatch.setattr(http_server, "load_dot_pool", lambda *_: cfg)
+    prior_canary_failure(cfg)  # Only a member that failed is tested. An idle one takes the request itself.
     h.config["dot_pool"] = "probe"
     h.start()
     pool = h.server.state.dot_pool

@@ -1080,9 +1080,10 @@ def release_install(known):
         f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
         "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
         "On Windows, a direct `uv tool install --force` breaks it then. "
-        'First stop the timer of the home being updated with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
-        'After the installation run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. '
-        "Repeat both steps for each home whose timer uses that installation."
+        "Stop the timer of that home before the installation. "
+        'Run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
+        'Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. '
+        "Do both for each home whose timer uses that installation."
     )
 
 
