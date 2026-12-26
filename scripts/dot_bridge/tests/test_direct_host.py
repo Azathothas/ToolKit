@@ -516,3 +516,20 @@ def test_a_podportal_of_the_user_never_refuses_a_machine_baked_without_one(host)
     assert host.verify() == host.manifest
     host.write(".local/bin/podportal", b"the user's own")
     assert host.verify() == host.manifest
+
+
+@pytest.mark.parametrize("guest,code", [(True, 1), (False, None)])
+def test_ssh_manifest_advice_requires_a_confirmed_direct_host_difference(guest, code):
+    from unittest.mock import Mock
+    from dot_bridge.compute_session import failure_line
+
+    env = Mock()
+    difference = {"entries": ["a program"], "reason": "content", "count": 1}
+    env.execute.return_value = {
+        "stdout": "",
+        "stderr": "manifest-difference: " + json.dumps(difference),
+        "exit_code": code,
+    }
+    with pytest.raises(cwe.CloudEnvConfigError) as error:
+        cwe.guest_manifest(env, "env", expected="a" * 64, guest=guest, relay_digest="b" * 64)
+    assert "compute repair" not in failure_line("proxy", error.value)
