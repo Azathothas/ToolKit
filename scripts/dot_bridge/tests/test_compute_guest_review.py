@@ -250,7 +250,12 @@ def test_timer_repairs_missing_supervisor_and_recertifies(lease, monkeypatch):
     monkeypatch.setattr(life, "grant_deadline", lambda *a: now + 7200)
     up = Mock(return_value={"pid": 2, "port": 2022, "birth": "new"})
     monkeypatch.setattr(guest, "seen", up)
-    verify = Mock(return_value=True)
+
+    def admit(manager, worker, row):
+        row["compute"]["checks_completed_at"] = time.time()
+        return True
+
+    verify = Mock(side_effect=admit)
     monkeypatch.setattr(admission, "admit", verify)
 
     def commit(manager, worker, row):
