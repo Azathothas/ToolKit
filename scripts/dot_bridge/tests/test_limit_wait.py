@@ -394,8 +394,9 @@ def test_limit_after_the_first_output(h, clock, identity):
 
     h.service.refuse = half
     limit(h)
-    first = sse_events(h.post(PATH, CAP["body"], headers).text)[-1]
-    assert first["type"] == "response.failed" and first["response"]["error"]["code"] == dot_limits.WORKER
+    first = h.post(PATH, CAP["body"], headers).text
+    assert "HALF" in first and dot_limits.WORKER not in first
+    assert not any(e["type"] in ("response.completed", "response.failed") for e in sse_events(first))
     with clients(h) as pool:
         reply = pool.submit(h.post, PATH, CAP["body"], headers)
         held(h, reply)
@@ -924,3 +925,80 @@ def test_empty_quota_names_the_reset_on_every_wire(h, route):
         "Worker quota exhausted. Service reset at 2026-12-25 14:00 UTC. "
         "For a Dot worker, force one try with x-dot-bridge-force: 1 or use dot_bridge serve --dot-pool <pool-id>."
     )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_empty_pool_member_moves_even_with_wait_disabled(h, clock, monkeypatch, tmp_path, stream):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["a"] = True
+    response = h.post(PATH, SIMPLE | {"stream": stream}, {"X-Dot-Bridge-Limit-Wait": "0", "idempotency-key": "same"})
+    assert response.status_code == 200 and "DONE" in response.text
+    assert served == [("a", "turn", True), ("b", "turn", False)]
+
+
+@pytest.mark.parametrize("route", ["chat/completions", "messages"])
+def test_partial_quota_closes_without_protocol_terminal(h, route):
+    refusal = h.service.refuse
+    h.service.refuse = lambda thread, turn: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="partial", itemId="m"),
+        *refusal(thread, turn),
+    ]
+    limit(h)
+    response = h.post(
+        "/v1/" + route,
+        {
+            "model": SIMPLE["model"],
+            "stream": True,
+            "messages": [{"role": "user", "content": "check"}],
+            "max_tokens": 64,
+        },
+        {"anthropic-version": "2023-06-01"},
+    )
+    assert response.status_code == 200 and "partial" in response.text
+    assert all(s not in response.text for s in ("dot_worker_limit", '"error"', "message_stop", "[DONE]"))
+
+
+@pytest.mark.parametrize("route", ["responses", "messages", "chat/completions"])
+def test_pool_can_move_after_a_heartbeat_before_content(h, clock, monkeypatch, tmp_path, route):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["a"] = True
+    refuse = h.service.refuse
+    h.service.refuse = lambda *_: []
+    monkeypatch.setattr(h.server.state.config, "sse_keepalive_seconds", 0.05)
+    headers = {"Authorization": f"Bearer {TOKEN}", "anthropic-version": "2023-06-01", "X-Dot-Bridge-Limit-Wait": "0"}
+    body = dict(SIMPLE)
+    if route != "responses":
+        body.update(messages=[{"role": "user", "content": body.pop("input")}], max_tokens=64)
+    with httpx.stream("POST", h.base + "/v1/" + route, json=body, headers=headers, timeout=10) as response:
+        assert response.status_code == 200
+        (current,) = h.asb.added
+        (error,) = refuse(current["thread"], current["turn"])
+        h.asb.feed(current["thread"]).put(error)
+        frames = list(response.iter_lines())
+    assert served == [("a", "turn", True), ("b", "turn", False)]
+    assert any("DONE" in line for line in frames) and not any(
+        "dot_worker_limit" in line or "HTTP/1." in line for line in frames
+    )
+    if route == "responses":
+        assert frames.count("event: response.created") == frames.count("event: response.completed") == 1
+    if route == "messages":
+        assert frames.count("event: message_start") == frames.count("event: message_stop") == 1
+
+
+def test_same_pool_request_after_partial_answer_can_finish_on_next_member(h, clock, monkeypatch, tmp_path):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["a"] = True
+    refuse = h.service.refuse
+    h.service.refuse = lambda thread, turn: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="partial", itemId="m"),
+        *refuse(thread, turn),
+    ]
+    headers = person(1) | {"idempotency-key": "partial", "X-Dot-Bridge-Limit-Wait": "0"}
+    partial = h.post(PATH, SIMPLE, headers)
+    assert (
+        "partial" in partial.text and "response.failed" not in partial.text and "dot_worker_limit" not in partial.text
+    )
+    assert served == [("a", "turn", True)]
+    retried = h.post(PATH, SIMPLE, headers)
+    assert retried.status_code == 200 and completed(retried)["output_text"] == "DONE", retried.text
+    assert served == [("a", "turn", True), ("b", "turn", False)]

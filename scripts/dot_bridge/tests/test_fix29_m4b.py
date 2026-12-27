@@ -293,16 +293,17 @@ def test_live_adapter_with_fake_pool(base, clock, phase, monkeypatch):
         response = send()
         if phase == "started":
             assert response.status_code == 400, response.text
-            assert acquired == [first]
+            # Both accepted turns ended in a quota refusal before any output.
+            assert acquired == [first, second]
             assert send().status_code == 400
-            assert second not in acquired
+            assert acquired == [first, second]
         else:
             assert response.status_code == 200, response.text
             assert response.headers["x-dot-bridge-profile-failover"] == "1"
             assert "Routed to pool member two." in response.headers["x-dot-bridge-limit"]
             assert limits.health(first)["count"] == 1
             assert acquired == ([second] if phase == "limited" else [first, second])
-        assert len(h.asb.added) == 1
+        assert len(h.asb.added) == (2 if phase == "started" else 1)
     finally:
         h.stop()
 

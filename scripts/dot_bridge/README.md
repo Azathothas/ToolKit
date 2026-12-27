@@ -8760,3 +8760,9 @@ Clients of Responses, Chat Completions and Messages receive `dot_worker_limit` f
 exhausted worker quota. The message gives the service reset when known. A bridge
 recheck time is labelled separately. Use `dot_bridge quota --all-profiles` for the
 account evidence. A streaming request can wait under the existing `--limit-wait` setting.
+
+A pool retries a portable request on another eligible member if quota runs out before
+the answer starts, including buffered requests and streams with limit waiting disabled.
+After part of the answer has streamed, the gateway closes the stream without a completion
+event. Retry with the same identity and the full history. An open tool call or an
+account-bound artifact still needs its original member.

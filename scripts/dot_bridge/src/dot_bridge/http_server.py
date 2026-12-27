@@ -229,6 +229,14 @@ def _accepts_sse(headers: Any) -> bool:
     return False
 
 
+class _PartialQuota(Exception):
+    """The client received output before the worker exhausted its quota."""
+
+
+class _RetryPoolMember(Exception):
+    """A portable request ended at quota before delivery."""
+
+
 class _GenerationFailed(BridgeError):
     """The project accepted the turn and returned a terminal failure."""
 
@@ -1709,7 +1717,9 @@ def create_http_server(
                     self._refusals.remember()
                 if self._live:
                     self._live.refuse(exc, headers)
-            if self._stream_started and (self._limit or exc.code == PolicyRefusal.code and self._held_writer):
+            if self._stream_started and (
+                self._limit or state.dot_pool or exc.code == PolicyRefusal.code and self._held_writer
+            ):
                 self._write_held_error(exc)
                 return
             if self._held_writer is not None:
@@ -1831,8 +1841,8 @@ def create_http_server(
             self.end_headers()
 
         def _start_sse(self, extra_headers: dict[str, str] | None = None) -> None:
-            if self._limit and self._stream_started:
-                # The wait for a usage limit opened this stream. New readers need its first events too.
+            if self._stream_started and (self._limit or state.dot_pool):
+                # The previous attempt opened this stream. New readers need its first events too.
                 if self._live:
                     self._live.start(extra_headers)
                     for kind, data in self._held_writer.opening if self._held_writer else ():
@@ -3192,6 +3202,23 @@ def create_http_server(
             if not self._limit_request or dot_limits.forced():
                 return
             req, contexts, _ = self._limit_request
+            if (
+                admitted
+                and state.dot_pool
+                and exc.code == dot_limits.WORKER
+                and self._pool_attempts_left
+                and self._artifact_account is None
+                and state.bridge.environment_for(req).mode == "none"
+                and pool._portable(req)
+                and any(dot_limits.blocked(dot_limits.health(ctx.codex_home)) for ctx in contexts)
+                and any(
+                    limit_wait.usable(evidence)
+                    for ctx in contexts
+                    if (evidence := dot_limits.member_evidence(ctx.codex_home))
+                )
+            ):
+                self._retrying_pool = True
+                raise _RetryPoolMember
             crossed = exc.code in ("pool_unavailable", "pool_limited")
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
@@ -3222,7 +3249,10 @@ def create_http_server(
             """A turn that the limit ended may run again: no tools of its own, and its whole history is here.
 
             A client that does not stream keeps the final answer of its request key."""
-            return self._wait_enabled(req) and state.bridge.environment_for(req).mode == "none" and _whole_history(req)
+            return self._wait_enabled(req) and self._portable_worker(req)
+
+        def _portable_worker(self, req):
+            return state.bridge.environment_for(req).mode == "none" and _whole_history(req)
 
         def _await_limit(self, exc, wire) -> bool:
             """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
@@ -3299,7 +3329,7 @@ def create_http_server(
             status, fields, message = _status_for(exc), {}, redact_text(str(exc))
             code = _client_error_code(exc.code)
             if code == dot_limits.WORKER:
-                homes = list(self._limit.homes)
+                homes = list(self._limit.homes) if self._limit else []
                 fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
                 fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
                 message = _quota_message(fields)
@@ -3606,7 +3636,11 @@ def create_http_server(
             """Only a quota-limited turn may be replaced after waiting."""
             if receipt and receipt.data.get("state") == "refused":
                 raise PolicyRefusal(replayed=True)
-            if receipt and "terminal_limit" in receipt.data and self._continuable(req):
+            if (
+                receipt
+                and "terminal_limit" in receipt.data
+                and (self._continuable(req) or receipt.data.get("partial_quota") and self._portable_worker(req))
+            ):
                 receipt.rejected()
 
         def _await_same_request(self, req, started):
@@ -3758,8 +3792,18 @@ def create_http_server(
                         record_queue_wait(timings, admission_ms=queue_ms)
 
         def _serve_pool(self, principal, req, log, started, environment, body):
-            router = state.dot_pool
             response_id = self._response_id(req)
+            for remaining in reversed(range(len(state.dot_pool.config.members))):
+                self._pool_attempts_left = remaining
+                self._retrying_pool = False
+                try:
+                    return self._serve_pool_attempt(principal, req, log, started, environment, body, response_id)
+                except _RetryPoolMember:
+                    if self._opened:
+                        self._held_encoder, self._held_writer = self._opened
+
+        def _serve_pool_attempt(self, principal, req, log, started, environment, body, response_id):
+            router = state.dot_pool
             deadline = started + config.worker_turn_timeout_s
             refused = []
             window = req.context_window
@@ -4286,7 +4330,7 @@ def create_http_server(
         ):
             status, client_gone, usage = 200, False, {}
             failure = None
-            published = False
+            published = partial_quota = False
             extra = turn.headers if turn else {}
             if turn and turn.refusal:
                 label = turn.member.profile.name
@@ -4402,6 +4446,8 @@ def create_http_server(
                     usage = self._respond_chat(ex, req, hdrs)
                 else:
                     usage = self._respond_responses(ex, req, hdrs)
+            except _PartialQuota:
+                partial_quota = True
             except OSError:
                 client_gone, status = True, 499
             except BridgeError as exc:
@@ -4446,9 +4492,12 @@ def create_http_server(
                     ex.final_status = ex.final_status or "failed"
                 if ex.error_code == dot_limits.WORKER and req.receipt and req.receipt.data.get("state") == "active":
                     fields = _limit_fields(getattr(ex.handle, "upstream_error", None), {})
-                    req.receipt.save(**req.receipt.data, terminal_limit=fields)
+                    req.receipt.save(**(req.receipt.data | {"terminal_limit": fields, "partial_quota": partial_quota}))
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
                 if turn and not published:
+                    if partial_quota and self._portable_worker(req):
+                        # An unfinished answer adds no items to the request history on retry.
+                        self._output_items = ()
                     turn.finish(
                         response_id=response_id if req.store else None,
                         pending=tuple(ex.binding.calls),
@@ -4458,7 +4507,13 @@ def create_http_server(
                         if status == 200
                         else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
-                        repeatable=ex.error_code == dot_limits.WORKER and self._continuable(req),
+                        repeatable=ex.error_code == dot_limits.WORKER
+                        and (
+                            self._continuable(req)
+                            or self._retrying_pool
+                            or partial_quota
+                            and self._portable_worker(req)
+                        ),
                     )
 
         def _finish_worker_log(
@@ -4520,6 +4575,7 @@ def create_http_server(
         def _outputs(self, ex, *, await_headers=False, show_reasoning=True):
             opened = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
+            delivered = False
             for out in ex.stream(min(interval, replay.POLL_S)):
                 if ex.binding.fenced:
                     raise ConnectionAbortedError
@@ -4527,6 +4583,10 @@ def create_http_server(
                     ex.recovery = "reader_timeout"
                     ex.abandon()
                     raise ConnectionAbortedError
+                if delivered and self._stream_started and out.kind == "end" and out.code in _WORKER_QUOTA_CODES:
+                    # EOF before the protocol terminal makes this an interrupted answer.
+                    self.close_connection = True
+                    raise _PartialQuota
                 if out.kind == "end" and out.code == PolicyRefusal.code and self._refusals:
                     self._refusals.remember()
                 if out.kind == "end" and out.code == PolicyRefusal.code and not self._stream_started:
@@ -4561,6 +4621,7 @@ def create_http_server(
                     refusal.__cause__ = getattr(ex.handle, "upstream_error", None)
                     self._hold_limit(refusal, response_id=ex.response_id, admitted=True)
                 yield out
+                delivered |= out.kind in ("text", "reasoning", "progress", "image_generation", "tool_call")
                 if out.kind == "end":
                     return
             raise BridgeError("Worker stream ended early. Retry the same request.", code="stream_lost")
