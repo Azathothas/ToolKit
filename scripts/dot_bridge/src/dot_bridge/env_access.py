@@ -753,7 +753,7 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
                 "stat": "Check that the remote source is a readable regular file.",
                 "stage upload": "Check permissions and free space in the destination's parent directory.",
                 "split": "Check that the source is readable and /tmp has room for its parts.",
-            }[what]
+            }.get(what, "Check env status for the same target before retrying.")
             if res["exit_code"] is None:
                 raise BridgeError(f"{what}: the environment reported no exit code. {hint}", code="exit_code_missing")
             raise BridgeError(
