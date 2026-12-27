@@ -2197,7 +2197,7 @@
     },
     {
       "name": "compute_job",
-      "description": "Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.",
+      "description": "Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2230,6 +2230,10 @@
           "name": {
             "type": "string",
             "description": "Job. start picks one."
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
           },
           "since": {
             "type": "integer",
