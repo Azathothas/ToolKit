@@ -498,6 +498,26 @@ class ProfileRouter:
                 if label not in parts:
                     continue
                 part = parts[label]
+                if "server_version" in part:
+                    out["server_version"] = part["server_version"]
+                merged = {
+                    "profile",
+                    "server_version",
+                    "agents",
+                    "pending",
+                    "ready",
+                    "unknown",
+                    "closed",
+                    "activity",
+                    "next_wait_hint_seconds",
+                    "next_cursor",
+                    "registry_note",
+                    "registry_busy",
+                    "registry_incomplete",
+                }
+                details = {key: value for key, value in part.items() if key not in merged}
+                if details:
+                    out.setdefault("profile_details", {})[label] = details
                 if "next_cursor" in part:
                     out.setdefault("profile_cursors", {})[label] = part["next_cursor"]
                 if part.get("registry_incomplete") or part.get("registry_busy"):

@@ -820,3 +820,20 @@ def test_unmeasured_window_is_reported_as_unmeasured(tmp_path, monkeypatch):
         assert server.router._choose(list(server.profiles), {}, None) == ("p0", "no current usage estimate")
     finally:
         server.close()
+
+
+def test_aggregate_list_keeps_profile_cleanup_advice(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+
+    server, _ = multi(tmp_path, 2)
+
+    def report(team, action, args, ctx, **kw):
+        return dict(agents=[], server_version="fixture", fork_cleanup=[dict(name="job")])
+
+    monkeypatch.setattr(machine_workers, "call", report)
+    try:
+        receipt = invoke(server, "list")
+        assert receipt.get("server_version") == "fixture"
+        assert all(receipt["profile_details"][p]["fork_cleanup"] == [dict(name="job")] for p in server.profiles)
+    finally:
+        server.close()
