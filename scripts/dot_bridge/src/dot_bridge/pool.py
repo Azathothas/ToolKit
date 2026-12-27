@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
@@ -584,6 +584,7 @@ class DotPool:
         payload_digest: str | None = None,
         deadline: float | None = None,
         dropped: bool = False,
+        refusal_history=None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -624,18 +625,22 @@ class DotPool:
         )
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
         whole = full_history is True and _whole_history(req)
-        with self._store.lock(
-            scope=scope,
-            fingerprint=fingerprint if identity else None,
-            revision=self.config.revision,
-            explicit=explicit,
-            previous=previous,
-            prefixes=tips,
-            outputs=outputs,
-            fallback=digest("one", fingerprint),
-            whole=whole,
-            deadline=deadline,
-        ) as conv:
+        with (
+            self._store.lock(
+                scope=scope,
+                fingerprint=fingerprint if identity else None,
+                revision=self.config.revision,
+                explicit=explicit,
+                previous=previous,
+                prefixes=tips,
+                outputs=outputs,
+                fallback=digest("one", fingerprint),
+                whole=whole,
+                deadline=deadline,
+            ) as conv,
+            refusal_history or nullcontext(),
+        ):
+            # Check and publish the decision while this request still owns the conversation.
             if isinstance(conv, Intent):
                 owner = next((m for m in self.config.members if m.account == conv.account), None)
                 if (

@@ -48,6 +48,7 @@ class RefusalHistory:
         self.principal = principal
         self.req = req
         self.markers = RefusalMarkers(self.root, unsaved)
+        self._remembered = False
         self.count_only = count_only
         self.project = project
         self.attachments = attachments
@@ -90,7 +91,16 @@ class RefusalHistory:
         self.markers.check(self.exact, legacy=None if self.count_only else self.legacy_input)
 
     def remember(self):
-        self.markers.remember([self.exact] if self.count_only else [self.exact, *self.paths])
+        if not self._remembered:
+            self._remembered = self.markers.remember([self.exact] if self.count_only else [self.exact, *self.paths])
+
+    def __enter__(self):
+        self.check_request()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if isinstance(exc, PolicyRefusal) and not exc.replayed:
+            self.remember()
 
 
 def degraded(ledger: AnalyticsLedger, account: str, seconds: float, *, now: dt.datetime | None = None) -> bool:

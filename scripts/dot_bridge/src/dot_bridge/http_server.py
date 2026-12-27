@@ -3936,6 +3936,7 @@ def create_http_server(
                 claims.callback(log_refusal, True)
                 with router.dispatch(
                     req,
+                    refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,
                     compatible=compatible,

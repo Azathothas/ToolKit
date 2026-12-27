@@ -693,3 +693,40 @@ def test_refused_canary_survives_ledger_write_failure(gateway, monkeypatch):
         response = h.post("/v1/responses", dict(model="gpt-6.3-astra", input="question"))
         assert response.status_code == 400 and response.json()["error"]["code"] == "cyber_policy"
     assert len(h.asb.added) == 1
+
+
+def test_pool_reader_waiting_for_refused_catalog(gateway, config, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge.dot_limits import snapshot
+    from dot_bridge.errors import PolicyRefusal
+
+    h = gateway
+    store = h.server.state.dot_pool._store
+    lock = store.lock
+    fetching, retry_arrived = Event(), Event()
+
+    def observe_lock(**kwargs):
+        if fetching.is_set():
+            retry_arrived.set()
+        return lock(**kwargs)
+
+    def refuse(**kwargs):
+        fetching.set()
+        assert retry_arrived.wait(5)
+        raise PolicyRefusal()
+
+    monkeypatch.setattr(store, "lock", observe_lock)
+    catalog = h.bundle.backend.get_wham_models
+    catalog.side_effect = refuse
+    args = ("/v1/responses", dict(model="gpt-6.3-astra", input="question"), {"idempotency-key": "original"})
+    with ThreadPoolExecutor(2) as clients:
+        first = clients.submit(h.post, *args)
+        assert fetching.wait(5)
+        second = clients.submit(h.post, *args)
+        for pending in (first, second):
+            response = pending.result(10)
+            assert response.status_code == 400 and response.json()["error"]["code"] == "cyber_policy"
+    catalog.assert_called_once()
+    assert not h.asb.added
+    assert snapshot(config.members[0].profile.codex_home)["policy_refusals"]["count"] == 1
