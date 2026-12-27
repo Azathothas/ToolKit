@@ -33,9 +33,10 @@ from dot_bridge.errors import AuthError, BackendError, BridgeError, CloudEnvExpi
 
 
 @pytest.fixture(autouse=True)
-def single_attempts(monkeypatch):
+def single_attempts(monkeypatch, tmp_path):
     """Each case observes one failure. The bounded repetitions have their own tests in test_lease_repair.py and
     test_steady_start.py."""
+    monkeypatch.setattr(LeaseStore, "home", tmp_path / "fixture-profile")
     monkeypatch.setattr(compute_repeat, "WAITS", ())
     monkeypatch.setattr(admission, "ADMIT_WAITS", ())
     monkeypatch.setattr(session, "PORTAL_RETRY_SECONDS", 0)
