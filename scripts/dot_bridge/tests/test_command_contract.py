@@ -347,3 +347,20 @@ def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path)
     result, code = run("compute", "up", "--resume", HANDLE, "--setup", str(file))
     assert code == 1 and result["setup"]["state"] == "not_started"
     assert result["setup"]["reason"] == "job_runs" and result["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
+
+
+def test_json_log_cursor_waits_for_delivered_output(run, monkeypatch):
+    from test_compute_job import ENDED, page
+    from dot_bridge import compute_job
+
+    home = run.lease.m.home
+    monkeypatch.setattr(compute_job, "ask", lambda *a, **kw: ({"job": ENDED, "output": page(b"abc")}, 0))
+    emit = cli._emit
+
+    def check(payload, **options):
+        assert compute_job.seen(home, "dev/" + ENDED["id"]) == 0
+        emit(payload, **options)
+
+    monkeypatch.setattr(cli, "_emit", check)
+    assert run("compute", "job", "log", "dev", "build")[0]["text"] == "abc"
+    assert compute_job.seen(home, "dev/" + ENDED["id"]) == 3

@@ -455,7 +455,7 @@ def _printer(raw):
     return show
 
 
-def _log(manager, args):
+def _log(manager, args, after_json):
     since = None
 
     def cursor(job):
@@ -494,7 +494,17 @@ def _log(manager, args):
     page = found["output"]
     if args.as_json:
         out = _page(found)
-        note_seen(manager.home, cursor(found["job"]), page["next"])
+
+        def delivered():
+            try:
+                note_seen(manager.home, cursor(found["job"]), page["next"])
+            except OSError as exc:
+                sys.stderr.write(f"dot_bridge: could not save the log offset: {exc}\n")
+
+        if after_json is None:
+            delivered()
+        else:
+            after_json(delivered)
         return out, 0
     left = page["end"] - page["next"]
     show = _printer(sys.stdout.buffer)
@@ -535,7 +545,7 @@ def _wait(manager, args):
     return None, code_of(found)
 
 
-def command(manager, args):
+def command(manager, args, *, after_json=None):
     """`compute job VERB`: the report for the caller to print, or None when it is printed, and the exit code."""
     from .compute_machine import wants_table
 
@@ -559,7 +569,7 @@ def command(manager, args):
         found, code = _list(manager, args)
         return (table(found["machines"]) if "machines" in found and wants_table(args) else found), code
     if args.job_action == "log":
-        return _log(manager, args)
+        return _log(manager, args, after_json)
     if args.job_action == "wait":
         return _wait(manager, args)
     found, code = ask(manager, args.lease, "stop", name=args.name)

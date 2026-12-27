@@ -2215,12 +2215,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 def _defer_json(enabled):
     """Publish a single response only after the pool and both clients have closed."""
     if not enabled:
-        yield
+        yield None
         return
+    after_flush = []
     with redirect_stdout(StringIO()) as output:
-        yield
+        yield after_flush.append
     sys.stdout.write(output.getvalue())
     sys.stdout.flush()
+    for callback in after_flush:
+        callback()
 
 
 def _emit(payload: Any, *, as_json: bool) -> None:
@@ -3885,7 +3888,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         with (
             nullcontext() if streams else _sign_in_note(pctx.codex_home),
-            _defer_json(args.as_json and not streams),
+            _defer_json(args.as_json and not streams) as after_json,
             DotsBackendClient(auth, base_url=args.base_url) as backend,
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
@@ -4021,7 +4024,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "job":
                     from .compute_job import command as job_command
 
-                    report, code = job_command(manager, args)
+                    report, code = job_command(manager, args, after_json=after_json)
                 elif args.compute_action == "copy":
                     from .compute_copy import command as copy_command
 
