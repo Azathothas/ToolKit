@@ -601,3 +601,15 @@ def test_starter_killed_between_forks_does_not_lose_job(machine):
 def test_relative_working_directory_survives_detach(machine):
     machine.sh("pwd", dir=".")
     assert machine.text("job-1").strip() == os.getcwd()
+
+
+@LINUX
+def test_retention_preserves_lost_live_process(machine):
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    machine.sh("exec sleep 60", name="held")
+    meta = json.loads((machine.folder("held") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    for _ in range(3):
+        job = machine.sh("true")
+        machine.ended(job["name"])
+    assert machine("stop", name="held").get("state") == "lost"

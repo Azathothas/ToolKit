@@ -314,7 +314,11 @@ def start(spec):
             while (root / f"{name}.{number}").exists():
                 number += 1
             job.rename(root / f"{name}.{number}")  # Its output stays readable under this name.
-        done = [p for p in root.iterdir() if p.is_dir() and (s := state(p)) and s["state"] != "running"]
+        done = [
+            p
+            for p in root.iterdir()
+            if p.is_dir() and (s := state(p)) and s["state"] != "running" and not s.get("still_runs")
+        ]
         for old in sorted(done, key=lambda p: p.stat().st_mtime)[: -KEPT_JOBS or None]:
             shutil.rmtree(old, ignore_errors=True)
         job.mkdir(mode=0o700)
