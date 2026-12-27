@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -103,6 +104,10 @@ def test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_nev
 
     def session(peer, sock):
         sock.sendall(frame(2, b"SSH-2.0-x"))
+        # Forward pings normally until the first upload frame is queued, then stop reading.
+        while sock.recv(1, socket.MSG_PEEK) == b"\x89":
+            _, payload = read_frame(sock)
+            sock.sendall(frame(10, payload))
         peer.stop.wait(100 / SPEED)
         left = sum(map(len, chunks))
         while left:
