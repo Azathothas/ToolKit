@@ -696,7 +696,7 @@ def _listen(crashes, argv):
     stopping = threading.Event()
     start_checks(home, stopping, instance)
     try:
-        return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
+        return main(["--codex-home", str(home), "serve", *argv[split + 1 :]], supervise_serve=True)
     except KeyboardInterrupt:
         return 0
     finally:
@@ -1104,8 +1104,9 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
     try:
         yield
     finally:
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+        with suppress(OSError, ValueError):
+            if json.loads(path.read_text())["pid"] == os.getpid():
+                path.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -2063,6 +2064,8 @@ def manage(
                         "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION to a supported version and restart the gateway."
                     )
             running_version = record.get("code_version")
+            if running_version and isinstance(proof, dict):
+                running_version = proof.get("code_version", running_version)
             out.update(
                 running_version=running_version,
                 install_launcher=owner,
@@ -2294,7 +2297,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
     parser.add_argument(
         "action",
-        choices=("start", "status", "stop", "token", "configure", "autostart"),
+        choices=("start", "status", "stop", "restart", "token", "configure", "autostart"),
         help="Profile gateway operation, including token management and autostart registration.",
     )
     parser.add_argument(
@@ -2302,6 +2305,9 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="?",
         choices=("enable", "disable", "status", "check"),
         help="Autostart registration operation.",
+    )
+    parser.add_argument(
+        "--graceful", action="store_true", help="Restart on the same listening socket and drain active requests."
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
     guard = parser.add_mutually_exclusive_group()
@@ -2420,6 +2426,12 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "restart" or getattr(args, "graceful", False):
+        if args.action != "restart" or not args.graceful:
+            raise ValidationError("Use gateway restart --graceful.")
+        from .gateway_restart import request_restart
+
+        return request_restart(home, args.port)
     if args.action == "autostart":
         from .autostart import registration
 

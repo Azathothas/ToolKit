@@ -119,7 +119,7 @@ def run() -> None:
         from .faults import entry
 
         raise SystemExit(entry(args, _build_parser(), main))
-    raise SystemExit(main())
+    raise SystemExit(main(supervise_serve=True))
 
 
 if __name__ == "__main__":

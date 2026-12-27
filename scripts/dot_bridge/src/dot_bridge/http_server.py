@@ -1207,12 +1207,13 @@ class GatewayServer(BridgeHTTPServer):
     _next_sweep = 0.0
 
     def __init__(self, *args, **kwargs):
+        self.retiring = threading.Event()
         self.closing = threading.Event()
         self._drain = threading.Condition()
         self._connections = set()
         super().__init__(*args, **kwargs)
 
-    def process_request_thread(self, request, client_address):
+    def process_request(self, request, client_address):
         with self._drain:
             admitted = not self.closing.is_set()
             if admitted:
@@ -1221,11 +1222,34 @@ class GatewayServer(BridgeHTTPServer):
             self.shutdown_request(request)
             return
         try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self._drain:
+                self._connections.discard(request)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
             super().process_request_thread(request, client_address)
         finally:
             with self._drain:
                 self._connections.discard(request)
                 self._drain.notify_all()
+
+    def server_bind(self):
+        from .gateway_restart import adopt_socket
+
+        self._adopted = adopt_socket(self)
+        if not self._adopted:
+            super().server_bind()
+
+    def server_activate(self):
+        if not getattr(self, "_adopted", False):
+            super().server_activate()
+
+    def wait_for_connections(self, seconds):
+        with self._drain:
+            self._drain.wait_for(lambda: not self._connections, timeout=seconds)
 
     def _fence(self):
         with self._drain:
@@ -1256,6 +1280,9 @@ class GatewayServer(BridgeHTTPServer):
         # Run on the accept loop, between requests. Use serve's normal cleanup path.
         if self.closing.is_set():
             return
+        from .gateway_restart import check_control
+
+        check_control(self)
         if self.drain_requested and self.drain_requested():
             raise KeyboardInterrupt
         now = time.monotonic()
@@ -1549,6 +1576,11 @@ def create_http_server(
             self._last_exec_plane: str | None = None
             self._mcp_connection: tuple[str, str] | None = None
             super().setup()
+
+        def end_headers(self):
+            if self.server.retiring.is_set() and not self.close_connection:
+                self.send_header("Connection", "close")
+            super().end_headers()
 
         def log_message(self, format: str, *args: Any) -> None:
             pass

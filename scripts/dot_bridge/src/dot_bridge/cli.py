@@ -3003,7 +3003,7 @@ def _sign_in_note(home: Path):
 
 
 @client_context("dot_bridge")
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, supervise_serve=False) -> int:
     # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
     if argv is None and Path(sys.argv[0]).stem.lower() in ("dot_executor", "dot-executor"):
         try:
@@ -3727,6 +3727,13 @@ def main(argv: list[str] | None = None) -> int:
             for flag, plane in (("--default-plane", args.default_plane), ("--force-plane", args.force_plane)):
                 if plane == "subagent":
                     require_codex_credits(args.allow_codex_credits, f"{flag} subagent")
+            if supervise_serve:
+                from .gateway_restart import supervise
+
+                from .gateway import clean_stop
+
+                with clean_stop():
+                    return supervise(raw_args, pctx.codex_home)
             env_token = bridge_env.get("DOT_BRIDGE_HTTP_TOKEN")
             raw_tokens = list(args.token)
             if env_token and env_token.strip():
@@ -3844,6 +3851,9 @@ def main(argv: list[str] | None = None) -> int:
                 homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()
+                from . import gateway_restart
+
+                gateway_restart.ready(server)
                 if server.gateway_activity is None:
                     stack.enter_context(
                         serving(pctx.codex_home, server.server_port, config=cfg, token_files=args.token_file)
@@ -3852,11 +3862,16 @@ def main(argv: list[str] | None = None) -> int:
 
                 listener_started(pctx.codex_home, server.server_port, managed=server.gateway_activity is not None)
                 if server.gateway_activity is None:
-                    stack.callback(publish, pctx.codex_home, "gateway.stopped", server.server_port)
+
+                    def stopped():
+                        if not getattr(server, "retiring", None) or not server.retiring.is_set():
+                            publish(pctx.codex_home, "gateway.stopped", server.server_port)
+
+                    stack.callback(stopped)
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
                 try:
-                    server.serve_forever()
+                    gateway_restart.serve(server)
                 except KeyboardInterrupt:
                     pass
             return 0

@@ -1,0 +1,285 @@
+# SPDX-License-Identifier: 0BSD
+"""Replace the process accepting connections without closing the kernel accept queue."""
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import ExitStack, suppress
+from multiprocessing import connection, reduction
+from pathlib import Path
+
+import psutil
+from filelock import FileLock
+
+from .errors import BridgeError
+from .fileio import atomic_write_text
+from .release_layout import VERSIONS, install_root, reader, selected
+
+HANDOFF_SECONDS = 2.0
+DRAIN_SECONDS = 30
+_control = None
+_listener = None
+_controller_pid = None
+
+
+class Drain(Exception):
+    pass
+
+
+def _send_socket(control, sock, pid):
+    if os.name == "nt":
+        control.send_bytes(sock.share(pid))
+    else:
+        reduction.send_handle(control, sock.fileno(), pid)
+
+
+def _receive_socket(control):
+    if os.name == "nt":
+        return socket.fromshare(control.recv_bytes())
+    return socket.socket(fileno=reduction.recv_handle(control))
+
+
+def _worker(handle):
+    global _control, _listener, _controller_pid
+    from . import gateway
+    from .cli import main
+
+    _control = connection.PipeConnection(handle) if os.name == "nt" else connection.Connection(handle)
+    args, gateway._crashes, replacing, _controller_pid = json.loads(_control.recv_bytes())
+    if replacing:
+        _control.send_bytes(str(os.getpid()).encode())
+        _listener = _receive_socket(_control)
+
+    def watch_parent():
+        os.read(0, 1)  # A private pipe. Losing the supervisor ends every generation.
+        os._exit(1)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
+    return main(args)
+
+
+def adopt_socket(server):
+    if _listener is None:
+        return False
+    server.socket.close()
+    server.socket = _listener
+    server.server_address = _listener.getsockname()
+    server.server_name, server.server_port = server.server_address[:2]
+    return True
+
+
+def ready(server):
+    if _control is None:
+        return
+    if _listener is not None and server.gateway_activity is not None:
+        from .gateway import _code_version
+
+        server.gateway_activity.code_version = _code_version()
+    _control.send_bytes(str(server.server_port).encode())
+    if _control.recv_bytes() != b"start":
+        raise KeyboardInterrupt
+
+
+def check_control(server):
+    if _control is not None and _control.poll():
+        command = _control.recv_bytes()
+        if command == b"socket":
+            _send_socket(_control, server.socket, _controller_pid)
+        elif command == b"drain":
+            raise Drain
+        else:
+            raise KeyboardInterrupt
+
+
+def serve(server):
+    if _control is None:
+        server.serve_forever()
+        return
+    _control.send_bytes(b"ready to accept")
+    if _control.recv_bytes() != b"accept":
+        return
+    try:
+        server.serve_forever(poll_interval=0.05)
+    except Drain:
+        server.retiring.set()
+        server.socket.close()
+        _control.send_bytes(b"draining")
+        server.wait_for_connections(DRAIN_SECONDS)
+
+
+def _python(stack, replacing):
+    if not replacing:
+        return sys.executable
+    root = install_root()
+    versions = root / VERSIONS
+    tag = selected(versions)
+    if tag:
+        folder = versions / tag
+        stack.enter_context(reader(folder))
+        root = folder / "tools" / "dot-bridge"
+    elif root == Path(sys.prefix):
+        return sys.executable
+    return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _wait(control, deadline):
+    left = deadline - time.monotonic()
+    if left <= 0 or not control.poll(left):
+        raise BridgeError("Replacement missed the two-second handoff deadline.")
+
+
+class Generation:
+    def __init__(self, args, listener, deadline=None):
+        from .gateway import _crashes
+
+        self.resources = ExitStack()
+        try:
+            python = _python(self.resources, listener is not None)
+            self.control, child = connection.Pipe()
+            self.resources.callback(self.control.close)
+            with child:
+                handle = child.fileno()
+                options = {}
+                if os.name == "nt":
+                    os.set_handle_inheritable(handle, True)
+                    options["startupinfo"] = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
+                else:
+                    options["pass_fds"] = (handle,)
+                self.proc = subprocess.Popen(
+                    [
+                        python,
+                        "-P",
+                        "-c",
+                        "import sys; from dot_bridge.gateway_restart import _worker; "
+                        "sys.exit(_worker(int(sys.argv[1])))",
+                        str(handle),
+                    ],
+                    stdin=subprocess.PIPE,
+                    **options,
+                )
+            self.resources.callback(self._end)
+            self.control.send_bytes(json.dumps([args, _crashes, listener is not None, os.getpid()]).encode())
+            if listener is not None:
+                _wait(self.control, deadline)
+                _send_socket(self.control, listener, int(self.control.recv_bytes()))
+        except BaseException:
+            self.resources.close()
+            raise
+
+    def _end(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        self.proc.stdin.close()
+
+    def start(self, deadline=None):
+        self.control.send_bytes(b"start")
+        if deadline is not None:
+            _wait(self.control, deadline)
+        if self.control.recv_bytes() != b"ready to accept":
+            raise BridgeError("Replacement did not confirm readiness.")
+        # A timed-out candidate cannot have accepted anything before this commit.
+        self.control.send_bytes(b"accept")
+
+    def replace(self, args, deadline):
+        self.control.send_bytes(b"socket")
+        _wait(self.control, deadline)
+        with _receive_socket(self.control) as listener:
+            pending = Generation(args, listener, deadline)
+        try:
+            _wait(pending.control, deadline)
+            pending.control.recv_bytes()
+            pending.start(deadline)
+            with suppress(OSError):
+                self.control.send_bytes(b"drain")
+            if self.control.poll(2):
+                with suppress(EOFError):
+                    self.control.recv_bytes()
+            return pending
+        except BaseException:
+            pending.resources.close()
+            raise
+
+
+def supervise(args, home):
+    active = Generation(args, None)
+    draining = []
+    marker = request = None
+    try:
+        try:
+            port = int(active.control.recv_bytes())
+            active.start()
+        except EOFError:
+            return active.proc.wait()
+        root = home / ".dot_bridge"
+        marker = root / f"restart-{port}.json"
+        record = dict(pid=os.getpid(), started=psutil.Process().create_time(), generation=secrets.token_hex(16))
+        atomic_write_text(marker, json.dumps(record), private=True)
+        while active.proc.poll() is None:
+            for worker, deadline in draining.copy():
+                if worker.proc.poll() is not None or time.monotonic() >= deadline:
+                    worker.resources.close()
+                    draining.remove((worker, deadline))
+            request = root / ("restart-" + record["generation"])
+            if request.is_file():
+                try:
+                    deadline = min(float(request.read_text()), time.monotonic() + HANDOFF_SECONDS)
+                    replacement = active.replace(args, deadline)
+                except (EOFError, OSError, ValueError, BridgeError) as exc:
+                    print(f"Gateway replacement failed: {exc}", file=sys.stderr)
+                else:
+                    draining.append((active, time.monotonic() + DRAIN_SECONDS))
+                    active = replacement
+                    record["generation"] = secrets.token_hex(16)
+                    atomic_write_text(marker, json.dumps(record), private=True)
+                finally:
+                    request.unlink(missing_ok=True)
+            time.sleep(0.04)
+        return active.proc.returncode
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for worker in [active, *(w for w, _ in draining)]:
+            with suppress(OSError):
+                worker.control.send_bytes(b"stop")
+            with suppress(subprocess.TimeoutExpired):
+                worker.proc.wait(timeout=3)
+            worker.resources.close()
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+
+def request_restart(home, port=None):
+    root = home / ".dot_bridge"
+    with FileLock(root / "gateway.lock"):
+        targets = []
+        for marker in root.glob(f"restart-{port if port is not None else '*'}.json"):
+            try:
+                record = json.loads(marker.read_text())
+                if psutil.Process(record["pid"]).create_time() == record["started"]:
+                    targets.append((marker, record))
+            except (psutil.Error, OSError, KeyError, ValueError):
+                continue
+        if len(targets) != 1:
+            raise BridgeError("Select one running restart-capable gateway with --port PORT.")
+        marker, record = targets[0]
+        request = root / ("restart-" + record["generation"])
+        atomic_write_text(request, str(time.monotonic() + HANDOFF_SECONDS), private=True)
+        # Allow the retiring process to acknowledge and publish the handoff.
+        end = time.monotonic() + HANDOFF_SECONDS + 3
+        while time.monotonic() < end:
+            try:
+                pending = request.exists()
+                if json.loads(marker.read_text())["generation"] != record["generation"]:
+                    return dict(restarted=True, port=int(marker.stem.split("-")[1]), drain_seconds=DRAIN_SECONDS)
+            except FileNotFoundError:
+                break
+            if not pending:
+                break
+            time.sleep(0.025)
+        raise BridgeError("Replacement did not confirm readiness. Check gateway status.")

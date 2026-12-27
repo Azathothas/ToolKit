@@ -4168,8 +4168,9 @@ dot_bridge gateway status --owner-only
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{start,status,stop,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
+| `{start,status,stop,restart,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
 | `[{enable,disable,status,check}]` | `optional` | `Autostart registration operation.` |
+| `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
 | `--dry-run` | `optional` | `Preview autostart registration changes.` |
 | `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
@@ -6532,6 +6533,18 @@ Keep the same owner and retry identity.
 Every 45 seconds without an event, the worker checks the original turn.
 A running turn continues. The worker reconnects a lost attachment and delivers confirmed results or errors.
 Three consecutive missing or unreadable checks trigger recovery. A running result or turn event resets the count.
+
+To reload the code of a running managed gateway or foreground `serve`, run
+`dot_bridge gateway restart --graceful` from another terminal using the same profile.
+Add `--port PORT` to choose among several listeners. The replacement starts with the
+original arguments and shares the listening socket. Queued connections stay on the port.
+The replacement has two seconds to become ready. If preparation fails, the old process keeps serving.
+The previous process has 30 seconds to finish accepted connections. Work still running at
+the deadline can be interrupted. A gateway launched by an older release needs one ordinary restart first.
+An open HTTP keep-alive connection can still reach the retiring process. MCP session IDs
+belong to the process that initialized them. If a new connection receives HTTP 404
+with `session_not_found`, initialize a new session and check the outcome of any pending
+tool call before sending it again.
 
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.

@@ -1584,8 +1584,9 @@ dot_bridge gateway status --owner-only
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{start,status,stop,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
+| `{start,status,stop,restart,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
 | `[{enable,disable,status,check}]` | `optional` | `Autostart registration operation.` |
+| `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
 | `--dry-run` | `optional` | `Preview autostart registration changes.` |
 | `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
