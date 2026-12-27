@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import media
 from .errors import BridgeError, ValidationError
-from .media import MediaBudget, normalize_parts
+from .media import MediaBudget, MediaPart, normalize_parts, text_part
 
 if TYPE_CHECKING:
     from .artifacts import FileScope
@@ -193,6 +193,15 @@ class MessagesRequest:
         return {"input_tokens": self._input_tokens, "estimated": True}
 
 
+def _packed(item, key, parts):
+    from .provider_bridge import _MediaItem
+
+    if any(p.kind != "text" for p in parts):
+        return _MediaItem(item, key, parts)
+    kind = "output_text" if item.get("role") == "assistant" else "input_text"
+    return {**item, key: [{"type": kind, "text": p.text} for p in parts]}
+
+
 @dataclass
 class _History:
     request: MessagesRequest
@@ -202,12 +211,11 @@ class _History:
     seen: set[str] = field(default_factory=set)
     media_tokens: int = 0
 
-    def _parts(self, block: Obj, role: str, call_id: str | None = None) -> list[Obj]:
+    def _parts(self, block: Obj, role: str, call_id: str | None = None) -> list[MediaPart]:
         kind = block.get("type")
+        part_role = "tool" if call_id else role
         if kind == "text":
-            return [
-                {"type": "output_text" if role == "assistant" else "input_text", "text": _string(block.get("text"))}
-            ]
+            return [text_part(_string(block.get("text")), role=part_role, call_id=call_id)]
         if role != "user" or kind not in ("image", "document"):
             raise ValidationError("Unsupported message content or tool result.")
         # File and content documents may expand to plain text, also inside tool results.
@@ -222,11 +230,11 @@ class _History:
                     raise ValidationError("Expected text or images in a content document.")
                 parts.extend(self._parts(part, role, call_id))
             return parts
-        media = normalize_parts(block, role=role, call_id=call_id, budget=self.budget, files=self.files)
+        media = normalize_parts(block, role=part_role, call_id=call_id, budget=self.budget, files=self.files)
         if not media or (kind == "image" and any(p.kind != "image" for p in media)):
             raise ValidationError("Invalid image or document.")
         self.media_tokens += sum(1600 for p in media if p.kind != "text")
-        return [p.to_input() for p in media]
+        return media
 
     def _result(self, block: Obj) -> Obj:
         cid = _call_id(block.get("tool_use_id"))
@@ -239,12 +247,13 @@ class _History:
             if isinstance(content, str)
             else [part for child in _blocks(content) for part in self._parts(child, "user", cid)]
         )
-        return {
+        item = {
             "type": "function_call_output",
             "call_id": cid,
             "output": output,
             "is_error": _boolean(block.get("is_error", False)),
         }
+        return item if isinstance(output, str) else _packed(item, "output", output)
 
     def convert(self, messages: list) -> list[Obj]:
         for raw in messages:
@@ -282,7 +291,7 @@ class _History:
                     items.append(self._result(block))
                 elif role == "assistant" and kind == "tool_use":
                     if parts:
-                        items.append({"type": "message", "role": role, "content": parts})
+                        items.append(_packed({"type": "message", "role": role}, "content", parts))
                         parts = []
                     cid = _call_id(block.get("id"))
                     if cid in self.seen:
@@ -302,7 +311,7 @@ class _History:
             if role == "user" and self.pending:
                 raise ValidationError("Missing tool_result for a pending tool_use.")
             if parts:
-                items.append({"type": "message", "role": role, "content": parts})
+                items.append(_packed({"type": "message", "role": role}, "content", parts))
         return items
 
 

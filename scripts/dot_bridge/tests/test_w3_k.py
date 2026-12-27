@@ -251,3 +251,27 @@ def test_oversize_late_tool_result_is_refused_before_media_work(server, monkeypa
     r = server.post(route, {"model": MODEL, "messages": messages, "max_tokens": 1}, KEY)
     assert r.status_code == 413
     assert not calls and not server.asb.forks and not server.asb.added
+
+
+def test_rendered_pdf_pages_keep_the_converted_limit(server, monkeypatch):
+    import io
+    from PIL import Image
+    from dot_bridge import media
+
+    monkeypatch.setattr(media, "MAX_PARTS", 1)
+    page = Image.new("RGB", (8, 8), "white")
+    buf = io.BytesIO()
+    page.save(buf, "PDF", save_all=True, append_images=[page])
+    doc = {
+        "type": "document",
+        "source": {
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": base64.b64encode(buf.getvalue()).decode(),
+        },
+    }
+    body = {"model": MODEL, "messages": [{"role": "user", "content": [doc]}], "max_tokens": 64}
+    for route in ("/v1/messages/count_tokens", "/v1/messages"):
+        r = server.post(route, body, KEY)
+        assert r.status_code == 200, r.text
+    assert sum(p.rendered_page for p in server.asb.added[-1]["text"]) == 2
