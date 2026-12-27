@@ -614,11 +614,15 @@ def plan(
     stamp = skill_stamp([SKILL_PATH])
     if not stamp:
         raise ValidationError("The checkout dot-bridge skill or its spec stamp is missing.")
-    skill_hash = hashlib.sha256(SKILL_PATH.read_bytes()).hexdigest()
+    skill_bytes = SKILL_PATH.read_bytes()
+    skill_hash = hashlib.sha256(skill_bytes).hexdigest()
+    transfer_skill = SKILL_PATH
     created = prepare and _prepare(token)
     tls = token.with_suffix(".tls")
     if prepare:
         _prepare_tls(tls)
+        transfer_skill = tls / f"skill-{skill_hash}.md"
+        atomic_write_bytes(transfer_skill, skill_bytes, mode=0o600)
     base = f"https://127.0.0.1:{port}"
     provider = build_model_provider_entry(base_url=base + "/v1")
     # Replace the local provider's env_key with command authentication, retaining usage_url.
@@ -680,7 +684,7 @@ def plan(
         f"&& test ! -L {remote}/{stage}/SKILL.md' &&\n"
         f"scp{options} {quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
         f"scp{options} {quote(str(token))} {target}:{remote}/{stage}/token &&\n"
-        f"scp{options} {quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
+        f"scp{options} {quote(str(transfer_skill))} {target}:{remote}/{stage}/SKILL.md"
     )
     tunnel = f"{invoke}{quote(sys.executable)} -I -B {quote(str(tls / 'relay.py'))} {target} {port}{options}"
     again = f"{target}{'' if ssh_port is None else f':{ssh_port}'} --port {port}"
@@ -696,7 +700,7 @@ def plan(
                 f"ssh{options} {target} {_windows_stage(remote, stage)}",
                 *(
                     f"scp{options} {quote(str(path))} {target}:{remote}/{stage}/{name}"
-                    for path, name in [(tls / "ca.pem", "ca.pem"), (SKILL_PATH, "SKILL.md"), (token, "token")]
+                    for path, name in [(tls / "ca.pem", "ca.pem"), (transfer_skill, "SKILL.md"), (token, "token")]
                 ),
             ]
         )

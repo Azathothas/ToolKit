@@ -37,6 +37,8 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
 
+A prepared remote MCP plan keeps a copy of its skill for later transfers. If a plan saved by an older release fails skill verification after an update, rerun its `remote-mcp --prepare` command and use the new transfer and setup steps.
+
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps

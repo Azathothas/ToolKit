@@ -274,3 +274,18 @@ def test_failed_setup_cannot_start_the_client_in_a_previous_home(tmp_path):
     shell = "codex() { touch launched; }\n" + command
     subprocess.run(["sh", "-c", shell], cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path)), capture_output=True)
     assert not (tmp_path / "launched").exists()
+
+
+@pytest.mark.parametrize("windows_host", [False, True])
+def test_prepared_transfer_survives_replacing_the_package(tmp_path, monkeypatch, windows_host):
+    source = tmp_path / "installed" / "SKILL.md"
+    source.parent.mkdir()
+    content = remote_mcp.SKILL_PATH.read_bytes()
+    source.write_bytes(content)
+    monkeypatch.setattr(remote_mcp, "SKILL_PATH", source)
+    first = remote_mcp.plan(tmp_path, "box", 18444, prepare=True, windows_host=windows_host)
+    source.write_bytes(content + b"\nUpdated\n")
+    second = remote_mcp.plan(tmp_path, "box", 18444, prepare=True, windows_host=windows_host)
+    for plan, wanted in [(first, content), (second, source.read_bytes())]:
+        copies = [p for p in (tmp_path / ".dot_bridge").rglob("*") if p.is_file() and str(p) in plan["transfer"]]
+        assert any(p.read_bytes() == wanted for p in copies)
