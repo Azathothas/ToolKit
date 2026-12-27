@@ -946,3 +946,78 @@ def test_stalled_name_lookup_refuses_before_admission(tmp_path, monkeypatch):
                 release.set()
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("settings", ["common", "different", "explicit"])
+def test_stdio_uses_only_wire_settings_shared_by_selected_profiles(two_profiles_env, tmp_path, monkeypatch, settings):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge import cli, wire
+
+    def write(home, value):
+        path = home / ".dot_bridge" / wire.WIRE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": 1, "asb": {"originator": value}}))
+        return path
+
+    launch = tmp_path / "launch"
+    write(launch, "launch-only")
+    labels = [key for key in two_profiles_env if key != "config"]
+    homes = [two_profiles_env[key] for key in labels]
+    write(homes[0], "common")
+    write(homes[1], "common" if settings == "common" else "distinct")
+    monkeypatch.delenv(wire.ENV_WIRE_FILE, raising=False)
+    if settings == "explicit":
+        monkeypatch.setenv(wire.ENV_WIRE_FILE, str(write(tmp_path / "shared", "explicit")))
+    observed = []
+
+    def serve(dispatcher):
+        try:
+            for profile in dispatcher.profiles.values():
+                observed.append(dispatcher._get_clients(profile).asb.originator)
+            write(homes[0], "edited")
+            with ThreadPoolExecutor(1) as pool:
+                observed.append(pool.submit(lambda: wire.reload().value("asb.originator")).result())
+            return 0
+        finally:
+            dispatcher.close()
+
+    monkeypatch.setattr(cli, "run_stdio_server", serve)
+    result = cli.main(
+        [
+            "--config",
+            str(two_profiles_env["config"]),
+            "--codex-home",
+            str(launch),
+            "mcp",
+            "--profiles",
+            ",".join(labels),
+        ]
+    )
+    if settings == "different":
+        assert result == 1 and observed == []
+    else:
+        assert result == 0 and observed == [settings] * 3
+
+
+def test_combined_startup_bounds_a_stalled_wire_read(tmp_path, monkeypatch):
+    import threading
+    import time
+    from dot_bridge import wire
+
+    release = threading.Event()
+    monkeypatch.setattr(wire, "PROFILE_WIRE_TIMEOUT_S", 0.05, raising=False)
+    monkeypatch.delenv(wire.ENV_WIRE_FILE, raising=False)
+
+    def delayed(path):
+        release.wait(2)
+        return wire.DEFAULT_WIRE
+
+    monkeypatch.setattr(wire, "load_wire", delayed)
+    start = time.monotonic()
+    try:
+        with pytest.raises(ValidationError, match="Timed out"), wire.shared_profile_wire([tmp_path]):
+            pytest.fail("Unchecked wire settings reached the server")
+        assert time.monotonic() - start < 1.0
+    finally:
+        release.set()

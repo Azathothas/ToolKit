@@ -28,11 +28,14 @@ import re
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .errors import ValidationError
 from .registry import process as bridge_env
 
 log = logging.getLogger(__name__)
@@ -651,8 +654,10 @@ def load_wire(path: Path) -> Wire:
 
 # The file is stat()ed at most this often; table lookups between checks cost one dict read.
 WIRE_RECHECK_S = 2.0
+PROFILE_WIRE_TIMEOUT_S = 5.0
 _lock = threading.Lock()
 _bound_home: Path | None = None
+_shared_wire: Wire | None = None
 # path -> (file stamp, monotonic time of the last stat, wire)
 _cache: dict[str, tuple[tuple[int, int] | None, float, Wire]] = {}
 
@@ -662,6 +667,52 @@ def bind_home(home: Path) -> None:
     global _bound_home
     with _lock:
         _bound_home = Path(home)
+
+
+@contextmanager
+def shared_profile_wire(homes: Iterable[Path]) -> Iterator[None]:
+    """Pin one agreed wire for the stdio process, including its background threads."""
+    global _shared_wire
+    explicit = bridge_env.get(ENV_WIRE_FILE)
+    paths = [Path(explicit).expanduser()] if explicit else [home / ".dot_bridge" / WIRE_FILE for home in homes]
+    verified = Future()
+
+    def read_settings():
+        try:
+            verified.set_result(_common_settings(paths))
+        except Exception as exc:
+            verified.set_exception(exc)
+
+    # A stalled filesystem must not hang the stdio handshake or process exit.
+    threading.Thread(target=read_settings, daemon=True).start()
+    try:
+        common = verified.result(timeout=PROFILE_WIRE_TIMEOUT_S)
+    except TimeoutError:
+        raise ValidationError("Timed out checking profile wire settings. Check the selected homes and retry.") from None
+    with _lock:
+        previous = _shared_wire
+        _shared_wire = Wire(common.values, common.overrides)
+    try:
+        yield
+    finally:
+        with _lock:
+            _shared_wire = previous
+
+
+def _common_settings(paths: list[Path]) -> Wire:
+    common = None
+    for path in paths:
+        candidate = load_wire(path)
+        if candidate.error:
+            raise ValidationError("Check the wire settings before starting the combined MCP server.")
+        if common is None:
+            common = candidate
+        elif candidate.values != common.values or candidate.overrides != common.overrides:
+            raise ValidationError(
+                "Selected profiles have different wire settings. Use separate MCP entries or configure one shared wire file."
+            )
+    assert common is not None
+    return common
 
 
 def wire_path() -> Path:
@@ -686,6 +737,8 @@ def _stamp(path: Path) -> tuple[int, int] | None:
 def active() -> Wire:
     """The process's wire. The file is re-read only when its mtime or size changed (checked at most
     every WIRE_RECHECK_S seconds)."""
+    if _shared_wire is not None:
+        return _shared_wire
     path = wire_path()
     key = str(path)
     now = time.monotonic()

@@ -3469,8 +3469,8 @@ def main(argv: list[str] | None = None) -> int:
             _emit(review(pctx.codex_home, args.since), as_json=args.as_json)
             return 0
 
-        # Backend wire overrides (wire.json) are read from the resolved profile's home.
-        wire.bind_home(pctx.codex_home)
+        if args.command != "mcp" or args.profiles is None:
+            wire.bind_home(pctx.codex_home)
 
         if args.command == "local-work":
             from .headless import computer_command
@@ -3639,26 +3639,28 @@ def main(argv: list[str] | None = None) -> int:
                 file_root = Path(args.allowed_file_root)
             else:
                 file_root = Path.cwd()
-            dispatcher = McpDispatcher(
-                pctx,
-                profiles=selected_profiles(pctx, args.profiles) if args.profiles is not None else None,
-                allow_direct_refresh=args.allow_direct_refresh,
-                base_url=args.base_url,
-                asb_url=args.asb_url,
-                allowed_file_root=file_root,
-                tool_set=args.tool_set,
-                max_wait_seconds=args.max_wait_seconds,
-                max_result_chars=args.max_result_chars,
-                allow_workspace_write=args.allow_workspace_write,
-                enable_destructive_tools=not args.disable_destructive_tools,
-                allow_danger_sandbox=args.allow_danger_sandbox,
-                allow_codex_credits=args.allow_codex_credits,
-                result_root=Path(args.result_root) if args.result_root else Path.cwd(),
-                default_effort=args.default_effort,
-                default_model=args.default_model,
-                fork_seed=args.fork_seed,
-            )
-            return run_stdio_server(dispatcher)
+            profiles = selected_profiles(pctx, args.profiles) if args.profiles is not None else None
+            with wire.shared_profile_wire(p.codex_home for p in profiles.values()) if profiles else nullcontext():
+                dispatcher = McpDispatcher(
+                    pctx,
+                    profiles=profiles,
+                    allow_direct_refresh=args.allow_direct_refresh,
+                    base_url=args.base_url,
+                    asb_url=args.asb_url,
+                    allowed_file_root=file_root,
+                    tool_set=args.tool_set,
+                    max_wait_seconds=args.max_wait_seconds,
+                    max_result_chars=args.max_result_chars,
+                    allow_workspace_write=args.allow_workspace_write,
+                    enable_destructive_tools=not args.disable_destructive_tools,
+                    allow_danger_sandbox=args.allow_danger_sandbox,
+                    allow_codex_credits=args.allow_codex_credits,
+                    result_root=Path(args.result_root) if args.result_root else Path.cwd(),
+                    default_effort=args.default_effort,
+                    default_model=args.default_model,
+                    fork_seed=args.fork_seed,
+                )
+                return run_stdio_server(dispatcher)
 
         if args.command == "acp":
             if args.mode == "subagent":
