@@ -1012,3 +1012,26 @@ def test_observation_never_attributes_a_successor_exit_to_its_predecessor(machin
         facts = json.loads(observer.communicate(timeout=10)[0])
     old = facts["jobs"].get(first["id"])
     assert old is None or old[1] == 19
+
+
+@LINUX
+def test_list_reads_the_exit_and_output_from_one_run(machine):
+    first = machine.sh("echo first; exit 12", name="build")
+    machine.ended("build")
+    # Pause after selecting the directory. A second starter may be waiting for the lock.
+    machine.change = [
+        (
+            "def last_line(job):",
+            """def last_line(job):
+    (Path.home() / 'listing').touch()
+    until = time.monotonic() + 1
+    while not (Path.home() / 'reused').exists() and time.monotonic() < until:
+        time.sleep(.01)""",
+        )
+    ]
+    with subprocess.Popen(machine.argv("list", {}), env=machine.env, stdout=subprocess.PIPE) as reader:
+        until(lambda: (machine.home / "listing").exists())
+        machine.change = []
+        machine.sh("echo second; touch reused", name="build")
+        old = next(j for j in json.loads(reader.communicate(timeout=5)[0])["jobs"] if j["id"] == first["id"])
+    assert old["last_line"] == "first" and old["exit_code"] == 12

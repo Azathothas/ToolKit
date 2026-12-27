@@ -393,11 +393,12 @@ def start(spec):
 
 def listing(spec):
     root = folder()
-    jobs = [
-        {**found, "name": p.name, "last_line": last_line(p)}
-        for p in root.iterdir()
-        if p.is_dir() and (found := state(p))
-    ]
+    with alone(root):
+        jobs = [
+            {**found, "name": p.name, "last_line": last_line(p)}
+            for p in root.iterdir()
+            if p.is_dir() and (found := state(p))
+        ]
     return {"jobs": sorted(jobs, key=lambda j: j["started"])}
 
 
