@@ -352,14 +352,24 @@ def setup(manager, lease, name, data, on_output=None):
         remote = f"/workspace/.dot-bridge-setup/{hashlib.sha256(data).hexdigest()}/{name}"
         sent, code = compute_calls.push(manager, lease, str(local), remote)
         if "sha256" not in sent:
-            return {"state": "not_started", "detail": sent.get("detail") or sent.get("reason")}
+            return {
+                "state": "not_started",
+                "reason": sent.get("reason", "upload_failed"),
+                "detail": sent.get("detail") or sent.get("reason"),
+            }
     run = ["sh", "-c", 'chmod u+x "$1" && exec "$1"', "_", remote] if data[:2] == b"#!" else ["sh", remote]
     job, code = ask(manager, lease, "start", argv=run, name="setup")
     if "started" not in job:
-        return {"state": "not_started", "detail": job.get("detail") or job.get("reason")}
+        return {
+            "state": "not_started",
+            "reason": job.get("reason", "start_failed"),
+            "detail": job.get("detail") or job.get("reason"),
+        }
     job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
     if code or job is None:
         return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
+    if job["state"] == "lost":
+        return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
     return {"state": job["state"], "exit_code": code_of(job)}
 
 

@@ -495,7 +495,11 @@ def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_p
     assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
     assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")
     lease.answers = [{"refuse": {"reason": "lease_busy"}}]
-    assert compute_job.setup(lease.manager, "dev", "x", data) == {"state": "not_started", "detail": "lease_busy"}
+    assert compute_job.setup(lease.manager, "dev", "x", data) == {
+        "state": "not_started",
+        "reason": "lease_busy",
+        "detail": "lease_busy",
+    }
 
 
 def test_a_wrong_setup_script_costs_no_machine(tmp_path):
@@ -853,3 +857,11 @@ def test_keeper_escalates_after_the_leader_has_exited(machine):
     machine.sh("(trap '' TERM; echo ok > ready; exec sleep 60) & while test ! -f ready; do sleep .01; done; exit 6")
     end = machine.ended("job-1")
     assert end.get("exit_code") == 6 and not machine.left()
+
+
+def test_lost_setup_has_no_invented_process_exit_code(lease, monkeypatch):
+    monkeypatch.setattr(compute_calls, "push", lambda *a: ({"sha256": "ok"}, 0))
+    lost = dict(JOB, name="setup", state="lost", reason="restarted")
+    lease.answers = [dict(JOB, name="setup", state="running"), [{"job": lost}]]
+    out = compute_job.setup(lease.manager, "dev", "file", b"true")
+    assert out["state"] == "lost" and "exit_code" not in out and out["id"] == JOB["id"]
