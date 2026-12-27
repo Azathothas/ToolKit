@@ -8,7 +8,7 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import CancelledError
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -218,13 +218,44 @@ class ProfileRouter:
             reason = next((why for a, b, why in zip(score(ordered[0]), score(ordered[1]), reasons) if a != b), reason)
         return ordered[0]["profile"], reason
 
-    def _pin(self, key):
-        # Bind to the local server entry even if its profile list changes on restart.
-        profile = self.route_context
-        digest = hashlib.sha256(json.dumps([str(profile.codex_home), key]).encode()).hexdigest()
+    @contextmanager
+    def _binding(self, key, name):
+        if not key:
+            yield None, None
+            return
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
         folder = Path.home() / ".dot_bridge" / "mcp-routes"
-        _ensure_private_dir(folder)
-        return folder / digest
+        # Keep the entry anchor across configuration changes. Entries serving the same
+        # homes share a binding even if their launch homes or profile order differ.
+        entry = folder / digest([str(self.route_context.codex_home), key])
+        homes = sorted(str(profile.codex_home) for profile in self.profiles.values())
+        shared = "set-" + digest([homes, key])
+        with FileLock(str(entry) + ".lock"):
+            legacy = None
+            if entry.exists():
+                previous = read_shared(entry)
+                if re.fullmatch(r"set-[0-9a-f]{64}", previous):
+                    shared = previous
+                else:
+                    legacy = previous  # Older pins held the absolute home directly.
+            route = folder / shared
+            with FileLock(str(route) + ".lock"):
+                record = json.loads(read_shared(route)) if route.exists() else {}
+                worker = digest(name)
+                if record and (record["worker"] != worker or (legacy and record["home"] != legacy)):
+                    raise BridgeError("This request_key belongs to another submission.", code="request_key_conflict")
+
+                def save(home):
+                    atomic_write_text(route, json.dumps(dict(home=home, worker=worker)), private=True)
+
+                if legacy and not record:
+                    save(legacy)
+                if legacy or not entry.exists():
+                    atomic_write_text(entry, shared, private=True)
+                yield save, record.get("home") or legacy
 
     def spawn(self, args, ctx, handler, selected):
         names = [args.get("name") or batch_name(args), *(item["name"] for item in args.get("assignments", ()))]
@@ -248,11 +279,9 @@ class ProfileRouter:
             raise BridgeError("Worker name already in use on " + ", ".join(sorted(occupied)), code="name_in_use")
         candidates = list(occupied) or (list(self.profiles) if selected == "auto" else [selected])
         key = args.get("request_key")
-        pin = self._pin(key) if key and selected == "auto" else None
-        with FileLock(str(pin) + ".lock") if pin else nullcontext():
+        with self._binding(key, names[0]) as (save, saved_home):
             replay = False
-            if pin and pin.exists():
-                saved_home = read_shared(pin)
+            if saved_home:
                 saved = next((label for label, p in self.profiles.items() if str(p.codex_home) == saved_home), None)
                 if saved not in candidates:
                     raise ValidationError("The original request_key belongs to a different profile.")
@@ -275,8 +304,8 @@ class ProfileRouter:
                 ctx.routed_profile = label
                 ctx.profile_reason = reason
                 try:
-                    if pin and not replay:
-                        atomic_write_text(pin, str(ctx.profile_ctx.codex_home), private=True)
+                    if save and not replay:
+                        save(str(ctx.profile_ctx.codex_home))
                     if not ctx.profile_ctx.codex_home.is_dir():
                         raise SignInMissing("Profile home is missing.")
                     if not (occupied or replay or args.get("force")) and args.get("backend", "dots") == "dots":

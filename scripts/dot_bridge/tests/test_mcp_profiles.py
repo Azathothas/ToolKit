@@ -499,3 +499,31 @@ def test_two_servers_cannot_admit_the_same_worker_twice(tmp_path, monkeypatch):
     finally:
         first.close()
         second.close()
+
+
+def test_key_remembers_explicit_home_and_worker_across_client_entries(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from dot_bridge import machine_workers
+    from dot_bridge.errors import BridgeError
+
+    first, _ = multi(tmp_path, 2)
+    second, _ = multi(tmp_path, 2)
+    second.router.route_context = replace(second.profile_ctx, codex_home=tmp_path / "client")
+    calls = []
+
+    def no_receipt(team, action, args, ctx, **kw):
+        calls.append(ctx.profile_ctx.name)
+        raise BridgeError("Receipt unavailable.", code="worker_failed")
+
+    monkeypatch.setattr(machine_workers, "call", no_receipt)
+    args = dict(prompt="task", request_key="key", backend="codex")
+    try:
+        assert invoke(first, "spawn", name="job", profile="p1", **args)["code"] == "worker_failed"
+        replay = invoke(second, "spawn", name="job", **args)
+        assert replay["profile_reason"] == "request_key" and calls == ["p1", "p1"]
+        assert invoke(second, "spawn", name="different", **args)["code"] == "request_key_conflict"
+        assert invoke(second, "spawn", name="job", profile="p0", **args).get("error")
+        assert calls == ["p1", "p1"]
+    finally:
+        first.close()
+        second.close()
