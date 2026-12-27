@@ -7038,7 +7038,9 @@ The local publication receipt binds the account, ID, name, version, revision, re
 manifest digest. Guest admission also checks the requested inbox, guest kit and proxy CA evidence.
 Copying a receipt to another configuration cannot establish these facts. The receipt map already
 has a short lock around its read, merge and write. Only conflicting publications need to share a
-build lock. Independent names can build side by side subject to service capacity.
+build lock. In 0.2.1, run `dot_bridge configuration create --compute-configuration "dot-bridge compute 2"`
+and a second create for `dot-bridge compute 3` at the same time. Each name builds its own image.
+Retries for the same name share a lock. A completed, matching publication can be reused.
 
 ### Run a long job on a lease
 

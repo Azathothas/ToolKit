@@ -1735,6 +1735,13 @@ def _snapshot_pending(home: Path, name: str | None = None) -> Path:
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
 
+def _publication_lock_path(home, name):
+    pending = _snapshot_pending(home, name)
+    if compute_config_name(name):
+        return pending.with_suffix(".lock")
+    return pending.parent / "cloud-config.lock"
+
+
 def publication_journal(home, name, config_id):
     """Return the journal for this publication and whether it fences this target."""
     scoped = _snapshot_pending(home, name)
@@ -2339,7 +2346,7 @@ def observe_snapshot(asb, home, expected, name=None):
         raise CloudEnvConfigError("Snapshot verification pending.")
 
     pending = _snapshot_pending(home, name)
-    with FileLock(str(pending.parent / "cloud-config.lock"), timeout=0):
+    with FileLock(str(_publication_lock_path(home, name)), timeout=0):
         if (
             not expected.get("generation")
             or expected.get("account") != compute_root(home, asb).name
@@ -2733,7 +2740,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
         request_deadline(time.monotonic() + _remaining(timeout_s)),
-        publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name),
+        publication_lock(_publication_lock_path(home, spec.name), timeout_s, spec.name),
     ):
         existing = service.find_named(spec.name)
         if len(existing) > 1:
@@ -2760,12 +2767,14 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
             )
         journal, intent, unfinished = publication_journal(home, spec.name, config_id)
         if journal != pending:
-            # Both writers use cloud-config.lock. Move only an exactly bound legacy receipt,
-            # without displacing a scoped predecessor or changing any receipt bytes.
-            if pending.exists():
-                raise _PublicationJournalPending("Run dot_bridge configuration update.")
-            retry_sharing_violation(lambda: journal.rename(pending), attempts=JOURNAL_ATTEMPTS)
+            # Hold both journal locks and check the binding again before moving a legacy receipt.
+            with FileLock(str(_publication_lock_path(home, None)), timeout=_remaining(timeout_s)):
+                if pending.exists() or publication_journal(home, spec.name, config_id) != (journal, intent, True):
+                    raise _PublicationJournalPending("Run dot_bridge configuration update.")
+                retry_sharing_violation(lambda: journal.rename(pending), attempts=JOURNAL_ATTEMPTS)
         if unfinished or not published or not verify(cfg, spec)["ok"]:
+            if not intent.get("generation") and (_field(cfg, "environment_id") or _field(cfg, "thread_id")):
+                raise CloudEnvBusyError("The compute configuration has a machine.", retry_after=120)
             if (
                 _desired_inbox()
                 and not unfinished
@@ -2782,7 +2791,17 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                     "the update it offers."
                 )
             if not (checks["content_current"] and checks["portal_current"]):
-                cfg = service.update(config_id, spec, expected_upgrade=expected)
+                from .container_lock import compute_root, draft_mutex
+
+                with draft_mutex(compute_root(home, asb)):
+                    fresh = service.read(config_id)
+                    if (
+                        _field(fresh, "environment_id")
+                        or _field(fresh, "thread_id")
+                        or (hasattr(asb, "auth") and _slot_busy(asb, home, fresh, config_id))
+                    ):
+                        raise CloudEnvBusyError("The compute configuration is in use.", retry_after=120)
+                    cfg = service.update(config_id, spec, expected_upgrade=expected)
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             from .compute_guest_bake import BakeFailure
 
@@ -2875,7 +2894,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
 
 
 def _publish(service, config_id, spec, pending, timeout_s):
-    """The caller holds cloud-config.lock for the whole publication."""
+    """The caller holds the target journal lock for the whole publication."""
 
     def checked():
         cfg = service.read(config_id)

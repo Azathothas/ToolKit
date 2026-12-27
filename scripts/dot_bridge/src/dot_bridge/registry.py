@@ -1067,6 +1067,12 @@ FILES = {
     "D/cloud-snapshot.pending": FileFamily(
         "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
     ),
+    "D/cloud-snapshot.{sha16}.lock": FileFamily(
+        "D/cloud-snapshot.{sha16}.lock",
+        "Workers and cloud",
+        "cloud_worker_env",
+        "Publication lock of a named compute configuration. A .work note identifies its holder.",
+    ),
     "D/cloud-config.lock": FileFamily(
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),

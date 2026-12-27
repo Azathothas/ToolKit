@@ -439,7 +439,10 @@ def test_a_build_that_waits_for_another_one_says_so(tmp_path, monkeypatch, verb,
     """Seen live: 13 minutes and 31 seconds without a word, and most of it was another build of the profile."""
     monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
     said, service = [], MagicMock()
-    lock, refused = tmp_path / ".dot_bridge/cloud-config.lock", pytest.raises((Timeout, BridgeError))
+    lock, refused = (
+        cwe._publication_lock_path(tmp_path, options.get("config_name")),
+        pytest.raises((Timeout, BridgeError)),
+    )
     with taken(lock), compute_repeat.minutes(said.append), refused:
         cwe.cloudenv_command(service, tmp_path, verb, timeout_s=0.4, **options)
     assert said[0] == "Another command of this profile is running; this one starts after it"

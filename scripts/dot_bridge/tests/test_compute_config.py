@@ -433,3 +433,51 @@ def test_guide_explains_the_two_pool_costs():
     page = guide.split("### How compute configurations are built\n", 1)[1].split("\n### ", 1)[0]
     for term in ("cloud-config.lock", "configuration pool add", "snapshot", "draft slot", "proxy CA", "guest kit"):
         assert term in page
+
+
+def test_six_named_creates_bake_each_configuration_concurrently(tmp_path, monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    names = [cwe.COMPUTE_CONFIG_NAME, *(f"{cwe.COMPUTE_CONFIG_NAME} {n}" for n in range(2, 7))]
+    builds = {}
+    spec = cwe.build_spec()
+
+    class Service(ConfigAsb):
+        def unary(self, method, request, **kwargs):
+            if method.endswith("/CreateConfig"):
+                name = request["name"]
+                cfg = ready_config(spec, name=name, id=f"asenvcfg_{names.index(name)}", version_revision=1)
+                self.configs.append(cfg)
+                return {"config": cfg}
+            return super().unary(method, request, **kwargs)
+
+    service = Service()
+    begin = threading.Barrier(len(names))
+
+    def bake(asb, ident, **kwargs):
+        started = time.monotonic()
+        time.sleep(0.16)
+        assert ident not in builds
+        builds[ident] = started, time.monotonic()
+        return {"ok": True}
+
+    def create(name):
+        begin.wait(timeout=5)
+        return cwe.cloudenv_command(service, tmp_path, "create", config_name=name)
+
+    monkeypatch.setattr(cwe, "build_snapshot", bake)
+    with ThreadPoolExecutor(len(names)) as pool:
+        results = list(pool.map(create, names))
+    assert all(code == 0 and out["created"] and out["verify"]["ok"] for out, code in results)
+    assert len(builds) == len(names)
+    assert max(start for start, end in builds.values()) < min(end for start, end in builds.values())
+
+
+def test_visible_machine_blocks_a_compute_bake(tmp_path, monkeypatch):
+    service, published = converge(monkeypatch, compute_config(environment_id="in-use"))
+    with pytest.raises(cwe.CloudEnvBusyError, match="has a machine"):
+        cwe.cloudenv_command(service, tmp_path, "create", config_name=cwe.COMPUTE_CONFIG_NAME)
+    assert "UpdateConfigDraft" not in service.names()
+    published.assert_not_called()
