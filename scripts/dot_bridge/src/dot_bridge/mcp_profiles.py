@@ -3,20 +3,24 @@
 
 import hashlib
 import json
+import re
 import threading
 import time
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 
 from filelock import FileLock
 
 from . import agent_spec, dot_limits, machine_workers
-from .agents import ACTIVE, batch_name
+from .agents import ACTIVE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
+from .auth import load_auth_file
 from .container_lock import ContainerLock
 from .errors import BridgeError, SignInMissing, ValidationError
-from .fileio import atomic_write_text
+from .fileio import _ensure_private_dir, atomic_write_text, read_shared
+from .slot_holders import local_holders
 
 
 def _tag(result, profile):
@@ -27,15 +31,38 @@ def _tag(result, profile):
     return result
 
 
+def _records(home, pattern):
+    """Read atomically replaced rows without starting a team or opening credentials."""
+    for path in (home / ".dot_bridge" / "agents").glob(pattern):
+        try:
+            row = json.loads(read_shared(path))
+        except (ValueError, OSError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            yield row
+
+
+def _claims(row):
+    yield row["name"]
+    released = row.get("released_names") or ()
+    helpers = row.get("helpers")
+    if not isinstance(helpers, list) or not isinstance(released, (list, dict, tuple)):
+        return
+    for member in helpers:
+        if isinstance(member, str) and member not in released:
+            yield member
+
+
 class ProfileRouter:
-    def __init__(self, profiles, agent_team, max_wait):
+    def __init__(self, profiles, agent_team, max_wait, route_context):
         self.profiles = profiles
         self.agent_team = agent_team
         self.max_wait = max_wait
-        self.first = next(iter(profiles))
+        self.route_context = route_context
         self.lock = threading.Lock()
         self.last_used = dict.fromkeys(profiles, 0)
         self.starting = dict.fromkeys(profiles, 0)
+        self.inspected = set()
 
     def tools(self, specs):
         listing = {}
@@ -53,33 +80,49 @@ class ProfileRouter:
                 if name == "worker_spawn":
                     selector.update(enum=["auto", *self.profiles], default="auto")
                 spec = replace(spec, properties={**spec.properties, "profile": selector})
+            elif "profile" in spec.properties:
+                spec = replace(
+                    spec, properties={**spec.properties, "profile": dict(type="string", enum=list(self.profiles))}
+                )
             listing[name] = spec
         return listing
 
-    def _registry_team(self, profile, ctx):
+    def _registry_team(self, profile, ctx, names, closed):
         home = profile.codex_home
-        if (home / ".dot_bridge" / "agents").is_dir() or machine_workers._root(home).is_dir():
+        if any(names.intersection(_claims(r)) for r in _records(home, "*.json")):
             return self.agent_team(replace(ctx, profile_ctx=profile))
+        if closed and any(r["name"] in names for r in _records(home, "*.closed")):
+            return self.agent_team(replace(ctx, profile_ctx=profile))
+        for name in names:
+            filename = hashlib.sha256(name.encode()).hexdigest() + ".json"
+            if (machine_workers._root(home) / filename).is_file():
+                return self.agent_team(replace(ctx, profile_ctx=profile))
         return None
 
     def owners(self, names, ctx, *, closed=False):
         owners = defaultdict(list)
         previous = defaultdict(list)
         for label, profile in self.profiles.items():
-            team = self._registry_team(profile, ctx)
+            team = self._registry_team(profile, ctx, set(names), closed)
             if team is None:
                 continue
             mine = machine_workers.MachineWorkers.of(team)
             for name in names:
-                if team._path(name).is_file() or team._batch_of(name) or mine.find(name):
+                machine = machine_workers._read(mine._path(name)) or {}
+                local_machine = machine.get("custody") == mine._custody()
+                if (
+                    team._path(name).is_file()
+                    or team._batch_of(name)
+                    or (local_machine and not machine.get("closed_at"))
+                ):
                     owners[name].append(label)
                 elif closed and (
-                    name in team.closed_names or team._tombstone(name) or machine_workers._closed(mine, team, name)
+                    name in team.closed_names or team._tombstone(name) or (local_machine and machine.get("closed_at"))
                 ):
                     previous[name].append(label)
         return {name: owners[name] or previous[name] for name in names}
 
-    def observation(self, profile, ctx, managed):
+    def observation(self, profile, ctx, managed, *, verify_login=False):
         home = profile.codex_home
         row = dict(
             profile=profile.name, ready=False, limited_until=None, estimate=None, running=0, queued=0, managed_free=True
@@ -87,31 +130,49 @@ class ProfileRouter:
         try:
             if not home.is_dir():
                 return dict(row, error="missing_home")
-            worker, usage = dot_limits.worker_window(home, verify_login=bool(self.last_used[profile.name]))
+            signed_in = (home / "auth.json").is_file()
+            if verify_login:
+                self.inspected.add(profile.name)
+            if verify_login and signed_in:
+                try:
+                    load_auth_file(home)
+                except BridgeError as exc:
+                    row["error"] = exc.code
+                    signed_in = False
+            worker, usage = dot_limits.worker_window(
+                home, verify_login=profile.name in self.inspected or bool(self.last_used[profile.name])
+            )
             limited = dot_limits.blocked(worker)
             row.update(
-                ready=(home / "auth.json").is_file() and not limited,
+                ready=signed_in and not limited,
                 limited=limited,
                 limited_until=worker.get("reset_at") or worker.get("retry_after") if limited else None,
                 estimate=usage["estimated_percent"],
             )
-            team = self._registry_team(profile, ctx)
-            if team:
-                for worker in team._rows(scheduling=True):
-                    if worker["status"] in ACTIVE and not team._absent(worker):
-                        row["queued" if worker["status"] == "queued" else "running"] += len(
-                            worker.get("helpers") or [None]
-                        )
-                row["running"] += sum(
-                    bool(machine_workers._active(item)) for item in machine_workers.MachineWorkers.of(team).rows()
-                )
+            root = home / ".dot_bridge" / "agents"
+            for worker in _records(home, "*.json"):
+                owner = worker.get("owner")
+                if (
+                    worker.get("status") not in ACTIVE
+                    or not isinstance(owner, str)
+                    or not re.fullmatch("[0-9a-f]{32}", owner)
+                ):
+                    continue
+                if not AgentTeam.owner_present(root, owner):
+                    continue
+                count = len(worker.get("helpers") or [None])
+                row["queued" if worker["status"] == "queued" else "running"] += count
+                row["queued"] += sum(len(members) for members in worker.get("pending_turns", {}).values())
+                if (worker.get("environment") or {}).get("mode") == "managed":
+                    row["managed_free"] = False
+            row["running"] += sum(bool(machine_workers._active(item)) for item in machine_workers._rows(home))
             if managed:
-                if team:
-                    row["managed_free"] = team._managed_slot(team._pool)["free"]
-                else:
-                    slot = ContainerLock(home)
-                    row["managed_free"] = not slot.holder() and slot.cooldown_left() <= 0
-        except (BridgeError, ValueError, OSError) as exc:
+                slot = ContainerLock(home)
+                row["managed_free"] &= not slot.holder() and slot.cooldown_left() <= 0
+                # The pool can reconcile a remote container. Selection only reads local holders.
+                if any(holder["kind"] != "draft" for holder in local_holders(home)):
+                    row["managed_free"] = False
+        except (BridgeError, ValueError, KeyError, AttributeError, TypeError, OSError) as exc:
             row.update(ready=False, error=getattr(exc, "code", "unavailable"))
         return row
 
@@ -146,13 +207,11 @@ class ProfileRouter:
         return ordered[0]["profile"], reason
 
     def _pin(self, key):
-        # Scope pins to this configured set, independent of order or aliases.
-        homes = sorted(str(profile.codex_home) for profile in self.profiles.values())
-        digest = hashlib.sha256(json.dumps([homes, key]).encode()).hexdigest()
-        profile = self.profiles[self.first]
-        root = profile.config_path.parent if profile.config_path else profile.codex_home.parent
-        folder = root / ".dot_bridge" / "mcp-routes"
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Bind to the local server entry even if its profile list changes on restart.
+        profile = self.route_context
+        digest = hashlib.sha256(json.dumps([str(profile.codex_home), key]).encode()).hexdigest()
+        folder = Path.home() / ".dot_bridge" / "mcp-routes"
+        _ensure_private_dir(folder)
         return folder / digest
 
     def spawn(self, args, ctx, handler, selected):
@@ -163,16 +222,19 @@ class ProfileRouter:
             raise BridgeError("Worker name already in use on " + ", ".join(sorted(occupied)), code="name_in_use")
         candidates = list(occupied) or (list(self.profiles) if selected == "auto" else [selected])
         key = args.get("request_key")
-        pin = self._pin(key) if key else None
+        pin = self._pin(key) if key and selected == "auto" else None
         with FileLock(str(pin) + ".lock") if pin else nullcontext():
             replay = False
             if pin and pin.exists():
-                saved_home = pin.read_text(encoding="utf8")
+                saved_home = read_shared(pin)
                 saved = next((label for label, p in self.profiles.items() if str(p.codex_home) == saved_home), None)
                 if saved not in candidates:
                     raise ValidationError("The original request_key belongs to a different profile.")
                 candidates, replay = [saved], True
+            refused = []
             while candidates:
+                if ctx.cancel_event.is_set():
+                    raise CancelledError
                 with self.lock:
                     if replay or occupied or selected != "auto":
                         label = candidates[0]
@@ -181,32 +243,35 @@ class ProfileRouter:
                         label, reason = self._choose(candidates, args, ctx)
                     self.starting[label] += 1
                     self.last_used[label] = time.monotonic_ns()
+                if refused:
+                    reason += " after pre-admission refusal on " + ", ".join(refused)
                 ctx.profile_ctx = self.profiles[label]
+                ctx.routed_profile = label
+                ctx.profile_reason = reason
                 try:
                     if pin and not replay:
                         atomic_write_text(pin, str(ctx.profile_ctx.codex_home), private=True)
                     if not ctx.profile_ctx.codex_home.is_dir():
                         raise SignInMissing("Profile home is missing.")
                     if not (occupied or replay or args.get("force")) and args.get("backend", "dots") == "dots":
-                        dot_limits.admit(ctx.profile_ctx.codex_home)
+                        evidence = dot_limits.member_evidence(ctx.profile_ctx.codex_home)
+                        if dot_limits.blocked(evidence):
+                            raise dot_limits.refusal(evidence)
                     return dict(_tag(handler(args, ctx), label), profile_reason=reason)
                 except BridgeError as exc:
-                    safe = isinstance(exc, SignInMissing) or (
+                    safe = isinstance(exc, (SignInMissing, AdmissionLimit)) or (
                         exc.code == dot_limits.WORKER and getattr(exc, "before_dispatch", False)
                     )
                     candidates.remove(label)
                     if not safe or replay or occupied or selected != "auto" or not candidates:
                         raise
+                    refused.append(label)
                 finally:
                     with self.lock:
                         self.starting[label] -= 1
 
-    def _owner(self, name, owners, selected):
+    def _owner(self, name, owners):
         choices = owners[name]
-        if selected is not None:
-            if choices and selected not in choices:
-                raise ValidationError(f"{name!r} belongs to {', '.join(choices)}.")
-            return selected
         if len(choices) > 1:
             raise ValidationError(f"{name!r} exists on {', '.join(choices)}. Supply profile.")
         if not choices:
@@ -219,27 +284,31 @@ class ProfileRouter:
         if tool == "worker_spawn":
             return self.spawn(args, ctx, handler, selected or "auto")
         if tool == "bridge_capabilities":
-            rows = [self.observation(p, ctx, True) for p in self.profiles.values()]
+            rows = [self.observation(p, ctx, True, verify_login=True) for p in self.profiles.values()]
             try:
                 result = handler(args, ctx) if ctx.profile_ctx.codex_home.is_dir() else {"error": "missing_home"}
             except (BridgeError, OSError) as exc:
                 result = {"error": getattr(exc, "code", "unavailable")}
             return dict(result, profiles=rows)
-        if name := args.get("name"):
+        if not selected and (name := args.get("name")):
             owners = self.owners([name], ctx, closed=True)
-            selected = self._owner(name, owners, selected)
+            selected = self._owner(name, owners)
         if selected:
             ctx.profile_ctx = self.profiles[selected]
+            ctx.routed_profile = selected
+            if not ctx.profile_ctx.codex_home.is_dir():
+                raise SignInMissing("Profile home is missing.")
             return _tag(handler(args, ctx), selected)
         groups = {p: [] for p in self.profiles}
         if names := args.get("names"):
             groups = defaultdict(list)
             owners = self.owners(names, ctx, closed=True)
             for name in names:
-                groups[self._owner(name, owners, None)].append(name)
+                groups[self._owner(name, owners)].append(name)
         if len(groups) == 1:
             label = next(iter(groups))
             ctx.profile_ctx = self.profiles[label]
+            ctx.routed_profile = label
             return _tag(handler(args, ctx), label)
         return self.observe(tool, args, ctx, handler, groups)
 
@@ -249,6 +318,8 @@ class ProfileRouter:
         ready, activity = [], []
         while True:
             out = dict(agents=[], next_wait_hint_seconds=0)
+            if args.get("names"):
+                out["worker_profiles"] = {name: label for label, names in groups.items() for name in names}
             if waiting:
                 out.update(ready=ready, pending=[], unknown=[], closed=[])
             for label, names in groups.items():
@@ -259,10 +330,16 @@ class ProfileRouter:
                 try:
                     if not profile.codex_home.is_dir():
                         raise SignInMissing("Profile home is missing.")
-                    part = _tag(handler(call, replace(ctx, profile_ctx=profile)), label)
+                    with wait_delivery(partial=True) as include:
+                        part = _tag(handler(call, replace(ctx, profile_ctx=profile)), label)
+                        include()
                 except (BridgeError, OSError) as exc:
                     out.setdefault("profile_errors", {})[label] = getattr(exc, "code", "unavailable")
                     continue
+                if "next_cursor" in part:
+                    out.setdefault("profile_cursors", {})[label] = part["next_cursor"]
+                if part.get("registry_incomplete") or part.get("registry_busy"):
+                    out.setdefault("profile_notes", {})[label] = part.get("registry_note")
                 for field in ("agents", "pending", "ready", "unknown", "closed"):
                     if field in part:
                         out.setdefault(field, []).extend(part[field])

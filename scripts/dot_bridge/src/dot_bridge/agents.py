@@ -225,13 +225,17 @@ def _batch_usage(samples):
     return totals
 
 
+class AdmissionLimit(BridgeError):
+    """Quota or local worker capacity refused the request before admission."""
+
+
 def require_quota(snapshot):
     if not isinstance(snapshot, dict) or (
         snapshot.get("allowed") is not False and snapshot.get("limit_reached") is not True
     ):
         return
     if workspace_exhausted(snapshot):
-        raise BridgeError(
+        raise AdmissionLimit(
             workspace_text(snapshot) + " Only explicit --allow-codex-credits routes are affected.",
             code="out_of_workspace_credits",
         )
@@ -244,7 +248,7 @@ def require_quota(snapshot):
         + (f" Reset {reset}." if reset else "")
         + " Only explicit --allow-codex-credits routes are affected; Dot credits (the default) still run."
     )
-    raise BridgeError(message, code="out_of_credits", details={"reset_at": reset})
+    raise AdmissionLimit(message, code="out_of_credits", details={"reset_at": reset})
 
 
 # Keep the eight-tool discovery response below 8 KiB. read_inputs enforces
@@ -530,9 +534,10 @@ def on_delivery(callback):
 
 
 @contextmanager
-def wait_delivery():
-    """The outermost transport owns the reservation until its final write succeeds."""
-    if _delivery.get() is not None:
+def wait_delivery(*, partial=False):
+    """The outermost flush settles delivered pages. A failed part releases its own reservations."""
+    parent = _delivery.get()
+    if parent is not None and not partial:
         yield lambda: None
         return
     reservations = []
@@ -547,6 +552,9 @@ def wait_delivery():
         yield delivered
     finally:
         _delivery.reset(token)
+        if success and parent is not None:
+            parent.extend(reservations)
+            reservations = ()
         for reservation in reservations:
             if callable(reservation):
                 reservation(success)
@@ -1760,13 +1768,18 @@ class AgentTeam:
         """Whether the owner of a row is gone. Without `wait`, another look at its lock can hide that for a moment."""
         if row["owner"] == self.session:
             return False
-        if not (self.root / (row["owner"] + ".owner")).exists():
-            return True
-        try:
-            with FileLock(str(self.root / (row["owner"] + ".owner")), timeout=wait):
-                return True
-        except Timeout:
+        return not self.owner_present(self.root, row["owner"], wait)
+
+    @staticmethod
+    def owner_present(root, owner, wait=0):
+        path = root / (owner + ".owner")
+        if not path.exists():
             return False
+        try:
+            with FileLock(str(path), timeout=wait):
+                return False
+        except Timeout:
+            return True
 
     def _adoption_pending(self, row):
         owner = row.get("adopting")
@@ -9513,7 +9526,7 @@ class AgentTeam:
         committed = self._committed_workers()
         if committed + workers > MAX_RUNNING_WORKERS:
             counts = self._worker_counts()
-            raise BridgeError(
+            raise AdmissionLimit(
                 f"This session has {counts['running_now']} running, {counts['acquiring_now']} acquiring, "
                 f"{counts['queued_now']} queued. It has reserved {committed} of {MAX_RUNNING_WORKERS} slots. "
                 f"This request needs {workers} more. Call worker_wait before retrying.",

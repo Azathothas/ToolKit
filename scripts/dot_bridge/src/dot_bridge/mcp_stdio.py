@@ -377,6 +377,8 @@ class CallContext:
     http_client: tuple[str, str] | None = None
     scope: str = ""
     received_at: float | None = None
+    routed_profile: str | None = None
+    profile_reason: str | None = None
 
 
 @dataclass
@@ -592,6 +594,7 @@ class McpDispatcher:
     ) -> None:
         if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
             raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
+        route_context = profile_ctx
         self.profiles = profiles or {}
         self._max_wait = min(max_wait_seconds, agent_spec.DEFAULT_WAIT_S)
         self._init_params = {}
@@ -650,7 +653,7 @@ class McpDispatcher:
         if self.profiles:
             from .mcp_profiles import ProfileRouter
 
-            self.router = ProfileRouter(self.profiles, self._agent_team, self._max_wait)
+            self.router = ProfileRouter(self.profiles, self._agent_team, self._max_wait, route_context)
             self._tools = self.router.tools(self._tools)
 
     def cancel_all_inflight(self) -> None:
@@ -1018,9 +1021,10 @@ class McpDispatcher:
                         if delivers(result):
                             delivered()
                 except ValidationError as exc:
-                    record_refusal(
-                        profile_override or self.profile_ctx, params.get("name"), params.get("arguments"), exc
-                    )
+                    if not self.profiles:
+                        record_refusal(
+                            profile_override or self.profile_ctx, params.get("name"), params.get("arguments"), exc
+                        )
                     raise
                 finally:
                     self.finish_tool(request)
@@ -1224,6 +1228,10 @@ class McpDispatcher:
                 )
             if self.profiles and is_worker_tool(name):
                 data = self.router.call(name, arguments, ctx, spec.handler)
+            elif self.profiles and name.startswith("dot_") and "profile" in arguments:
+                arguments = arguments.copy()
+                ctx.profile_ctx = self.profiles[arguments.pop("profile")]
+                data = spec.handler(arguments, ctx)
             else:
                 data = spec.handler(arguments, ctx)
             structured = data if isinstance(data, dict) else {"items": data}
@@ -1273,11 +1281,12 @@ class McpDispatcher:
             if arguments.get("inline_artifacts") is True and any(
                 p.get("written") and p.get("artifacts") for p in pages
             ):
-                for page in pages:
+
+                def cache_for(page):
                     owner = self.profiles.get(page.get("profile"), ctx.profile_ctx)
-                    inline.extend(
-                        _artifact_content(self._agent_team(replace(ctx, profile_ctx=owner)).artifacts, [page])
-                    )
+                    return self._agent_team(replace(ctx, profile_ctx=owner)).artifacts
+
+                inline.extend(_artifact_content(cache_for, pages))
             seen_retries = {}
             if is_worker_tool(name):
                 structured = _project_retries(structured, self._tools, seen_retries)
@@ -1313,7 +1322,8 @@ class McpDispatcher:
             if name.startswith(("dot_", "env_")):
                 exc = classify_upstream(exc, arguments)
             err_payload = tool_error(name, exc, http=http_client is not None)
-            err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
+            if not self.profiles or (ctx.routed_profile and ctx.profile_ctx.codex_home.is_dir()):
+                err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
             if is_worker_tool(name):
                 guidance = (
                     "key_expires_at",
@@ -1390,8 +1400,10 @@ class McpDispatcher:
                     err_payload["setup_error"] = exc.details["setup_error"]
             if exc.code == "worker_lost":
                 err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
-            if self.profiles and is_worker_tool(name):
-                err_payload["profile"] = ctx.profile_ctx.name
+            if ctx.routed_profile:
+                err_payload["profile"] = ctx.routed_profile
+            if ctx.profile_reason:
+                err_payload["profile_reason"] = ctx.profile_reason
             if name == "worker_spawn" and self.team is not None:
                 self._agent_team(ctx).advise_spawn(err_payload)
             if exc.code == "out_of_credits":
@@ -2965,7 +2977,7 @@ def _meta_line(row: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def _artifact_content(cache, pages):
+def _artifact_content(cache_for, pages):
     import base64
 
     remaining = agent_spec.MAX_INPUT_TOTAL_BYTES
@@ -2973,7 +2985,7 @@ def _artifact_content(cache, pages):
         reasons = set()
         for item in page.get("artifacts", []):
             try:
-                data = cache.read(page, item)
+                data = cache_for(page).read(page, item)
             except BridgeError:
                 item["unavailable"] = True
                 reasons.add("The bridge could not reread some files for inline delivery.")
@@ -3022,6 +3034,8 @@ def _refusal_text(payload):
     if "retry_after_s" in payload:
         text += f" Wait at least {payload['retry_after_s']} seconds before retrying."
     fields = (
+        "profile",
+        "profile_reason",
         "retryable",
         "retry_safe",
         "request_key_reusable",
@@ -3247,6 +3261,10 @@ def _compact_text_entry(entry, group):
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
     """content blocks: the answer text first, then a compact one-line metadata summary per answer."""
+    if name == "bridge_capabilities" and "profiles" in structured:
+        body = structured.copy()
+        rows = body.pop("profiles")
+        return [{"type": "text", "text": "\n".join([*(_wire_json(row) for row in rows), _wire_json(body)])}]
     rows: list[dict[str, Any]] = []
     if name in _ANSWER_ONE:
         rows = [structured]

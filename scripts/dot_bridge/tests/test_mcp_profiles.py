@@ -89,6 +89,8 @@ def test_lifecycle_and_once_only_delivery(tmp_path, count):
             assert receipt["profile"] == label and receipt["profile_reason"] == "explicit profile", receipt
             assert made == list(server.profiles)[: i + 1]
         settle(server)
+        duplicate = invoke(server, "spawn", profile="p0", name="work1", prompt="another task", backend="codex")
+        assert duplicate["code"] == "name_in_use"
         expected = {(f"work{i}", f"p{i}") for i in range(count)}
         for action, field in (("list", "agents"), ("wait", "ready")):
             out = invoke(server, action)
@@ -97,7 +99,9 @@ def test_lifecycle_and_once_only_delivery(tmp_path, count):
         assert invoke(server, "result", name="work1")["text"].endswith("p1")
         assert invoke(server, "send", name="work1", message="again")["profile"] == "p1"
         settle(server)
-        assert invoke(server, "wait", names=["work0", "work1"], timeout=0)["ready"][0]["profile"] == "p1"
+        named = invoke(server, "wait", names=["work0", "work1"], timeout=0)
+        assert named["ready"][0]["profile"] == "p1"
+        assert named["worker_profiles"] == {"work0": "p0", "work1": "p1"}
         assert invoke(server, "close", name="work1")["profile"] == "p1"
     finally:
         server.close()
@@ -247,3 +251,200 @@ def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch):
     spawn = next(t for t in listing if t["name"] == "worker_spawn")
     assert spawn["inputSchema"]["properties"]["profile"]["enum"] == ["auto", "a", "b"]
     assert not (tmp_path / "one").exists() and not (tmp_path / "two").exists()
+
+
+def test_managed_selection_never_reconciles_a_remote_reservation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from dot_bridge.mcp_stdio import CallContext
+    from threading import Event
+
+    server, _ = multi(tmp_path, 2)
+    ctx = CallContext(None, None, Event(), lambda *_: None, server.profiles["p0"])
+    team = server._agent_team(ctx)
+    team.root.mkdir(parents=True)
+
+    def reconcile(*args):
+        pytest.fail("choosing a profile asked the live pool to reconcile a reservation")
+
+    monkeypatch.setattr(team, "_pool", SimpleNamespace(managed_slot_busy=reconcile))
+    assert server.router.observation(ctx.profile_ctx, ctx, True)["managed_free"]
+
+
+def test_credit_preflight_fails_over_before_submission(tmp_path):
+    from test_fix_f import codex_bundle
+
+    server, _ = multi(tmp_path, 2)
+
+    def clients(profile):
+        bundle = codex_bundle()
+        if profile.name == "p0":
+            bundle.quota.preflight.return_value = {"allowed": False}
+        return bundle
+
+    server._client_factory = clients
+    try:
+        receipt = invoke(server, "spawn", name="job", prompt="task", backend="codex")
+        assert receipt["profile"] == "p1" and receipt.get("generation_id"), receipt
+        settle(server)
+    finally:
+        server.close()
+
+
+def test_failed_flush_returns_every_profiles_results_to_wait(tmp_path):
+    from dot_bridge.agents import wait_delivery
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        for label in server.profiles:
+            invoke(server, "spawn", profile=label, name=label, prompt=label, backend="codex")
+        settle(server)
+        with wait_delivery():
+            before = invoke(server, "wait", timeout=0)["ready"]
+        after = invoke(server, "wait", timeout=0)["ready"]
+        assert len(before) == len(after) == 2
+        assert {(r["profile"], r["turn"]) for r in before} == {(r["profile"], r["turn"]) for r in after}
+        assert invoke(server, "wait", timeout=0)["ready"] == []
+    finally:
+        server.close()
+
+
+def test_dot_limit_and_capabilities_use_each_homes_own_evidence(tmp_path, monkeypatch):
+    import json
+    from conftest import write_auth_json
+    from test_fix29_m4b import typed
+    from test_qa_blind_fixes import make_bundle, answer_script
+    from test_worker_plane import FakeAsb
+    from test_fix_f import tool
+    from dot_bridge import dot_limits
+    from dot_bridge.analytics import AnalyticsLedger
+
+    server, _ = multi(tmp_path, 4)
+    made = []
+
+    def clients(profile):
+        made.append(profile.name)
+        service = FakeAsb()
+        answer_script(service)
+        return make_bundle(service)
+
+    server._client_factory = clients
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    for name in ("p0", "p1", "p2"):
+        write_auth_json(server.profiles[name].codex_home, user_id=name)
+    home = server.profiles["p0"].codex_home
+    dot_limits.remember_worker(home, typed("Try again in 10 minutes."))
+    ledger = AnalyticsLedger(server.profiles["p1"].codex_home)
+    ledger.record_turn(profile="p1", plane="worker", status="completed", usage={"input_tokens": 50000000})
+    try:
+        summary = tool(server, "capabilities", slot_only=True)
+        profiles = summary["structuredContent"]["profiles"]
+        assert "managed_slot" in summary["structuredContent"]
+        assert [row["ready"] for row in profiles] == [False, True, True, False], profiles
+        assert profiles[0]["limited_until"] and profiles[1]["estimate"] > 0
+        assert made == ["p0"]
+        lines = summary["content"][0]["text"].splitlines()
+        assert [json.loads(line)["profile"] for line in lines[:4]] == list(server.profiles)
+        receipt = invoke(server, "spawn", name="job", prompt="work")
+        assert receipt["profile"] == "p2" and receipt.get("generation_id"), receipt
+        settle(server)
+        assert made == ["p0", "p2"]
+        assert invoke(server, "result", name="job")["status"] == "completed"
+    finally:
+        server.close()
+
+
+def test_a_cold_registry_does_not_start_an_unrelated_team(tmp_path):
+    import json
+
+    server, made = multi(tmp_path, 2)
+    root = server.profiles["p0"].codex_home / ".dot_bridge" / "agents"
+    root.mkdir(parents=True)
+    (root / "legacy.json").write_text(json.dumps({"name": "another", "helpers": ["another"]}))
+    try:
+        invoke(server, "spawn", profile="p1", backend="codex", name="work", prompt="run")
+        assert [key[0] for key in server._http_teams] == [server.profiles["p1"].codex_home]
+        assert made == ["p1"]
+        settle(server)
+    finally:
+        server.close()
+
+
+def test_retry_after_lost_admission_reply_stays_on_first_home(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+    from dot_bridge.errors import BridgeError
+
+    calls = []
+
+    def uncertain(team, action, args, ctx, **kwargs):
+        calls.append(ctx.profile_ctx.name)
+        raise BridgeError("Admission status is uncertain.", code="worker_failed")
+
+    monkeypatch.setattr(machine_workers, "call", uncertain)
+    args = dict(name="work", prompt="task", request_key="repeat")
+    server, _ = multi(tmp_path, 2)
+    try:
+        server.router.last_used["p0"] = 1
+        assert invoke(server, "spawn", **args)["code"] == "worker_failed"
+    finally:
+        server.close()
+    server, _ = multi(tmp_path, 2)
+    try:
+        reply = invoke(server, "spawn", **args)
+        assert reply["profile_reason"] == "request_key" and calls == ["p1", "p1"]
+    finally:
+        server.close()
+
+
+def test_full_tool_set_scopes_dot_tools_and_explains_deferred_leases(tmp_path):
+    from unittest.mock import Mock
+    from test_fix_f import codex_bundle
+
+    server, _ = multi(tmp_path, 2, tool_set="full")
+    made = []
+
+    def clients(profile):
+        made.append(profile.name)
+        bundle = codex_bundle()
+        bundle.backend.list_dots = Mock(return_value=[])
+        return bundle
+
+    server._client_factory = clients
+    try:
+        specs = {t["name"]: t for t in server._handle_tools_list()["tools"]}
+        assert not any(name.startswith(("compute_", "env_")) for name in specs)
+        assert "single-profile" in specs["bridge_capabilities"]["description"]
+        response = server.handle_message({"id": 4, "method": "tools/call", "params": {"name": "env_start"}})
+        assert "single-profile" in response["error"]["message"]
+        server.handle_message(
+            {"id": 5, "method": "tools/call", "params": {"name": "dot_list", "arguments": {"profile": "p1"}}}
+        )
+        assert made == ["p1"]
+        response = server.handle_message({"id": 6, "method": "tools/list"}, http_client=("test", "1"))
+        assert "stdio" in response["error"]["message"]
+    finally:
+        server.close()
+
+
+def test_failed_account_releases_its_own_wait_reservation(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+    from dot_bridge.agents import on_delivery
+    from dot_bridge.errors import BridgeError
+
+    server, _ = multi(tmp_path, 2)
+    delivered = {}
+
+    def observe(team, action, args, ctx, **kwargs):
+        label = ctx.profile_ctx.name
+        on_delivery(lambda success: delivered.update({label: success}))
+        if label == "p0":
+            raise BridgeError("Unreadable worker registry.", code="invalid_registry")
+        return dict(ready=[dict(name="work", status="completed", text="answer", turn=1)], pending=[], agents=[])
+
+    monkeypatch.setattr(machine_workers, "call", observe)
+    try:
+        result = invoke(server, "wait", timeout=0)
+        assert result["ready"][0]["profile"] == "p1"
+        assert result["profile_errors"] == {"p0": "invalid_registry"}
+        assert delivered == {"p0": False, "p1": True}
+    finally:
+        server.close()

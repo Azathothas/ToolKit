@@ -3429,7 +3429,7 @@
     "scripts/dot_bridge/src/dot_bridge/agents.py environment": "InYal4yVKGDLaW76zWGGEQGVZnlSdcoOxL0qrPW67Rc=",
     "scripts/dot_bridge/src/dot_bridge/agents.py errors": "yAiV4LEtogmvAvuezXe+imzdeFliTPlozPAY2b4gEaY=",
     "scripts/dot_bridge/src/dot_bridge/agents.py names": "TC48468Wo5AI5rPbAxcPH0V0IB31KrLxUZJq8oVJC3w=",
-    "scripts/dot_bridge/src/dot_bridge/agents.py state": "aKEsggPaXCphbsuzTH/U2It60O6weYNLCO1h1+Pssmc=",
+    "scripts/dot_bridge/src/dot_bridge/agents.py state": "PZv0+Z3g3xZ54GFdEvDxweSHeq4Xsm0+MbGX0w5L1v0=",
     "scripts/dot_bridge/src/dot_bridge/analytics.py environment": "XOTEpyRjYl5B6mw8Zp7qy5ffb7rGxdTC5ZcoPxyHyH0=",
     "scripts/dot_bridge/src/dot_bridge/analytics.py errors": "/BkrMd6H7Mjr5Ebz87RjtCSwqwqLe0yQXw0vpnT5JkI=",
     "scripts/dot_bridge/src/dot_bridge/analytics.py names": "ccuOwbKivwjOlwOGoYli6ZUPeRCO2hm9s65LqIimdTQ=",
@@ -3814,7 +3814,7 @@
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
     "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0=",
     "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py errors": "EE0f3zoM89/i9tYZWhfMcQ+ddfh3ES7FnenBf9GnEvA=",
-    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py state": "02c2eJnFWuNuB07+VlmylJkW/85aqx4fra+Yxuo651I="
+    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py state": "+O7F20zx1XfE3lLrKGi9xRs5RLmqZ/bp1WOKs8npJgI="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
