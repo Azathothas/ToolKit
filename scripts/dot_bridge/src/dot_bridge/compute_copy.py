@@ -51,7 +51,11 @@ class Endpoint:
 def endpoint(value):
     if value.startswith("ssh://"):
         authority, slash, raw_path = value[6:].partition("/")
-        u = urlsplit("ssh://" + authority)
+        form = "Use ssh://[user@]host[:port]/path."
+        try:
+            u = urlsplit("ssh://" + authority)
+        except ValueError:
+            raise ValidationError(form) from None
         if (
             not u.hostname
             or not slash
@@ -60,13 +64,17 @@ def endpoint(value):
             or "#" in raw_path
             or not re.fullmatch(r"(?:[\w.-]+@)?(?:[\w.-]+|\[[\da-fA-F:]+\])(?::\d+)?", authority, re.ASCII)
         ):
-            raise ValidationError("Use ssh://[user@]host[:port]/path.")
+            raise ValidationError(form)
         host = (u.username + "@" if u.username else "") + u.hostname
         if host.startswith("-") or u.hostname.startswith("-"):
-            raise ValidationError("Invalid SSH host.")
-        if u.port == 0:
+            raise ValidationError("Use an SSH host and user whose names do not start with a hyphen.")
+        try:
+            port = u.port
+        except ValueError:
+            raise ValidationError("Specify an SSH port between 1 and 65535.") from None
+        if port == 0:
             raise ValidationError("Specify an SSH port between 1 and 65535.")
-        return Endpoint("ssh", "/" + unquote(raw_path, errors="surrogateescape"), host, u.port)
+        return Endpoint("ssh", "/" + unquote(raw_path, errors="surrogateescape"), host, port)
     if not (os.name == "nt" and re.match(r"^[A-Za-z]:", value)) and (
         m := re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S)
     ):
@@ -103,7 +111,9 @@ def pairing(streams):
     try:
         origin = rdvlib.base_url()
         if not origin.startswith("https://"):
-            raise ValidationError("Copy requires an HTTPS rendezvous origin.")
+            raise ValidationError(
+                "Configure an HTTPS rendezvous origin, or stage the copy on the PC using a local path."
+            )
         grant = rdvlib.mint(origin=origin, ttl_s=3600, max_clients=streams, max_legs=streams)
     except rdvlib.MissingOrigin as exc:
         raise ValueError(store_hint) from exc
@@ -129,7 +139,9 @@ def pairing(streams):
         # update. The mint result supplies a handle, never a dial destination.
         lease = grant["lease"]
         if not re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]+\.[a-f0-9]{32}", lease):
-            raise ValueError("Invalid rendezvous lease handle")
+            raise ValueError(
+                "Invalid rendezvous lease handle. Ask the operator to check the pairing service or stage the copy on the PC."
+            )
         base = "wss" + origin[5:] + "/v1/"
         yield {**grant, "urls": {"container": base + "c/" + lease, "client": base + "p/" + lease}}
     except BaseException as exc:
@@ -140,7 +152,7 @@ def pairing(streams):
         raise
     else:
         if error := release():
-            raise OSError(f"Destination already published. {error}")
+            raise OSError(f"Destination already published. {error}. Ask the rendezvous operator to check the pairing.")
 
 
 def send(process, value):
@@ -249,7 +261,10 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
         for proc in processes:
             line = proc.stdout.readline()
             if not line:
-                raise TransferError("Endpoint ended during setup", [proc.wait()])
+                raise TransferError(
+                    "Endpoint ended during setup. Check its SSH diagnostic, login and Python installation.",
+                    [proc.wait()],
+                )
             ready.append(json.loads(line))
             progress()
         for i, proc in enumerate(processes):
@@ -287,11 +302,16 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             # has necessarily delivered its exit status. Preserve that refusal.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 processes[0].wait(3)
-            raise TransferError(failure or "Receiver did not confirm publication", [p.poll() for p in processes])
+            raise TransferError(
+                failure or "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
+                [p.poll() for p in processes],
+            )
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
         if processes[0].returncode not in (0, 75):
-            raise OSError("Source failed")
+            raise OSError(
+                "Receiver confirmed publication, but the source failed. Check the source diagnostic and verify the destination."
+            )
         return last
 
 

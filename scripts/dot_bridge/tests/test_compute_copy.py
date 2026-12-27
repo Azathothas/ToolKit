@@ -471,11 +471,20 @@ def test_junction_metadata_is_rejected_before_directory_walk(tmp_path, monkeypat
         copy_files.receive([None], tmp_path, {"entries": [([], None)]}, lambda event: None)
 
 
-def test_explicit_zero_port_cannot_select_default_host_port():
+@pytest.mark.parametrize(
+    ("endpoint", "hint"),
+    [
+        ("ssh://outside:0/output", "between 1 and 65535"),
+        ("ssh://outside:65536/output", "between 1 and 65535"),
+        ("ssh://[outside/output", "ssh://"),
+        ("ssh://-outside/output", "host"),
+    ],
+)
+def test_invalid_ssh_endpoint_explains_the_accepted_form(endpoint, hint):
     from dot_bridge.errors import ValidationError
 
-    with pytest.raises(ValidationError, match="port"):
-        copy.endpoint("ssh://outside:0/output")
+    with pytest.raises(ValidationError, match=hint):
+        copy.endpoint(endpoint)
 
 
 def test_final_byte_count_without_publication_is_a_failure(folders):
@@ -752,6 +761,20 @@ def test_one_that_fails_stops_nobody_and_the_command_for_the_rest_is_named(many)
     assert many.run("lease:/a", "one:/ok", "--to", "three:/cut")[1] == 75  # Only broken connections: a repeat can help.
 
 
+def test_a_receiver_validation_error_keeps_the_other_receipts(many, monkeypatch):
+    from dot_bridge.errors import ValidationError
+
+    @contextlib.contextmanager
+    def pairing(streams):
+        raise ValidationError("Configure an HTTPS rendezvous origin.")
+        yield
+
+    monkeypatch.setattr(copy, "pairing", pairing)
+    report, code, err = many.run("dev:/file", "./local", "--to", "second:/file", "--json", "--profile", "work")
+    assert code == 1 and [r["exit_code"] for r in report["receivers"]] == [0, 1]
+    assert "--profile work" in err and "HTTPS" in err
+
+
 def test_a_place_is_named_once_and_one_end_is_a_lease(many):
     from dot_bridge.errors import ValidationError
 
@@ -898,3 +921,10 @@ def test_retry_for_a_quoted_name_also_names_the_other_shell(many):
         assert "For sh: dot_bridge compute copy " in err
     else:
         assert "For PowerShell: & 'dot_bridge' 'compute' 'copy' './it''s a file' 'lease:/bad'" in err
+
+
+def test_explicit_zero_port_cannot_select_default_host_port():
+    from dot_bridge.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="port"):
+        copy.endpoint("ssh://outside:0/output")
