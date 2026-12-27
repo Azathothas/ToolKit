@@ -764,6 +764,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `[NAME]` | `optional` | `Print only this lease’s SSH stanza.` |
 | `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 

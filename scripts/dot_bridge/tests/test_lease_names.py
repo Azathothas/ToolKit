@@ -227,3 +227,15 @@ def test_windows_up_announces_copy_spelling_before_allocation(tmp_path, monkeypa
     monkeypatch.setattr(admission.sys, "platform", "win32")
     admission.launch(manager, args)
     assert any("a.dbr:/path" in note for note in notes[: notes.index("allocation")])
+
+
+def test_ssh_config_name_prints_one_self_contained_host(live, capsys):  # noqa: F811
+    named(live)
+    for name in ("dev", "dev.dbr", HANDLE):
+        assert cli.main(["--codex-home", str(live.m.home), "compute", "ssh-config", name]) == 0
+        config = capsys.readouterr().out
+        assert [line for line in config.splitlines() if line.startswith("Host ")] == [
+            "Host " + name.removesuffix(".dbr") + ".dbr"
+        ]
+        assert f'{HANDLE}.dbr/client"' in config and "Include " not in config
+        assert "KnownHostsCommand " in config and "ProxyCommand " in config

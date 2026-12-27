@@ -2932,6 +2932,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `[NAME]` | `optional` | `Print only this lease’s SSH stanza.` |
 | `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
@@ -6972,6 +6973,7 @@ After a restart status shows `lease_restarted` until all checks passed again. Th
 first after about 2 minutes and then after longer waits. Bridge limit (fixed): 30 minutes. `compute up --resume`
 starts a pass at once. `compute down` also copies the outputs of a restarted lease that is not admitted again.
 
+`dot_bridge compute ssh-config NAME` prints a self-contained stanza for just NAME.dbr.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host LEASE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
 LEASE.dbr without a known_hosts file. A saved file names the installed command, so it stays valid after an update.

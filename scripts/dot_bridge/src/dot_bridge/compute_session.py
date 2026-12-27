@@ -1263,7 +1263,7 @@ def write_ssh_names(home, rows):
         atomic_write_bytes(path, data, require_private=True)
 
 
-def ssh_config(home, route="auto"):
+def ssh_config(home, route="auto", *, host=None, worker=None):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
@@ -1272,9 +1272,14 @@ def ssh_config(home, route="auto"):
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix().replace("%", "%%")
+    identities = (
+        [f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"']
+        if host
+        else ["    " + include_line(names_file(home)), f"Host env-*{SUFFIX}", f'    IdentityFile "{keys}/%n/client"']
+    )
     return "\n".join(
         [
-            f"Host *{SUFFIX}",
+            f"Host {host or '*'}{SUFFIX}",
             "    User agent",
             # A lease has one key of this kind. Without the choice OpenSSH starts KnownHostsCommand twice.
             "    HostKeyAlgorithms ssh-ed25519",
@@ -1297,9 +1302,7 @@ def ssh_config(home, route="auto"):
             # A user ControlPath with a live master would otherwise skip this connection's proof.
             "    ControlPath none",
             # The names of the leases, kept up to date by the bridge. A missing file is no error for ssh.
-            "    " + include_line(names_file(home)),
-            f"Host env-*{SUFFIX}",
-            f'    IdentityFile "{keys}/%n/client"',
+            *identities,
             "",
         ]
     )

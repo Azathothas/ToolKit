@@ -828,6 +828,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is "
         "enough: later leases need no new stanza.",
     )
+    ssh_config_parser.add_argument("name", nargs="?", metavar="NAME", help="Print only this lease’s SSH stanza.")
     ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
@@ -4234,12 +4235,15 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = None, run_known_host(manager, args.handle)
                 elif args.compute_action == "ssh-config":
-                    from .compute_session import include_line, ssh_config, write_ssh_names
+                    from .compute_session import SUFFIX, include_line, resolve_handle, ssh_config, write_ssh_names
                     from .fileio import atomic_write_bytes
 
-                    config = ssh_config(pctx.codex_home, route=args.route)
+                    host = args.name.removesuffix(SUFFIX) if args.name else None
+                    worker = resolve_handle(manager, args.name) if args.name is not None else None
+                    config = ssh_config(pctx.codex_home, route=args.route, host=host, worker=worker)
                     try:
-                        write_ssh_names(pctx.codex_home, manager.records())
+                        if host is None:
+                            write_ssh_names(pctx.codex_home, manager.records())
                         if args.output is not None:
                             atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
                     except OSError as exc:
