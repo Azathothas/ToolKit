@@ -7,14 +7,18 @@ import tomllib
 from pathlib import Path
 
 from .errors import BridgeError
+from .fileio import READ_ATTEMPTS, retry_sharing_violation
 from .new_names import TOOL_SETS
 from .registry import process as bridge_env
 
 
 def _local_record(path):
-    try:
+    def read():
         with path.open("rb") as stream:
-            raw = stream.read(2_000_001)
+            return stream.read(2_000_001)
+
+    try:
+        raw = retry_sharing_violation(read, attempts=READ_ATTEMPTS)
     except FileNotFoundError:
         return {}
     if len(raw) > 2_000_000:

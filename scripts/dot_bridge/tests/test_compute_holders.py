@@ -2,7 +2,9 @@
 """Slot visibility across offline CLI, capability, quota and MCP projections."""
 
 import hashlib
+import errno
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -227,6 +229,29 @@ def test_capability_holder_visibility(tmp_path, dots, args, transport):  # noqa:
                     assert not result["managed_slot"]["free"] and result["managed_slot"]["retry_after_s"] > 0
     finally:
         d.close()
+
+
+def test_quota_keeps_the_holder_across_a_transient_sharing_error(tmp_path, monkeypatch):
+    from dot_bridge import fileio
+
+    manager = Environments(tmp_path, None, None)
+    manager._save({HANDLE: dict(mode="fork", state="running", account="offline")})
+    original = Path.open
+    busy = PermissionError(errno.EACCES, "sharing violation")
+    attempts = []
+
+    def open_record(path, *args, **kwargs):
+        if path == manager.path:
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise busy
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_record)
+    monkeypatch.setattr(fileio, "_transient", lambda exc: exc is busy)
+    quota = dot_limits.quota(tmp_path)
+    assert quota["holders"] == [dict(handle=HANDLE, profile="current", kind="fork")], quota
+    assert len(attempts) == 2
 
 
 @pytest.mark.parametrize("http", [True, False])
