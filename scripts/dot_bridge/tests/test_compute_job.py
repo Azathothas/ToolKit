@@ -962,3 +962,10 @@ def test_missing_start_acknowledgement_offers_inspection(lease, monkeypatch, rep
     assert code and out["next"] == {"tool": "compute_job", "arguments": {"action": "list", "lease": "dev"}}
     monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
     assert compute_job.setup(lease.manager, "dev", "setup.sh", b"true")["state"] == "unknown"
+
+
+@LINUX
+def test_short_final_write_preserves_the_exit_status(machine):
+    machine.change = [("stream.write(data)", "stream.write(data[:6])")]
+    machine.sh("exit 31", name="short")
+    assert machine.ended("short").get("exit_code") == 31

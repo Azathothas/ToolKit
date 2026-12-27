@@ -72,7 +72,11 @@ def write_end(job, end):
     data = json.dumps(end).encode().ljust(END_BYTES)
     try:
         with open(job / "end.json", "r+b", buffering=0) as stream:
-            stream.write(data)
+            while data:
+                written = stream.write(data)
+                if not written:
+                    raise OSError("Empty write to the job exit record")
+                data = data[written:]
             os.fsync(stream.fileno())
     except OSError:
         put(job / "end.json", end)
