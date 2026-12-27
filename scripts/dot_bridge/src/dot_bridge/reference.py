@@ -2181,8 +2181,8 @@ dot_bridge compute job log dev job-1
 dot_bridge compute job wait dev job-1
 ```
 
-`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
-still runs after `--timeout`. It makes a broken connection again.
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if `--timeout` expires
+without a final status. It makes a broken connection again.
 
 Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` prints new output until the job ends.

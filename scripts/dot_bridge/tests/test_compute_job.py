@@ -979,3 +979,12 @@ def test_observed_job_name_opens_the_same_run_after_reuse(machine):
     seen = json.loads(subprocess.check_output([PYTHON, "-IB", "-c", compute_machine.OBSERVE], env=machine.env))
     name, code = compute_machine.told_jobs(seen["jobs"])[first["id"]]
     assert machine.state(name)["id"] == first["id"] and code == 9
+
+
+def test_wait_help_describes_what_timeout_observed(capsys):
+    from dot_bridge.reference import COMPUTE
+
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args(["compute", "job", "wait", "--help"])
+    for guide in (capsys.readouterr().out, COMPUTE):
+        assert "without a final status" in " ".join(guide.split())

@@ -838,7 +838,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         if verb == "wait":
             action.description = (
                 "Exits with the exit code of the job, 70 if the job was lost, for example by a restart of the machine, "
-                "and 75 if it still runs after --timeout. A connection that breaks is made again."
+                "and 75 if the wait expires without a final status. A connection that breaks is made again."
             )
             action.add_argument("--timeout", metavar="DURATION", help="Stop waiting after this time, for example 30m.")
     top = compute_actions.add_parser(
