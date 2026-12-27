@@ -501,3 +501,24 @@ def test_stop_timer_targets_one_home(installed):
     finally:
         second.terminate()
         second.wait(10)
+
+
+def test_repair_commands_list_timers_and_preview_only_the_selected_pid():
+    # Supply process records on every platform. PowerShell performs the real filtering and stop preview.
+    command = f"""
+function Get-CimInstance($ClassName) {{
+    [pscustomobject]@{{ ProcessId=$PID; CommandLine='python -m dot_bridge.compute_maintenance home-one' }}
+    [pscustomobject]@{{ ProcessId=12; CommandLine='python -m dot_bridge.compute_maintenance home-two' }}
+    [pscustomobject]@{{ ProcessId=13; CommandLine='python unrelated-command' }}
+}}
+{docs.LIST_TIMERS}
+$timerProcessId = $PID
+{docs.END_TIMER} -WhatIf
+Write-Output "selected=$PID"
+"""
+    output = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", command], capture_output=True, text=True, check=True, timeout=30
+    ).stdout
+    pid = output.strip().split("selected=")[-1]
+    assert "home-one" in output and "home-two" in output and "unrelated-command" not in output
+    assert pid.isdecimal() and f"({pid})" in output and "(12)" not in output
