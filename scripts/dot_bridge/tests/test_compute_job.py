@@ -197,13 +197,13 @@ def test_a_quiet_job_beats_and_a_long_watch_comes_back(machine):
 
 @LINUX
 def test_fifty_jobs_at_once_and_only_so_many_ended_ones_stay(machine):
-    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 5")]
     with ThreadPoolExecutor(16) as pool:
         names = [job["name"] for job in pool.map(lambda n: machine.sh(f"sleep 1; echo {n}; exit {n}"), range(50))]
     assert sorted(names, key=lambda n: int(n[4:])) == [f"job-{n}" for n in range(1, 51)]
     until(lambda: all(job["state"] == "ended" for job in machine("list")["jobs"]), 40)
     jobs = machine("list")["jobs"]
     assert len(jobs) == 50 and sorted(job["exit_code"] for job in jobs) == list(range(50))
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 5")]
     machine.sh("true")
     assert len(machine("list")["jobs"]) == 6
     until(lambda: not machine.left())

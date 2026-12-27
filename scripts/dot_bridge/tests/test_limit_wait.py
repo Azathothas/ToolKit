@@ -851,11 +851,19 @@ def test_policy_refusal_keeps_the_pool_member_and_never_waits(h, clock, monkeypa
     for _ in range(2):
         reply = h.post(PATH, SIMPLE, {"idempotency-key": "refused", "thread-id": "same"})
         assert reply.status_code == 400 and reply.json()["error"]["code"] == "cyber_policy", reply.text
-    recorded = [
-        call.kwargs
-        for member in h.server.state.dot_pool.config.members
-        for call in h.dispatcher._get_clients(member.profile).ledger.record_turn.call_args_list
-    ]
-    assert sum(row.get("error_code") == "cyber_policy" for row in recorded) == 1
+
+    def recorded():
+        return sum(
+            call.kwargs.get("error_code") == "cyber_policy"
+            for member in h.server.state.dot_pool.config.members
+            for call in h.dispatcher._get_clients(member.profile).ledger.record_turn.call_args_list
+        )
+
+    end = time.monotonic() + 5
+    while not recorded() and time.monotonic() < end:  # The ledger is written after the answer went out.
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert recorded() == 1
+
     assert calls == [1] and len(served) <= 1
     assert not waits(h).get("waiting")
