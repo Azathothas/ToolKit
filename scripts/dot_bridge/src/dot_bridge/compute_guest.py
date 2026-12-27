@@ -38,10 +38,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "0d08e074ccb7daf3dd06e336207829a3e4d0c021eefc804b3d280745b09924dd"  # PinnedSha256
+KIT_DIGEST = "86c5d521775f494e585efdd520eb9d4297308face470f555783f438b2911a168"  # PinnedSha256
 STAGE_DIGEST = "300bb96618baff647686bce28987bf5598fc041c2a53be69883c535fd382e042"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "0d08e074ccb7daf3dd06e336207829a3e4d0c021eefc804b3d280745b09924dd",  # PinnedSha256, f455e0c9
     "139a00beeac4f0a99bf4712d59beb48d8210e3ba5d021b92079e95abf0efc184",  # PinnedSha256, release 0.2.0
     "16be8ffb629ca93e2853292d37a661e5acc9ae3597dc166b900078d61a2bb1f5",  # PinnedSha256, 3c91acde
     "454c4d203ab8d1cd97381fea8a84141ee73e0334f9d69cf16eae9f065de674d0",  # PinnedSha256, 8cd58b7f
@@ -324,7 +325,10 @@ def command(manager, args):
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
         member = row["compute"]
         require_compute_config((member.get("publication") or {}).get("name"))
-        require("guest_options" in member, "This lease runs in plain container mode.")
+        require(
+            "guest_options" in member,
+            f"This lease runs in plain container mode. Connect with dot_bridge compute ssh {worker}.",
+        )
         from .compute_admission import authority_check, record_failure
         from .compute_draft import access
         from .compute_errors import ConfirmedRefusal

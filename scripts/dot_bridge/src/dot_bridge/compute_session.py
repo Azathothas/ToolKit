@@ -705,7 +705,11 @@ SUFFIX = ".dbr"
 def handle_of(host):
     """A lease handle from `env-Ã¢â‚¬Â¦` or `env-Ã¢â‚¬Â¦.dbr` (the ssh_config host form)."""
     name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
-    require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.", "invalid_input")
+    require(
+        isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name),
+        "Invalid compute host. Use a handle from dot_bridge compute list.",
+        "invalid_input",
+    )
     return name
 
 
@@ -1307,7 +1311,8 @@ def forwarding(args):
     for flag, name in (("-L", "local_forward"), ("-R", "remote_forward"), ("-D", "dynamic_forward")):
         for spec in getattr(args, name, None) or ():
             if not re.fullmatch(r"[\w.:/*\[\]-]+", spec) or spec.startswith("-"):
-                raise BridgeError(f"Invalid {flag} value. Use PORT:HOST:HOSTPORT, as in ssh.", code="invalid_input")
+                example = "1080" if flag == "-D" else "8080:localhost:80"
+                raise BridgeError(f"Invalid {flag} value. For example, use {flag} {example}.", code="invalid_input")
             out.extend([flag, spec])
     if getattr(args, "no_command", False):
         out.append("-N")

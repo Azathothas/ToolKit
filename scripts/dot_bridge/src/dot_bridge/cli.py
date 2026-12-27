@@ -4123,6 +4123,10 @@ def main(argv: list[str] | None = None) -> int:
                     if report is not None and code:
                         # The user of a terminal or of `compute ssh LEASE -- CMD` reads one line on stderr.
                         why = " ".join((report.get("detail") or "The lease refused the session.").split())
+                        if not args.as_json and (next_step := report.get("next_argv")):
+                            from .owned_compute import _display_command
+
+                            why += " Run " + _display_command(next_step)["action"]
                         sys.stderr.write(f"dot_bridge compute {args.compute_action}: {report['reason']}: {why}\n")
                 else:
                     report, code = command(

@@ -241,7 +241,10 @@ def test_cmp40_kit_exits_tempfail_for_a_busy_guest(tmp_path, monkeypatch, capsys
     with pytest.raises(SystemExit) as stop:
         guest_up.answer(tmp_path, SimpleNamespace(action="ident"), receipt=True)
     assert stop.value.code == guest_up.BUSY_EXIT == 75
-    assert "guest-up: busy" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "guest-up: busy" in message and "Wait 30 seconds and retry" in message
+    monkeypatch.setattr(guest_up, "lifecycle", lambda root, args: {"state": "running"})
+    assert guest_up.answer(tmp_path, SimpleNamespace(action="ident"), receipt=True)["state"] == "running"
 
 
 @pytest.mark.parametrize("status", [75, None])

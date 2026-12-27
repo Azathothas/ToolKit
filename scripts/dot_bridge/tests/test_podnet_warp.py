@@ -248,8 +248,9 @@ def test_legacy_settings_keep_the_proxy_route_and_refuse_a_silent_switch(tmp_pat
     monkeypatch.setattr(guest_up, "spawn", lambda root: None)
     assert guest_up.lifecycle(tmp_path, _args())["route"] == "out"
     assert calls == ["check", "podnet"]
-    with pytest.raises(ValueError, match="settings differ"):
+    with pytest.raises(ValueError, match="omit --via"):
         guest_up.lifecycle(tmp_path, _args(via="warp"))
+    assert guest_up.lifecycle(tmp_path, _args())["route"] == "out"
 
 
 @pytest.mark.parametrize("via", [None, "out"])

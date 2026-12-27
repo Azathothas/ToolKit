@@ -1728,8 +1728,12 @@ def recovery(manager, worker, reason):
     row = manager.record(worker) if worker else None
     if worker is None or row is None:
         return pre + ["list"]
+    if compute_draft.other_build(row):
+        return None  # Its owner supplies the commands for this lease schema.
     if reason == "environment_replaced" or (row.get("compute") or {}).get("replaced"):
         return pre + ["down", worker]
+    if row.get("state") == "running" and (row.get("compute") or {}).get("guest_stopped"):
+        return pre + ["guest", "up", worker]
     if reason == "command_too_long":  # The same start would fail again.
         return pre + ["status" if was_admitted(row) else "down", worker]
     if row.get("state") == "running":

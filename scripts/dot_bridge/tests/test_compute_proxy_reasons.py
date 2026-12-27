@@ -153,7 +153,7 @@ THIS_PC = {
     "no_active_record": """
         Unknown guest name.
         No lease of this profile is named *""",
-    "invalid_input": "Invalid compute host.",
+    "invalid_input": "Invalid compute host. Use a handle from dot_bridge compute list.",
     "tunnel_program_missing": "The platform route needs the Codex program *",
     OTHER_BUILD: "Another build of dot_bridge created this lease, *",
 }

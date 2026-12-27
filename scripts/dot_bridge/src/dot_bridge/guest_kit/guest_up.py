@@ -1019,7 +1019,9 @@ def answer(root, args, *, receipt=False):
             raise
         return {"error": "guest_capacity_changed"}
     except GuestBusy as exc:
-        print("guest-up: busy: " + scrubbed(str(exc), 300), file=sys.stderr, flush=True)
+        print(
+            "guest-up: busy: " + scrubbed(str(exc), 300) + ". Wait 30 seconds and retry.", file=sys.stderr, flush=True
+        )
         raise SystemExit(BUSY_EXIT) from None
 
 
@@ -1031,7 +1033,16 @@ def check_settings(config, args):
     for key in SETTINGS:
         saved = config.get(key, "out" if key == "via" else None)
         if getattr(args, key, None) is not None and getattr(args, key) != saved:
-            raise ValueError("guest settings differ from the existing lease")
+            if key == "via":
+                raise ValueError(
+                    "Guest route settings differ from the existing lease. Unset DOT_BRIDGE_GUEST_PODNET_VIA on the PC or omit --via in the container to use the saved route."
+                )
+            if key == "ca_sha256":
+                raise ValueError("Guest CA differs from the existing lease. Verify the original CA fingerprint.")
+            flag = "--" + key.replace("_", "-")
+            raise ValueError(
+                f"Guest settings differ from the existing lease. For this disk, omit {flag} to keep its saved value."
+            )
 
 
 def chain(config, failed=None):
@@ -1121,6 +1132,7 @@ def lifecycle(root, args):
         podnet.atomic_data(root, plan.name, data)
     if not settings_path.exists():
         podnet.atomic_data(root, settings_path.name, json.dumps(config).encode())
+    inspect_exit = f"Run dot_bridge compute guest status {root.name} on the PC to inspect the last guest exit."
     for net in chain(config, failed):
         try:
             verify.verify_kit(root / "in", podnet=net in ROUTES)
@@ -1141,17 +1153,19 @@ def lifecycle(root, args):
             call(root, "kill")
             reap_namespaces(root)
             if net not in ROUTES:
-                raise
+                raise PodnetUnavailable(f"{exc}. {inspect_exit}", network=exc.network) from exc
             failures.append({"route": ROUTES[net], "detail": str(exc)[:400]})
         except Exception as exc:
             call(root, "kill")
             reap_namespaces(root)
+            if isinstance(exc, (CapacityLost, GuestBusy, GuestStopped)):
+                raise
             if failures:
                 # The fallback hides the earlier causes; report them too.
                 causes = "; ".join(f"podnet via {f['route']} failed: {f['detail']}" for f in failures)
-                raise RuntimeError(f"{causes}; {net} fallback failed: {exc}"[:700]) from exc
-            raise
-    raise RuntimeError("guest failed on all configured networks")
+                raise RuntimeError(f"{causes[:280]}; {net} fallback failed: {str(exc)[:240]}. {inspect_exit}") from exc
+            raise RuntimeError(f"{net} startup failed: {str(exc)[:400]}. {inspect_exit}") from exc
+    raise RuntimeError(f"Guest failed on all configured networks. {inspect_exit}")
 
 
 if __name__ == "__main__":

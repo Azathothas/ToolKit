@@ -45,18 +45,30 @@ def groups(root, membership):
 
 
 def plan(available, affinity, *, ram_percent=80, size=None, kind="draft", now=None, occupied=()):
-    if kind not in {"draft", "fork", "codex-cloud-task", "local-wsl"} or ram_percent not in (80, 90):
-        raise ValueError("invalid guest class or RAM percentage")
+    if kind not in {"draft", "fork", "codex-cloud-task", "local-wsl"}:
+        raise ValueError("Choose --kind draft, fork, codex-cloud-task or local-wsl.")
+    if ram_percent not in (80, 90):
+        raise ValueError("Choose --ram-percent 80 or 90.")
     max_cpu, max_mem, free = available
-    cpus, mem_mib, disk_gb = max_cpu, max_mem * ram_percent // (100 * MIB), free * 90 // (100 * GB)
+    max_cpu = min(max_cpu, len(affinity))
+    default_mem = max_mem * ram_percent // (100 * MIB)
+    default_disk = free * 90 // (100 * GB)
+    cpus, mem_mib, disk_gb = max_cpu, default_mem, default_disk
     if size is not None:
         match = re.fullmatch(r"([1-9][0-9]*)v([1-9][0-9]*)g([1-9][0-9]*)d", size)
         if not match:
-            raise ValueError("expected size such as 4v24g53d")
+            raise ValueError("Use a size such as 4v24g53d, or omit --size for automatic sizing.")
         cpus, gib, disk_gb = map(int, match.groups())
         mem_mib = gib * 1024
-    if not (1 <= cpus <= min(max_cpu, len(affinity)) and 1 <= mem_mib <= max_mem // MIB and 1 <= disk_gb <= free // GB):
-        raise ValueError("guest size exceeds the available resources or rounds down to zero")
+    if not (1 <= cpus <= max_cpu and 1 <= mem_mib <= max_mem // MIB and 1 <= disk_gb <= free // GB):
+        if min(max_cpu, default_mem, default_disk) < 1:
+            raise ValueError(
+                "Guest capacity rounds down to zero. Provide a CPU, memory and workspace free space for the guest disk."
+            )
+        raise ValueError(
+            f"Guest size exceeds capacity ({max_cpu} CPUs, {max_mem // 2**30} GiB, "
+            f"{free // GB} GB disk). For automatic sizing, omit --size."
+        )
     stamp = (now or datetime.now(UTC)).astimezone(UTC)
     while True:
         name = f"{cpus}v{mem_mib // 1024}g{disk_gb}d-{kind}-{stamp:%Y%m%d%H%M%S}{stamp.microsecond // 1000:03d}"

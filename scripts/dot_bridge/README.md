@@ -37,14 +37,6 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Review recent usage](#usage-and-quota) | `dot_bridge usage --since 7d` |
 | [Diagnose a problem](#diagnostics-and-resilience) | `dot_bridge doctor` |
 
-A prepared remote MCP plan keeps a copy of its skill for later transfers. If a plan saved by an older release fails skill verification after an update, rerun its `remote-mcp --prepare` command and use the new transfer and setup steps.
-
-Doctor checks the configured MCP executable at its saved path. A different installation can serve that profile. To probe its protocol, run that installation’s `doctor --probe-mcp`.
-
-Doctor keeps released reservations under `unverified_stopped`. No cleanup is due for those records. To preview removing a retained record, run its `dot_bridge env gc --forget HANDLE --dry-run` command.
-
-When two releases share a PC, update skips Codex and Claude Code entries pinned to another existing bridge launcher. To switch a client deliberately, run the desired launcher’s `install-mcp`. `status` shows the running gateway’s recorded version and launcher. For a lease marked “other build” in `compute list`, run `compute status HANDLE` with the installation that created it.
-
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps
@@ -177,7 +169,7 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 ## Install
 
 <!-- bridge-docs:begin requirements -->
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Read each gateway’s `preview` before applying. An owned, pinned gateway on an older version restarts automatically when it has been idle for five seconds. The updater checks again before stopping it. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
 Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
@@ -210,6 +202,10 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 
 `dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. It leaves the cloud worker configuration alone. To decide separately, run `dot_bridge post-install` interactively.
 <!-- bridge-docs:end requirements -->
+
+Run `dot_bridge update --dry-run` first. Read each gateway’s `preview` before applying. An owned, pinned gateway on an older version restarts automatically when it has been idle for five seconds. The updater checks again before stopping it.
+
+When two releases share a PC, update skips Codex and Claude Code entries pinned to another existing bridge launcher. To switch a client deliberately, run the desired launcher’s `install-mcp`. `status` shows the running gateway’s recorded version and launcher. For a lease marked “other build” in `compute list`, run `compute status HANDLE` with the installation that created it.
 
 ```sh
 dot_bridge post-install --dry-run
@@ -629,6 +625,8 @@ On `gateway_busy`, retry the readiness check. On `invalid_registry`, preserve th
 Check progress with `dot_bridge machine status HOST` and read the result with `dot_bridge machine answer HOST NAME`. Put the next prompt in next.md and run `dot_bridge machine send HOST NAME next.md`. Use `dot_bridge machine kill HOST NAME` to stop the current turn. Enable `dot_bridge gateway autostart enable` to restore the connections after sign-in.
 
 ### Remote MCP over SSH
+
+A prepared remote MCP plan keeps a copy of its skill for later transfers. If a plan saved by an older release fails skill verification after an update, rerun its `remote-mcp --prepare` command and use the new transfer and setup steps.
 
 The helper prints a plan. It does not run SSH or change the remote machine.
 Use a local shell with `dot_bridge`, SSH, SCP and OpenSSL 1.1.1 or later. The remote host needs Python 3.8+ and Codex.
@@ -1591,6 +1589,15 @@ ASSUMED pending verification of the observation date and call. One worker turn r
 ---
 
 ## Diagnostics and resilience
+
+For a new guest, omit `--size` to fit the available CPU, memory and disk. On an existing guest, omit the
+overrides to keep its saved settings. If startup exhausts its network routes, run
+`dot_bridge compute guest status LEASE` to inspect the last guest exit. For a plain container lease, use
+`dot_bridge compute ssh LEASE`. When SSH or attach offers a recovery command, the terminal prints it on stderr.
+
+Doctor checks the configured MCP executable at its saved path. A different installation can serve that profile. To probe its protocol, run that installation’s `doctor --probe-mcp`.
+
+Doctor keeps released reservations under `unverified_stopped`. No cleanup is due for those records. To preview removing a retained record, run its `dot_bridge env gc --forget HANDLE --dry-run` command.
 
 ### Worker failure diagnostics
 
