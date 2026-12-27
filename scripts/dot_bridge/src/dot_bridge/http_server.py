@@ -1474,6 +1474,7 @@ def create_http_server(
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
+        _picture_scope: str | None = None
         _sending_json = False
         _held_writer = None
         _live = None
