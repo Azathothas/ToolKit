@@ -668,7 +668,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_job(args, ctx):
         m, lease = target(args, ctx)
-        picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s") if k in args}
+        picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s", "id") if k in args}
         report, code = compute_job.tool(m, lease, args["action"], directory=args.get("cwd"), **picked)
         return finish("compute_job", args, ctx, report, code, lease)
 
@@ -790,14 +790,14 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_job",
-            "Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait "
-            "(for the end and its exit_code), stop. Follow next.",
+            "Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.",
             {
                 "lease": LEASE,
                 "action": {"type": "string", "enum": ["start", "list", "log", "wait", "stop"]},
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "For start."},
                 "cwd": {"type": "string", "description": "For start. Default /workspace."},
                 "name": {"type": "string", "description": "Job. start picks one."},
+                "id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
                 "since": {
                     "type": "integer",
                     "minimum": 0,

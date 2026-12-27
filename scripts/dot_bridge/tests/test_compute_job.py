@@ -433,14 +433,27 @@ def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
         assert step is None or step["tool"] == "compute_job" and step["arguments"].pop("lease") == "dev"
         return found, code, step and step["arguments"]
 
-    assert tool("start", running, argv=["make"], directory="/x") == (running, 0, dict(action="wait", name="build"))
+    assert tool("start", running, argv=["make"], directory="/x") == (
+        running,
+        0,
+        dict(action="wait", name="build", id=JOB["id"]),
+    )
     assert lease.asked[-1] == ("start", {"argv": ["make"], "dir": "/x"})
     found, code, step = tool("log", {"job": running, "output": page(b"abc", end=9)}, name="build")
-    assert (found["text"], found["left"], code, step) == ("abc", 6, 0, dict(action="log", name="build", since=3))
+    assert (found["text"], found["left"], code, step) == (
+        "abc",
+        6,
+        0,
+        dict(action="log", name="build", since=3, id=JOB["id"]),
+    )
     assert lease.asked[-1] == ("log", {"name": "build", "limit": compute_job.PAGE_BYTES})
     assert tool("log", {"job": running, "output": page(b"abc")}, name="build", since=0)[2]["action"] == "wait"
     assert tool("log", {"job": ENDED, "output": page(b"abc")}, name="build")[2] is None
-    assert tool("wait", [{"job": ENDED}], name="build") == ({"job": ENDED}, 0, dict(action="log", name="build"))
+    assert tool("wait", [{"job": ENDED}], name="build") == (
+        {"job": ENDED},
+        0,
+        dict(action="log", name="build", id=JOB["id"]),
+    )
     late = dict(name="build", state="unknown")
     assert tool("wait", name="build", timeout_s=0) == (
         {"job": late, "reason": "wait_timeout"},
@@ -797,3 +810,12 @@ def test_wait_requires_a_valid_final_outcome(lease, bad):
     with pytest.raises(BridgeError) as err:
         lease.job("wait", "dev", "build", as_json=True)
     assert err.value.code == "job_failed"
+
+
+def test_next_tool_call_identifies_the_run(lease):
+    lease.answers = [dict(JOB, state="running"), [{"job": ENDED}]]
+    start, _ = compute_job.tool(lease.manager, "dev", "start", argv=["make"])
+    args = start["next"]["arguments"]
+    assert args["id"] == JOB["id"]
+    end, _ = compute_job.tool(lease.manager, **args)
+    assert lease.asked[-1][1]["id"] == end["next"]["arguments"]["id"] == JOB["id"]

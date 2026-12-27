@@ -234,37 +234,41 @@ def _page(found):
     return {"job": found["job"], "text": text, **binary, **numbers, "left": page["end"] - page["next"]}
 
 
-def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S):
+def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S, id=None):
     """One call of the MCP tool compute_job: (report, code). `next` is the call that goes on from here."""
 
     def then(action, name, **more):
-        return {"tool": "compute_job", "arguments": {"lease": lease, "action": action, "name": name, **more}}
+        return {
+            "tool": "compute_job",
+            "arguments": {"lease": lease, "action": action, "name": name, **({"id": id} if id else {}), **more},
+        }
 
     if action == "start":
         if not argv:
             raise ValidationError("compute_job start needs argv.")
         spec = {k: v for k, v in (("name", name), ("dir", directory)) if v is not None}
         found, code = ask(manager, lease, "start", argv=argv, **spec)
-        return ({**found, "next": then("wait", found["name"])} if "started" in found else found), code
+        return ({**found, "next": then("wait", found["name"], id=found["id"])} if "started" in found else found), code
     if action == "list":
         return ask(manager, lease, "list")
     if not name:
         raise ValidationError(f"compute_job {action} needs the name of the job. action=list shows the names.")
     if action == "stop":
-        return ask(manager, lease, "stop", name=name)
+        return ask(manager, lease, "stop", name=name, **({"id": id} if id else {}))
     if action == "log":
         spec = {} if since is None else {"since": since}
-        found, code = ask(manager, lease, "log", name=name, limit=PAGE_BYTES, **spec)
+        found, code = ask(manager, lease, "log", name=name, limit=PAGE_BYTES, **({"id": id} if id else {}), **spec)
         if "job" not in found:
             return found, code
         out = _page(found)
+        id = out["job"]["id"]
         if out["left"] or out["job"]["state"] == "running":
             out["next"] = then("log", name, since=out["next_since"]) if out["left"] else then("wait", name)
         return out, 0
-    found, code = follow(manager, lease, name, until=time.monotonic() + timeout_s)
+    found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s)
     if found is None:
         return {"job": {"name": name, "state": "unknown"}, "reason": "wait_timeout", "next": then("wait", name)}, 0
-    return (found, code) if code else ({"job": found, "next": then("log", name)}, 0)
+    return (found, code) if code else ({"job": found, "next": then("log", name, id=found["id"])}, 0)
 
 
 # --- compute up --setup ------------------------------------------------------------------------------------------------
