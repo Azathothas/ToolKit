@@ -676,3 +676,33 @@ def test_auto_uses_the_sign_in_status_it_just_reported(tmp_path):
         assert server.router._choose(list(server.profiles), {}, None)[0] == "p1"
     finally:
         server.close()
+
+
+def test_retry_after_definite_refusals_can_use_a_recovered_home(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+    from dot_bridge.agents import AdmissionLimit
+
+    args = dict(name="job", prompt="task", request_key="repeat", backend="codex")
+    attempts = []
+    recovered = False
+
+    def admit(team, action, arguments, ctx, **kw):
+        label = ctx.profile_ctx.name
+        attempts.append(label)
+        if recovered and label == "p0":
+            return {"name": "job"}
+        raise AdmissionLimit("Capacity unavailable.", code="busy")
+
+    monkeypatch.setattr(machine_workers, "call", admit)
+    first, _ = multi(tmp_path, 2)
+    try:
+        assert invoke(first, "spawn", **args)["code"] == "busy"
+    finally:
+        first.close()
+    recovered = True
+    second, _ = multi(tmp_path, 2)
+    try:
+        assert invoke(second, "spawn", **args).get("name") == "job"
+        assert attempts == ["p0", "p1", "p0"]
+    finally:
+        second.close()

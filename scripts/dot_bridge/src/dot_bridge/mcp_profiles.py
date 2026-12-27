@@ -398,6 +398,10 @@ class ProfileRouter:
                     safe = isinstance(exc, (SignInMissing, AdmissionLimit)) or (
                         exc.code == dot_limits.WORKER and getattr(exc, "before_dispatch", False)
                     )
+                    if save and safe and not (replay or occupied) and selected == "auto":
+                        # No dispatch happened on this attempt. Keep the worker binding but
+                        # allow a fresh choice even if the server stops before the next admission.
+                        save(None)
                     candidates.remove(label)
                     if not safe or replay or occupied or selected != "auto" or not candidates:
                         raise
