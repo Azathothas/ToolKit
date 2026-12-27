@@ -26,6 +26,7 @@
   "lifetime": null,
   "kept_until": null,
   "age_seconds": null,
+  "platform_up_seconds": null,
   "machine": null,
   "shares": null,
   "group": null,

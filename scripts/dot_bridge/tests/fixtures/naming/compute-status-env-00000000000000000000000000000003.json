@@ -27,6 +27,7 @@
   "lifetime": "expires in 53 min",
   "kept_until": null,
   "age_seconds": 800,
+  "platform_up_seconds": 800,
   "machine": null,
   "shares": null,
   "group": null,
