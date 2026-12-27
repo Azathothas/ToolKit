@@ -2226,10 +2226,12 @@ def _defer_json(enabled):
         callback()
 
 
-def _emit(payload: Any, *, as_json: bool) -> None:
+def _emit(payload: Any, *, as_json: bool, ascii_only: bool = False) -> None:
     if as_json or not isinstance(payload, str):
         # POSIX filenames may contain surrogate-escaped bytes. Keep them round-trippable in JSON.
-        payload = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8")
+        payload = (
+            json.dumps(payload, ensure_ascii=ascii_only, indent=2).encode("utf-8", "backslashreplace").decode("utf-8")
+        )
     sys.stdout.write(payload + "\n")
     sys.stdout.flush()
 
@@ -4107,7 +4109,10 @@ def main(argv: list[str] | None = None) -> int:
                         row = manager.record(report["handle"]) if report["handle"] else None
                         report["environment_id"] = (row or {}).get("environment_id")
                 if report is not None:
-                    _emit(report, as_json=args.as_json)
+                    if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
+                        _emit(report, as_json=args.as_json, ascii_only=True)
+                    else:
+                        _emit(report, as_json=args.as_json)
                 return code
             if args.command == "compute" or (args.command == "configuration" and args.configuration_action == "list"):
                 from .compute_machine import table, wants_table

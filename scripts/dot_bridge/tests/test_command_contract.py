@@ -364,3 +364,22 @@ def test_json_log_cursor_waits_for_delivered_output(run, monkeypatch):
     monkeypatch.setattr(cli, "_emit", check)
     assert run("compute", "job", "log", "dev", "build")[0]["text"] == "abc"
     assert compute_job.seen(home, "dev/" + ENDED["id"]) == 3
+
+
+def test_job_json_quotes_nonprinting_unicode_without_changing_the_value(run, monkeypatch):
+    from test_compute_job import ENDED
+    from dot_bridge import compute_job
+
+    message = "first\u0085second"
+    monkeypatch.setattr(compute_job, "ask", lambda *a: ({"jobs": [dict(ENDED, last_line=message)]}, 0))
+    emit = cli._emit
+
+    def inspect(payload, **options):
+        import sys
+
+        emit(payload, **options)
+        assert message not in sys.stdout.getvalue()
+
+    monkeypatch.setattr(cli, "_emit", inspect)
+    result, code = run("compute", "job", "list", "dev")
+    assert code == 0 and result["machines"][0]["jobs"][0]["last_line"] == message
