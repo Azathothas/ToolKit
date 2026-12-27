@@ -472,13 +472,14 @@ machine() {                                                         # one life o
   network || { rc=$?; [ -e "$R"/stop ] && return 0; return $rc; }
   cd "$R"
   local a=50 c d words old tunables=''
+  local writeback=(sysctl.vm.dirty_expire_centisecs=500 sysctl.vm.dirty_writeback_centisecs=100)
   # shellcheck disable=SC2046,SC2054,SC2206  # words of the kernel's command line; QEMU's options have commas
   if [ "$e" = qemu ]; then
     c=("$W/bin/linux" -L $W/qemu/share/qemu -M q35,vmport=off,usb=off -accel "tcg,thread=multi,tb-size=512$(! grep -q 'writable and executable' "$W"/refused 2>/dev/null || echo ,split-wx=on)" -cpu max -smp "$(conf cpus)" -m "$(conf mem)" -nographic -nodefaults -no-reboot -serial stdio
-      -kernel $W/qemu/kernel -drive "file=$W/root.ext4,if=virtio,format=raw,cache=unsafe,discard=unmap" -device virtio-rng-pci
+      -kernel $W/qemu/kernel -drive "file=$W/root.ext4,if=virtio,format=raw,cache=writeback,discard=unmap" -device virtio-rng-pci
       -netdev "stream,id=n,server=off,addr.type=unix,addr.path=$R/net.sock" -device "virtio-net-pci,netdev=n,mac=5a:94:ef:e4:0c:ee,romfile=,host_mtu=$(conf mtu)")
     for d in seed content drive; do [ ! -d "$W"/share/$d ] || c+=(-fsdev "local,id=$d,path=$(realpath "$W"/share/$d),security_model=none,multidevs=remap" -device "virtio-9p-pci,fsdev=$d,mount_tag=$d"); done
-    c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet $(image_prefix | sed "s#\$#.seed=/seed#") sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
+    c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet ${writeback[*]} $(image_prefix | sed "s#\$#.seed=/seed#") sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "${c[@]}" ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
   else
     words=(root=/dev/ubda "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0
@@ -489,7 +490,7 @@ machine() {                                                         # one life o
       for d in seed content drive; do [ ! -d "$W"/share/$d ] || words+=("hostfs.$d=$(realpath "$W"/share/$d)"); done      # a share is a full path without a link in it
     else words+=("hostfs=$W/share"); tunables=GLIBC_TUNABLES=glibc.pthread.rseq=0; fi
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" $tunables "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" rw \
-      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)$(! fragile_link || echo ,vec=0)" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
+      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)$(! fragile_link || echo ,vec=0)" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" "${writeback[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
   fi
   echo $! > "$R"/linux.pid
   local p; p=$(cat "$R"/linux.pid)

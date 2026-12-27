@@ -28,7 +28,7 @@ These are Linux machines that somebody shares with you. Use them as any other SS
 
 {commands}
 
-- Keep your files below /workspace. The machine can restart: that ends programs and keeps files.
+- Keep your files below /workspace. The machine can restart: that ends programs. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
 - If a connection fails or ends with exit code 255, wait some seconds and try it again.
 - At the end of the time your login ends, and so does every program that you started, also with sudo or in the
   background. Save your results before, and ask the owner if you need longer. You cannot move the end yourself.

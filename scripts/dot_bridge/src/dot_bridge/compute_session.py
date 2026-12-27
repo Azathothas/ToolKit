@@ -335,7 +335,7 @@ def same_machine(member, seen):
         # The host key was compared above. The workspace name proves that the files are the same ones too.
         if seen.get("workspace") == member["workspace_id"]:
             raise Restarted(
-                "The machine restarted. Its environment, host key and workspace are unchanged; its programs ended. "
+                "The machine restarted with its environment and host key. Its programs ended. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. "
                 "It is admitted again before the next login.",
                 code="lease_restarted",
                 details={"reason": "restarted", "changed": changed},

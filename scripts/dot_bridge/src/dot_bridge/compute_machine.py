@@ -426,7 +426,7 @@ def restarts(member):
         what = "The platform restarted the machine"
         ended = "Running programs, background jobs and /dev/shm are gone"
     often = f" (restart {count} of this lease)" if count > 1 else ""
-    kept = "its files, its SSH key and the lease are unchanged"
+    kept = "its SSH key and lease remain. Files written in the last minute may be lost or empty unless flushed with sync or fsync"
     return {
         "at": utc(at),
         "count": count,

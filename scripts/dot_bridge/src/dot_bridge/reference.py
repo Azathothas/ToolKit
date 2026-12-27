@@ -2042,7 +2042,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Before expiry, request more time with `dot_bridge compute extend LEASE --ttl 90m --json`. This requests
      90 minutes from now. Check the returned deadline.
    - If the lease changed during observation, request status again.
-   - On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
+   - Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
 5. Always run `dot_bridge compute down LEASE --json` in cleanup. Do this also after a failed command. Do it too
    after an interrupted setup that returned a lease. Add `--yes` once you have saved what it lists as `unsaved`.
    - Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can return `state=released`
@@ -2274,7 +2274,9 @@ A fault of the moment, such as a server error, a lost connection, WinError 10035
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
 request for a container is sent again only if it never reached the service, so one start never makes two containers.
 
-A restart keeps /workspace, the SSH key and the lease. It ends running programs, background jobs and /dev/shm, and a
+A restart keeps the SSH key and the lease. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
+On a plain machine, run `sync` at build checkpoints without root. For a newly created or renamed file,
+programs should fsync the file and its parent directory. New guest kits begin writeback after about five seconds. It ends running programs, background jobs and /dev/shm, and a
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
@@ -2720,7 +2722,7 @@ After a successful checkpoint, a running profile recovery service checks the dea
 within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
 `compute down LEASE --skip-copy` ends it without one. An expired lease frees its configuration without a command.
 
-The service can stop a machine and start it again with its files, so a stopped lease stays until its grant is over. To
+The service can stop a machine and start it again from its workspace, so a stopped lease stays until its grant is over. To
 free its configuration earlier, use `compute down`. It waits up to 15 minutes for the machine to come back, so that
 the timer can copy the outputs. Then it ends the lease without a copy.
 

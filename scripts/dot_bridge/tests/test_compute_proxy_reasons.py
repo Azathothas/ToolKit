@@ -42,7 +42,7 @@ WHERE = {
 PASSES = {
     "lease_restarted": """
         The machine restarted and its portal is not open again yet. The lease timer admits it again.
-        The machine restarted. Its environment, host key and workspace are unchanged; its programs ended. *
+        The machine restarted with its environment and host key. Its programs ended. *
         The guest restarted. Its name, machine id and host key are unchanged; its programs ended. *
         The lease's SSH server ended. *""",
     "lease_busy": "*",

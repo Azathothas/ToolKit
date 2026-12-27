@@ -290,6 +290,7 @@ mkdir -p "$W"/share/drive "$W"/share/content; seeded; machine || true
     share = (vm / "share").resolve()
     named = {f"hostfs.{name}={share}/{name}" for name in ("seed", "content", "drive")}
     before = {"root=/dev/ubda", "sysctl.net.ipv4.ip_forward=1", "sysctl.vm.dirty_bytes=209715200"}
+    assert {"sysctl.vm.dirty_expire_centisecs=500", "sysctl.vm.dirty_writeback_centisecs=100"} <= set(words)
     assert "uml_patch=0" in words and not any(w.startswith("shmem_enabled") for w in words)
     assert next(w for w in words if w.startswith("vec0:")).endswith(",vec=0") is fragile
     assert named <= set(words) if kernel == "7.4" else f"hostfs={vm}/share" in words and not named & set(words)

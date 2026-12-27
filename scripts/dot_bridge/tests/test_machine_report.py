@@ -247,8 +247,8 @@ def test_a_restart_is_told_in_one_sentence_with_its_time(machine, monkeypatch): 
     machine.visit()
     out, code = lifecycle.command(machine.m, "status", HANDLE)
     text = out["restarted"]["detail"]
-    assert code == 0 and out["restarted"]["at"] in text and text.count(".") <= 3, text
-    assert "/dev/shm are gone; its files, its SSH key and the lease are unchanged" in text
+    assert code == 0 and out["restarted"]["at"] in text and text.count(".") <= 4, text
+    assert "last minute" in text and "lost or empty" in text and "fsync" in text
     assert listing(machine.m)[1]["compute"]["restarted"]["detail"] == text
     row = machine.m.record(HANDLE)
     row["compute"]["guest_options"] = {}

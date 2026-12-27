@@ -224,7 +224,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Before expiry, request more time with `dot_bridge compute extend LEASE --ttl 90m --json`. This requests
      90 minutes from now. Check the returned deadline.
    - If the lease changed during observation, request status again.
-   - On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
+   - Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a warning or short grant, checkpoint immediately. Then retrieve the remaining files.
 5. Always run `dot_bridge compute down LEASE --json` in cleanup. Do this also after a failed command. Do it too
    after an interrupted setup that returned a lease. Add `--yes` once you have saved what it lists as `unsaved`.
    - Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can return `state=released`
