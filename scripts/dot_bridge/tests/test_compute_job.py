@@ -988,3 +988,27 @@ def test_wait_help_describes_what_timeout_observed(capsys):
         cli._build_parser().parse_args(["compute", "job", "wait", "--help"])
     for guide in (capsys.readouterr().out, COMPUTE):
         assert "without a final status" in " ".join(guide.split())
+
+
+@LINUX
+def test_observation_never_attributes_a_successor_exit_to_its_predecessor(machine):
+    first = machine.sh("exit 19", name="build")
+    machine.ended("build")
+    source = compute_machine.OBSERVE.replace(
+        "done=json.loads",
+        """
+        (Path.home() / "sampling").touch()
+        while not (Path.home() / "resume").exists():
+            __import__("time").sleep(.01)
+        done=json.loads""",
+    )
+    with subprocess.Popen([PYTHON, "-IB", "-c", source], env=machine.env, stdout=subprocess.PIPE) as observer:
+        try:
+            until(lambda: (machine.home / "sampling").exists())
+            machine.sh("exit 0", name="build")
+            machine.ended("build")
+        finally:
+            (machine.home / "resume").touch()
+        facts = json.loads(observer.communicate(timeout=10)[0])
+    old = facts["jobs"].get(first["id"])
+    assert old is None or old[1] == 19

@@ -82,7 +82,8 @@ for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
         lives=meta["boot"]==boot and len(keeper)>19 and keeper[0]!="Z" and keeper[19]==meta["keeper_birth"]
         done=json.loads(text(end).strip() or "null")
         state="running" if lives and done is None else "lost" if done is None else "stopped" if done.get("stopped") else done["exit_code"]
-        jobs[meta["id"]]=[meta["started"],one.parent.name,state]
+        if json.loads(one.read_text())["id"]==meta["id"]:
+            jobs[meta["id"]]=[meta["started"],one.parent.name,state]
     except (OSError,ValueError,KeyError,TypeError): continue
 jobs={k:v[1:] for k,v in sorted(jobs.items(),key=lambda j:j[1][0])[-20:]}
 print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
