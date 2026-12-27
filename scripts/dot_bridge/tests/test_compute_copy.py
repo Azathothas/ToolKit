@@ -335,7 +335,7 @@ def test_existing_destination_fifo(folders):
     source, target = (folder / "item" for folder in folders)
     source.write_bytes(b"data")
     os.mkfifo(target)
-    with relay() as (_, grant), pytest.raises(OSError):
+    with relay() as (_, grant), pytest.raises(copy.TransferError, match="Expected a regular file at the destination"):
         run_pair(source, target, grant)
     assert stat.S_ISFIFO(target.lstat().st_mode)
 

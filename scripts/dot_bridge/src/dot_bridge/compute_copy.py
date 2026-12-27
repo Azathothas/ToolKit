@@ -265,14 +265,20 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
         monitor = threading.Thread(target=monitor_source, daemon=True)
         monitor.start()
         last = None
+        failure = None
         for line in processes[1].stdout:
-            last = json.loads(line)
+            event = json.loads(line)
+            if "error" in event:
+                failure = event["error"]
+                break
+            last = event
             progress()
             show(last)
         if last and show is show_progress:
             print(file=sys.stderr)
         if (
             processes[1].wait()
+            or failure is not None
             or last is None
             or last.pop("published", False) is not True
             or last["bytes"] != last["total"]
@@ -281,7 +287,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             # has necessarily delivered its exit status. Preserve that refusal.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 processes[0].wait(3)
-            raise TransferError("Receiver did not confirm publication", [p.poll() for p in processes])
+            raise TransferError(failure or "Receiver did not confirm publication", [p.poll() for p in processes])
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
         if processes[0].returncode not in (0, 75):

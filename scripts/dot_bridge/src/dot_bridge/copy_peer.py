@@ -207,7 +207,12 @@ def endpoint(cfg):
         with ThreadPoolExecutor(max_workers=cfg["streams"]) as pool:
             channels = list(pool.map(open_stream, range(cfg["streams"])))
             if rows is None:
-                files.receive(channels, root, peer["manifest"], files.message)
+                try:
+                    files.receive(channels, root, peer["manifest"], files.message)
+                except Exception as exc:
+                    with contextlib.suppress(OSError):
+                        files.message({"error": str(exc)[:1024]})
+                    raise
             else:
 
                 def serve(channel):
