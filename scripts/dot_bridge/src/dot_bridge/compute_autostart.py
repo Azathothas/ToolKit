@@ -211,6 +211,8 @@ def check(home, dry_run=False):
 
 def timer_health(home):
     """For doctor: whether the leases of this home have the timer that renews them."""
+    import time
+    from .compute_machine import uptime_warning
     from .compute_maintenance import alive, held
     from .compute_session import alias_of
 
@@ -218,6 +220,13 @@ def timer_health(home):
         rows = leases(home)
         texts = (held(home, row, alias_of(row["compute"]) or worker) for worker, row in rows.items())
         found = {"leases": len(rows), "running": alive(home), "autostart": state(home)}
+        now = time.time()
+        if warnings := [
+            f"{alias_of(row['compute']) or worker}: {warning}"
+            for worker, row in rows.items()
+            if (warning := uptime_warning(row, now))
+        ]:
+            found["uptime_warnings"] = warnings
         return {**found, **({"held": text} if (text := next(filter(None, texts), None)) else {})}
     except FAILURES as exc:  # An unreadable lease map is named by the check of the environments.
         return {"leases": None, "error_code": getattr(exc, "code", type(exc).__name__)}

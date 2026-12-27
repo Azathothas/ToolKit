@@ -2290,6 +2290,8 @@ Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
 
+After 48 hours of platform uptime, `dot_bridge compute list` and `dot_bridge doctor` flag a possible increase in outages. One user saw three outages in about 100 machine-hours above 52 hours and one in about 2,000 below. The sample is small. A platform restart resets the clock.
+
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. Placement compares running jobs and workers first, then load per CPU and memory use. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.

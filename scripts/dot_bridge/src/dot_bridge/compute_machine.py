@@ -437,6 +437,15 @@ def platform_start(row):
     return last.get("container_at") or (row.get("create_at") if count == 1 else None)
 
 
+def uptime_warning(row, now):
+    if row.get("state") != "running" or condition(row) in ("stopped", "expired", "replaced"):
+        return None
+    since = platform_start(row)
+    if isinstance(since, (int, float)) and now - since > 48 * 3600:
+        return "Platform uptime exceeds 48 hours. Based on a small user sample, outages may be more frequent on long-running machines."
+    return None
+
+
 def condition(row):
     """One word for the state of a lease, from the stored record."""
     member = row["compute"]

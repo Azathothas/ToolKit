@@ -1066,6 +1066,8 @@ def projection(home, worker, row):
                 ),
             )
         )
+    if warning := compute_machine.uptime_warning(row, now):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), warning)))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     if member.get("shares"):
         from .compute_share import views

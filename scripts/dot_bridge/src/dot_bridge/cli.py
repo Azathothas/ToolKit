@@ -2780,6 +2780,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     from .compute_autostart import hint, timer_health
 
     timer = checks["lease_timer"] = timer_health(pctx.codex_home)
+    advisories.extend(timer.get("uptime_warnings", []))
     if timer["leases"] and not timer["running"]:
         issues.append(
             f"The lease timer does not run, so nothing renews {timer['leases']} lease(s) or copies their outputs. "

@@ -226,6 +226,24 @@ def test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime(running, mo
     assert "quiet_until" not in lifecycle.projection(m.home, HANDLE, m.record(HANDLE))
 
 
+def test_list_and_doctor_warn_only_above_48_platform_hours(running, monkeypatch):
+    from dot_bridge import compute_autostart
+
+    m, row = running.m, running.row
+    now = 200000
+    monkeypatch.setattr(lifecycle.time, "time", lambda: now)
+    row["create_at"] = 1
+    row["compute"].update(grant=now + 9000, admission="admitted", restarted={"count": 1, "container": True})
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: m)
+    for elapsed in (48 * 3600, 48 * 3600 + 1):
+        row["compute"]["restarted"]["at"] = now - elapsed
+        m._store(HANDLE, row)
+        listing = owned_compute.inventory(m.home, running.backend, m.asb, offline=True)
+        view = next(item["compute"] for item in listing["resources"] if item["kind"] == "lease")
+        warnings = compute_autostart.timer_health(m.home).get("uptime_warnings", [])
+        assert bool(warnings) == ("outages may" in (view.get("warning") or "")) == (elapsed > 48 * 3600)
+
+
 def test_quiet_lease_refuses_job_queries_worker_polls_and_program_repair(running, monkeypatch):
     from dot_bridge import compute_calls, compute_host, compute_job, machines
     from dot_bridge.errors import BridgeError
