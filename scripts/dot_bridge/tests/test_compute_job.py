@@ -121,6 +121,7 @@ def test_a_running_name_is_refused_and_an_ended_one_keeps_its_output(machine):
     machine.ended("build")
     assert machine.text("build") == "third\n" and machine.text("build.2") == "second\n"
     assert machine.state("build.2")["id"] == first["id"] and machine.state("build.1")["state"] == "stopped"
+    assert {row["name"] for row in machine("list")["jobs"]} == {"build", "build.1", "build.2"}
     older = machine("follow", name="build", id=first["id"])
     assert older[-1]["job"]["id"] == first["id"] and older[-1]["job"]["name"] == "build"
 
@@ -269,8 +270,22 @@ def test_what_cannot_start_says_why_and_leaves_nothing(machine):
     for name in ("", "../up", "a b", "-x", "x" * 49, "a.1", 7):
         assert machine("start", argv=["true"], name=name)["code"] == "invalid_name", name
     assert machine("log", name="../../x")["code"] == "invalid_name"
-    assert machine("log", name="nobody")["code"] == "no_such_job"
+    missing = machine("log", name="nobody")
+    assert missing["code"] == "no_such_job" and "compute job list" in missing["error"]
+    assert "ASCII letter or digit" in machine("start", argv=["true"], name="-x")["error"]
+    assert "list" in machine("log", name="../up")["error"]
+    assert "--dir" in machine("start", argv=["true"], dir="/no/such")["error"]
+    assert "argv" in machine("start", argv=[])["error"]
     assert machine("list")["jobs"] == []
+
+
+@LINUX
+def test_relative_job_directory_is_resolved_before_the_keeper_changes_directory(machine, monkeypatch):
+    monkeypatch.chdir(machine.home)
+    (machine.home / "project").mkdir()
+    job = machine("start", argv=["pwd"], dir="project")
+    machine.ended(job["name"])
+    assert machine.text(job["name"]).strip() == str(machine.home / "project")
 
 
 @LINUX
@@ -385,6 +400,20 @@ def test_a_broken_connection_goes_on_and_nothing_comes_twice(lease, capsysbinary
     assert [spec["since"] for verb, spec in lease.asked if verb == "follow"] == [0, 4, 4, 8]
     assert all(spec["id"] == JOB["id"] for verb, spec in lease.asked if verb == "follow") and len(lease.slept) == 2
     assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 26
+
+
+def test_job_connection_failure_says_to_check_before_restarting(lease):
+    lease.answers = [{"error": "No space", "code": "machine_error"}]
+    with pytest.raises(BridgeError, match="free space"):
+        lease.job("list", "dev")
+    for raw, reason in (
+        ({"exit_code": 255, "transport_failure": True}, "connection_lost"),
+        ({"exit_code": 1, "stdout": "[]"}, "job_failed"),
+    ):
+        lease.answers = [{"raw": raw}]
+        with pytest.raises(BridgeError, match="compute job list dev") as error:
+            lease.job("list", "dev")
+        assert error.value.code == reason
 
 
 def test_a_refusal_that_no_repeat_helps_ends_the_wait(lease):
@@ -539,7 +568,7 @@ def test_one_silent_machine_hides_nothing_of_the_others(lease, monkeypatch):
     shown = compute_job.table(
         [{"name": "a", "reason": "connection_lost"}, {"name": "b", "jobs": [ENDED | {"last_line": "x"}]}]
     )
-    assert "not asked: connection_lost" in shown and "ended with exit 3 after 90" not in shown.splitlines()[1]
+    assert "unavailable: connection_lost" in shown and "ended with exit 3 after 90" not in shown.splitlines()[1]
 
 
 def test_the_note_of_the_last_reader_is_private_and_bounded(tmp_path):

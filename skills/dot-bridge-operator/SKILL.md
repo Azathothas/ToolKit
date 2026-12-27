@@ -3134,7 +3134,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_media` | `agent_spec` | `The media is invalid. Check the indicated field, base64 encoding and MIME type.` |
-| `invalid_name` | `compute` | `Use letters, digits, - and _, at most 48.` |
+| `invalid_name` | `compute` | `Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, hyphens or underscores. For retained runs, use the name from compute job list.` |
 | `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
 | `invalid_registry` | `agent_spec` | `A local record or backup is invalid. Preserve the files and restore a verified copy before retrying.` |
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
@@ -3173,7 +3173,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
-| `not_started` | `compute` | `Read the reason. The program or its folder is wrong. Nothing runs.` |
+| `not_started` | `compute` | `Check the executable, its working directory and free space for the job record.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check bridge_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
@@ -3229,7 +3229,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
-| `still_runs` | `compute` | `The job did not end by force. Restart the machine.` |
+| `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |

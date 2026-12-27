@@ -80,7 +80,12 @@ def refused(answer):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
-        raise BridgeError(printable(answer["error"]), code=printable(answer.get("code", "job_refused")))
+        message = printable(answer["error"])
+        if answer.get("code") == "machine_error":
+            message += (
+                " Check permissions and free space in the lease job directory, then run dot_bridge compute job list."
+            )
+        raise BridgeError(message, code=printable(answer.get("code", "job_refused")))
     return answer
 
 
@@ -105,9 +110,10 @@ def ask(manager, lease, verb, **spec):
         return unconfirmed()
     if "exit_code" not in out:
         return out, code or 1
+    next_step = f"Check the recorded jobs with dot_bridge compute job list {lease}."
     if out.get("transport_failure"):
         raise BridgeError(
-            f"The connection to {lease} broke. {printable(out.get('stderr') or '')}".strip(), code="connection_lost"
+            f"The connection to {lease} broke. {printable(compute_calls.scrub(out.get('stderr') or ''))} {next_step}".strip(), code="connection_lost"
         )
     try:
         answer = json.loads(out["stdout"])
@@ -116,8 +122,10 @@ def ask(manager, lease, verb, **spec):
             return unconfirmed()
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
         raise BridgeError(
-            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}", code="job_failed"
+            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}. {next_step}", code="job_failed"
         )
+    if not isinstance(answer, dict):
+        raise BridgeError(f"The machine sent an invalid job reply. {next_step}", code="job_failed")
     refused(answer)
     if verb == "list":
         if not isinstance(answer.get("jobs"), list):
@@ -172,6 +180,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
     if job_id:
         spec["id"] = job_id
     failed_since, tries = None, 0
+    confirmed_running = False
     while True:
         rest, last = bytearray(), {}
 
@@ -218,7 +227,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
             code_of(last["job"])
             return last["job"], 0
         refused(last)
-        if last.get("again"):
+        confirmed_running = bool(last.get("again"))
+        if confirmed_running:
             failed_since, tries = None, 0
             continue
         if proc is None and report.get("error_class") != "transient" and report.get("reason") != "timeout":
@@ -277,7 +287,7 @@ def table(machines):
                 tuple(
                     map(
                         printable,
-                        (machine["name"], "-", f"not asked: {machine['reason']}", machine.get("detail") or ""),
+                        (machine["name"], "-", f"unavailable: {machine['reason']}", machine.get("detail") or ""),
                     )
                 )
             )
@@ -545,7 +555,7 @@ def _wait(manager, args):
     until = None if limit is None else time.monotonic() + limit
     found, code = follow(manager, args.lease, args.name, until=until)
     if found is None:
-        detail = f"The wait for {args.name} expired after {args.timeout}. Wait again for its state."
+        detail = f"The wait for {args.name} expired after {args.timeout}. Check again with dot_bridge compute job wait {args.lease} {args.name}."
         if args.as_json:
             return {"state": "unknown", "reason": "wait_timeout", "name": args.name, "detail": detail}, STILL_RUNS
         sys.stderr.write(f"dot_bridge: {detail}\n")

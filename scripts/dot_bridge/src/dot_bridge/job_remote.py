@@ -40,7 +40,10 @@ def folder():
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise Refused("unsafe_folder", f"{path} belongs to somebody else, or others can write to it.")
+        raise Refused(
+            "unsafe_folder",
+            f"{path} must be a real directory owned by the login user. Check its owner and remove group and other write permission.",
+        )
     return path
 
 
@@ -138,15 +141,23 @@ def state(job):
 def find(root, name, job_id=None):
     """The folder and the state of a job. With `job_id` that run, also after a new one took over its name."""
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
-        raise Refused("invalid_name", "A job name has letters, digits, - and _, at most 48.")
+        raise Refused(
+            "invalid_name", "Use the name shown by dot_bridge compute job list, including the suffix for an older run."
+        )
     job = root / name
     if not (found := state(job)):
-        raise Refused("no_such_job", f"This machine has no job {name!r}.")
+        raise Refused(
+            "no_such_job",
+            f"No readable job record for {name!r}. Run dot_bridge compute job list to see the available names.",
+        )
     if job_id and found["id"] != job_id:
         for older in root.glob(f"{name}.*"):
             if (found := state(older)) and found["id"] == job_id:
                 return older, found
-        raise Refused("another_run", f"Another job runs under the name {name!r} now, and the older one is gone.")
+        raise Refused(
+            "another_run",
+            f"The name {name!r} now refers to a different run. Check the retained runs with dot_bridge compute job list.",
+        )
     return job, found
 
 
@@ -337,18 +348,26 @@ def keep(job, meta, ready, lock):
 def start(spec):
     root, argv = folder(), spec.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
-        raise Refused("invalid_command", "Name the program and its arguments after --.")
+        raise Refused(
+            "invalid_command",
+            "Put the program and its arguments after -- (MCP: pass a nonempty argv array of strings without NUL).",
+        )
     workspace = Path("/workspace")
     place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser().resolve()
     if not place.is_dir():
-        raise Refused("no_such_folder", f"This machine has no folder {str(place)!r}.")
+        raise Refused(
+            "no_such_folder", f"Choose an existing directory on the lease with --dir. Cannot use {str(place)!r}."
+        )
     with alone(root) as lock:
         name = spec.get("name")
         if name is None:
             used = [int(m[1]) for p in root.iterdir() if (m := re.fullmatch(r"job-(\d+)(\.\d+)?", p.name))]
             name = f"job-{max(used, default=0) + 1}"
         elif not isinstance(name, str) or not NAME.fullmatch(name):
-            raise Refused("invalid_name", "A job name has letters, digits, - and _, at most 48.")
+            raise Refused(
+                "invalid_name",
+                "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, underscores or hyphens.",
+            )
         job = root / name
         if job.exists():
             before = state(job)
@@ -388,7 +407,11 @@ def start(spec):
             return record  # Published, but the keeper died before acknowledging the start.
         if said != "ok":
             shutil.rmtree(job, ignore_errors=True)
-            raise Refused("not_started", said or "The keeper of the job ended before the job ran.")
+            raise Refused(
+                "not_started",
+                (said or "The keeper ended before confirming startup.")
+                + " Check the executable, working directory and free space on the lease.",
+            )
         return state(job)
 
 
@@ -438,7 +461,10 @@ def stop(spec, job, found):
             if found["state"] != "running" and not found.get("still_runs"):
                 return found
             time.sleep(0.1)
-    raise Refused("still_runs", "The job did not end, not even by force. Restart the machine.")
+    raise Refused(
+        "still_runs",
+        "Could not confirm the job ended after the stop signals. Check its state with dot_bridge compute job list.",
+    )
 
 
 def say(value):

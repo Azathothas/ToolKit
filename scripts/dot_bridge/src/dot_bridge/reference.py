@@ -2184,14 +2184,33 @@ dot_bridge compute job log dev job-1
 dot_bridge compute job wait dev job-1
 ```
 
-`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if `--timeout` expires
-without a final status. It makes a broken connection again.
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
+is still running at the timeout or its state could not be confirmed. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
 
 Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` prints new output until the job ends.
 
 For several commands, write a script on the lease and start it: `dot_bridge compute job start dev --name nightly -- sh nightly.sh`.
-The job starts in `/workspace` if that folder exists. Choose another one with `--dir`.
+The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
+Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
+
+A new job name starts with an ASCII letter or digit and contains up to 48 ASCII letters, digits, hyphens or
+underscores. Without `--name`, the lease picks the next number above its retained `job-N` names.
+Reusing an ended name keeps the older run as `NAME.1`, then `NAME.2` and so on. Copy the exact name from
+`dot_bridge compute job list dev` into log, wait or stop. A job inherits the lease login environment and
+gets `DOT_BRIDGE_JOB` set to its original name.
+
+The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
+Each run directory contains `job.json` (command, directory, process identities and start time),
+`end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
+offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
+records can lose output and the ability to stop a job by name.
+
+On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
+the last 200 logs read. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
+For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
+`/workspace/.dot-bridge-setup/` under its filename. The job name is `setup`.
 
 `dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.

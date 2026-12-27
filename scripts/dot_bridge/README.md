@@ -6779,14 +6779,33 @@ dot_bridge compute job log dev job-1
 dot_bridge compute job wait dev job-1
 ```
 
-`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if `--timeout` expires
-without a final status. It makes a broken connection again.
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
+is still running at the timeout or its state could not be confirmed. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
 
 Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` prints new output until the job ends.
 
 For several commands, write a script on the lease and start it: `dot_bridge compute job start dev --name nightly -- sh nightly.sh`.
-The job starts in `/workspace` if that folder exists. Choose another one with `--dir`.
+The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
+Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
+
+A new job name starts with an ASCII letter or digit and contains up to 48 ASCII letters, digits, hyphens or
+underscores. Without `--name`, the lease picks the next number above its retained `job-N` names.
+Reusing an ended name keeps the older run as `NAME.1`, then `NAME.2` and so on. Copy the exact name from
+`dot_bridge compute job list dev` into log, wait or stop. A job inherits the lease login environment and
+gets `DOT_BRIDGE_JOB` set to its original name.
+
+The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
+Each run directory contains `job.json` (command, directory, process identities and start time),
+`end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
+offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
+records can lose output and the ability to stop a job by name.
+
+On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
+the last 200 logs read. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
+For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
+`/workspace/.dot-bridge-setup/` under its filename. The job name is `setup`.
 
 `dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
@@ -8294,7 +8313,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_file_upload` | `artifacts` | `Check multipart fields and file size.` |
 | `invalid_json` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_media` | `agent_spec` | `The media is invalid. Check the indicated field, base64 encoding and MIME type.` |
-| `invalid_name` | `compute` | `Use letters, digits, - and _, at most 48.` |
+| `invalid_name` | `compute` | `Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, hyphens or underscores. For retained runs, use the name from compute job list.` |
 | `invalid_read_only_mode` | `exec_recorder` | `Correct the input or enable the required server feature.` |
 | `invalid_registry` | `agent_spec` | `A local record or backup is invalid. Preserve the files and restore a verified copy before retrying.` |
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
@@ -8333,7 +8352,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_found` | `worker_plane errors` | `The backend has no such resource or route. Run dot_bridge doctor.` |
 | `not_implemented` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `not_owner` | `agent_spec` | `The worker or its owner changed. Check worker_list. After the owner exits, call worker_adopt.` |
-| `not_started` | `compute` | `Read the reason. The program or its folder is wrong. Nothing runs.` |
+| `not_started` | `compute` | `Check the executable, its working directory and free space for the job record.` |
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check bridge_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
@@ -8389,7 +8408,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `server_busy` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
-| `still_runs` | `compute` | `The job did not end by force. Restart the machine.` |
+| `still_runs` | `compute` | `Inspect the job with compute job list LEASE after an unconfirmed stop.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
 | `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call worker_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |

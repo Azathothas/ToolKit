@@ -1431,11 +1431,17 @@ FAILURES = {
     "job_runs": Failure("other", "compute", "Stop the job that runs, or start the new one under another name."),
     "no_such_job": Failure("other", "compute", "Look at the names with compute job list LEASE."),
     "another_run": Failure("other", "compute", "The name belongs to a newer job. Look at compute job list LEASE."),
-    "not_started": Failure("other", "compute", "Read the reason. The program or its folder is wrong. Nothing runs."),
-    "still_runs": Failure("other", "compute", "The job did not end by force. Restart the machine."),
+    "not_started": Failure(
+        "other", "compute", "Check the executable, its working directory and free space for the job record."
+    ),
+    "still_runs": Failure("other", "compute", "Inspect the job with compute job list LEASE after an unconfirmed stop."),
     "no_such_folder": Failure("other", "compute", "Make the folder on the lease, or choose another --dir."),
     "unsafe_folder": Failure("other", "compute", "Check who owns the folder of the jobs on the lease."),
-    "invalid_name": Failure("other", "compute", "Use letters, digits, - and _, at most 48."),
+    "invalid_name": Failure(
+        "other",
+        "compute",
+        "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, hyphens or underscores. For retained runs, use the name from compute job list.",
+    ),
     "invalid_command": Failure("other", "compute", "Put the program and its arguments after --."),
     "job_refused": Failure("other", "compute", "Read the reason in the message."),
     "job_failed": Failure("other", "compute", "The machine did not answer as expected. Check it with compute status."),
