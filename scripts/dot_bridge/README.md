@@ -6612,9 +6612,18 @@ else is reported and never refuses: `advice` in status has one line for each par
 and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the guest and
 says so when it is missing.
 
+**What a guest brings.** Ubuntu with git, Docker, Podman, Python 3, Node.js, a C and C++ compiler, make, curl, jq, rsync and
+tmux. It has no `rg`, `gh`, `uv`, Codex or Claude Code. `sudo apt-get install -y ripgrep gh` adds the first two. Programs
+stay on its disk until the lease ends. To set up each new guest the same way, keep one script on the PC:
+
+```sh
+dot_bridge compute copy ./setup-tools.sh dev:/workspace/setup-tools.sh
+dot_bridge compute job start dev --name setup -- sh /workspace/setup-tools.sh
+```
+
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
-chain`, and `advice` has a line `container_https`. Image pulls and `apt` over http work. Docker has no setting that
+chain`, `wget` of busybox (Alpine) only `Connection reset by peer`, and `advice` has a line `container_https`. Image pulls and `apt` over http work. Docker has no setting that
 hands a certificate to every container and build, so give them the list of the guest:
 
 ```sh
