@@ -584,3 +584,18 @@ def test_auto_reports_ties_and_a_single_candidate(tmp_path):
         assert server.router._choose(["p1"], args, None) == ("p1", "only candidate")
     finally:
         server.close()
+
+
+def test_auto_routes_around_a_locked_registry(tmp_path):
+    from filelock import FileLock
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        root = server.profiles["p0"].codex_home / ".dot_bridge" / "agents"
+        root.mkdir(parents=True)
+        with FileLock(str(root / "team.lock")):
+            receipt = invoke(server, "spawn", name="job", prompt="work", backend="codex")
+            assert receipt["profile"] == "p1" and receipt["profile_reason"] == "registry available"
+            settle(server)
+    finally:
+        server.close()

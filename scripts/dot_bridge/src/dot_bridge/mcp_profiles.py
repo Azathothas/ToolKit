@@ -208,6 +208,13 @@ class ProfileRouter:
                 estimate=usage["estimated_percent"],
             )
             root = home / ".dot_bridge" / "agents"
+            lock_path = root / "team.lock"
+            if lock_path.is_file():
+                try:
+                    with FileLock(str(lock_path), timeout=0):
+                        pass
+                except Timeout:
+                    row["registry_busy"] = True
             for worker in _records(home, "*.json"):
                 owner = worker.get("owner")
                 if (
@@ -254,6 +261,7 @@ class ProfileRouter:
             name = row["profile"]
             return (
                 bool(row.get("error")),
+                bool(row.get("registry_busy")),
                 dots and not row["ready"] and not (args.get("force") and row.get("limited")),
                 managed and not row["managed_free"],
                 row["queued"] + row["running"] + self.starting[name],
@@ -262,8 +270,11 @@ class ProfileRouter:
             )
 
         ordered = sorted(observed, key=score)
+        if ordered[0].get("registry_busy"):
+            raise BridgeError("Worker registry is busy. Retry the same request.", code="busy")
         reasons = (
             "available home",
+            "registry available",
             "account ready",
             "free managed slot",
             "fewer running or queued workers",
