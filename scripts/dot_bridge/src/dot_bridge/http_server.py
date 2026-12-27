@@ -1380,6 +1380,8 @@ def _account_id(bundle, member=None):
 def create_http_server(
     dispatcher: McpDispatcher,
     config: HttpGatewayConfig,
+    *,
+    listener: GatewayServer | None = None,
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
     confirm_wait(config.confirm_wait_seconds)
@@ -5598,7 +5600,8 @@ def create_http_server(
         state.emit_access_log(row | {"wall_ms": int((time.monotonic() - started) * 1000)})
 
     state.limit_waits = limit_wait.LimitWaits(config.limit_wait_seconds, test_limit)
-    server = GatewayServer((config.host, config.port), GatewayHandler)
+    server = listener or GatewayServer((config.host, config.port), GatewayHandler)
+    server.RequestHandlerClass = GatewayHandler
     state.bound_port = server.server_port
     server.gateway_activity = activity if instance else None
     if instance:

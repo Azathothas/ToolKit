@@ -188,7 +188,7 @@ def test_serve_defaults_reach_http_spawn(tmp_path, monkeypatch, backend, effort)
     class Checked(BaseException):
         pass
 
-    def check(dispatcher, config):
+    def check(dispatcher, config, *, listener):
         bundle = codex_bundle()
         dispatcher._client_factory = lambda _: bundle
         account(dispatcher, bundle, tmp_path)

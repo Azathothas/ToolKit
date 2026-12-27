@@ -2703,19 +2703,40 @@ class WorkerPool:
         # invert that order.
         return self._sessions.get(session.key) is not session
 
+    def _claim_cached(self, session, row):
+        """Under the registry lock, restore only this cached generation and thread."""
+        if (
+            not row
+            or row.get("status") not in ACTIVE_STATES
+            or row.get("generation") != session.generation
+            or row.get("thread_id") != session.thread_id
+        ):
+            raise BridgeError("Worker binding changed.", code="not_owner")
+        owner = row.get("owner")
+        if owner == self.owner:
+            return False
+        if self._released(session) or (
+            owner is not None
+            and (not isinstance(owner, str) or not re.fullmatch("[0-9a-f]{32}", owner) or self._owner_alive(owner))
+        ):
+            raise BridgeError("Worker ownership changed.", code="not_owner")
+        self._check_compute_owner(session.key_hash, row)
+        row.update(owner=self.owner, owner_pid=os.getpid())
+        return True
+
+    def verify_cached_owner(self, session):
+        with self.registry.lock:
+            rows = self.registry.load()
+            if self._claim_cached(session, rows.get(session.key_hash)):
+                self.registry.save(rows)
+
     def _record(
         self, session: WorkerSession, *, status: str, turn_finished: bool = False, detach: bool = False
     ) -> None:
         now = _iso(self.clock())
 
         def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
-            if (
-                row is None
-                or row.get("thread_id") != session.thread_id
-                or row.get("owner") != self.owner
-                or row.get("status") in ("archived", "released", "archive_failed", "archiving")
-            ):
-                return row
+            self._claim_cached(session, row)
             row.update(
                 status=status,
                 last_used_at=now,
@@ -4689,6 +4710,8 @@ class WorkerPool:
                     self._closing or session is not None or self._sessions.get(_spare_for.key) is not _spare_for
                 ):
                     raise BridgeError("Spare unavailable.", code="busy")
+            if session is not None:
+                self.verify_cached_owner(session)
             if session is not None and session._starting_spare:
                 raise BridgeError("This spare is reserved.", code="busy")
             if binding is not None:

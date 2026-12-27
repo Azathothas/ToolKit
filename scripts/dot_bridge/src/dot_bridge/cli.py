@@ -50,6 +50,7 @@ from .http_server import (
     DEFAULT_WORKER_MAX,
     WORKER_TOOL_DEADLINE_S,
     WORKER_TURN_TIMEOUT_S,
+    GatewayServer,
     HttpGatewayConfig,
     create_http_server,
     load_token_file,
@@ -3878,22 +3879,6 @@ def main(argv: list[str] | None = None) -> int:
 
             # HTTP gateway disables file tools and destructive tools by default unless explicitly opted in.
             serve_file_root = Path(args.allowed_file_root) if args.allowed_file_root else None
-            dispatcher = McpDispatcher(
-                pctx,
-                allow_direct_refresh=args.allow_direct_refresh,
-                base_url=args.base_url,
-                asb_url=args.asb_url,
-                allowed_file_root=serve_file_root,
-                enable_destructive_tools=args.enable_destructive_tools,
-                allow_danger_sandbox=args.allow_danger_sandbox,
-                allow_codex_credits=args.allow_codex_credits,
-                tool_set=args.mcp_tool_set,
-                result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
-                default_effort=worker_default,
-                codex_default_effort=args.default_effort.strip().lower() if args.default_effort else None,
-                default_model=args.default_model,
-                fork_seed=getattr(args, "fork_seed", None),
-            )
             force_plane = "room" if args.dots_only else args.force_plane
             if not 1 <= int(args.max_body_mib) <= 256:
                 raise ValidationError("--max-body-mib must be between 1 and 256.")
@@ -3948,13 +3933,32 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
-            from .gateway import clean_stop, listener_started, serving
+            from .gateway import clean_stop, listener_home, listener_started, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
                 stack.enter_context(clean_stop())
+                listener = GatewayServer((cfg.host, cfg.port), None)
+                stack.callback(listener.socket.close)
+                stack.enter_context(listener_home(pctx.codex_home))
+                dispatcher = McpDispatcher(
+                    pctx,
+                    allow_direct_refresh=args.allow_direct_refresh,
+                    base_url=args.base_url,
+                    asb_url=args.asb_url,
+                    allowed_file_root=serve_file_root,
+                    enable_destructive_tools=args.enable_destructive_tools,
+                    allow_danger_sandbox=args.allow_danger_sandbox,
+                    allow_codex_credits=args.allow_codex_credits,
+                    tool_set=args.mcp_tool_set,
+                    result_root=Path(args.mcp_result_root) if args.mcp_result_root else None,
+                    default_effort=worker_default,
+                    codex_default_effort=args.default_effort.strip().lower() if args.default_effort else None,
+                    default_model=args.default_model,
+                    fork_seed=getattr(args, "fork_seed", None),
+                )
                 stack.callback(dispatcher.close)
-                server = create_http_server(dispatcher, cfg)
+                server = create_http_server(dispatcher, cfg, listener=listener)
                 stack.callback(server.server_close)
                 if args.idle_refresh_days:
                     pool = server.state.dot_pool

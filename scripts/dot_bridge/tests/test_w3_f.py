@@ -123,8 +123,8 @@ def test_serve_profiles_binds_its_bearer_and_slots(base, monkeypatch):
     monkeypatch.setattr(cli, "resolve_profile", lambda **_: base)
     create = cli.create_http_server
 
-    def check(dispatcher, cfg):
-        with create(dispatcher, cfg) as server:
+    def check(dispatcher, cfg, *, listener):
+        with create(dispatcher, cfg, listener=listener) as server:
             router = server.state.dot_pool
             assert router.config.labels == ("one", "two") and router._capacity == 10
             assert router.prefer_expiring_windows
@@ -661,8 +661,8 @@ def test_standalone_pool_recipe_starts_a_listener(base, monkeypatch, tmp_path):
     class Listening(BaseException):
         pass
 
-    def listen(dispatcher, config):
-        with create(dispatcher, config) as server:
+    def listen(dispatcher, config, *, listener):
+        with create(dispatcher, config, listener=listener) as server:
             assert server.state.dot_pool.config.labels == ("one", "two")
         raise Listening
 

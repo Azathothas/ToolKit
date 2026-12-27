@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from . import __version__
 from .analytics import _ensure_private_dir
@@ -1076,6 +1076,22 @@ def _process_name(pid: int) -> str | None:
 
 def _serve_record(home: Path, port: int) -> Path:
     return home / ".dot_bridge" / f"serve-{port}.json"
+
+
+@contextmanager
+def listener_home(home: Path):
+    """Hold the profile through listener and dispatcher cleanup."""
+    root = home / ".dot_bridge"
+    root.mkdir(mode=0o700, exist_ok=True)
+    lock = FileLock(str(root / "gateway-listener.lock"))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout as exc:
+        raise ValidationError("Another gateway is serving this home.") from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @contextmanager

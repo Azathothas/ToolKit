@@ -733,6 +733,8 @@ An expired cursor returns `validation_error` and exits 1. With `--json`, stderr 
 
 The gateway binds `127.0.0.1:18426` by default and refuses to start without a bearer token. A non-loopback `--host` starts with a warning, because the token then travels over plain HTTP.
 
+Each serving process binds its port and takes an exclusive lock on its profile home before opening worker records. Use a separate home for an independent gateway. When a cached worker still matches the recorded generation and thread, the gateway can recover it after the recorded owner exits.
+
 Tokens come from `--token-file`, `--token-sha256`, `--token` or `DOT_BRIDGE_HTTP_TOKEN`. They compare as SHA-256 digests in constant time. `PROFILE=TOKEN` pins a token to one profile.
 
 A signed-in loopback provider with one unmapped gateway token also accepts its own profile's current ChatGPT access token.
