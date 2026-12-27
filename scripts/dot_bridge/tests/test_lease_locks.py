@@ -355,3 +355,21 @@ def test_the_timer_never_writes_into_a_lease_that_is_being_created(live):
     m._store(HANDLE, creator)
     maintenance.note(m, HANDLE, skipped={"at": time.time(), "reason": "lease_busy"})
     draft.check_dispatch(m, HANDLE, creator)
+
+
+def test_late_renewal_note_preserves_completed_visit(live):
+    m = live.m
+    visit = m.record(HANDLE)
+    note = m.record(HANDLE)
+    tick = time.time()
+    visit["compute"]["timer"] = dict(last_tick=tick, next_due=tick + 30)
+    note["compute"]["timer"] = {
+        **(note["compute"].get("timer") or {}),
+        "noted_at": tick + 1,
+        "failed": dict(at=tick + 1, step="renewal"),
+    }
+    m._store(HANDLE, note)
+    m._store(HANDLE, visit)
+    timer = m.record(HANDLE)["compute"]["timer"]
+    assert timer["last_tick"] == tick and timer["next_due"] == tick + 30
+    assert timer["failed"]["step"] == "renewal"

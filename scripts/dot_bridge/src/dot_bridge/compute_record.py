@@ -62,6 +62,28 @@ def _latest(*fields):
     return pick
 
 
+def _timer(mine, theirs, before):
+    # A visit replaces the schedule. A renewal or a busy visit adds a note
+    # to the schedule it read, which can already be out of date.
+    values = [v for v in (mine, theirs) if isinstance(v, dict)]
+    if not values:
+        return _NONE
+    prior = before if isinstance(before, dict) else {}
+    ticks = [v for v in values if v.get("last_tick") != prior.get("last_tick")]
+    result = max(ticks or values, key=lambda v: v.get("last_tick", 0)).copy()
+    for key in ("failed", "skipped"):
+        for v in values:
+            note = v.get(key)
+            if (
+                isinstance(note, dict)
+                and note != prior.get(key)
+                and note.get("at", 0) >= max(result.get("last_tick", 0), (result.get(key) or {}).get("at", 0))
+            ):
+                result[key] = note
+                result["noted_at"] = max(result.get("noted_at", 0), v.get("noted_at", 0))
+    return result
+
+
 def _tickets(mine, theirs, before):
     mine, theirs, before = (v if isinstance(v, dict) else {} for v in (mine, theirs, before))
     kept = {k: v for k, v in {**theirs, **mine}.items() if k not in before or (k in mine and k in theirs)}
@@ -88,7 +110,7 @@ RULES = {
     "ttl_seconds": lambda mine, theirs, before: max(v for v in (mine, theirs) if v is not _NONE),
     "keep": _latest("set_at"),
     "renewal": _latest("attempt_at"),
-    "timer": _latest("last_tick", "noted_at"),
+    "timer": _timer,
     "machine": _latest("at"),
     "replaced": _present,
     "restart": _present,
