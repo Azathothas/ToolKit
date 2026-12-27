@@ -686,3 +686,9 @@ def test_binary_json_page_can_be_read_losslessly():
     raw = b"a\xff\x00"
     value = compute_job._page({"job": ENDED, "output": page(raw)})
     assert base64.b64decode(value["data_base64"]) == raw and value["next_since"] == 3
+
+
+def test_oversized_windows_job_is_a_structured_refusal():
+    with pytest.raises(ValidationError) as err:
+        compute_calls._check_windows_command(["ssh", *compute_job.remote_argv("start", {"argv": ["z" * 32000]})])
+    assert err.value.code == "command_too_long"

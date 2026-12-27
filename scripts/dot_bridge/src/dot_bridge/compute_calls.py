@@ -93,12 +93,21 @@ def transport_detail(raw):
     return scrub(stderr_detail(raw))
 
 
+def _check_windows_command(argv):
+    from .errors import CommandTooLong
+
+    if len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 32767 * 2:
+        raise CommandTooLong("The SSH command exceeds the Windows command line limit. Upload a script and start it.")
+
+
 @contextmanager
 def _spawn(argv, env, stdin):
     from .runtime_env import _owned_windows_child
 
     pipes = dict(stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     windows = os.name == "nt"
+    if windows:
+        _check_windows_command(argv)
     group = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
     with subprocess.Popen(argv, env=compute_keys.own_pipes(env), **pipes, **group) as proc, ExitStack() as family:
         if windows:
