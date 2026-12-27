@@ -458,6 +458,22 @@ def manual_prose(text):
             "Include those paths in each prompt. Omit the batch name and workdir.",
         ),
         (
+            '"name":"build","prompt":"Build the project"',
+            '"name":"build","prompt":"Build the project in /workspace/project. Save results under /workspace/outputs/build."',
+        ),
+        (
+            '"name":"review","prompt":"Review the design"',
+            '"name":"review","prompt":"Review the design in /workspace/project. Save results under /workspace/outputs/review."',
+        ),
+        (
+            '"name":"test","prompt":"Run the tests"',
+            '"name":"test","prompt":"Run the tests in /workspace/project. Save results under /workspace/outputs/test."',
+        ),
+        (
+            '"name":"docs","prompt":"Check the documentation"',
+            '"name":"docs","prompt":"Check the documentation in /workspace/project. Save results under /workspace/outputs/docs."',
+        ),
+        (
             "Neither route exposes the requested `env job` handles or log cursors.",
             "For a named lease job with a log cursor, see [Run a long job on a lease](#run-a-long-job-on-a-lease).",
         ),

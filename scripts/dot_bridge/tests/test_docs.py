@@ -382,6 +382,14 @@ def test_machine_quickstarts_cover_a_new_profile():
     assert quick.index("Create prompt.md") < quick.index("dot_bridge machine run")
     lease = manual.split("### Parallel workers on a leased machine\n", 1)[1].split("\n5. ", 1)[0]
     assert "PowerShell" in lease and lease.index("compute copy") < lease.index("worker_spawn(")
+    import ast
+    import re
+
+    call = ast.parse(re.search(r"`(worker_spawn\([^\n`]+\))`", lease)[1], mode="eval").body
+    assignments = ast.literal_eval(next(arg.value for arg in call.keywords if arg.arg == "assignments"))
+    for assignment in assignments:
+        assert "/workspace/project" in assignment["prompt"]
+        assert "/workspace/outputs/" + assignment["name"] in assignment["prompt"]
     assert "dot_bridge use dots" not in lease
     assert "machine add dev --lease dev --install-client --json" in lease
 
