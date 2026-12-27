@@ -662,3 +662,9 @@ def test_capture_delivers_short_frame_before_writer_exits():
         writer.close()
         drain.join(2)
         assert delivered
+
+
+def test_wait_reconnects_to_the_run_it_saw(lease):
+    lease.answers = [[{"watching": JOB["id"]}], [{"job": ENDED}]]
+    assert lease.job("wait", "dev", "build", as_json=True)[1] == 3
+    assert lease.asked[1][1]["id"] == JOB["id"]

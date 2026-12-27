@@ -88,7 +88,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
     """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
 
     A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
-    spec = {"name": name, "since": since, "output": on_output is not None, "for_s": FOLLOW_S}
+    spec = {"name": name, "since": since, "output": on_output is not None, "identify": True, "for_s": FOLLOW_S}
     if job_id:
         spec["id"] = job_id
     failed_since, tries = None, 0
@@ -101,6 +101,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                 line = json.loads(raw)
                 last.clear()
                 last.update(line)
+                if "watching" in line:
+                    spec["id"] = line["watching"]
                 lines.append(1)
                 if on_output and (page := line.get("output")):
                     on_output(base64.b64decode(page["data"]), page["dropped"])

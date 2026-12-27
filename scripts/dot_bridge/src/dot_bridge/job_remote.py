@@ -385,6 +385,8 @@ def follow(spec):
     root = folder()
     job, found = find(root, spec.get("name"), spec.get("id"))
     run = found["id"]
+    if spec.get("identify"):
+        say({"watching": run})
     at, quiet = spec.get("since"), time.monotonic()
     until = time.monotonic() + spec.get("for_s", 3000)
     while True:
