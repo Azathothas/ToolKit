@@ -625,13 +625,16 @@ def test_a_slow_stranger_is_cut_off(desk):
     reader = threading.Thread(target=desk.helper.answer, args=(ends[1],), daemon=True)
     begun = time.monotonic()
     reader.start()
-    with ends[0], suppress(OSError):
-        for byte in bytes([ask.TALK]) + (4096).to_bytes(4, "big") + bytes(35):
-            ends[0].sendall(bytes([byte]))
-            time.sleep(0.1)
-            if not reader.is_alive():
-                break
-    assert not reader.is_alive() and time.monotonic() - begun < 4 * ask.WAIT_S
+    deadline = begun + 4 * ask.WAIT_S
+    with ends[0]:
+        with suppress(OSError):
+            for byte in bytes([ask.TALK]) + (4096).to_bytes(4, "big") + bytes(35):
+                ends[0].sendall(bytes([byte]))
+                time.sleep(0.1)
+                if not reader.is_alive():
+                    break
+        reader.join(max(0, deadline - time.monotonic()))
+        assert not reader.is_alive() and time.monotonic() < deadline
 
 
 @pytest.fixture
