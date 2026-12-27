@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_safe_stop import git, repository
@@ -75,13 +76,13 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
                 + "\n        sys.stdout.buffer.write(data)",
             )
             argv = [*argv[:3], source, *argv[4:]]
-        if len(argv) > 3 and argv[3].startswith("import base64,zlib;exec"):
-            source = zlib.decompress(base64.b64decode(argv[3].split("'")[1])).decode()
+        program = argv[3] if len(argv) > 3 else ""
+        if program.startswith("import base64,zlib;exec"):
             assert len(shlex.join(argv)) < 24000
-            argv = [*argv[:3], source, *argv[4:]]
-        if len(argv) > 3 and "def prepare(" in argv[3]:
+            program = zlib.decompress(base64.b64decode(program.split("'")[1])).decode()
+        if "def prepare(" in program:
             if os.getenv("SAVE_LINK_BASELINE_LIMIT"):
-                argv = [*argv[:3], argv[3].replace("FILE_LIMIT = 16 *", "FILE_LIMIT = 128 *"), *argv[4:]]
+                argv = [*argv[:3], program.replace("FILE_LIMIT = 16 *", "FILE_LIMIT = 128 *"), *argv[4:]]
             argv = [*argv, str(work), str(shm)]
         return [sys.executable, str(Path(__file__).with_name("save_link.py")), str(ledger), shlex.join(argv)], dict(
             os.environ, HOME=str(home)
@@ -95,7 +96,9 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
 
     def elapsed():
         p = ledger / "wire"
-        return (count() * LOGIN + count("trips") * RTT) + (float(p.read_text()) if p.exists() else 0)
+        with FileLock(str(ledger / "bandwidth.lock")).acquire(poll_interval=0.001):
+            wire_time = float(p.read_text()) if p.exists() else 0
+        return count() * LOGIN + count("trips") * RTT + wire_time
 
     if os.getenv("SAVE_LINK_REAL") != "1":
         clock = SimpleNamespace(monotonic=lambda: start + elapsed(), time=time.time)

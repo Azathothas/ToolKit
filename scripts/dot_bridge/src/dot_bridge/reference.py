@@ -2774,6 +2774,8 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
+Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
+After an interruption, repeat the command with the same directory to reuse verified blocks.
 Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
 It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 

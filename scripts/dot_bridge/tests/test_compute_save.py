@@ -977,3 +977,15 @@ def test_changes_during_final_output_copy_cancel_retirement(machine, live, monke
     subprocess.run([machine.dest / "restore.sh", restored, receipt["save"]["restore_argv"][2]], check=True)
     assert (restored / "workspace/first").read_bytes() == b"saved"
     assert (restored / "workspace/second").read_bytes() == b"saved too"
+
+
+def test_save_shows_phases_and_checked_bytes_on_stderr(machine, live, capsys):  # noqa: F811
+    (machine.work / "notes").write_bytes(b"verified work")
+    argv = ["--codex-home", str(live.m.home), "compute", "save", "work", str(machine.dest)]
+    assert cli.main(argv) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["state"] in ("saved", "saved_with_exclusions")
+    steps = ["Collecting", "0/13 bytes", "13/13 bytes", "Preparing", "Rechecking", "Publishing"]
+    assert [captured.err.index(step) for step in steps] == sorted(captured.err.index(step) for step in steps)
+    assert cli.main(argv) == 0
+    assert "All payload bytes already verified" in capsys.readouterr().err

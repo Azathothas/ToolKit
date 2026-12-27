@@ -371,3 +371,33 @@ def test_stale_registry_write_cannot_drop_a_pending_save_check(pc):
     with pytest.raises(BridgeError):
         pc.manager._store(HANDLE, stale_pending)
     assert pc.manager.record(HANDLE)["state"] == "running"
+
+
+def test_save_waits_through_a_timer_lock_timeout(pc, monkeypatch, capsys):
+    from dot_bridge import compute_draft, compute_lifecycle
+    from dot_bridge.compute_record import LeaseBusy
+
+    contended = threading.Event()
+
+    def short_wait(manager, worker, action):
+        lock = compute_draft.operation(manager, worker, wait=0.05, action=action)
+        acquire = lock.acquire
+
+        def attempt():
+            try:
+                return acquire()
+            except LeaseBusy:
+                contended.set()
+                raise
+
+        lock.acquire = attempt
+        return lock
+
+    monkeypatch.setattr(compute_save, "operation", short_wait)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with compute_draft.operation(pc.manager, HANDLE, action=compute_lifecycle.CHECK_WORK):
+            future = pool.submit(compute_save.save, pc.manager, HANDLE, pc.dest)
+            assert contended.wait(5)
+            assert "Waiting for the save directory and lease" in capsys.readouterr().err
+        report, code = future.result(timeout=15)
+    assert code == 0, report

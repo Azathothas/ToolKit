@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -103,6 +104,10 @@ def complete(path, size, *, durable=False):
         return True
 
 
+def say(message):
+    print("save " + message, file=sys.stderr, flush=True)
+
+
 def download(manifest, directory, fetch, batch):
     groups = {}
     if manifest.get("packed"):
@@ -140,6 +145,13 @@ def download(manifest, directory, fetch, batch):
             requests[name] = page_size
             parts.setdefault(name, {})[block] = (offset, length)
 
+    remaining = sum(requests.values())
+    if remaining:
+        say(f"Transferring 0/{remaining} bytes")
+    else:
+        say("All payload bytes already verified.")
+    received = 0
+    started = last_update = time.monotonic()
     with ExitStack() as stack:
         read = None
         if requests and batch:
@@ -156,7 +168,14 @@ def download(manifest, directory, fetch, batch):
                 # Transient blocks are checked again on resume. Only published artifacts
                 # need a durable write before their snapshot can become visible.
                 atomic(directory / block, data, durable=block in pending)
+            received += size
+            now = time.monotonic()
+            if now - last_update >= 1 or received == remaining:
+                rate = received / max(now - started, 0.001) / 1_000_000
+                say(f"Transferred {received}/{remaining} bytes  {rate:.1f} MB/s")
+                last_update = now
 
+    say("Preparing verified objects and the restore recipe.")
     for digest, item in pending.items():
         if item["blocks"] == [digest]:
             continue
@@ -250,6 +269,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
         dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
         dest.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not dest.is_symlink(), "Choose a private save directory.")
+        say("Waiting for the save directory and lease.")
         with FileLock(str(dest / ".save.lock"), timeout=1), save_operation(manager, worker):
             deadline = time.monotonic() + SECONDS
             row = manager.record(worker)
@@ -275,6 +295,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         not child.exists() or not shared(child), "Credential save needs private payload directories."
                     )
                 private_history.touch(mode=0o600, exist_ok=True)
+            say("Checking the lease.")
             check_machine(manager, worker, row)
             objects = dest / "objects"
             objects.mkdir(mode=0o700, exist_ok=True)
@@ -291,6 +312,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 return read_part(manager, worker, row, remote + "/" + name, size, deadline=deadline)
 
             try:
+                say("Collecting files and Git history.")
                 response = run_in_target(
                     manager,
                     row,
@@ -341,6 +363,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 def batch(requests):
                     return reader(manager, worker, row, route, remote, requests)
 
+                say("Checking local objects for reusable bytes.")
                 download(manifest, objects, fetch, batch if route else None)
                 try:
                     verify_repos(manifest, objects)
@@ -352,6 +375,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
                 deadline = time.monotonic() + SECONDS
                 keep_check = for_retirement and not partial
+                say("Rechecking the source files.")
                 unchanged = run_in_target(
                     manager,
                     row,
@@ -374,6 +398,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 if keep_check:
                     digest = unchanged.get("stdout", "").strip()
                     require(DIGEST.fullmatch(digest), "Cannot retain the final source check.")
+                say("Publishing the verified save manifest.")
                 sync_directory(objects)
                 sync_directory(dest)
                 sync_directory(dest.parent)
