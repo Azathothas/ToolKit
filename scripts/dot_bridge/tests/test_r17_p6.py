@@ -669,3 +669,27 @@ def test_policy_during_pool_login_check_ends_request(gateway, config):
     h.bundles[second.profile.name].backend.list_dots.assert_not_called()
     assert not h.asb.added
     assert snapshot(first.profile.codex_home)["policy_refusals"]["count"] == 1
+
+
+def test_refused_canary_survives_ledger_write_failure(gateway, monkeypatch):
+    from dot_bridge import http_server
+    from test_worker_plane import notif
+
+    h = gateway
+    cfg = replace(h.server.state.dot_pool.config, probe=True)
+    monkeypatch.setattr(http_server, "load_dot_pool", lambda *_: cfg)
+    h.restart()
+    pool_cases.prior_canary_failure(cfg)
+    ledger = h.bundles[cfg.members[0].profile.name].ledger
+
+    def failed_write(**kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(ledger, "record_turn", failed_write)
+    h.asb.script = lambda t, u, _: [
+        notif("error", threadId=t, turnId=u, willRetry=False, error={"code": "cyber_policy"})
+    ]
+    for _ in range(2):
+        response = h.post("/v1/responses", dict(model="gpt-6.3-astra", input="question"))
+        assert response.status_code == 400 and response.json()["error"]["code"] == "cyber_policy"
+    assert len(h.asb.added) == 1

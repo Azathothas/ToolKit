@@ -5225,12 +5225,12 @@ def create_http_server(
             raise
         finally:
             if not replayed:
-                bundle.ledger.record_turn(
-                    profile=ctx.name,
+                record_turn(
+                    ctx,
+                    bundle,
                     account=member.account,
                     pool=pool_config.id,
                     plane="dot_worker",
-                    quota_log=state.quota_logger(ctx.codex_home),
                     turn_started=turn_started,
                     surface="probe",
                     probe=True,
