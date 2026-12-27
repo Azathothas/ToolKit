@@ -136,10 +136,9 @@ def test_what_a_job_leaves_in_its_group_ends_with_it_and_nothing_stays_dead(mach
 
 @LINUX
 def test_a_server_with_a_session_of_its_own_stays_as_the_guide_says(machine):
-    late = 'sh -c "sleep 3; echo x > $HOME/%s"'
     script = (
         "setsid sh -c 'touch detached; sleep 3; echo x > \"$HOME/server\"' </dev/null >server.log 2>&1 & "
-        f"child=$!; {late % 'background'} & "
+        'child=$!; (sleep 3; echo x > "$HOME/background") & '
         'while test ! -f detached; do kill -0 "$child" || exit 1; sleep .05; done; echo started'
     )
     machine.sh(script, name="s")
