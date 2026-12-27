@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from contextvars import copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -570,6 +570,7 @@ class McpDispatcher:
         self,
         profile_ctx: ProfileContext,
         *,
+        profiles: dict[str, ProfileContext] | None = None,
         allow_direct_refresh: bool = False,
         base_url: str | None = None,
         asb_url: str | None = None,
@@ -591,6 +592,16 @@ class McpDispatcher:
     ) -> None:
         if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
             raise ValidationError("Expected max_wait_seconds 1..120 and max_result_chars 1..100000.")
+        self.profiles = profiles or {}
+        self._max_wait = min(max_wait_seconds, agent_spec.DEFAULT_WAIT_S)
+        self._init_params = {}
+        self._client_roots = None
+        if self.profiles:
+            if tool_set == "compute":
+                raise ValidationError(
+                    "compute_* and env_* require a single profile. Use --tool-set workers with --profiles."
+                )
+            profile_ctx = next(iter(self.profiles.values()))
         self.team = None
         self._team_lock = threading.Lock()
         self._standalone: dict[str, _EnvironmentLease] = {}
@@ -615,7 +626,10 @@ class McpDispatcher:
                 codex_default_effort=codex_default_effort,
                 fork_seed=fork_seed,
             )
-            self.team = AgentTeam(profile_ctx.codex_home, lambda: self._get_clients(profile_ctx), **self._team_options)
+            if not self.profiles:
+                self.team = AgentTeam(
+                    profile_ctx.codex_home, lambda: self._get_clients(profile_ctx), **self._team_options
+                )
         self.profile_ctx = profile_ctx
         self.allow_direct_refresh = allow_direct_refresh
         self.base_url = base_url
@@ -633,6 +647,11 @@ class McpDispatcher:
         self._worker_queues: dict[tuple[str, str], list[str]] = {}
         self._batch_spawns: dict[str, tuple[tuple[str, str], set[tuple[str, str]]]] = {}
         self._tools: dict[str, ToolSpec] = self._build_tools()
+        if self.profiles:
+            from .mcp_profiles import ProfileRouter
+
+            self.router = ProfileRouter(self.profiles, self._agent_team, self._max_wait)
+            self._tools = self.router.tools(self._tools)
 
     def cancel_all_inflight(self) -> None:
         with self._inflight_lock:
@@ -647,10 +666,11 @@ class McpDispatcher:
             bundle.delegates.cancel_all()
 
     def _agent_team(self, ctx: CallContext, *, inspect_only: bool = False) -> AgentTeam:
-        assert self.team is not None
-        if ctx.http_client is None:
+        if not self.profiles and ctx.http_client is None:
+            assert self.team is not None
             return self.team
         profile = ctx.profile_ctx
+        local = bool(self.profiles) and ctx.http_client is None
         key = (profile.codex_home, profile.allow_cross_profile, ctx.scope)
         try:
             parts = json.loads(ctx.scope)
@@ -664,11 +684,20 @@ class McpDispatcher:
             if self._closed:
                 raise BridgeError("Dispatcher closed.", code="closed")
             team = self._http_teams.get(key)
-            if team is None and inspect_only:
+            if team is None and inspect_only and not local:
                 team = self._http_diagnostics.get(diagnostics_key)
             if team is None:
-                options = {**self._team_options, "result_root": self.team.result_root}
+                options = self._team_options if local else {**self._team_options, "result_root": self.team.result_root}
                 team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
+                if local:
+                    from .stdio_recovery import identity
+
+                    team.host = getattr(self, "client_name", "unknown")
+                    team.version = getattr(self, "client_version", "")
+                    team.recovery_identity = identity(team.root, team.host, self._init_params)
+                    team.client_roots = self._client_roots
+                    self._http_teams[key] = team
+                    return team
                 team.pool_factory = self.team.pool_factory
                 team.http = True
                 team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
@@ -678,9 +707,20 @@ class McpDispatcher:
                     self._http_diagnostics[diagnostics_key] = team
                 else:
                     self._http_teams[key] = team
+            if local:
+                return team
             team.http_workspace_root = self.allowed_file_root
             team.result_root = self.team.result_root
             return team
+
+    def _set_roots(self, roots):
+        with self._team_lock:
+            self._client_roots = roots
+            if self.team:
+                self.team.client_roots = roots
+            for team in self._http_teams.values():
+                if not team.http:
+                    team.client_roots = roots
 
     def _http_peer(self, team, owner):
         # Snapshot the map without taking the dispatcher lock under the registry lock.
@@ -876,8 +916,9 @@ class McpDispatcher:
                         if not scope
                         else next((team for k, team in self._http_teams.items() if k[2] == scope), None)
                     )
-                    if team is not None:
-                        workers.update((scope, n) for n in team.batch_members.get(primary[1], ()))
+                    teams = self._http_teams.values() if self.profiles else [team] if team else []
+                    for owner in teams:
+                        workers.update((scope, n) for n in owner.batch_members.get(primary[1], ()))
             self._inflight[key] = request.cancel
             for worker in workers:
                 self._worker_queues.setdefault(worker, []).append(key)
@@ -941,6 +982,8 @@ class McpDispatcher:
                     self.cancel_request(target_id, scope)
             return None
 
+        if self.profiles and (profile_override is not None or scope or http_client is not None):
+            return _rpc_error(req_id, -32602, "--profiles requires stdio.")
         if (profile_override is not None or scope) and http_client is None:
             http_client = ("unknown", "")
         try:
@@ -994,6 +1037,7 @@ class McpDispatcher:
     def _handle_initialize(self, params: dict[str, Any], *, http: bool = False) -> dict[str, Any]:
         info = params.get("clientInfo")
         if not http and isinstance(info, dict):
+            self._init_params = params
             self.client_name, self.client_version = client_identity(info)
             if self.team:
                 self.team.host = self.client_name
@@ -1018,12 +1062,12 @@ class McpDispatcher:
             "instructions": _compute_instructions()
             if self.tool_set == "compute"
             else SERVER_INSTRUCTIONS
-            if not self.team
+            if not self.team and not self.profiles
             else agent_spec.server_instructions(
                 tool_set=self.tool_set,
                 allow_codex_credits=self.allow_codex_credits,
-                max_wait=self.team.max_wait,
-                page_chars=self.team.max_chars,
+                max_wait=self._max_wait,
+                page_chars=self._team_options["max_chars"],
                 remote_files=http and self.team.result_root is None,
             ),
         }
@@ -1062,6 +1106,8 @@ class McpDispatcher:
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
             raise ValidationError("Unknown tool: 'dot_supervise'")
         if not isinstance(name, str) or name not in self._tools:
+            if self.profiles and isinstance(name, str) and name.startswith(("compute_", "env_")):
+                raise ValidationError("compute_* and env_* require a single-profile server.")
             from .new_names import tool_hint
 
             raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
@@ -1176,7 +1222,10 @@ class McpDispatcher:
                     "A room retains messages. Ephemeral work needs mode=subagent (Codex credits, opt-in "
                     "--allow-codex-credits)."
                 )
-            data = spec.handler(arguments, ctx)
+            if self.profiles and is_worker_tool(name):
+                data = self.router.call(name, arguments, ctx, spec.handler)
+            else:
+                data = spec.handler(arguments, ctx)
             structured = data if isinstance(data, dict) else {"items": data}
             if (
                 name == "worker_wait"
@@ -1224,7 +1273,11 @@ class McpDispatcher:
             if arguments.get("inline_artifacts") is True and any(
                 p.get("written") and p.get("artifacts") for p in pages
             ):
-                inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+                for page in pages:
+                    owner = self.profiles.get(page.get("profile"), ctx.profile_ctx)
+                    inline.extend(
+                        _artifact_content(self._agent_team(replace(ctx, profile_ctx=owner)).artifacts, [page])
+                    )
             seen_retries = {}
             if is_worker_tool(name):
                 structured = _project_retries(structured, self._tools, seen_retries)
@@ -1337,6 +1390,8 @@ class McpDispatcher:
                     err_payload["setup_error"] = exc.details["setup_error"]
             if exc.code == "worker_lost":
                 err_payload.update({k: exc.details[k] for k in ("acquisition", "next_call") if k in exc.details})
+            if self.profiles and is_worker_tool(name):
+                err_payload["profile"] = ctx.profile_ctx.name
             if name == "worker_spawn" and self.team is not None:
                 self._agent_team(ctx).advise_spawn(err_payload)
             if exc.code == "out_of_credits":
@@ -1386,8 +1441,8 @@ class McpDispatcher:
             return result
 
         named = (
-            agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits, max_wait=self.team.max_wait)
-            if self.team
+            agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits, max_wait=self._max_wait)
+            if self.team or self.profiles
             else []
         )
         if self.tool_set == "workers":
@@ -2819,6 +2874,7 @@ _ANSWER_ONE = ("worker_result", "dot_delegate_status", "dot_delegate")
 _ANSWER_ROWS = ("worker_wait", "dot_delegate_wait_any")
 _META_KEYS = (
     "name",
+    "profile",
     "id",
     "turn",
     "batch",
@@ -3151,7 +3207,17 @@ def _wire_json(obj: dict[str, Any]) -> str:
 
 def _compact_text_entry(entry, group):
     """Keep the decision executable for clients that display only MCP text."""
-    fields = ("name", "turn", "batch_turn", "member_turn", "phase", "unread", "generation_id", "fork_capacity")
+    fields = (
+        "name",
+        "profile",
+        "turn",
+        "batch_turn",
+        "member_turn",
+        "phase",
+        "unread",
+        "generation_id",
+        "fork_capacity",
+    )
     short = {k: entry[k] for k in fields if k in entry}
     short.update(agent_spec.compact_decisions(entry))
     # A batch can have a safe result alongside an uncertain sibling. Keep that
@@ -3381,6 +3447,8 @@ def run_stdio_server(
             dispatcher._supervise_root = None
         dispatcher.stdio_supervise = dispatcher._supervise_root is not None
         dispatcher._tools = dispatcher._build_tools()
+        if dispatcher.profiles:
+            dispatcher._tools = dispatcher.router.tools(dispatcher._tools)
         for raw_line in in_stream:
             stripped = raw_line.strip()
             if not stripped:
@@ -3391,25 +3459,25 @@ def run_stdio_server(
                 _send(_rpc_error(None, -32700, f"Parse error: {exc}"))
                 continue
 
-            if isinstance(parsed, dict) and dispatcher.team is not None:
+            if isinstance(parsed, dict) and (dispatcher.team is not None or dispatcher.profiles):
                 method = parsed.get("method")
                 if method == "initialize":
                     params = parsed.get("params")
                     caps = params.get("capabilities") if isinstance(params, dict) else None
                     supports_roots = isinstance(caps, dict) and isinstance(caps.get("roots"), dict)
                     if supports_roots:
-                        dispatcher.team.client_roots = ()
+                        dispatcher._set_roots(())
                         roots_ready.clear()
                 elif supports_roots and method in ("notifications/initialized", "notifications/roots/list_changed"):
                     # Invalidate immediately. Late replies to an earlier list must never restore revoked roots.
-                    dispatcher.team.client_roots = ()
+                    dispatcher._set_roots(())
                     roots_ready.clear()
                     roots_request = "roots-" + secrets.token_hex(12)
                     _send({"jsonrpc": "2.0", "id": roots_request, "method": "roots/list", "params": {}})
                     continue
                 elif method is None and ("result" in parsed or "error" in parsed):
                     if roots_request and parsed.get("id") == roots_request:
-                        dispatcher.team.client_roots = _workspace_roots(parsed.get("result"))
+                        dispatcher._set_roots(_workspace_roots(parsed.get("result")))
                         roots_request = None
                         roots_ready.set()
                     continue

@@ -463,6 +463,7 @@ def wait_receipt(page, generation=None):
     keys = (
         *COMPACT_STATE_FIELDS,
         "name",
+        "profile",
         "generation_id",
         "completion_id",
         "fallback",

@@ -774,8 +774,8 @@ def _stamp(ts):
     return datetime.fromtimestamp(ts, UTC).isoformat() if ts else None
 
 
-def _plane(home, rows, plane, code, now):
-    key = scope(home)
+def _plane(home, rows, plane, code, now, *, verify_login=True):
+    key = scope(home) if verify_login else None
     if key:
         # Unscoped analytics can describe activity but cannot establish this login's health.
         rows = []
@@ -1133,16 +1133,25 @@ def new_warnings(home, usage, surface):
         return []
 
 
-def worker_estimate(home):
-    """Read local worker evidence without collecting workspace or slot-holder status."""
+def worker_window(home, *, verify_login=True):
+    """Local worker evidence. A cold routing candidate uses only its retained observations."""
     from .analytics import AnalyticsLedger
 
     now = time.time()
     rows = _timed_rows(AnalyticsLedger(home).read_records(with_turn_starts=True), now)
     worker = _plane(
-        home, [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400], "worker", WORKER, now
+        home,
+        [(at, r) for at, r in rows if not r.get("probe") and at >= now - 7 * 86400],
+        "worker",
+        WORKER,
+        now,
+        verify_login=verify_login,
     )
-    return _worker_usage(rows, worker, now)
+    return worker, _worker_usage(rows, worker, now)
+
+
+def worker_estimate(home):
+    return worker_window(home)[1]
 
 
 def warn_after_turn(home, entry, quota_log=None):
