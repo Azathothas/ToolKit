@@ -245,7 +245,13 @@ def renewal_due(row, grant, now, ahead=0):
     """`ahead`: how much time to allow for work that begins now."""
     from .compute_admission import was_admitted
 
+    from . import compute_maintenance
+
     member = row["compute"]
+    # The timer renews the stored grant on its independent thread. A guest visit can
+    # still act on a newly discovered shorter grant before the scheduler sees it.
+    if compute_maintenance._in_timer and not ahead and "guest_options" in member and grant == member.get("grant"):
+        return False
     if member.get("replaced") or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]

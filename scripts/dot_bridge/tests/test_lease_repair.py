@@ -2151,3 +2151,54 @@ def test_malformed_renewal_does_not_stop_other_leases(tmp_path, monkeypatch):
         thread.join()
     assert set(checked) == set(rows)
     assert visits.renewals["first"].failed["reason"] == "AttributeError"
+
+
+def test_guest_visit_does_not_repeat_a_renewal_already_in_flight(running, monkeypatch):
+    manager, now = running.m, running.now
+    row = manager.record(HANDLE)
+    grant = now[0] + 21600
+    row["compute"].update(guest_options={}, grant=grant, ttl_seconds=86400)
+    manager._store(HANDLE, row)
+    visit_started, allow_visit, proof_started, allow_renewal = (threading.Event() for _ in range(4))
+    dispatches = []
+
+    def check(worker, snapshot, **options):
+        visit_started.set()
+        assert allow_visit.wait(5)
+        lifecycle.guest_deadline(manager, worker, manager.record(worker), grant, time.time)
+
+    proof = lifecycle.proof
+
+    def check_proof(*args, **kwargs):
+        if isinstance(threading.current_thread(), maintenance.Renewal):
+            proof_started.set()
+            assert allow_renewal.wait(5)
+        return proof(*args, **kwargs)
+
+    def answer(method, *args, **kwargs):
+        if "Resume" in method:
+            dispatches.append(now[0])
+            return {}
+        return spec(row, int(now[0] + 21600))
+
+    manager.asb.unary.side_effect = answer
+    monkeypatch.setattr(manager, "_check_lease", check)
+    monkeypatch.setattr(lifecycle, "proof", check_proof)
+    monkeypatch.setattr(maintenance, "_in_timer", True)
+    visits = maintenance.Visits(lambda: manager)
+    try:
+        visits.look()
+        assert visit_started.wait(5) and not visits.renewals
+        now[0] = grant - 300
+        visits.look()
+        assert proof_started.wait(5)
+        allow_visit.set()
+        visits.threads[HANDLE].join(5)
+        assert not visits.threads[HANDLE].is_alive()
+    finally:
+        allow_visit.set()
+        allow_renewal.set()
+        for thread in [*visits.threads.values(), *visits.renewals.values()]:
+            thread.join(5)
+    assert dispatches == [now[0]]
+    assert manager.record(HANDLE)["compute"]["grant"] == now[0] + 21600
