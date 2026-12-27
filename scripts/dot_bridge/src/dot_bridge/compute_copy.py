@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
-from .errors import ValidationError
+from .errors import BridgeError, ValidationError
 from .msys_paths import in_git_bash
 from .rendezvous import rdvlib
 
@@ -396,7 +396,7 @@ def several(args, pairs, argv, forward):
         try:
             found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop)
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
-        except (ValueError, OSError, RuntimeError) as exc:
+        except (BridgeError, ValueError, OSError, RuntimeError) as exc:
             result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
         with lock:
             state[name] = {"destination": name, **result}

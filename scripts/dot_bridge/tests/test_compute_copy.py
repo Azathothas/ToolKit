@@ -874,3 +874,17 @@ def test_interrupt_names_only_unconfirmed_destinations(many, monkeypatch):
     assert code == 130
     want = ["dot_bridge", "compute", "copy", "./source", places[1], *(w for p in places[2:] for w in ("--to", p))]
     assert err.rstrip().endswith("1 of 8 are complete. For the rest: " + copy.command_text(want))
+
+
+def test_refused_remote_route_keeps_other_copy_results(many, monkeypatch):
+    from dot_bridge.errors import ValidationError
+
+    def refuse(streams):
+        raise ValidationError("Copy requires an HTTPS rendezvous origin.")
+
+    monkeypatch.setattr(copy, "pairing", refuse)
+    report, code, err = many.run("lease:/data", "./local", "--to", "second:/remote", "--json")
+    assert code == 1 and [r["exit_code"] for r in report["receivers"]] == [0, 1]
+    assert err.rstrip().endswith(
+        copy.command_text(["dot_bridge", "compute", "copy", "lease:/data", "second:/remote", "--json"])
+    )
