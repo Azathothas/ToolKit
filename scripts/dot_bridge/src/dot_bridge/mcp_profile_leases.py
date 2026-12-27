@@ -225,22 +225,17 @@ def call(dispatcher, tool, arguments, ctx, handler):
     field = next((k for k in ("lease", "resume", "adopt_worker", "worker") if k in args), None)
     if field and not args[field]:
         raise ValidationError(f"{field} must name a lease or worker.")
-    if field is None and tool in ("env_start", "compute_up") and selected in (None, "auto"):
-        if tool != "compute_up" or "name" not in args:
-            return _start(dispatcher, tool, args, ctx, handler)
-        # Concurrent automatic creates of the same alias must see the first admission.
-        # The durable record remains in the lease's own home.
+    if field is None and tool == "compute_up" and "name" in args:
         name = compute_session.lease_name(args["name"])
-        with router.lock:
-            if name in router.creating_leases:
-                raise BridgeError("A compute start with this name is in progress.", code="compute_name_taken")
-            router.creating_leases.add(name)
-        try:
+        with router.name_locks(["compute:" + name]):
             existing = _resolve(router, name, required=False)
+            if selected not in (None, "auto"):
+                if existing and existing[0] != selected:
+                    raise BridgeError(f"This name belongs to {existing[0]}.", code="compute_name_taken")
+                return _on_profile(router, selected, args, ctx, handler)
             return _start(dispatcher, tool, args, ctx, handler, labels=[existing[0]] if existing else None)
-        finally:
-            with router.lock:
-                router.creating_leases.remove(name)
+    if field is None and tool in ("env_start", "compute_up") and selected in (None, "auto"):
+        return _start(dispatcher, tool, args, ctx, handler)
     if selected in (None, "auto"):
         if not field:
             if len(router.profiles) != 1:

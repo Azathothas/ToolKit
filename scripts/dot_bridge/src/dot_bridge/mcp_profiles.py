@@ -93,7 +93,6 @@ class ProfileRouter:
         self.last_used = dict.fromkeys(profiles, 0)
         self.starting = dict.fromkeys(profiles, 0)
         self.inspected = set()
-        self.creating_leases = set()
         self.reading = Counter()
         self.capacity_reads = {}
         self.read_lock = threading.Lock()
@@ -395,15 +394,19 @@ class ProfileRouter:
 
     def spawn(self, args, ctx, handler, selected):
         names = [args.get("name") or batch_name(args), *(item["name"] for item in args.get("assignments", ()))]
-        # An owner lookup and the subsequent admission must agree across stdio processes.
-        # Lock only the affected names, including helpers, in one order for overlapping batches.
+        with self.name_locks(names):
+            return self._spawn_locked(args, ctx, handler, selected, names)
+
+    @contextmanager
+    def name_locks(self, names):
+        """Serialize overlapping admissions across servers in a consistent order."""
         folder = Path.home() / ".dot_bridge" / "mcp-routes"
         _ensure_private_dir(folder)
         stripes = sorted({hashlib.sha256(name.encode()).hexdigest()[:3] for name in names})
         with ExitStack() as locks:
             for stripe in stripes:
                 locks.enter_context(_admission_lock(folder / f"name-{stripe}.lock"))
-            return self._spawn_locked(args, ctx, handler, selected, names)
+            yield
 
     def _spawn_locked(self, args, ctx, handler, selected, names):
         owners = self.owners(names, ctx)

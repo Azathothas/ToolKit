@@ -347,3 +347,41 @@ def test_env_status_routes_worker_name_key_and_prefix(tmp_path, monkeypatch):
         assert reached == [("p1", key)] * 3
     finally:
         server.close()
+
+
+def test_named_compute_creation_is_serialized_across_entries(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge import compute_calls, mcp_profiles
+    from test_mcp_compute import call
+
+    monkeypatch.setattr(mcp_profiles, "ADMISSION_LOCK_SECONDS", 0.1)
+    first, _ = multi(tmp_path, 2, tool_set="compute")
+    second, _ = multi(tmp_path, 2, tool_set="compute")
+    entered, release = Event(), Event()
+    attempts = []
+
+    def start(manager, **kw):
+        attempts.append(manager.home.name)
+        entered.set()
+        assert release.wait(5)
+        put_lease(manager.home, HANDLE, "build")
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", start)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            creating = pool.submit(call, first, "compute_up", profile="p0", name="build")
+            try:
+                assert entered.wait(5)
+                result, failed = call(second, "compute_up", profile="p1", name="build.dbr")
+                assert failed and result["code"] == "busy"
+            finally:
+                release.set()
+            assert not creating.result()[1]
+        result, failed = call(second, "compute_up", profile="p1", name="build.dbr")
+        assert failed and result["code"] == "compute_name_taken"
+        assert attempts == ["p0"]
+    finally:
+        first.close()
+        second.close()
