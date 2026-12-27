@@ -758,7 +758,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     copy_parser.add_argument("source", metavar="SRC")
     copy_parser.add_argument("destination", metavar="DST")
     copy_parser.add_argument(
-        "--to", action="append", metavar="DST", help="Copy to this place too. Repeat it. Up to four copies run at once."
+        "--to",
+        dest="copy_to",
+        action="append",
+        metavar="DST",
+        help="Copy to this place too. Repeat it. Up to four copies run at once.",
     )
     copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=8)
     ssh_config_parser = compute_actions.add_parser(
@@ -813,7 +817,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "MB. The name of a job that has ended can be used again. The earlier one is then called NAME.1."
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
-            action.add_argument("--dir", metavar="DIR", help="Folder on the lease (default: /workspace).")
+            action.add_argument(
+                "--dir", dest="machine_folder", metavar="DIR", help="Folder on the lease (default: /workspace)."
+            )
             action.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the command and its arguments.")
         elif verb != "list":
             action.add_argument("name", metavar="JOB", help=job_name)

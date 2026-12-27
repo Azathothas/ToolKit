@@ -379,7 +379,7 @@ def several(args, pairs, argv, forward):
 
 def command(manager, args):
     try:
-        places = [args.destination, *(getattr(args, "to", None) or ())]
+        places = [args.destination, *(getattr(args, "copy_to", None) or ())]
         if len(set(places)) != len(places):
             raise ValidationError("Name each destination once.")
         source = endpoint(args.source)

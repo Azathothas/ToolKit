@@ -302,7 +302,7 @@ def command(manager, args):
 
     if args.job_action == "start":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-        spec = {k: v for k, v in (("name", args.name), ("dir", args.dir)) if v is not None}
+        spec = {k: v for k, v in (("name", args.name), ("dir", args.machine_folder)) if v is not None}
         found, code = ask(manager, args.lease, "start", argv=argv, **spec)
         if "started" not in found or args.as_json:
             return found, code

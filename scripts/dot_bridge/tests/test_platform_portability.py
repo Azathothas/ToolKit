@@ -558,3 +558,12 @@ def test_machine_run_keeps_host_workdir_and_converts_local_prompt():
         args = parser.parse_args(msys_paths.convert_argv(argv, parser))
         assert args.workdir == "/c/work"
         assert str(args.prompt_file) == r"C:\work"
+
+
+def test_git_bash_keeps_the_folder_of_a_job_and_converts_each_local_place_of_a_copy():
+    fold = {"/": "C:\\Program Files\\Git\\"}.get
+    job = ["compute", "job", "start", "dev", "--dir", "C:/Program Files/Git/workspace/app", "--", "make"]
+    assert msys_paths.convert_argv(job, _build_parser(), cygpath=fold)[5] == "/workspace/app"
+    words = ["compute", "copy", "dev:/workspace/x", "/c/a", "--to", "/d/b", "--to", "two:/workspace/x"]
+    changed = msys_paths.convert_argv(words, _build_parser(), cygpath=fold)
+    assert changed[3:] == ["C:\\a", "--to", "D:\\b", "--to", "two:/workspace/x"]

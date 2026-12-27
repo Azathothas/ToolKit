@@ -45,6 +45,7 @@ LOCAL_PATH_DESTS = frozenset(
         "claude_dir",
         "codex_bin",
         "codex_home",
+        "copy_to",
         "dest",
         "from_file",
         "guest_inbox",
