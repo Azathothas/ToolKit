@@ -102,6 +102,7 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         # R2: tool set compute and env_* parity (mcp_compute.DESTRUCTIVE).
         "compute_up",
         "compute_exec",
+        "compute_job",
         "compute_push",
         "compute_pull",
         "compute_extend",

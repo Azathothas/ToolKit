@@ -370,8 +370,56 @@ def test_a_log_is_a_page_and_since_last_brings_the_next_one(lease, capsysbinary)
     second = {"job": running, "output": page(b"more", at=100, end=170)}
     lease.answers = [second, second]
     found, code = lease.job("log", "dev", "build", "--since-last", as_json=True)
-    assert (found["text"], found["left"], found["next"], code) == ("more", 66, 104, 0)
+    assert (found["text"], found["left"], found["next_since"], code) == ("more", 66, 104, 0)
     assert lease.asked[-1] == ("log", {"name": "build", "since": 100})
+
+
+def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
+    running = dict(JOB, state="running")
+
+    def tool(action, *answers, **more):
+        lease.answers = list(answers)
+        found, code = compute_job.tool(lease.manager, "dev", action, **more)
+        step = found.pop("next", None)
+        assert step is None or step["tool"] == "compute_job" and step["arguments"].pop("lease") == "dev"
+        return found, code, step and step["arguments"]
+
+    assert tool("start", running, argv=["make"], directory="/x") == (running, 0, dict(action="wait", name="build"))
+    assert lease.asked[-1] == ("start", {"argv": ["make"], "dir": "/x"})
+    found, code, step = tool("log", {"job": running, "output": page(b"abc", end=9)}, name="build")
+    assert (found["text"], found["left"], code, step) == ("abc", 6, 0, dict(action="log", name="build", since=3))
+    assert lease.asked[-1] == ("log", {"name": "build", "limit": compute_job.PAGE_BYTES})
+    assert tool("log", {"job": running, "output": page(b"abc")}, name="build", since=0)[2]["action"] == "wait"
+    assert tool("log", {"job": ENDED, "output": page(b"abc")}, name="build")[2] is None
+    assert tool("wait", [{"job": ENDED}], name="build") == ({"job": ENDED}, 0, dict(action="log", name="build"))
+    late = dict(name="build", state="running")
+    assert tool("wait", name="build", timeout_s=0) == ({"job": late}, 0, dict(action="wait", name="build"))
+    refusal = {"reason": "unknown_lease"}
+    assert tool("wait", {"refuse": refusal}, name="build") == (refusal, 1, None)
+    assert tool("stop", ENDED, name="build")[0] == ENDED and tool("list", {"jobs": []})[0] == {"jobs": []}
+    for action in ("start", "log", "wait", "stop"):
+        with pytest.raises(ValidationError):
+            compute_job.tool(lease.manager, "dev", action)
+
+
+def test_a_wait_with_a_limit_never_sleeps_past_it(lease):
+    lease.clock.monotonic = iter([0, 0, 1, 1, 9, 9, 26, 26, 27]).__next__
+    lease.answers = [{"refuse": {"reason": "portal_closed", "error_class": "transient"}}] * 3
+    assert compute_job.tool(lease.manager, "dev", "wait", name="build")[0]["job"]["state"] == "running"
+    assert all(pause <= 25 for pause in lease.slept)
+
+
+def test_no_text_of_a_machine_steers_the_terminal(lease):
+    evil = dict(JOB, state="running", last_line="a\x1b]0;x\x07\x9b2Jb")
+    assert not set(compute_job.table([{"name": "dev", "jobs": [evil]}])) & set("\x1b\x07\x9b")
+
+
+@LINUX
+def test_a_page_can_be_small(machine):
+    machine.sh("printf 0123456789", name="ten")
+    machine.ended("ten")
+    whole = machine("log", name="ten", since=2, limit=3)["output"]
+    assert base64.b64decode(whole["data"]) == b"234" and (whole["next"], whole["end"]) == (5, 10)
 
 
 def test_one_silent_machine_hides_nothing_of_the_others(lease, monkeypatch):

@@ -22,15 +22,15 @@ import hashlib
 import json
 import shlex
 
-from . import compute_calls, compute_lifecycle
+from . import compute_calls, compute_job, compute_lifecycle
 from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 
 INSTRUCTIONS = (
     "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
     "Whether container time counts against a quota is not measured. Bridge limits: one draft per configuration, "
     "and one container fork per workspace member for the bridge host's OS user. "
-    "compute_up creates a lease (a draft, with a guest by default); compute_exec, compute_push and compute_pull use "
-    "it; compute_down removes it. env_start(draft=true) gives a lease without SSH; env_stop removes it. "
+    "compute_up creates a lease (a draft, with a guest by default); compute_exec, compute_job, compute_push and "
+    "compute_pull use it; compute_down removes it. env_start(draft=true) gives a lease without SSH; env_stop removes it. "
     "Stop every lease you start."
 )
 # Mirrored in mcp_stdio.DESTRUCTIVE_GATED_TOOLS: on by default on stdio, HTTP needs --enable-destructive-tools.
@@ -38,6 +38,7 @@ DESTRUCTIVE = frozenset(
     {
         "compute_up",
         "compute_exec",
+        "compute_job",
         "compute_push",
         "compute_pull",
         "compute_extend",
@@ -53,6 +54,7 @@ TOOLS = (
     "compute_list",
     "compute_status",
     "compute_exec",
+    "compute_job",
     "compute_push",
     "compute_pull",
     "compute_extend",
@@ -663,6 +665,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         )
         return finish("compute_exec", args, ctx, report, code, lease)
 
+    def h_job(args, ctx):
+        m, lease = target(args, ctx)
+        picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s") if k in args}
+        report, code = compute_job.tool(m, lease, args["action"], directory=args.get("cwd"), **picked)
+        return finish("compute_job", args, ctx, report, code, lease)
+
     def h_push(args, ctx):
         m, lease = target(args, ctx)
         local = _local(dispatcher, "compute_push", args["local"])
@@ -778,6 +786,27 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             ("lease", "argv"),
             destructive,
             draft_hint(h_exec, "env_exec"),
+        ),
+        tool_spec(
+            "compute_job",
+            "Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait "
+            "(for the end and its exit_code), stop. Follow next.",
+            {
+                "lease": LEASE,
+                "action": {"type": "string", "enum": ["start", "list", "log", "wait", "stop"]},
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "For start."},
+                "cwd": {"type": "string", "description": "For start. Default /workspace."},
+                "name": {"type": "string", "description": "Job. start picks one."},
+                "since": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "For log: next_since of the last page. Default: the end.",
+                },
+                "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": compute_job.WAIT_S},
+            },
+            ("lease", "action"),
+            destructive,
+            draft_hint(h_job, "env_exec"),
         ),
         tool_spec(
             "compute_push",

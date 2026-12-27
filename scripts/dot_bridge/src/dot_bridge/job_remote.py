@@ -373,7 +373,8 @@ def follow(spec):
 def page(spec):
     job, found = find(folder(), spec.get("name"))
     since = spec.get("since") if spec.get("id") in (None, found["id"]) else None
-    return {"job": found, "output": read(job, since)}
+    limit = min(READ_BYTES, max(1, int(spec.get("limit") or READ_BYTES)))
+    return {"job": found, "output": read(job, since, limit)}
 
 
 def main():

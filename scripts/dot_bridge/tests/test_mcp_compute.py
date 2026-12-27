@@ -383,6 +383,7 @@ def test_destructive_tools_over_http_need_the_opt_in(lease, monkeypatch):  # noq
         for name, args in (
             ("compute_up", {}),
             ("compute_exec", {"lease": HANDLE, "argv": ["true"]}),
+            ("compute_job", {"lease": HANDLE, "action": "start", "argv": ["true"]}),
             ("compute_push", {"lease": HANDLE, "local": "a", "remote": "b"}),
             ("compute_pull", {"lease": HANDLE, "remote": "b", "local": "a"}),
             ("compute_extend", {"lease": HANDLE, "ttl": "1h"}),
@@ -414,6 +415,9 @@ def test_http_sessions_reach_only_their_own_leases(lease, monkeypatch):  # noqa:
         assert not failed and out["exit_code"] == 0
         out, failed = call(d, "compute_exec", http=True, scope=scope("s2"), lease=HANDLE, argv=["true"])
         assert failed and out["code"] == "unknown_id"
+        for args in (dict(action="start", argv=["true"]), dict(action="log"), dict(action="list")):
+            out, failed = call(d, "compute_job", http=True, scope=scope("s2"), lease=HANDLE, **args)
+            assert failed and out["code"] == "unknown_id"
         listing, _ = call(d, "compute_list", http=True, scope=scope("s1"), offline=True)
         assert [r["name"] for r in listing["resources"]] == [HANDLE]
         assert "action_argv" not in json.dumps(listing) and str(f.m.home) not in json.dumps(listing)

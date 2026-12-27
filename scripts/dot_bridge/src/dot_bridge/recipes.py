@@ -190,6 +190,7 @@ OWNERS = {
             "compute_list",
             "compute_status",
             "compute_exec",
+            "compute_job",
             "compute_push",
             "compute_pull",
             "compute_extend",
@@ -345,6 +346,7 @@ ARGUMENTS = {
     "compute_list": dict(offline=True),
     "compute_status": dict(lease="LEASE"),
     "compute_exec": dict(lease="LEASE", argv=["uname", "-a"]),
+    "compute_job": dict(lease="LEASE", action="start", argv=["make", "test"]),
     "compute_push": dict(lease="LEASE", local="input.txt", remote="work/in.txt"),
     "compute_pull": dict(lease="LEASE", remote="work/out.txt", local="output.txt"),
     "compute_extend": dict(lease="LEASE", ttl="90m"),
@@ -727,6 +729,8 @@ When `next` lists `missing`, supply those arguments.
 
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
+For a command that takes longer than one call, use `compute_job` with `action=start`. It goes on without this server.
+`action=wait` waits for the end and returns its `exit_code`, `action=log` reads the output. Follow `next`.
 `compute_push` and `compute_pull` move one file under the server's file root.
 
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.

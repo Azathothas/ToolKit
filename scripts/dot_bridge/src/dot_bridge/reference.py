@@ -2837,6 +2837,7 @@ TOOL_GROUPS = (
             "compute_list",
             "compute_status",
             "compute_exec",
+            "compute_job",
             "compute_push",
             "compute_pull",
             "compute_extend",

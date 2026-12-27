@@ -127,7 +127,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                 f"Look again with: dot_bridge compute job wait {lease} {name}",
                 code="connection_lost",
             )
-        time.sleep(RETRY_S[min(tries, len(RETRY_S) - 1)])
+        pause = RETRY_S[min(tries, len(RETRY_S) - 1)]
+        time.sleep(pause if until is None else max(0, min(pause, until - now)))
         tries += 1
 
 
@@ -162,7 +163,9 @@ def table(machines):
         if "jobs" not in machine:
             rows.append((machine["name"], "-", f"not asked: {machine['reason']}", machine.get("detail") or ""))
         for job in machine.get("jobs", ()):
-            rows.append((machine["name"], job["name"], verdict(job), job["last_line"]))
+            # The text comes from the machine. Nothing in it may steer the terminal of the reader.
+            row = (machine["name"], job["name"], verdict(job), job["last_line"])
+            rows.append(tuple("".join(c for c in str(cell) if c.isprintable()) for cell in row))
     if len(rows) == 1:
         return "No jobs. Start one with: dot_bridge compute job start LEASE -- COMMAND\n"
     wide = [max(len(row[i]) for row in rows) for i in range(3)]
@@ -171,6 +174,53 @@ def table(machines):
 
 def code_of(job):
     return LOST if job["state"] == "lost" else job["exit_code"]
+
+
+# --- for a program ----------------------------------------------------------------------------------------------------
+
+PAGE_BYTES = 16 << 10
+WAIT_S = 25
+
+
+def _page(found):
+    """The answer of `log` as text, with what is left behind this page."""
+    page = found["output"]
+    text = base64.b64decode(page["data"]).decode("utf-8", "replace")
+    numbers = {"at": page["at"], "next_since": page["next"], "end": page["end"], "dropped": page["dropped"]}
+    return {"job": found["job"], "text": text, **numbers, "left": page["end"] - page["next"]}
+
+
+def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S):
+    """One call of the MCP tool compute_job: (report, code). `next` is the call that goes on from here."""
+
+    def then(action, name, **more):
+        return {"tool": "compute_job", "arguments": {"lease": lease, "action": action, "name": name, **more}}
+
+    if action == "start":
+        if not argv:
+            raise ValidationError("compute_job start needs argv.")
+        spec = {k: v for k, v in (("name", name), ("dir", directory)) if v is not None}
+        found, code = ask(manager, lease, "start", argv=argv, **spec)
+        return ({**found, "next": then("wait", found["name"])} if "started" in found else found), code
+    if action == "list":
+        return ask(manager, lease, "list")
+    if not name:
+        raise ValidationError(f"compute_job {action} needs the name of the job. action=list shows the names.")
+    if action == "stop":
+        return ask(manager, lease, "stop", name=name)
+    if action == "log":
+        spec = {} if since is None else {"since": since}
+        found, code = ask(manager, lease, "log", name=name, limit=PAGE_BYTES, **spec)
+        if "job" not in found:
+            return found, code
+        out = _page(found)
+        if out["left"] or out["job"]["state"] == "running":
+            out["next"] = then("log", name, since=out["next_since"]) if out["left"] else then("wait", name)
+        return out, 0
+    found, code = follow(manager, lease, name, until=time.monotonic() + timeout_s)
+    if found is None:
+        return {"job": {"name": name, "state": "running"}, "next": then("wait", name)}, 0
+    return (found, code) if code else ({"job": found, "next": then("log", name)}, 0)
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------
@@ -251,17 +301,10 @@ def _log(manager, args):
         return found, code
     page = found["output"]
     note_seen(manager.home, found["job"]["id"], page["next"])
-    data = base64.b64decode(page["data"])
-    left = page["end"] - page["next"]
     if args.as_json:
-        text = data.decode("utf-8", "replace")
-        return {
-            "job": found["job"],
-            "text": text,
-            **{k: page[k] for k in ("at", "next", "end", "dropped")},
-            "left": left,
-        }, 0
-    _printer(sys.stdout.buffer)(data, page["dropped"])
+        return _page(found), 0
+    left = page["end"] - page["next"]
+    _printer(sys.stdout.buffer)(base64.b64decode(page["data"]), page["dropped"])
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
