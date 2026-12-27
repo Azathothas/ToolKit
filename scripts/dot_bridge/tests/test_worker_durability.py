@@ -788,6 +788,32 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     assert (closed["status"], closed["container"]) == ("closed", "stopped")
 
 
+def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_client, managed, monkeypatch):
+    d = managed_client
+    team = d.team
+    monkeypatch.setattr(team, "_start_cleaner", lambda: None)
+    stuck_container(d, managed)
+    managed.asb.stopped.update(managed.asb.container_of.values())
+    team._pool.gc(older_than_s=0, managed_older_than_s=0)
+    row = team._load(team._path("ci"))
+    assert row["status"] == "cleanup_pending" and not team._pool.list_registry()
+    # Complete the scheduled cleanup after close samples the row and releases the registry lock.
+    release = team.lock.release
+    finished = []
+
+    def after_unlock(*args, **kwargs):
+        release(*args, **kwargs)
+        if not finished and not team.lock.is_locked:
+            finished.append(row["id"])
+            team._retry_cleanup(row, last=False)
+            assert team.close_receipts["ci"]["generation_id"] == row["id"]
+
+    monkeypatch.setattr(team.lock, "release", after_unlock)
+    closed = tool(d, "close", name="ci")["structuredContent"]
+    assert finished == [row["id"]]
+    assert (closed["status"], closed["container"], closed["generation_id"]) == ("closed", "stopped", row["id"]), closed
+
+
 @pytest.mark.parametrize("slot_taken", [False, True])
 def test_a_later_look_after_the_janitor_still_ends_the_worker(managed_client, managed, monkeypatch, slot_taken):
     """The next look of the worker found no record of the pool. It took this for "nothing to do", wrote that over its own

@@ -10778,7 +10778,12 @@ class AgentTeam:
             if self.closed:
                 raise BridgeError("Session closed.", code="closed")
             initial = original if action in ("adopt", "close") else current
-            row = self._reload(path, initial["id"]) if initial else self._load(path) if path.exists() else None
+            if action == "close" and initial and not path.exists():
+                # Cleanup finished while admission was outside the lock. Replay only the sampled generation.
+                args = dict(args, expected_generation_id=initial["id"])
+                row = None
+            else:
+                row = self._reload(path, initial["id"]) if initial else self._load(path) if path.exists() else None
             if action == "send":
                 if not row:
                     raise BridgeError(spec_mod.error_text("worker_closing"), code="worker_closing")
