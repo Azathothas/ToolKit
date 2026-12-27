@@ -57,8 +57,9 @@ DECODER_QUEUE_S = 10
 image_cache_scope = ContextVar("image_cache_scope", default=None)
 _KNOWN_IMAGES: OrderedDict[tuple[object, str, bool, bytes], dict] = OrderedDict()
 MAX_KNOWN_IMAGES = 2048
-# The same for the pages of a document. They are large, so the bytes count and not the number.
-_KNOWN_PAGES: OrderedDict[tuple[object, str, bool, bytes], tuple[int, dict]] = OrderedDict()
+# Bound both the rendered bytes and the overhead of small results.
+_KNOWN_PAGES: OrderedDict[tuple[object, str, bool, bytes], bytes] = OrderedDict()
+MAX_KNOWN_PAGES = 2048
 MAX_KNOWN_PAGE_BYTES = 64 << 20
 
 
@@ -359,7 +360,8 @@ def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) ->
             return dict(known)
         if pages := _KNOWN_PAGES.get(asked):
             _KNOWN_PAGES.move_to_end(asked)
-            return dict(pages[1])
+    if pages:
+        return json.loads(pages)
     ticket = object()
     if not _SLOTS.acquire(timeout=min(_TIMEOUT, DECODER_QUEUE_S)):
         error = MediaError("Media decoder busy.", code="media_busy", status_code=429)
@@ -396,8 +398,11 @@ def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) ->
                         _KNOWN_IMAGES.popitem(last=False)
             elif asked and len(child.stdout) <= MAX_KNOWN_PAGE_BYTES:
                 with _DECODER_LOCK:
-                    _KNOWN_PAGES[asked] = len(child.stdout), dict(info)
-                    while sum(size for size, _ in _KNOWN_PAGES.values()) > MAX_KNOWN_PAGE_BYTES:
+                    _KNOWN_PAGES[asked] = child.stdout
+                    while (
+                        len(_KNOWN_PAGES) > MAX_KNOWN_PAGES
+                        or sum(map(len, _KNOWN_PAGES.values())) > MAX_KNOWN_PAGE_BYTES
+                    ):
                         _KNOWN_PAGES.popitem(last=False)
             return info
     except subprocess.TimeoutExpired:

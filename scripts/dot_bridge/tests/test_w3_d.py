@@ -820,3 +820,16 @@ def test_verified_image_cache_is_scoped(tmp_path, monkeypatch):
             assert error.value.code == "media_busy"
     finally:
         store.close()
+
+
+def test_small_decoder_results_have_an_entry_limit(monkeypatch):
+    from dot_bridge import documents
+
+    monkeypatch.setattr(documents, "_KNOWN_PAGES", type(documents._KNOWN_PAGES)())
+    monkeypatch.setattr(documents, "MAX_KNOWN_PAGES", 2, raising=False)
+    monkeypatch.setattr(
+        documents.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b'{"seconds":1}')
+    )
+    for data in (b"first", b"second", b"third"):
+        documents.inspect_media(data, "audio/wav", convert=True, cache_scope="scope")
+    assert len(documents._KNOWN_PAGES) == 2
