@@ -224,7 +224,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 if "--" in self._tokens:
                     split = self._tokens.index("--")
                     args, remote = self._tokens[:split], self._tokens[split + 1 :]
+            job_args = None
+            if self.prog == "dot_bridge compute job start" and "--" in self._tokens:
+                split = self._tokens.index("--")
+                job_args = self._tokens[split + 1 :]
+                args = self._tokens[:split]
             parsed, extra = super().parse_known_args(args, namespace)
+            if self.prog == "dot_bridge compute job start":
+                if job_args is not None:
+                    parsed.argv.extend(job_args)
+                if not parsed.argv:
+                    self.error("A job needs a command after --.")
             if remote is not None:
                 parsed.remote_command = remote
             if self is parser:
@@ -817,7 +827,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         ("stop", "End a job and the processes it started."),
     ):
         action = job_actions.add_parser(verb, parents=[sub_globals], help=description)
-        action.add_argument("lease", metavar="LEASE", help=lease_help, **({"nargs": "?"} if verb == "list" else {}))
+        action.add_argument(
+            "lease", metavar="LEASE", help=lease_help, **({"nargs": "?"} if verb in ("list", "start") else {})
+        )
         if verb == "start":
             action.description = (
                 "The job runs until its first process ends. Its output is kept on the machine, the newest 100 to 200 "
@@ -830,7 +842,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 metavar="DIR",
                 help="Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.",
             )
-            action.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the command and its arguments.")
+            action.add_argument("argv", nargs="*", metavar="ARG", help="Use -- before the command and its arguments.")
         elif verb != "list":
             action.add_argument("name", metavar="JOB", help=job_name)
         if verb == "log":

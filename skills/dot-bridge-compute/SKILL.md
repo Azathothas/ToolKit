@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d7d1371559344853336384a6192f0ddd5f4de54d593a814b96772f1c886d2251 -->
+<!-- bridge-sha256: PinnedSha256=4f75b6827858d8b23f7b105addb560c7e08bd2bbb017e260b1ff3beb76c57114 -->
 
 # dot-bridge-compute
 
@@ -818,10 +818,10 @@ dot_bridge compute job start dev --name check -- uname -s
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `LEASE` | `required` | `The name or the handle of a compute lease.` |
+| `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
-| `ARG ...` | `required` | `Use -- before the command and its arguments.` |
+| `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
 
 ### compute job list
 

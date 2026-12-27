@@ -588,7 +588,17 @@ def command(manager, args, *, after_json=None):
     if args.job_action == "start":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         spec = {k: v for k, v in (("name", args.name), ("dir", args.machine_folder)) if v is not None}
-        found, code = ask(manager, args.lease, "start", argv=argv, **spec)
+        if args.lease is None:
+            from .work_placement import placement
+
+            with placement(manager) as choice:
+                args.lease = choice["machine"]
+                found, code = ask(manager, args.lease, "start", argv=argv, **spec)
+                found["placement"] = choice
+                if not args.as_json:
+                    print(choice["why"], file=sys.stderr)
+        else:
+            found, code = ask(manager, args.lease, "start", argv=argv, **spec)
         if "started" not in found or args.as_json:
             return found, code
         name = found["name"]

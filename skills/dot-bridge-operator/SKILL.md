@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=67e2434279c9e583f628275e32c725c21640b196d581a390feae53b2f8fd3e8d -->
+<!-- bridge-sha256: PinnedSha256=d2777eaaace8603bd00bf799c6f32d0494a6fad0cfe8c31d162794af10e30af4 -->
 
 # dot-bridge-operator
 
@@ -618,7 +618,7 @@ dot_bridge machine run HOST NAME prompt.md
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `MACHINE` | `required` | `name` |
+| `[MACHINE]` | `optional` | `name` |
 | `WORKER` | `required` | `worker` |
 | `PROMPT_FILE` | `required` | `prompt file` |
 | `--workdir, --dir WORKDIR` | `optional` | `Working directory on the machine.` |

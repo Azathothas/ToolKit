@@ -102,7 +102,7 @@ def add_parser(parser, parent):
         ("kill", "Stop a worker's current work and keep its conversation."),
     ):
         command = sub.add_parser(action, parents=[parent], help=help_text)
-        command.add_argument("name", metavar="MACHINE")
+        command.add_argument("name", metavar="MACHINE", nargs="?" if action == "run" else None)
         if action != "status":
             command.add_argument("worker", metavar="WORKER")
         if action in ("run", "send"):
@@ -759,7 +759,14 @@ def run(args, home, emit):
     if action in ("run", "status", "answer", "send", "kill"):
         from .machine_workers import cli_command
 
-        result = cli_command(home, args)
+        if action == "run" and args.name is None:
+            from .work_placement import manager_for, placement
+
+            with manager_for(home, args) as manager, placement(manager, worker=True) as choice:
+                args.name = choice["machine"]
+                result = dict(cli_command(home, args), placement=choice)
+        else:
+            result = cli_command(home, args)
         if action == "answer" and not args.as_json and result.get("answer_cut"):
             print(result["answer_cut"], file=sys.stderr)
         emit(

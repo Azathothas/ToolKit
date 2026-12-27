@@ -1097,7 +1097,15 @@ def op_check(request):
     ok, reason = (
         reach(root, request.get("wait", 0)) if (root / "client-home" / "token").is_file() else (False, "not set up")
     )
+    memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", tail("/proc/meminfo", 65536), re.M))
+    used = (
+        100 * (1 - int(memory["MemAvailable"]) / int(memory["MemTotal"]))
+        if memory.get("MemTotal") and "MemAvailable" in memory and int(memory["MemTotal"])
+        else None
+    )
     return dict(
+        load_1m=os.getloadavg()[0],
+        memory_used_percent=used,
         dir=str(root),
         python=platform.python_version(),
         architecture=platform.machine(),

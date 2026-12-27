@@ -371,6 +371,8 @@ def _check(value, request):
         client_version=words(value.get("client_version"), 60) or None,
         companion=value.get("companion") is True,
         free_mb=whole(value.get("free_mb")) or 0,
+        load_1m=number(value.get("load_1m"), 0, 1e6),
+        memory_used_percent=number(value.get("memory_used_percent"), 0, 100),
         cpus=whole(value.get("cpus"), 1, 10**5) or 1,
         gateway=value.get("gateway") is True,
         gateway_reason=words(value.get("gateway_reason"), 60),

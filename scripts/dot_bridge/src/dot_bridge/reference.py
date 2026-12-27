@@ -2288,6 +2288,8 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. Placement compares running jobs and workers first, then load per CPU and memory use. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
 Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
