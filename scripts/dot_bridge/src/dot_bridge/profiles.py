@@ -579,3 +579,23 @@ def remove_pool(base, name):
             raise ValidationError("Unknown gateway pool.")
         atomic_write_text(path, json.dumps(kept, indent=2) + "\n", private=True)
     return dict(pool=name, status="removed")
+
+
+def selected_profiles(ctx: ProfileContext, names: str) -> dict[str, ProfileContext]:
+    """Resolve the stdio allowlist from discovery metadata. Homes can be offline."""
+    index = _index_profiles(ctx.discovered)
+    selected = {}
+    homes = set()
+    for item in names.split(","):
+        name = item.strip()
+        profile = index.get(name.casefold())
+        if not profile or name.casefold() == "auto":
+            raise ValidationError(f"Expected a configured profile name in --profiles, got {name!r}.")
+        home = profile.codex_home.resolve()
+        if home in homes:
+            raise ValidationError("Each --profiles entry must have a distinct Codex home.")
+        homes.add(home)
+        selected[name] = ProfileContext(
+            name, home, "mcp --profiles", locked_codex_home=home, config_path=ctx.config_path
+        )
+    return selected
