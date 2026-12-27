@@ -2196,6 +2196,67 @@
       }
     },
     {
+      "name": "compute_job",
+      "description": "Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Handle or name."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "list",
+              "log",
+              "wait",
+              "stop"
+            ]
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "For start."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "For start. Default /workspace."
+          },
+          "name": {
+            "type": "string",
+            "description": "Job. start picks one."
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For log: next_since of the last page. Default: the end."
+          },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120,
+            "default": 25
+          }
+        },
+        "required": [
+          "lease",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "compute_push",
       "description": "Upload to the lease and verify SHA-256.",
       "inputSchema": {
