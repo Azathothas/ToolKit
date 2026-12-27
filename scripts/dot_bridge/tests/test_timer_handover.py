@@ -320,10 +320,14 @@ def test_an_installation_that_a_timer_broke_is_repaired_without_its_own_command(
     until(lambda: len(pc.log()) > 3, 90, lambda: (first.poll(), pc.log()))
     with pytest.raises(AssertionError):
         pc.install("7.0.2")
-    # The command of the guide finds this timer. It only says so here: another test can have a timer, too.
-    argv = ["pwsh.exe", "-NoProfile", "-Command", docs.END_TIMER + " -WhatIf"]
-    found = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
-    assert f"({pc.log()[0].split()[1]})" in found, found
+    # Identify this fixture's timer in the inventory, then preview stopping only its PID.
+    pid = int(pc.log()[0].split()[1])
+    shell = ["pwsh.exe", "-NoProfile", "-Command"]
+    found = subprocess.run([*shell, docs.LIST_TIMERS], capture_output=True, text=True, check=True).stdout
+    assert str(pid) in found
+    preview = f"$timerProcessId = {pid}; {docs.END_TIMER} -WhatIf"
+    found = subprocess.run([*shell, preview], capture_output=True, text=True, check=True).stdout
+    assert f"({pid})" in found
     end_timers(pc.home, pc.log())
     first.wait(20)
     (pc.home / "end").unlink()

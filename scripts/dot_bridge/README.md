@@ -179,9 +179,11 @@ Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Regist
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. On Windows, also end the timers with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
+On Windows, prefer `dot_bridge update` or `install.ps1` while leases are running. For a direct forced uv reinstall, close clients and stop the timer for each home using that installation. Replace PATH_TO_HOME with the full profile directory in `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect that timer before continuing.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check that timer and retry. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
+If a failed forced install left the launcher unable to start (for example, `ModuleNotFoundError`), list the timers in PowerShell with `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the row whose executable belongs to the damaged installation and whose final argument is the full profile directory. For that row only, enter its process ID with `$timerProcessId = [int](Read-Host 'Timer process ID')`, then run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for any other affected home.
+
+After the affected timers have stopped, reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 For the bootstrap scripts below, use `--ref dot-bridge-v0.2.0` on Unix or `-Ref dot-bridge-v0.2.0` on Windows.
 
@@ -1194,9 +1196,9 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 | Run a control job and several workers side by side (#117) | For shell jobs, use one standalone draft per free owned worker configuration. For model turns, use `environment="machine"` with named assignments on a registered lease. Each worker gets its own folder. Give a timing job a separately named lease for its own guest resources. Managed fork workers still queue and can release their containers after a turn. [Parallel worker setup](#parallel-workers-on-a-leased-machine) |
 | Choose CPU, RAM and disk (#116) | Request a UML guest with `dot_bridge compute up dev --size 4v24g53d`. Admission checks what fits. A managed fork has no size selector. Inspect its actual limits with `dot_bridge env exec --worker HANDLE -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max`. Neither route guarantees a particular physical CPU model. |
 | Keep outputs after release (#118) | For a managed container, pull files before release. On a lease, write under `/workspace/outputs` or declare workspace-relative paths with `compute up --output`. Run `dot_bridge compute checkpoint dev --json` and verify the local ZIP. A checkpoint saves declared files. Whole-disk restore, shared named volumes and persistent Docker caches across lease retirement remain open. |
-| Disconnect from a long shell job and return (#120) | On a lease, start the job in tmux with `dot_bridge compute attach dev`. Detach with Ctrl-B then D and reattach while the lease lives. On a retained managed container, redirect stdin, stdout and stderr and save the exit code in a file. For a named lease job with a log cursor, see [Run a long job on a lease](#run-a-long-job-on-a-lease). |
-| Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy dev:/workspace/data ./data`. See "Copy a file or directory" for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
-| Stage a project, build it and collect results (#122) | On a lease, rsync the project, run `dot_bridge compute ssh dev -- make -C /workspace/project test`, then rsync back the artifacts or checkpoint declared outputs. On an env handle, push an archive, unpack it, exec the build and pull the results. The single `env run` command with automatic collection is still open. |
+| Disconnect from a long shell job and return (#120) | For a batch job on a ready lease, run `dot_bridge compute job start dev --name check -- uname -s`. Read its [log or exit code](#run-a-long-job-on-a-lease) after reconnecting. For an interactive shell, use `dot_bridge compute attach dev` and detach with Ctrl-B then D. On a retained managed container, redirect the output and save the exit code in a file. |
+| Sync a tree or copy between machines (#121) | Copy a tree from a lease with `dot_bridge compute copy dev:/workspace/data ./data`. Repeat the command after an interruption. See [Copy a file or directory](#copy-a-file-or-directory) for remote destinations. Use rsync over lease SSH for ongoing synchronization with exclusions. A managed container supports single files through `env push` and `env pull`. |
+| Stage a project, build it and collect results (#122) | Copy the local project to a ready lease with `dot_bridge compute copy ./project dev:/workspace/project`. Build it with `dot_bridge compute ssh dev -- make -C /workspace/project test`, then copy the result directory back. For a managed container, push an archive, unpack and build it there, then pull the results. |
 | Inspect Docker or choose its storage (#126) | Use `dot_bridge env info --worker HANDLE --docker` for the driver, usage and free space. The measured managed daemon used rootless Docker with `vfs`. For control of the daemon, use a UML lease and check `docker info` inside it. Verify the active driver before budgeting disk. The bridge provides no managed overlay switch, registry-login helper or persistent layer cache. |
 
 ```powershell
@@ -7481,13 +7483,13 @@ Use `--include-credentials` to include credential-like files. Choose a fresh dir
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
 Stop writers before saving because work written after the final check can still be lost.
 
-If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
-the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that
-the look was not complete: `cause` names a silent service or container, an unreadable folder or a short stop by the
-platform.
+If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
+`unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,
+`unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
 
-Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
-question. `env stop` asks by the same rule if the handle is a compute lease.
+To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
+Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. This skips
+the unsaved-work check. The same check applies to `env stop` on a compute lease.
 
 If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
 record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute

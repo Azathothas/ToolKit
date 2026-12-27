@@ -2777,13 +2777,13 @@ Use `--include-credentials` to include credential-like files. Choose a fresh dir
 to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
 Stop writers before saving because work written after the final check can still be lost.
 
-If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns
-the list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that
-the look was not complete: `cause` names a silent service or container, an unreadable folder or a short stop by the
-platform.
+If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
+`unsaved_work` and exit 1. A clean scan lets retirement proceed without a prompt. If the scan cannot finish,
+`unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
 
-Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
-question. `env stop` asks by the same rule if the handle is a compute lease.
+To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
+Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. This skips
+the unsaved-work check. The same check applies to `env stop` on a compute lease.
 
 If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
 record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute

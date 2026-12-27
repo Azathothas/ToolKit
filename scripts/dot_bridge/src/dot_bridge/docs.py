@@ -1103,10 +1103,11 @@ def network_text(spec, *, manual=False):
 
 
 # For an installation that a running timer broke. Its own command does not start any more.
-END_TIMER = (
-    "Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
-    "Stop-Process -Id {$_.ProcessId}"
+LIST_TIMERS = (
+    "Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | "
+    "Format-List ProcessId, CommandLine"
 )
+END_TIMER = "Stop-Process -Id $timerProcessId -Confirm"
 
 
 def release_install(known):
@@ -1128,16 +1129,18 @@ def release_install(known):
         "On Windows, stop gateways and close Codex and Claude Code first. "
         "Close the programs named by a deferred update. Rerun it. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
-        "Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. "
-        "Close clients. On Windows, also end the timers with this PowerShell command. "
-        f"`{END_TIMER}`. Reinstall with "
-        f'`uv tool install --force --python 3.13 "{url}"`.\n\n'
-        "`dot_bridge update` and `install.ps1` work beside a running lease timer. "
-        "On Windows, a direct `uv tool install --force` breaks it then. "
-        'Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
-        "If stop reports `lease_busy`, check that timer and retry. "
-        'Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. '
-        "Do both for each home whose timer uses that installation."
+        "On Windows, prefer `dot_bridge update` or `install.ps1` while leases are running. "
+        "For a direct forced uv reinstall, close clients and stop the timer for each home using that installation. "
+        'Replace PATH_TO_HOME with the full profile directory in `dot_bridge --codex-home "PATH_TO_HOME" '
+        "compute autostart stop`. On `lease_busy`, inspect that timer before continuing.\n\n"
+        "If a failed forced install left the launcher unable to start (for example, `ModuleNotFoundError`), "
+        f"list the timers in PowerShell with `{LIST_TIMERS}`. "
+        "Find the row whose executable belongs to the damaged installation and whose final argument is the full "
+        "profile directory. For that row only, enter its process ID with "
+        "`$timerProcessId = [int](Read-Host 'Timer process ID')`, "
+        f"then run `{END_TIMER}`. Repeat for any other affected home.\n\n"
+        f'After the affected timers have stopped, reinstall with `uv tool install --force --python 3.13 "{url}"`. '
+        'Restart each affected home’s timer with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.'
     )
 
 

@@ -502,3 +502,25 @@ def test_job_guide_documents_the_persisted_cursor_and_setup_path():
     assert "job-cursors.lock" in registry.FILES["D/job-cursors.json"].purpose
     assert "/workspace/.dot-bridge-setup/{sha256}/{filename}" in manual
     assert "running leases" in manual.split("`dot_bridge compute job list` shows", 1)[1].split(".", 1)[0]
+
+
+def test_windows_reinstall_selects_one_timer():
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8").split("## Install", 1)[1].split("## Profiles", 1)[0]
+    assert "Format-List ProcessId, CommandLine" in guide
+    assert "Stop-Process -Id $timerProcessId -Confirm" in guide
+    assert " | Stop-Process" not in guide
+
+
+def test_lease_recipes_start_with_the_builtin_command():
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    for issue, command in (("120", "compute job start"), ("121", "compute copy")):
+        row = next(line for line in guide.splitlines() if f"(#{issue})" in line)
+        assert row.split("|")[2].split("`")[1].startswith("dot_bridge " + command)
+
+
+def test_retirement_explains_a_clean_scan_and_how_to_keep_work():
+    guide = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    section = guide.split("If work would be lost,", 1)[1].split("If the request for a machine", 1)[0]
+    assert "compute down dev --save" in section
+    assert "clean scan" in section
+    assert section.index("--save") < section.index("--yes")

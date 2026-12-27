@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=57a3efab53e6ad74cd75e44cfb61c8e262838b0a6d7eabb7dd3f9827bec5acfa -->
+<!-- bridge-sha256: PinnedSha256=67e2434279c9e583f628275e32c725c21640b196d581a390feae53b2f8fd3e8d -->
 
 # dot-bridge-operator
 
@@ -21,9 +21,11 @@ Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Regist
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. On Windows, also end the timers with this PowerShell command. `Get-CimInstance Win32_Process | Where CommandLine -Match 'dot_bridge[.]compute_maintenance' | Stop-Process -Id {$_.ProcessId}`. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
+On Windows, prefer `dot_bridge update` or `install.ps1` while leases are running. For a direct forced uv reinstall, close clients and stop the timer for each home using that installation. Replace PATH_TO_HOME with the full profile directory in `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect that timer before continuing.
 
-`dot_bridge update` and `install.ps1` work beside a running lease timer. On Windows, a direct `uv tool install --force` breaks it then. Before it, run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. If stop reports `lease_busy`, check that timer and retry. Afterwards run `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`. Do both for each home whose timer uses that installation.
+If a failed forced install left the launcher unable to start (for example, `ModuleNotFoundError`), list the timers in PowerShell with `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the row whose executable belongs to the damaged installation and whose final argument is the full profile directory. For that row only, enter its process ID with `$timerProcessId = [int](Read-Host 'Timer process ID')`, then run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for any other affected home.
+
+After the affected timers have stopped, reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
