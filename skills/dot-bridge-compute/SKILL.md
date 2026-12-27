@@ -745,7 +745,7 @@ dot_bridge compute copy dev:/workspace/file ./file
 | `SRC` | `required` | `source` |
 | `DST` | `required` | `destination` |
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
-| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 8` | `streams` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 1` | `streams` |
 
 ### compute ssh-config
 

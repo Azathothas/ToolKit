@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: 0BSD
-"""File protocol shared by the two copy endpoints. Each channel carries one outstanding piece."""
+"""File protocol shared by the two copy endpoints. Bounded requests describe multiple independently verified pieces."""
 
 import contextlib
 import errno
 import functools
 import hashlib
+import itertools
 import json
 import os
 import stat
@@ -17,6 +18,11 @@ from pathlib import Path
 PIECE = 1 << 20
 REQUEST = struct.Struct("!IQ32s")
 VERIFY = (1 << 64) - 1
+WHOLE = VERIFY - 1
+SMALL_FILE = 64 << 10
+LENGTH = struct.Struct("!I")
+MAX_REQUESTS = 512
+WINDOW = 32  # Pieces in flight across all streams.
 
 
 def stamp(st):
@@ -75,29 +81,61 @@ def piece(file, offset, size):
 def serve(channel, root, rows):
     with contextlib.ExitStack() as opened:
         current = None
-        while request := channel.recv():
-            index, offset, previous = REQUEST.unpack(request)
-            parts, size, expected = rows[index]
-            path = root.joinpath(*parts)
-            if stamp(path.lstat()) != expected:
-                raise OSError(f"Source changed during copy: {str(path)!r}")
-            if offset == VERIFY:
-                if index == 0 and size is None:
-                    for names, _, original in rows[1:]:
-                        if stamp(root.joinpath(*names).lstat()) != original:
-                            raise OSError("Source tree changed during copy")
-                channel.send(b"verified")
-                continue
-            if current != index:
-                opened.close()
-                file = opened.enter_context(path.open("rb", buffering=0))
-                current = index
-            if size is None or offset >= size or offset % PIECE:
-                raise ValueError("Invalid piece request")
-            digest, data = piece(file, offset, min(PIECE, size - offset))
-            if stamp(os.fstat(file.fileno())) != expected:
-                raise OSError(f"Source changed during read: {str(path)!r}")
-            channel.send(digest + (b"" if digest == previous else data))
+        while batch := channel.recv():
+            if len(batch) > MAX_REQUESTS * REQUEST.size:
+                raise ValueError("Too many piece requests")
+            packed = bytearray()
+            for index, offset, previous in REQUEST.iter_unpack(batch):
+                parts, size, expected = rows[index]
+                path = root.joinpath(*parts)
+                if stamp(path.lstat()) != expected:
+                    raise OSError(f"Source changed during copy: {str(path)!r}")
+                if offset == VERIFY:
+                    if index == 0 and size is None:
+                        for names, _, original in rows[1:]:
+                            if stamp(root.joinpath(*names).lstat()) != original:
+                                raise OSError("Source tree changed during copy")
+                    channel.send(b"verified")
+                    continue
+                whole = offset == WHOLE
+                if whole:
+                    if size is None or not 0 < size <= SMALL_FILE:
+                        raise ValueError("Invalid small file request")
+                    offset = 0
+                if current != index:
+                    opened.close()
+                    file = opened.enter_context(path.open("rb", buffering=0))
+                    current = index
+                if size is None or offset >= size or offset % PIECE:
+                    raise ValueError("Invalid piece request")
+                digest, data = piece(file, offset, min(PIECE, size - offset))
+                if stamp(os.fstat(file.fileno())) != expected:
+                    raise OSError(f"Source changed during read: {str(path)!r}")
+                if whole and stamp(path.lstat()) != expected:
+                    raise OSError(f"Source changed during read: {str(path)!r}")
+                reply = digest + (b"" if digest == previous else data)
+                if whole:
+                    if len(packed) + LENGTH.size + len(reply) > PIECE:
+                        raise ValueError("Oversized small file batch")
+                    packed.extend(LENGTH.pack(len(reply)))
+                    packed.extend(reply)
+                else:
+                    channel.send(reply)
+            if packed:
+                channel.send(packed)
+
+
+def checked_piece(reply, length, prior, saved):
+    digest, data = reply[:32], reply[32:]
+    if len(digest) != 32:
+        raise OSError("Incomplete piece digest")
+    if data:
+        if len(data) != length or hashlib.sha256(data).digest() != digest:
+            raise OSError("Piece SHA-256 mismatch")
+    elif digest != prior and digest != zero_hash(length):
+        raise OSError("Missing piece data")
+    content = data or (saved if digest == prior else b"")
+    return digest, content, len(data)
 
 
 def lock(file):
@@ -196,13 +234,16 @@ def staging(target):
         yield file
 
 
+def staging_name(name):
+    return ".dot-bridge-copy-" + hashlib.sha256(os.fsencode(name)).hexdigest()[:32]
+
+
 @contextlib.contextmanager
 def stage_at(parent, name):
     original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
-    tag = hashlib.sha256(os.fsencode(name)).hexdigest()[:32]
-    dirname = ".dot-bridge-copy-" + tag
+    dirname = staging_name(name)
     created = parent.mkdir(dirname)
 
     def remove_directory(info):
@@ -362,8 +403,94 @@ def receive_at(channels, root, name, rows, event):
                 parent = parents.enter_context(parent.subdir(component))
             yield parent, relative.name or name
 
+    def small_end(start):
+        end = start
+        amount = 0
+        while end < min(len(rows), start + MAX_REQUESTS):
+            size = rows[end][1]
+            if not size or size > SMALL_FILE or amount + size + 32 + LENGTH.size > PIECE:
+                break
+            amount += size + 32 + LENGTH.size
+            end += 1
+        return end
+
+    @contextlib.contextmanager
+    def open_basis(parent, leaf, current, size):
+        if current and not redirects(current) and stat.S_ISREG(current.st_mode) and current.st_size == size:
+            with os.fdopen(parent.open(leaf, os.O_RDONLY), "rb", buffering=0) as basis:
+                if stamp(os.fstat(basis.fileno())) != stamp(current):
+                    raise OSError("Destination changed during copy")
+                yield basis
+        else:
+            yield None
+
+    def small_files(start, end):
+        nonlocal done, moved
+        pending = []
+        request = bytearray()
+        for index in range(start, end):
+            parts, size = rows[index]
+            with entry(parts) as (parent, leaf):
+                current = parent.existing(leaf)
+                prior, saved = zero_hash(size), b""
+                with open_basis(parent, leaf, current, size) as basis:
+                    if basis is not None:
+                        prior, saved = piece(basis, 0, size)
+                        if stamp(os.fstat(basis.fileno())) != stamp(current):
+                            raise OSError("Destination changed during copy")
+                request.extend(REQUEST.pack(index, WHOLE, prior))
+                pending.append((parts, size, current, prior, saved))
+        channel = channels[0]
+        channel.send(request)
+        replies = memoryview(channel.recv())
+        for parts, size, before, prior, saved in pending:
+            if len(replies) < LENGTH.size:
+                raise OSError("Missing small file reply")
+            length = LENGTH.unpack_from(replies)[0]
+            if not 32 <= length <= min(len(replies) - LENGTH.size, size + 32):
+                raise OSError("Invalid small file reply length")
+            digest, content, sent = checked_piece(replies[LENGTH.size : LENGTH.size + length], size, prior, saved)
+            replies = replies[LENGTH.size + length :]
+            with entry(parts) as (parent, leaf):
+                current = parent.existing(leaf)
+                if current and identity(current) in published:
+                    raise OSError("Two source entries have the same destination")
+                if (current and stamp(current)) != (before and stamp(before)):
+                    raise OSError("Destination changed during copy")
+                if (
+                    current
+                    and stat.S_ISREG(current.st_mode)
+                    and not redirects(current)
+                    and current.st_size == size
+                    and current.st_nlink == 1
+                    and digest == prior
+                    and (os.name == "nt" or (stat.S_IMODE(current.st_mode) == 0o600 and current.st_uid == os.getuid()))
+                    and parent.existing(staging_name(leaf)) is None
+                ):
+                    result = identity(current)
+                else:
+                    with stage_at(parent, leaf) as file:
+                        result = identity(os.fstat(file.fileno()))
+                        file.truncate(0)
+                        if content and file.write(content) != size:
+                            raise OSError("Short write during copy")
+                        file.truncate(size)
+                published.add(result)
+            moved += sent
+            done += size
+            progress()
+        if replies:
+            raise OSError("Unexpected extra small file reply")
+
     with ThreadPoolExecutor(max_workers=len(channels)) as pool:
+        next_file = 0
         for index, (parts, size) in enumerate(rows):
+            if index < next_file:
+                continue
+            next_file = small_end(index)
+            if next_file - index >= 2:
+                small_files(index, next_file)
+                continue
             with entry(parts) as (parent, leaf), contextlib.ExitStack() as stack:
                 current = parent.existing(leaf)
                 if current and identity(current) in published:
@@ -376,11 +503,7 @@ def receive_at(channels, root, name, rows, event):
                     continue
                 file = stack.enter_context(stage_at(parent, leaf))
                 result = identity(os.fstat(file.fileno()))
-                basis = None
-                if current and not redirects(current) and stat.S_ISREG(current.st_mode) and current.st_size == size:
-                    basis = stack.enter_context(os.fdopen(parent.open(leaf, os.O_RDONLY), "rb", buffering=0))
-                    if not os.path.samestat(current, os.fstat(basis.fileno())):
-                        raise OSError("Destination changed during copy")
+                basis = stack.enter_context(open_basis(parent, leaf, current, size))
                 file.truncate(size)
                 offsets = iter(range(0, size, PIECE))
 
@@ -388,33 +511,30 @@ def receive_at(channels, root, name, rows, event):
                     nonlocal done, moved
                     while True:
                         with mutex:
-                            offset = next(offsets, None)
-                            if offset is None:
+                            batch = list(itertools.islice(offsets, max(1, WINDOW // len(channels))))
+                            if not batch:
                                 return
-                            length = min(PIECE, size - offset)
-                            staged, _ = piece(file, offset, length)
-                            prior, saved = staged, b""
-                            if basis is not None and staged == zero_hash(length):
-                                prior, saved = piece(basis, offset, length)
-                        channel.send(REQUEST.pack(index, offset, prior))
-                        reply = channel.recv()
-                        digest, data = reply[:32], reply[32:]
-                        if len(digest) != 32:
-                            raise OSError("Incomplete piece digest")
-                        if data:
-                            if len(data) != length or hashlib.sha256(data).digest() != digest:
-                                raise OSError("Piece SHA-256 mismatch")
-                        elif digest != prior and digest != zero_hash(length):
-                            raise OSError("Missing piece data")
-                        with mutex:
-                            if digest != staged:
-                                file.seek(offset)
-                                content = data or (saved if digest == prior else b"") or bytes(length)
-                                if file.write(content) != length:
-                                    raise OSError("Short write during copy")
-                            done += length
-                            moved += len(data)
-                            progress()
+                            pending = []
+                            request = bytearray()
+                            for offset in batch:
+                                length = min(PIECE, size - offset)
+                                staged, _ = piece(file, offset, length)
+                                prior, saved = staged, b""
+                                if basis is not None and staged == zero_hash(length):
+                                    prior, saved = piece(basis, offset, length)
+                                request.extend(REQUEST.pack(index, offset, prior))
+                                pending.append((offset, length, staged, prior, saved))
+                        channel.send(request)
+                        for offset, length, staged, prior, saved in pending:
+                            digest, content, sent = checked_piece(channel.recv(), length, prior, saved)
+                            with mutex:
+                                if digest != staged:
+                                    file.seek(offset)
+                                    if file.write(content or bytes(length)) != length:
+                                        raise OSError("Short write during copy")
+                                done += length
+                                moved += sent
+                                progress()
 
                 list(pool.map(stripe, channels))
                 channels[0].send(REQUEST.pack(index, VERIFY, bytes(32)))

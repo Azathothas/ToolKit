@@ -398,7 +398,7 @@ def retry_words(args, failed):
     words.extend(["compute", "copy", args.source, first])
     for name in more:
         words.extend(["--to", name])
-    if args.streams != 8:
+    if args.streams != 1:
         words.extend(["--streams", str(args.streams)])
     if args.as_json:
         words.append("--json")

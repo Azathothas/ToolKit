@@ -2910,7 +2910,7 @@ dot_bridge compute copy dev:/workspace/file ./file
 | `SRC` | `required` | `source` |
 | `DST` | `required` | `destination` |
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
-| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 8` | `streams` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 1` | `streams` |
 
 ### compute ssh-config
 
@@ -7123,7 +7123,7 @@ mode 0600 and new directories are private. Copy uses destination timestamps. Res
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
-A drive path such as `C:\Work` is local in Windows PowerShell. On the lease use Linux paths. The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
+A drive path such as `C:\Work` is local in Windows PowerShell. On the lease use Linux paths. The default is one stream with multiple pieces in flight. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
 and the payload rate. A stream interruption can reconnect twice automatically.
 
 Repeat the same command to resume

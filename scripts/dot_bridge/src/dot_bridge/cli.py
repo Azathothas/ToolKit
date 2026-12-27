@@ -787,7 +787,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         metavar="DST",
         help="Copy to this place too. Repeat it. Up to four copies run at once.",
     )
-    copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=8)
+    copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=1)
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],

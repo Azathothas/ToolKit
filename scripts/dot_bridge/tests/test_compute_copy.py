@@ -19,7 +19,7 @@ from dot_bridge.copy_files import PIECE
 
 def test_copy_parser():
     args = _build_parser().parse_args(["compute", "copy", "dev:/file", "./file"])
-    assert (args.source, args.destination, args.streams) == ("dev:/file", "./file", 8)
+    assert (args.source, args.destination, args.streams) == ("dev:/file", "./file", 1)
 
 
 @contextlib.contextmanager
@@ -397,13 +397,14 @@ def test_distinct_names_on_case_insensitive_destination(folders, monkeypatch):
     class Pieces:
         def send(self, request):
             if request:
-                self.index, self.offset, _ = copy_files.REQUEST.unpack(request)
+                self.requests = copy_files.REQUEST.iter_unpack(request)
 
         def recv(self):
-            if self.offset == copy_files.VERIFY:
-                return b"verified"
-            data = bytes([self.index])
-            return hashlib.sha256(data).digest() + data
+            packed = bytearray()
+            for index, _, _ in self.requests:
+                data = bytes([index])
+                packed.extend(copy_files.LENGTH.pack(33) + hashlib.sha256(data).digest() + data)
+            return packed
 
     rows = [([], None), (["x"], 1), (["X"], 1)]
     with pytest.raises(OSError, match="same destination"):
@@ -937,3 +938,22 @@ def test_explicit_zero_port_cannot_select_default_host_port():
 
     with pytest.raises(ValidationError, match="port"):
         copy.endpoint("ssh://outside:0/output")
+
+
+def test_corrupt_batched_reply_preserves_destination(tmp_path):
+    from dot_bridge import copy_files
+
+    class Corrupt:
+        def send(self, request):
+            assert len(request) == 2 * copy_files.REQUEST.size
+
+        def recv(self):
+            return copy_files.LENGTH.pack(35) + hashlib.sha256(b"new").digest() + b"bad"
+
+    target = tmp_path / "first"
+    target.write_bytes(b"old")
+    rows = [([], None), (["first"], 3), (["second"], 3)]
+    with pytest.raises(OSError, match="SHA-256"):
+        copy_files.receive([Corrupt()], tmp_path, {"entries": rows}, lambda event: None)
+    assert target.read_bytes() == b"old"
+    assert not (tmp_path / "second").exists()
