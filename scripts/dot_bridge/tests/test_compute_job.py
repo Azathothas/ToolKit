@@ -881,3 +881,10 @@ def test_failed_log_destination_leaves_the_cursor_unchanged(lease, monkeypatch):
     with pytest.raises(BrokenPipeError):
         lease.job("log", "dev", "build")
     assert compute_job.seen(lease.manager.home, JOB["id"]) == 0
+
+
+def test_mcp_read_wait_read_keeps_the_unread_offset(lease):
+    lease.answers = [{"job": dict(JOB, state="running"), "output": page(b"abc")}, [{"job": ENDED}]]
+    out, _ = compute_job.tool(lease.manager, "dev", "log", name="build", since=0)
+    again, _ = compute_job.tool(lease.manager, **out["next"]["arguments"])
+    assert again["next"]["arguments"]["since"] == 3

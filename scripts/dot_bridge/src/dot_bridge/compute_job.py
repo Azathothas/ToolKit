@@ -320,12 +320,21 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
         out = _page(found)
         id = out["job"]["id"]
         if out["left"] or out["job"]["state"] == "running":
-            out["next"] = then("log", name, since=out["next_since"]) if out["left"] else then("wait", name)
+            out["next"] = (
+                then("log", name, since=out["next_since"])
+                if out["left"]
+                else then("wait", name, since=out["next_since"])
+            )
         return out, 0
+    cursor = {} if since is None else {"since": since}
     found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s)
     if found is None:
-        return {"job": {"name": name, "state": "unknown"}, "reason": "wait_timeout", "next": then("wait", name)}, 0
-    return (found, code) if code else ({"job": found, "next": then("log", name, id=found["id"])}, 0)
+        return {
+            "job": {"name": name, "state": "unknown"},
+            "reason": "wait_timeout",
+            "next": then("wait", name, **cursor),
+        }, 0
+    return (found, code) if code else ({"job": found, "next": then("log", name, id=found["id"], **cursor)}, 0)
 
 
 # --- compute up --setup ------------------------------------------------------------------------------------------------
