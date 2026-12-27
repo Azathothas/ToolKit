@@ -493,3 +493,28 @@ def test_next_quota_window_warns_across_rotation(tmp_path, monkeypatch):
         for _ in range(2):
             events.publish(tmp_path, "quota.estimate80", "Dot worker", since=start)
     assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]
+
+
+def test_quota_retry_recovers_period_after_stamp_write_failed(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from dot_bridge import fileio
+
+    def period(seconds):
+        return datetime.fromtimestamp(seconds, UTC).isoformat()
+
+    write = fileio.atomic_write_text
+
+    def fail_stamp(*args, **kwargs):
+        raise OSError("stamp unavailable")
+
+    monkeypatch.setattr(fileio, "atomic_write_text", fail_stamp)
+    events._append(tmp_path, "quota.estimate80", "quota", since=period(100), at=200)
+    # The retained observation moved to the previous generation and the
+    # estimated start shifted. A genuinely later window still needs a warning.
+    monkeypatch.setattr(events, "LIMIT", 1)
+    events._append(tmp_path, "worker.finished", "unit", at=210)
+    monkeypatch.setattr(fileio, "atomic_write_text", write)
+    events._append(tmp_path, "quota.estimate80", "quota", since=period(110), at=220)
+    assert [r["seq"] for r in events.read(tmp_path, None)] == [1, 2]
+    events._append(tmp_path, "quota.estimate80", "quota", since=period(300), at=310)
+    assert events.read(tmp_path, 2)[0]["at"] == 310

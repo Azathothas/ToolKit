@@ -127,6 +127,18 @@ def _already_recorded(path, previous, key):
     return False
 
 
+def _recorded_period(path, previous, kind, start):
+    for part in (path, previous):
+        if part.exists():
+            with retry_sharing_violation(lambda: part.open("rb")) as stream:
+                for line in iter(lambda: _line(stream), b""):
+                    row = json.loads(line)
+                    if isinstance(row, dict) and row.get("kind") == kind:
+                        through = row.get("period_through", row["at"])
+                        if through >= start.timestamp():
+                            return datetime.fromtimestamp(through, UTC)
+
+
 def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, on_recorded=None):
     path = journal(home)
     previous = path.with_suffix(".1")
@@ -149,6 +161,10 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
                         return
                 except (TypeError, ValueError):
                     pass  # No record yet, or a stamp that nobody can read.
+                recorded = _recorded_period(path, previous, kind, start)
+                if recorded is not None:
+                    atomic_write_text(marker, recorded.isoformat())
+                    return
             if once is not None:
                 if last == str(once).encode():
                     return
@@ -160,6 +176,8 @@ def _append(home, kind, subject, value=None, *, once=None, since=None, at=None, 
             row = dict(
                 version=1, seq=seq + 1, at=time.time() if at is None else at, kind=kind, subject=_label(str(subject))
             )
+            if since is not None:
+                row["period_through"] = max(start.timestamp(), row["at"])
             if value is not None:
                 row["value"] = value
             if once is not None:
