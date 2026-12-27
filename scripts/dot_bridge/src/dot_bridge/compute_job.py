@@ -224,7 +224,7 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
         return out, 0
     found, code = follow(manager, lease, name, until=time.monotonic() + timeout_s)
     if found is None:
-        return {"job": {"name": name, "state": "running"}, "next": then("wait", name)}, 0
+        return {"job": {"name": name, "state": "unknown"}, "reason": "wait_timeout", "next": then("wait", name)}, 0
     return (found, code) if code else ({"job": found, "next": then("log", name)}, 0)
 
 
@@ -366,9 +366,9 @@ def _wait(manager, args):
     until = None if limit is None else time.monotonic() + limit
     found, code = follow(manager, args.lease, args.name, until=until)
     if found is None:
-        detail = f"{args.name} still runs after {args.timeout}. It goes on. Wait again when you like."
+        detail = f"The wait for {args.name} expired after {args.timeout}. Wait again for its state."
         if args.as_json:
-            return {"state": "running", "name": args.name, "detail": detail}, STILL_RUNS
+            return {"state": "unknown", "reason": "wait_timeout", "name": args.name, "detail": detail}, STILL_RUNS
         sys.stderr.write(f"dot_bridge: {detail}\n")
         return None, STILL_RUNS
     if code:

@@ -405,7 +405,7 @@ def test_a_time_limit_ends_the_wait_and_not_the_job(lease, capsys):
     lease.clock.monotonic = lambda: next(clock)
     lease.answers = [[{"again": True}]]
     assert lease.job("wait", "dev", "build", "--timeout", "1m") == (None, 75)
-    assert "still runs after 1m" in capsys.readouterr().err and lease.asked[0][1]["for_s"] == 59
+    assert "expired after 1m" in capsys.readouterr().err and lease.asked[0][1]["for_s"] == 59
     with pytest.raises(ValidationError):
         lease.job("wait", "dev", "build", "--timeout", "soon")
 
@@ -441,8 +441,12 @@ def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
     assert tool("log", {"job": running, "output": page(b"abc")}, name="build", since=0)[2]["action"] == "wait"
     assert tool("log", {"job": ENDED, "output": page(b"abc")}, name="build")[2] is None
     assert tool("wait", [{"job": ENDED}], name="build") == ({"job": ENDED}, 0, dict(action="log", name="build"))
-    late = dict(name="build", state="running")
-    assert tool("wait", name="build", timeout_s=0) == ({"job": late}, 0, dict(action="wait", name="build"))
+    late = dict(name="build", state="unknown")
+    assert tool("wait", name="build", timeout_s=0) == (
+        {"job": late, "reason": "wait_timeout"},
+        0,
+        dict(action="wait", name="build"),
+    )
     refusal = {"reason": "unknown_lease"}
     assert tool("wait", {"refuse": refusal}, name="build") == (refusal, 1, None)
     assert tool("stop", ENDED, name="build")[0] == ENDED and tool("list", {"jobs": []})[0] == {"jobs": []}
@@ -454,7 +458,7 @@ def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
 def test_a_wait_with_a_limit_never_sleeps_past_it(lease):
     lease.clock.monotonic = iter([0, 0, 1, 1, 9, 9, 26, 26, 27]).__next__
     lease.answers = [{"refuse": {"reason": "portal_closed", "error_class": "transient"}}] * 3
-    assert compute_job.tool(lease.manager, "dev", "wait", name="build")[0]["job"]["state"] == "running"
+    assert compute_job.tool(lease.manager, "dev", "wait", name="build")[0]["job"]["state"] == "unknown"
     assert all(pause <= 25 for pause in lease.slept)
 
 
@@ -636,3 +640,10 @@ def test_second_setup_cannot_replace_the_first_script(lease, monkeypatch):
     for data in (b"exit 2", b"exit 0"):
         compute_job.setup(lease.manager, "dev", "same name", data)
     assert sent[0] != sent[1]
+
+
+def test_wait_never_claims_an_unobserved_job_is_running(lease):
+    lease.clock.monotonic = iter([0, 1, 2, 100]).__next__
+    lease.answers = [{"refuse": {"reason": "timeout", "error_class": "transient"}}]
+    found, code = lease.job("wait", "dev", "build", "--timeout", "1m", as_json=True)
+    assert code == 75 and found["state"] == "unknown"
