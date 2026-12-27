@@ -201,7 +201,7 @@ IDLE_TIMEOUT = 180
 
 
 @contextlib.contextmanager
-def progress_deadline(processes, stop=None):
+def progress_deadline(processes, stop=None, *, operation="Copy"):
     stopped = threading.Event()
     deadline = time.monotonic() + IDLE_TIMEOUT
     expired = False
@@ -211,7 +211,7 @@ def progress_deadline(processes, stop=None):
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)
         if expired:
-            raise TimeoutError("Copy stopped making progress")
+            raise TimeoutError(f"{operation} stopped making progress")
         deadline = time.monotonic() + IDLE_TIMEOUT
 
     def watch():
@@ -237,7 +237,7 @@ def progress_deadline(processes, stop=None):
         if stop is not None and stop.is_set() and any(p.returncode for p in processes):
             raise RuntimeError(STOPPED)
         if expired:
-            raise TimeoutError("Copy stopped making progress. Repeat the command to resume.")
+            raise TimeoutError(f"{operation} stopped making progress. Repeat the command to resume.")
 
 
 def show_progress(last):

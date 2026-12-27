@@ -4,7 +4,7 @@
 from collections import Counter
 import hashlib
 import json
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 import os
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ from httpx import TransportError
 from .owner_only import shared
 from .guest_kit import save_collect
 from .save_restore import prepare_restore, sync_directory
-from .compute_checkpoint import check_machine, read_part, run_in_target
+from .compute_checkpoint import _export_route, check_machine, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
 from .compute_unsaved import LOOK, LOOK_S
@@ -35,13 +35,17 @@ def seconds(deadline):
     return left
 
 
-def atomic(path, data, mode=0o600):
+def atomic(path, data, mode=0o600, *, durable=True):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
+            if callable(data):
+                data(out)
+            else:
+                out.write(data)
+            if durable:
+                out.flush()
+                os.fsync(out.fileno())
         os.chmod(name, mode)
         atomic_replace(name, path)
     finally:
@@ -87,23 +91,30 @@ def artifacts(manifest):
                 yield repo[name]
 
 
-def cached(path, size):
+def complete(path, size, *, durable=False):
     if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
-        return None
-    with path.open("rb") as source:
-        value = source.read(size + 1)
-    return value if len(value) == size and hashlib.sha256(value).hexdigest() == path.name else None
+        return False
+    with path.open("r+b" if durable else "rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != path.name:
+            return False
+        if durable:
+            # A resumed block can become a complete object in a later inventory.
+            os.fsync(stream.fileno())
+        return True
 
 
-def download(manifest, directory, fetch, deadline):
-    packed = {}
+def download(manifest, directory, fetch, batch):
+    groups = {}
     if manifest.get("packed"):
-        for i, group in enumerate(save_collect.small_groups(manifest)):
+        for number, group in enumerate(save_collect.small_groups(manifest)):
             length = group[-1][1] + group[-1][2]
             for digest, offset, size in group:
-                packed[digest] = (i, length, offset, size)
-    current = page = None
+                groups[digest] = ("pack-" + str(number), length, offset)
     total = 0
+    requests = {}
+    parts = {}
+    pending = {}
+    inventory = {}
     for item in artifacts(manifest):
         size, digest = item["bytes"], item["sha256"]
         require(
@@ -114,32 +125,56 @@ def download(manifest, directory, fetch, deadline):
         blocks = item["blocks"]
         require(len(blocks) == (size + save_collect.BLOCK - 1) // save_collect.BLOCK, "Invalid block count.")
         require(all(DIGEST.fullmatch(block) for block in blocks), "Invalid block digest.")
-        if cached(directory / digest, size) is not None:
+        if digest in inventory:
+            require(inventory[digest] == (size, blocks), "Conflicting artifact inventory.")
             continue
-        value = bytearray()
-        for block in blocks:
-            seconds(deadline)
-            length = min(save_collect.BLOCK, size - len(value))
-            data = cached(directory / block, length)
-            if data is None:
-                if block in packed:
-                    number, page_size, offset, part_size = packed[block]
-                    if current != number:
-                        page = fetch("pack-" + str(number), page_size)
-                        require(len(page) == page_size, "Incomplete small-file transfer.")
-                        current = number
-                    value_read = page[offset : offset + part_size]
-                else:
-                    value_read = fetch(block, length)
-                data = checked(value_read, length, block)
-                atomic(directory / block, data)
-            value.extend(data)
-        checked(value, size, digest)
-        if blocks != [digest]:
-            atomic(directory / digest, value)
+        inventory[digest] = (size, blocks)
+        if complete(directory / digest, size, durable=True):
+            continue
+        pending[digest] = item
+        for i, block in enumerate(blocks):
+            length = min(save_collect.BLOCK, size - i * save_collect.BLOCK)
+            if complete(directory / block, length):
+                continue
+            name, page_size, offset = groups.get(block, (block, length, 0))
+            requests[name] = page_size
+            parts.setdefault(name, {})[block] = (offset, length)
+
+    with ExitStack() as stack:
+        read = None
+        if requests and batch:
+            try:
+                read = stack.enter_context(batch(requests))
+            except (ConnectionError, BrokenPipeError, FileNotFoundError):
+                # The pinned stream never started. Existing verified transports remain usable.
+                pass
+        for name, size in requests.items():
+            page = read(size) if read else fetch(name, size)
+            require(len(page) == size, "Incomplete save payload.")
+            for block, (offset, length) in parts[name].items():
+                data = checked(page[offset : offset + length], length, block)
+                # Transient blocks are checked again on resume. Only published artifacts
+                # need a durable write before their snapshot can become visible.
+                atomic(directory / block, data, durable=block in pending)
+
+    for digest, item in pending.items():
+        if item["blocks"] == [digest]:
+            continue
+
+        def assemble(out):
+            checksum = hashlib.sha256()
+            for block in item["blocks"]:
+                data = (directory / block).read_bytes()
+                checksum.update(data)
+                out.write(data)
+            require(
+                out.tell() == item["bytes"] and checksum.hexdigest() == digest, "Incomplete or changed save payload."
+            )
+
+        atomic(directory / digest, assemble)
 
 
-def verify_repos(manifest, objects, deadline):
+def verify_repos(manifest, objects):
     for repo in manifest["repositories"]:
         fmt = repo["format"]
         require(fmt in ("sha1", "sha256"), "Invalid Git object format.")
@@ -156,7 +191,7 @@ def verify_repos(manifest, objects, deadline):
                     check=True,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
-                    timeout=seconds(deadline),
+                    timeout=SECONDS,
                 )
 
             git("init", "--bare", "--template=", "--object-format=" + fmt)
@@ -178,16 +213,45 @@ def verify_repos(manifest, objects, deadline):
                     git("cat-file", "-e", tip)
 
 
+@contextmanager
+def save_operation(manager, worker):
+    from .compute_lifecycle import CHECK_WORK
+    from .compute_record import LeaseBusy
+
+    lock = operation(manager, worker, action="saving work")
+    while True:
+        try:
+            lock.acquire()
+            break
+        except LeaseBusy as exc:
+            if (exc.work or {}).get("action") != CHECK_WORK:
+                raise
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def compute_route(row, route):
+    member = row["compute"]
+    return (
+        member.get("ssh")
+        and member.get("routes", {}).get(route, {}).get("ok")
+        and (route == "portal" or "guest_options" in member)
+    )
+
+
 def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False):
     from .errors import BridgeError
 
+    route_reset = _export_route.set(None)
     try:
         worker = resolve_handle(manager, lease)
         dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
         dest.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not dest.is_symlink(), "Choose a private save directory.")
-        deadline = time.monotonic() + SECONDS
-        with FileLock(str(dest / ".save.lock"), timeout=1), operation(manager, worker, action="saving work"):
+        with FileLock(str(dest / ".save.lock"), timeout=1), save_operation(manager, worker):
+            deadline = time.monotonic() + SECONDS
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Save requires a running lease.")
             check_row(manager, worker, row)
@@ -223,7 +287,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
 
             def fetch(name, size):
-                seconds(deadline)
+                deadline = time.monotonic() + SECONDS
                 return read_part(manager, worker, row, remote + "/" + name, size, deadline=deadline)
 
             try:
@@ -232,16 +296,23 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     row,
                     ["python3", "-IB", "-c", program, json.dumps(outputs), str(LOOK_S), worker],
                     timeout_ms=int(seconds(deadline) * 1000),
+                    output_bytes_cap=192 * 1024,
                     deadline=deadline,
                 )
                 require(response.get("exit_code") == 0, "The lease could not finish collecting its work.")
                 receipt = json.loads(response["stdout"])
                 size = receipt["bytes"]
                 require(
-                    type(size) is int and 0 < size <= save_collect.FILE_LIMIT and DIGEST.fullmatch(receipt["sha256"]),
+                    type(size) is int and 0 < size <= 16 * 1024**2 and DIGEST.fullmatch(receipt["sha256"]),
                     "Invalid inventory.",
                 )
-                data = checked(fetch("manifest", size), size, receipt["sha256"])
+                inventory = receipt.get("inventory")
+                require(inventory is None or isinstance(inventory, str), "Invalid inline inventory.")
+                data = checked(
+                    inventory.encode("ascii") if inventory is not None else fetch("manifest", size),
+                    size,
+                    receipt["sha256"],
+                )
                 manifest = json.loads(data)
                 require(manifest["version"] == 1 and isinstance(manifest["skipped"], list), "Invalid inventory format.")
                 for item in manifest["skipped"]:
@@ -261,17 +332,25 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 manifest["credential_policy"] = credential_policy
                 manifest["omissions"] = omissions
                 data = json.dumps(manifest, sort_keys=True).encode()
-                download(manifest, objects, fetch, deadline)
+                from .save_stream import reader
+
+                route = _export_route.get()
+                if route not in ("tailnet", "portal"):
+                    route = next((r for r in ("tailnet", "portal") if compute_route(row, r)), None)
+
+                def batch(requests):
+                    return reader(manager, worker, row, route, remote, requests)
+
+                download(manifest, objects, fetch, batch if route else None)
                 try:
-                    verify_repos(manifest, objects, deadline)
+                    verify_repos(manifest, objects)
                 except subprocess.CalledProcessError as exc:
                     raise ValueError(
                         f"Local Git verification failed (exit {exc.returncode}). Check the source repository with git fsck and the Git version on this PC."
                     ) from exc
                 check_machine(manager, worker, row)
-                seconds(deadline)
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
-                seconds(deadline)
+                deadline = time.monotonic() + SECONDS
                 keep_check = for_retirement and not partial
                 unchanged = run_in_target(
                     manager,
@@ -345,6 +424,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
         if isinstance(exc, BridgeError):
             report["reason"] = exc.code
         return report, 1
+    finally:
+        _export_route.reset(route_reset)
 
 
 def check_before_discard(manager, worker, row):

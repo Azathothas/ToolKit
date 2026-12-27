@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-FILE_LIMIT = 16 * 1024 * 1024
+FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
 BLOCK = 512 * 1024
 
@@ -587,4 +587,7 @@ def prepare(directory, scanner, credentials):
         manifest["packed"] = True
     data = json.dumps(manifest, sort_keys=True).encode()
     (directory / "manifest").write_bytes(data)
-    print(json.dumps(dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())))
+    receipt = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    if len(data) <= 64 * 1024:
+        receipt["inventory"] = data.decode("ascii")
+    print(json.dumps(receipt))

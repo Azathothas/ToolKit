@@ -10,6 +10,7 @@ import secrets
 import tempfile
 import time
 import zipfile
+import zlib
 from contextvars import ContextVar
 
 from . import compute_checkpoint_guest
@@ -156,12 +157,18 @@ def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
                     manager._store(worker, row)
                 try:
                     with ticket(token):
+                        command = argv
+                        if argv[:3] == ["python3", "-IB", "-c"] and len(argv[3]) > 24000:
+                            # Keep the collector inside the Windows CreateProcess command-line limit.
+                            packed = base64.b64encode(zlib.compress(argv[3].encode())).decode()
+                            loader = f"import base64,zlib;exec(zlib.decompress(base64.b64decode('{packed}')))"
+                            command = [*argv[:3], loader, *argv[4:]]
                         result = ssh(
                             manager,
                             worker,
                             row,
                             route,
-                            argv,
+                            command,
                             capture_output=True,
                             timeout=kwargs.get("timeout_ms", 60000) / 1000,
                         )

@@ -25,6 +25,7 @@ def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
     manager = live.m
     row = manager.record(HANDLE)
     row["compute"]["alias"] = "work"
+    row["compute"]["routes"] = {}
     if request.param == "guest":
         row["compute"]["guest_options"] = {}
     else:
@@ -756,15 +757,15 @@ def test_change_during_download_blocks_retirement(machine, live, monkeypatch, ca
 
 def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
     repo = repository(machine.work / "project")
-    read = compute_save.read_part
+    run = compute_save.run_in_target
 
     def commit(*args, **kwargs):
-        data = read(*args, **kwargs)
-        if args[3].endswith("/manifest"):
+        data = run(*args, **kwargs)
+        if len(args[2]) > 3 and "def prepare(" in args[2][3]:
             git(repo, "commit", "--allow-empty", "-qm", "after collection")
         return data
 
-    monkeypatch.setattr(compute_save, "read_part", commit)
+    monkeypatch.setattr(compute_save, "run_in_target", commit)
     code, receipt = machine.save()
     assert code == 1 and "changed after collection" in receipt["detail"]
     assert not (machine.dest / "manifest.json").exists()
