@@ -833,3 +833,26 @@ def test_small_decoder_results_have_an_entry_limit(monkeypatch):
     for data in (b"first", b"second", b"third"):
         documents.inspect_media(data, "audio/wav", convert=True, cache_scope="scope")
     assert len(documents._KNOWN_PAGES) == 2
+
+
+def test_simultaneous_replays_decode_a_shared_picture_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge import documents
+
+    calls = []
+    start = threading.Barrier(2)
+
+    def decode(*args, **kwargs):
+        calls.append(1)
+        time.sleep(0.1)
+        return SimpleNamespace(returncode=0, stdout=b'{"pixels": 9}')
+
+    def inspect(_):
+        start.wait(timeout=5)
+        return documents.inspect_media(b"picture", "image/png", convert=True, cache_scope="scope")
+
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    monkeypatch.setattr(documents.subprocess, "run", decode)
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(inspect, range(2))) == [{"pixels": 9}] * 2
+    assert len(calls) == 1

@@ -15,6 +15,7 @@ import threading
 import time
 import wave
 from collections import OrderedDict
+from concurrent.futures import Future
 from contextvars import ContextVar
 from fractions import Fraction
 from pathlib import Path
@@ -51,6 +52,7 @@ _TIMEOUT = 15
 _SLOTS = threading.BoundedSemaphore(2)
 _DECODERS = {}
 _DECODER_LOCK = threading.Lock()
+_PENDING: dict[tuple, Future] = {}
 # Several workers send pictures at the same moment, and each one takes a decoder for well under a second.
 DECODER_QUEUE_S = 10
 # A client sends its whole history each time. The verdict on a picture stays the same, so it needs one decoder run.
@@ -349,8 +351,6 @@ def _worker():
 
 
 def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) -> dict:
-    from .registry import process as bridge_env
-
     scope = image_cache_scope.get() if cache_scope is None else cache_scope
     asked = (scope, mime, convert, hashlib.sha256(data).digest()) if scope is not None else None
     picture = asked if mime.startswith("image/") else None
@@ -358,10 +358,42 @@ def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) ->
         if known := _KNOWN_IMAGES.get(picture):
             _KNOWN_IMAGES.move_to_end(picture)
             return dict(known)
-        if pages := _KNOWN_PAGES.get(asked):
+        pages = _KNOWN_PAGES.get(asked)
+        pending = _PENDING.get(asked)
+        if pages is not None:
             _KNOWN_PAGES.move_to_end(asked)
-    if pages:
+        elif asked is not None and pending is None:
+            _PENDING[asked] = Future()
+    if pages is not None:
         return json.loads(pages)
+    if pending is not None:
+        return json.loads(pending.result())
+    try:
+        info, payload = _run_decoder(data, mime, convert)
+        with _DECODER_LOCK:
+            if picture:
+                _KNOWN_IMAGES[picture] = dict(info)
+                while len(_KNOWN_IMAGES) > MAX_KNOWN_IMAGES:
+                    _KNOWN_IMAGES.popitem(last=False)
+            elif asked and len(payload) <= MAX_KNOWN_PAGE_BYTES:
+                _KNOWN_PAGES[asked] = payload
+                while (
+                    len(_KNOWN_PAGES) > MAX_KNOWN_PAGES or sum(map(len, _KNOWN_PAGES.values())) > MAX_KNOWN_PAGE_BYTES
+                ):
+                    _KNOWN_PAGES.popitem(last=False)
+            if asked is not None:
+                _PENDING.pop(asked).set_result(payload)
+        return info
+    except BaseException as exc:
+        if asked is not None:
+            with _DECODER_LOCK:
+                _PENDING.pop(asked).set_exception(exc)
+        raise
+
+
+def _run_decoder(data, mime, convert):
+    from .registry import process as bridge_env
+
     ticket = object()
     if not _SLOTS.acquire(timeout=min(_TIMEOUT, DECODER_QUEUE_S)):
         error = MediaError("Media decoder busy.", code="media_busy", status_code=429)
@@ -390,21 +422,7 @@ def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) ->
         if child.returncode == 2:
             raise MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
         if child.returncode == 0:
-            info = json.loads(child.stdout)
-            if picture:
-                with _DECODER_LOCK:
-                    _KNOWN_IMAGES[picture] = dict(info)
-                    while len(_KNOWN_IMAGES) > MAX_KNOWN_IMAGES:
-                        _KNOWN_IMAGES.popitem(last=False)
-            elif asked and len(child.stdout) <= MAX_KNOWN_PAGE_BYTES:
-                with _DECODER_LOCK:
-                    _KNOWN_PAGES[asked] = child.stdout
-                    while (
-                        len(_KNOWN_PAGES) > MAX_KNOWN_PAGES
-                        or sum(map(len, _KNOWN_PAGES.values())) > MAX_KNOWN_PAGE_BYTES
-                    ):
-                        _KNOWN_PAGES.popitem(last=False)
-            return info
+            return json.loads(child.stdout), child.stdout
     except subprocess.TimeoutExpired:
         raise MediaError("Media decoder timed out.", code="media_timeout", status_code=413) from None
     except (OSError, ValueError):
