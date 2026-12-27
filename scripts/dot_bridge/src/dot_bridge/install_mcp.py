@@ -313,8 +313,6 @@ def build_mcp_server_entry(
         raise ValidationError("Expected tool_set workers, full or compute.")
     args.extend(_tool_set_args(tool_set))
     if profiles is not None:
-        if tool_set == "compute":
-            raise ValidationError("compute_* and env_* require a single-profile server.")
         args.extend(["--profiles", profiles])
         if profile_config:
             args.extend(["--config", str(profile_config.resolve())])

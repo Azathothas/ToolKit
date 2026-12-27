@@ -212,7 +212,8 @@ def test_a_missing_sign_in_leaves_other_profiles_usable(tmp_path):
         server.close()
 
 
-def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("tool_set", "create_tool"), [(None, "worker_spawn"), ("compute", "compute_up")])
+def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch, tool_set, create_tool):
     import io
     import json
     import sys
@@ -230,7 +231,8 @@ def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch):
     )
     home = tmp_path / "client"
     home.mkdir()
-    assert main(["--config", str(config), "--codex-home", str(home), "install-mcp", "--profiles", "a,b"]) == 0
+    flags = ["--tool-set", tool_set] if tool_set else []
+    assert main(["--config", str(config), "--codex-home", str(home), "install-mcp", "--profiles", "a,b", *flags]) == 0
 
     def entry():
         return tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["dot_bridge"]["args"]
@@ -241,14 +243,14 @@ def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch):
     assert entry() == argv
 
     ctx = resolve_profile(codex_home=home, config_path=config)
-    preview = install_claude(ctx, "claude-desktop", tmp_path / "desktop", "user", None, False, True, profiles="a,b")
+    preview = install_claude(ctx, "claude-desktop", tmp_path / "desktop", "user", tool_set, False, True, profiles="a,b")
     assert preview["entry"]["args"][-len(argv) :] == argv
     output = io.StringIO()
     monkeypatch.setattr(sys, "stdout", output)
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"id":1,"method":"tools/list"}\n'))
     assert main(argv) == 0
     listing = json.loads(output.getvalue())["result"]["tools"]
-    spawn = next(t for t in listing if t["name"] == "worker_spawn")
+    spawn = next(t for t in listing if t["name"] == create_tool)
     assert spawn["inputSchema"]["properties"]["profile"]["enum"] == ["auto", "a", "b"]
     assert not (tmp_path / "one").exists() and not (tmp_path / "two").exists()
 
@@ -395,7 +397,7 @@ def test_retry_after_lost_admission_reply_stays_on_first_home(tmp_path, monkeypa
         server.close()
 
 
-def test_full_tool_set_scopes_dot_tools_and_explains_deferred_leases(tmp_path):
+def test_full_tool_set_scopes_dot_tools_and_exposes_profile_leases(tmp_path):
     from unittest.mock import Mock
     from test_fix_f import codex_bundle
 
@@ -411,10 +413,9 @@ def test_full_tool_set_scopes_dot_tools_and_explains_deferred_leases(tmp_path):
     server._client_factory = clients
     try:
         specs = {t["name"]: t for t in server._handle_tools_list()["tools"]}
-        assert not any(name.startswith(("compute_", "env_")) for name in specs)
-        assert "single-profile" in specs["bridge_capabilities"]["description"]
-        response = server.handle_message({"id": 4, "method": "tools/call", "params": {"name": "env_start"}})
-        assert "single-profile" in response["error"]["message"]
+        for name in ("compute_up", "env_start"):
+            assert specs[name]["inputSchema"]["properties"]["profile"]["default"] == "auto"
+        assert specs["compute_down"]["inputSchema"]["properties"]["profile"]["enum"] == ["p0", "p1"]
         server.handle_message(
             {"id": 5, "method": "tools/call", "params": {"name": "dot_list", "arguments": {"profile": "p1"}}}
         )

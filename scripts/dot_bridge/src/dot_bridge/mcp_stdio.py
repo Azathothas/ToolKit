@@ -600,10 +600,6 @@ class McpDispatcher:
         self._init_params = {}
         self._client_roots = None
         if self.profiles:
-            if tool_set == "compute":
-                raise ValidationError(
-                    "compute_* and env_* require a single profile. Use --tool-set workers with --profiles."
-                )
             profile_ctx = next(iter(self.profiles.values()))
         self.team = None
         self._team_lock = threading.Lock()
@@ -1113,8 +1109,6 @@ class McpDispatcher:
         if name == "dot_supervise" and not self._supervise_enabled(profile_override):
             raise ValidationError("Unknown tool: 'dot_supervise'")
         if not isinstance(name, str) or name not in self._tools:
-            if self.profiles and isinstance(name, str) and name.startswith(("compute_", "env_")):
-                raise ValidationError("compute_* and env_* require a single-profile server.")
             from .new_names import tool_hint
 
             raise ValidationError(f"Unknown tool: {name!r}." + tool_hint(name))
@@ -1231,6 +1225,10 @@ class McpDispatcher:
                 )
             if self.profiles and is_worker_tool(name):
                 data = self.router.call(name, arguments, ctx, spec.handler)
+            elif self.profiles and name.startswith(("compute_", "env_")):
+                from . import mcp_profile_leases
+
+                data = mcp_profile_leases.call(self, name, arguments, ctx, spec.handler)
             elif self.profiles and name.startswith("dot_") and "profile" in arguments:
                 arguments = arguments.copy()
                 ctx.profile_ctx = self.profiles[arguments.pop("profile")]
@@ -2560,7 +2558,7 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
         manager = lease.manager
         return open_target(manager.home, manager.backend, manager.asb, worker=worker, owner=lease.owner)
     elif worker and not args.get("target"):
-        if dispatcher.team is None:
+        if dispatcher.tool_set == "compute":
             # R2: tool set compute has no worker_* workers; only env_start handles and targets resolve.
             raise ValidationError("In tool set compute, worker takes an env_start handle (env-...) or use target.")
         from .dots_workers import worker_key
@@ -2777,7 +2775,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 owner=dispatcher._env_owner(ctx),
                 pending_only=True,
                 setup_owner=dispatcher._agent_team(ctx).session
-                if record.get("setup_owner") and dispatcher.team is not None  # R2: tool set compute has no team
+                if record.get("setup_owner") and dispatcher.tool_set != "compute"  # R2: tool set compute has no team
                 else None,
             )
         result = lease.manager.stop(worker, owner=lease.owner)

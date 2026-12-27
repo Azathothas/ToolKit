@@ -609,6 +609,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             m,
             resume=resume,
             session_bound=True,
+            **({"profile_routing": True} if dispatcher.profiles else {}),
             config_name=args.get("compute_configuration"),
             name=args.get("name"),
             net=args.get("net"),

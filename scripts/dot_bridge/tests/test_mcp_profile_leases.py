@@ -16,3 +16,334 @@ def test_remembered_compute_handle_is_visible_only_in_its_home(tmp_path):
         assert HANDLE not in mcp_compute.visible_leases(server, first)
     finally:
         server.close()
+
+
+def put_lease(home, handle, alias):
+    from dot_bridge.env_access import Environments
+
+    manager = Environments(home, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    manager._store(handle, dict(mode="draft", compute={"guest_options": {"alias": alias}, "session_bound": False}))
+    return manager
+
+
+def publication(home, name):
+    import json
+
+    root = home / ".dot_bridge"
+    root.mkdir(exist_ok=True)
+    (root / "cloud-readiness.json").write_text(
+        json.dumps({"account": "offline", "publications": {"cfg": {"name": name}}})
+    )
+
+
+def test_compute_mutations_resolve_the_home_after_restart(tmp_path, monkeypatch):
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    server, made = multi(tmp_path, 4, tool_set="compute")
+    homes = [p.codex_home for p in server.profiles.values()]
+    other = "env-" + "2" * 32
+    left = put_lease(homes[1], HANDLE, "shared")
+    right = put_lease(homes[2], other, "shared")
+    put_lease(homes[3], other, "last")
+    server.close()
+    server, made = multi(tmp_path, 4, tool_set="compute")
+    original = right.path.read_bytes()
+    touched = []
+
+    def effect(manager, lease, *args, **kwargs):
+        touched.append((manager.home, lease))
+        return {"ok": True}, 0
+
+    for method in ("extend", "down", "reap"):
+        monkeypatch.setattr(compute_calls, method, effect)
+
+    try:
+        for action, args in (("down", {}), ("extend", {"ttl": "1h"}), ("reap", {})):
+            tool = "compute_" + action
+            for name in ("shared.dbr", other):
+                out, failed = call(server, tool, lease=name, **args)
+                assert failed and "Supply profile" in out["error"], out
+            before = len(touched)
+            out, failed = call(server, tool, lease=HANDLE, **args)
+            assert not failed and out["profile"] == "p1"
+            assert touched[before:] == [(left.home, HANDLE)]
+            out, failed = call(server, tool, profile="p1", lease=HANDLE, **args)
+            assert not failed and out["profile"] == "p1"
+        out, failed = call(server, "compute_reap")
+        assert failed and "profile" in out["error"]
+        out, failed = call(server, "compute_reap", profile="p1")
+        assert not failed and touched[-1] == (left.home, None)
+        assert set(made) == {"p1"} and all(home == left.home for home, _ in touched)
+        assert right.path.read_bytes() == original
+    finally:
+        server.close()
+
+
+def test_list_preserves_rows_when_one_profile_is_signed_out(tmp_path, monkeypatch):
+    from dot_bridge import compute_calls
+    from dot_bridge.errors import SignInMissing
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 4, tool_set="compute")
+
+    def inventory(manager, *, offline):
+        if manager.home.name == "p2":
+            raise SignInMissing("signed out")
+        assert offline
+        return {"resources": [{"kind": "configuration", "name": "same"}]}, 0
+
+    monkeypatch.setattr(compute_calls, "inventory", inventory)
+    try:
+        rows, failed = call(server, "compute_list", offline=True)
+        assert not failed and rows["profile_errors"] == {"p2": "auth_error"}
+        assert rows["count"] == 3 and [r["profile"] for r in rows["resources"]] == ["p0", "p1", "p3"]
+        part, failed = call(server, "compute_list", profile="p1", offline=True)
+        assert not failed and part["resources"][0]["profile"] == "p1"
+    finally:
+        server.close()
+
+
+def test_auto_uses_free_requested_configuration_and_stops_after_uncertain_start(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from test_mcp_compute import call
+    from test_fix29_m4b import typed
+    from dot_bridge import compute_calls, dot_limits
+    from dot_bridge.cloud_worker_env import COMPUTE_CONFIG_NAME
+    from dot_bridge.container_lock import ContainerLock
+
+    server, made = multi(tmp_path, 4, tool_set="full")
+    homes = [p.codex_home for p in server.profiles.values()]
+    for home in homes[:3]:
+        write_auth_json(home, user_id=home.name)
+        publication(home, COMPUTE_CONFIG_NAME)
+    dot_limits.remember_worker(homes[0], typed("Try again in 10 minutes."))
+    root = homes[1] / ".dot_bridge" / "compute" / "offline"
+    ContainerLock.compute(root, "cfg").note_refused(300)
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home.name)
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", start)
+    try:
+        out, failed = call(server, "compute_up", compute_configuration=COMPUTE_CONFIG_NAME)
+        assert not failed and out["profile"] == "p2" and attempts == made == ["p2"], out
+        write_auth_json(homes[3], user_id="p3")
+
+        def uncertain(manager, **kwargs):
+            attempts.append(manager.home.name)
+            return {"schema": "compute/1", "state": "pending", "handle": HANDLE, "reason": "lease_busy"}, 1
+
+        monkeypatch.setattr(compute_calls, "up", uncertain)
+        out, failed = call(server, "compute_up")
+        assert failed and out["profile"] == "p2" and attempts == ["p2", "p2"], out
+    finally:
+        server.close()
+
+
+def test_env_start_routes_draft_then_handle_and_release_receipt(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from test_mcp_compute import call, Compute, make_bundle
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    upstream = {label: Compute() for label in server.profiles}
+    server._client_factory = lambda p: make_bundle(upstream[p.name])
+    write_auth_json(server.profiles["p1"].codex_home, user_id="p1")
+    try:
+        started, failed = call(server, "env_start", draft=True)
+        assert not failed and started["profile"] == "p1", started
+        handle = started["worker"]
+        ran, failed = call(server, "env_exec", worker=handle, argv=["uname", "-a"])
+        assert not failed and ran["profile"] == "p1", ran
+        stopped, failed = call(server, "env_stop", worker=handle)
+        assert not failed and stopped["profile"] == "p1"
+        released, failed = call(server, "env_status", worker=handle)
+        assert not failed and released["profile"] == "p1" and released["status"] == "released"
+        assert not upstream["p0"].discards and upstream["p1"].discards == ["owned"]
+    finally:
+        server.close()
+
+
+def test_compute_admission_tries_each_free_profile_once(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge.compute_errors import ConfirmedRefusal
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 4, tool_set="compute")
+    for p in server.profiles.values():
+        write_auth_json(p.codex_home, user_id=p.name)
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home.name)
+        if manager.home.name in ("p0", "p1"):
+            raise ConfirmedRefusal("Held", code="compute_slot_held")
+        raise BridgeError("No admission reply", code="upstream_unavailable")
+
+    monkeypatch.setattr(Environments, "start", start)
+    try:
+        out, failed = call(server, "compute_up", plain=True)
+        assert failed and out["profile"] == "p2" and out["code"] == "upstream_unavailable", out
+        assert attempts == ["p0", "p1", "p2"]
+    finally:
+        server.close()
+
+
+def test_env_refusal_before_admission_moves_to_next_account(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import CloudEnvBusyError
+    from test_mcp_compute import call, Compute, make_bundle
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    upstream = {label: Compute() for label in server.profiles}
+    server._client_factory = lambda p: make_bundle(upstream[p.name])
+    for p in server.profiles.values():
+        write_auth_json(p.codex_home, user_id=p.name)
+    claim = Environments._claim
+    attempts = []
+
+    def take(manager, *args):
+        attempts.append(manager.home.name)
+        if manager.home.name == "p0":
+            raise CloudEnvBusyError("Reservation lost")
+        return claim(manager, *args)
+
+    monkeypatch.setattr(Environments, "_claim", take)
+    try:
+        started, failed = call(server, "env_start", draft=True)
+        assert not failed and started["profile"] == "p1", started
+        assert attempts == ["p0", "p1"]
+    finally:
+        server.close()
+    assert not upstream["p0"].discards and upstream["p1"].discards == ["owned"]
+
+
+def test_duplicate_env_handles_adopt_and_stop_only_in_named_account(tmp_path, monkeypatch):
+    from dot_bridge import env_access
+    from test_mcp_compute import call, Compute, make_bundle
+
+    server, _ = multi(tmp_path, 2, tool_set="full")
+    upstream = {label: Compute() for label in server.profiles}
+    server._client_factory = lambda p: make_bundle(upstream[p.name])
+    monkeypatch.setattr(env_access, "secrets", SimpleNamespace(token_hex=lambda size: "1" * (size * 2)))
+    managers = {}
+    try:
+        for label, p in server.profiles.items():
+            b = make_bundle(upstream[label])
+            manager = managers[label] = env_access.Environments(p.codex_home, b.backend, b.asb)
+            assert manager.start(draft=True, transferable=True)["worker"] == HANDLE
+        out, failed = call(server, "env_start", adopt_worker=HANDLE)
+        assert failed and "Supply profile" in out["error"]
+        for label in managers:
+            out, failed = call(server, "env_start", adopt_worker=HANDLE, profile=label)
+            assert not failed and out["adopted"] and out["profile"] == label
+        out, failed = call(server, "env_stop", worker=HANDLE)
+        assert failed and "Supply profile" in out["error"]
+        out, failed = call(server, "env_stop", worker=HANDLE, profile="p0")
+        assert not failed and out["profile"] == "p0"
+        assert managers["p1"].record(HANDLE)["state"] == "running" and not upstream["p1"].discards
+        out, failed = call(server, "env_status", worker=HANDLE, profile="p1")
+        assert not failed and out["profile"] == "p1"
+    finally:
+        server.close()
+    assert all(s.discards == ["owned"] for s in upstream.values())
+
+
+def test_single_home_compute_and_full_discovery_bytes(tmp_path):
+    import hashlib
+    from dot_bridge.mcp_stdio import McpDispatcher, _wire_json
+    from dot_bridge.profiles import ProfileContext
+
+    # Measured over the wire from the branch before enabling profile leases.
+    for tool_set, digest in (
+        ("compute", "a2a0d051616993b4bab8471d43613a7a5a6d03c25bd840636e702fcda602336b"),
+        ("full", "877a70bda9ec9739d4526d6180f7d96870ff655c92b0b0360ca360cd02491191"),
+    ):
+        server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)
+        try:
+            assert hashlib.sha256(_wire_json(server._handle_tools_list()).encode()).hexdigest() == digest
+        finally:
+            server.close()
+
+
+def test_simultaneous_starts_and_named_retry_after_restart(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    for p in server.profiles.values():
+        write_auth_json(p.codex_home, user_id=p.name)
+    started = Barrier(2)
+
+    def start(manager, **kw):
+        started.wait(5)
+        put_lease(manager.home, HANDLE, kw["name"])
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", start)
+
+    def create(request_id):
+        return server.handle_message(
+            {
+                "id": request_id,
+                "method": "tools/call",
+                "params": {"name": "compute_up", "arguments": {"name": "left" if request_id == 1 else "right"}},
+            }
+        )["result"]["structuredContent"]
+
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            a, b = pool.map(create, (1, 2))
+        assert {a["profile"], b["profile"]} == set(server.profiles) and a["handle"] == b["handle"] == HANDLE
+    finally:
+        server.close()
+    server, made = multi(tmp_path, 2, tool_set="compute")
+
+    def resume(manager, **kw):
+        assert kw["resume"] == HANDLE
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", resume)
+    try:
+        out, failed = call(server, "compute_up", resume="right.dbr")
+        assert not failed and made == [b["profile"]] and out["profile"] == b["profile"]
+    finally:
+        server.close()
+
+
+def test_env_status_routes_worker_name_key_and_prefix(tmp_path, monkeypatch):
+    from dot_bridge import env_access
+    from dot_bridge.dots_workers import worker_key
+    from dot_bridge.worker_plane import key_hash
+    from test_mcp_compute import call
+    from test_mcp_profiles import invoke, settle
+
+    server, _ = multi(tmp_path, 2, tool_set="full")
+    try:
+        invoke(server, "spawn", name="sample", profile="p1", backend="codex", prompt="test")
+        settle(server)
+        team = next(iter(server._http_teams.values()))
+        row = team._load(team._path("sample"))
+        key = worker_key(row, row["helpers"][0])
+        reached = []
+
+        def open_target(home, backend, asb, *, worker, target):
+            reached.append((home.name, worker))
+            return SimpleNamespace(status=lambda: {"phase": "running", "status": "connected"}, info=lambda: {})
+
+        monkeypatch.setattr(env_access, "open_target", open_target)
+        for selector in ("sample", key, key_hash(key)[:8]):
+            out, failed = call(server, "env_status", worker=selector)
+            assert not failed and out["profile"] == "p1", out
+        assert reached == [("p1", key)] * 3
+    finally:
+        server.close()

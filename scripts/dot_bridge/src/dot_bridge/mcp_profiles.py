@@ -67,22 +67,21 @@ class ProfileRouter:
         self.last_used = dict.fromkeys(profiles, 0)
         self.starting = dict.fromkeys(profiles, 0)
         self.inspected = set()
+        self.creating_leases = set()
 
     def tools(self, specs):
         listing = {}
         for name, spec in specs.items():
-            if name.startswith(("env_", "compute_")):
-                continue
             if name == "bridge_capabilities":
-                spec = replace(
-                    spec,
-                    description=spec.description
-                    + " Profiles report local capacity. compute_* and env_* require a single-profile server.",
-                )
-            elif agent_spec.is_worker_tool(name):
+                spec = replace(spec, description=spec.description + " Profiles report local capacity.")
+            elif agent_spec.is_worker_tool(name) or name.startswith(("env_", "compute_")):
                 selector = dict(type="string", enum=list(self.profiles))
-                if name == "worker_spawn":
+                if name in ("worker_spawn", "env_start", "compute_up"):
                     selector.update(enum=["auto", *self.profiles], default="auto")
+                if name == "compute_reap":
+                    selector["description"] = "Required for profile-wide reap."
+                elif name.startswith("env_") and name not in ("env_start", "env_stop"):
+                    selector["description"] = "Required without a worker in a multi-account server."
                 spec = replace(spec, properties={**spec.properties, "profile": selector})
             elif "profile" in spec.properties:
                 spec = replace(

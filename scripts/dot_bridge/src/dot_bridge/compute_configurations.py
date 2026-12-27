@@ -57,13 +57,13 @@ def published(manager):
     return {name: names[name] for name in sorted(names, key=number)}
 
 
-def free(manager, names, blocked):
+def free(manager, names, blocked, *, root=None):
     """The names without a lease, a reservation or a pause on this PC. An expired lease counts as free: the start ends
     it first."""
     from .compute_draft import grant_ended
     from .container_lock import ContainerLock, compute_root
 
-    root = compute_root(manager.home, manager.asb)
+    root = root or compute_root(manager.home, manager.asb)
     rows = manager.records(errors={})
     found = []
     for name, ident in names.items():
