@@ -39,6 +39,8 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 A prepared remote MCP plan keeps a copy of its skill for later transfers. If a plan saved by an older release fails skill verification after an update, rerun its `remote-mcp --prepare` command and use the new transfer and setup steps.
 
+Doctor checks the configured MCP executable at its saved path. A different installation can serve that profile. To probe its protocol, run that installation’s `doctor --probe-mcp`.
+
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps

@@ -196,7 +196,14 @@ def inspect_server(
     """Distinguish configuration, executable discovery and a real protocol handshake."""
     command = entry.get("command")
     args = entry.get("args")
-    resolved = shutil.which(command) if isinstance(command, str) and command else None
+    resolved = None
+    if isinstance(command, str) and command:
+        path = Path(command)
+        if path.is_absolute():
+            if path.is_file() and os.access(path, os.X_OK):
+                resolved = command
+        else:
+            resolved = shutil.which(command)
     status = {
         "command": command,
         "command_resolves": bool(resolved),

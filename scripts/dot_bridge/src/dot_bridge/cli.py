@@ -2527,7 +2527,11 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
                 if mcp_status.get("effort_error"):
                     issues.append(mcp_status["effort_error"])
                 if mcp_status["reachable"] is False:
-                    issues.append(f"MCP launcher {mcp_status['command']!r} unavailable. Run dot_bridge install-mcp.")
+                    if not mcp_status["command_resolves"]:
+                        reason = f"MCP launcher {mcp_status['command']} unavailable."
+                    else:
+                        reason = mcp_status.get("probe_skipped") or "The MCP launcher failed its protocol check."
+                    issues.append(f"{reason} Run dot_bridge install-mcp.")
                 mcp_status["has_codex_home_arg"] = "--codex-home" in (entry.get("args") or [])
                 mcp_status["has_env_vars_codex_home"] = "CODEX_HOME" in (entry.get("env_vars") or [])
                 if missing := mcp_status.get("missing_generated_env_vars"):
@@ -2578,7 +2582,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     checks["hosts"] = {"codex": mcp_status, **hosts}
     for host, details in checks["hosts"].items():
         if details.get("different_install"):
-            advisories.append(f"{host} MCP points to a different install. Run {details['repair']}.")
+            advisories.append(f"{host} MCP points to a different installation at {details['command']}.")
     advisories.extend(skill_advisories(checks["hosts"]))
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status

@@ -275,3 +275,20 @@ def test_the_parameters_that_go_wrong_are_described():
 def test_dispatch_still_checks_what_the_list_leaves_out(server):
     for args in ({"name": "not a name"}, {"name": "one", "turn": 0}, {"name": "one", "expected_files": []}):
         assert call(server, "result", **args)[1]
+
+
+def test_doctor_checks_absolute_launcher_without_a_path_search(tmp_path, monkeypatch, capsys):
+    from dot_bridge import install_mcp
+
+    other = tmp_path / "second installation" / "dot_bridge.exe"
+    other.parent.mkdir()
+    other.touch(mode=0o755)
+    entry = install_mcp.build_mcp_server_entry(tmp_path, command=str(other))
+    monkeypatch.setattr(install_mcp.shutil, "which", lambda *a, **k: None)
+    report = install_mcp.inspect_server(entry, tmp_path, probe=True)
+    assert report["command_resolves"] and report["different_install"] and report["reachable"] is None
+    assert report["probe_skipped"]
+    missing = r"C:\missing folder\dot_bridge.exe"
+    (tmp_path / "config.toml").write_text("[mcp_servers.dot_bridge]\ncommand = " + json.dumps(missing))
+    cli.main(["--codex-home", str(tmp_path), "doctor", "--local-only", "--json"])
+    assert any(missing in issue for issue in json.loads(capsys.readouterr().out)["issues"])
