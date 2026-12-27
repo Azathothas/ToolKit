@@ -688,3 +688,72 @@ def test_bundled_receiver_refuses_linked_destination_parent(folders):
     with relay() as (_, grant), pytest.raises(OSError):
         run_pair(item, link / "output", grant)
     assert list(other.iterdir()) == []
+
+
+@pytest.fixture
+def many(tmp_path, monkeypatch, capsys):
+    """`compute copy` with stand-ins for the routes and for each transfer. `fate` says what happens to a path."""
+    from types import SimpleNamespace
+
+    this = SimpleNamespace(fate={}, ran=[], most=0, now=0)
+
+    @contextlib.contextmanager
+    def routes(manager):
+        yield (lambda end: [end.kind, end.path]), ["forward"]
+
+    def transfer(ends, commands, forward, grant, streams, show):
+        path = ends[1].path
+        this.ran.append(path)
+        this.now += 1
+        this.most = max(this.most, this.now)
+        time.sleep(0.05)
+        this.now -= 1
+        fate = this.fate.get(path)
+        if fate == "breaks":
+            raise copy.TransferError("cut", [75, 75])
+        if fate:
+            raise OSError(fate)
+        show({"bytes": 5, "total": 5, "rate": 1})
+        return {"bytes": 5, "total": 5, "sent": 5, "rate": 1}
+
+    monkeypatch.setattr(copy, "routes", routes)
+    monkeypatch.setattr(copy, "transfer", transfer)
+    monkeypatch.setattr(copy, "pairing", lambda streams: contextlib.nullcontext({}))
+    monkeypatch.setattr(copy, "time", SimpleNamespace(sleep=lambda seconds: None, monotonic=time.monotonic))
+
+    def run(*words):
+        args = _build_parser().parse_args(["compute", "copy", *words])
+        report, code = copy.command(None, args)
+        return report, code, capsys.readouterr().err
+
+    this.run = run
+    return this
+
+
+def test_one_source_goes_to_many_places_and_only_so_many_at_once(many):
+    places = [f"m{n}:/data" for n in range(9)]
+    report, code, err = many.run("./src", places[0], *(w for p in places[1:] for w in ("--to", p)), "--json")
+    assert code == 0 and [r["destination"] for r in report["receivers"]] == places
+    assert all(r["exit_code"] == 0 and r["bytes"] == 5 for r in report["receivers"])
+    assert len(many.ran) == 9 and 1 < many.most <= copy.SIDE_BY_SIDE
+    assert err.count("complete.") == 9 and "0 to go" in err
+
+
+def test_one_that_fails_stops_nobody_and_the_command_for_the_rest_is_named(many):
+    many.fate = {"/full": "No space left on device", "/cut": "breaks"}
+    report, code, err = many.run("lease:/a b", "one:/ok", "--to", "two:/full", "--to", "three:/cut", "--to", "four:/ok")
+    assert (report, code) == (None, 1) and many.ran.count("/cut") == 3 and many.ran.count("/ok") == 2
+    assert "two:/full: FAILED: No space left" in err and "2 of 4 are complete" in err
+    last = err.strip().splitlines()[-1]
+    assert last.endswith(copy.command_text(["compute", "copy", "lease:/a b", "two:/full", "--to", "three:/cut"]))
+    many.fate = {"/cut": "breaks"}
+    assert many.run("lease:/a", "one:/ok", "--to", "three:/cut")[1] == 75  # Only broken connections: a repeat can help.
+
+
+def test_a_place_is_named_once_and_one_end_is_a_lease(many):
+    from dot_bridge.errors import ValidationError
+
+    for words in (("one:/x", "two:/y", "--to", "two:/y"), ("./x", "one:/y", "--to", "./z")):
+        with pytest.raises(ValidationError):
+            many.run(*words)
+    assert not many.ran

@@ -757,6 +757,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     copy_parser.add_argument("source", metavar="SRC")
     copy_parser.add_argument("destination", metavar="DST")
+    copy_parser.add_argument(
+        "--to", action="append", metavar="DST", help="Copy to this place too. Repeat it. Up to four copies run at once."
+    )
     copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=8)
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",

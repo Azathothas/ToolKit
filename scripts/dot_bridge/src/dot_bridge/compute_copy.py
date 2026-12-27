@@ -14,11 +14,13 @@ import tempfile
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
+from .compute_session import command_text
 from .errors import ValidationError
 from .rendezvous import rdvlib
 
@@ -199,7 +201,16 @@ def progress_deadline(processes):
             raise TimeoutError("Copy stopped making progress. Repeat the command to resume.")
 
 
-def transfer(ends, commands, forward, grant, streams):
+def show_progress(last):
+    print(
+        f"\rcopy {last['bytes']}/{last['total']} bytes  {last['rate'] / 1e6:.1f} MB/s",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def transfer(ends, commands, forward, grant, streams, show=show_progress):
     server = next(i for i, e in enumerate(ends) if e.kind == "lease")
     secret = secrets.token_hex(32)
     payload = bundle(grant is not None)
@@ -250,13 +261,8 @@ def transfer(ends, commands, forward, grant, streams):
         for line in processes[1].stdout:
             last = json.loads(line)
             progress()
-            print(
-                f"\rcopy {last['bytes']}/{last['total']} bytes  {last['rate'] / 1e6:.1f} MB/s",
-                end="",
-                file=sys.stderr,
-                flush=True,
-            )
-        if last:
+            show(last)
+        if last and show is show_progress:
             print(file=sys.stderr)
         if (
             processes[1].wait()
@@ -276,56 +282,118 @@ def transfer(ends, commands, forward, grant, streams):
         return last
 
 
+SIDE_BY_SIDE = 4
+
+
+@contextlib.contextmanager
+def routes(manager):
+    """What reaches the ends: `argv(end)` starts the program there, `forward` carries a local end into a lease."""
+    with tempfile.TemporaryDirectory() as directory:
+        conf = Path(directory) / "config"
+        compute_session.write_ssh_names(manager.home, manager.records())
+        conf.write_text(compute_session.ssh_config(manager.home), encoding="utf-8")
+        ssh = compute_keys.binary("ssh")
+        forward = [ssh, "-F", str(conf), "-T", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
+        launch = shlex.join(["python3", "-IB", "-c", BOOT])
+        options = [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "ControlPath=none",
+            "ControlMaster=no",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ServerAliveInterval=20",
+            "ServerAliveCountMax=3",
+            "ConnectTimeout=30",
+        ]
+
+        def argv(end):
+            if end.kind == "local":
+                return [sys.executable, "-I", "-m", "dot_bridge.copy_peer"]
+            if end.kind == "lease":
+                return [*forward, end.host, launch]
+            port = ["-p", str(end.port)] if end.port else []
+            return [ssh, "-T", *(word for opt in options for word in ("-o", opt)), *port, end.host, launch]
+
+        yield argv, forward
+
+
+def one(ends, argv, forward, streams, show=show_progress, say=None):
+    """One verified copy: (result, 0), (None, 75) after the third break, or an exception."""
+    say = say or (lambda text: print(f"compute copy: {text}", file=sys.stderr, flush=True))
+    commands = [argv(end) for end in ends]
+    remote_pair = all(e.kind != "local" for e in ends)
+    for attempt in range(3):
+        try:
+            with pairing(streams) if remote_pair else contextlib.nullcontext() as grant:
+                return transfer(ends, commands, forward, grant, streams, show), 0
+        except TransferError as exc:
+            if not exc.retryable:
+                raise
+            if attempt == 2:
+                say("connection lost; repeat the command to resume")
+                return None, 75
+            say("connection lost, reconnecting")
+            time.sleep(1 + attempt)
+
+
+def several(args, pairs, argv, forward):
+    """The same source to many places. Each copy ends alone, so one that fails stops nobody."""
+    lock, state = threading.Lock(), {name: {"bytes": 0, "total": 0} for name, _ in pairs}
+
+    def tell(text):
+        print(f"compute copy: {text}", file=sys.stderr, flush=True)
+
+    def run(item):
+        name, ends = item
+
+        def show(last):
+            with lock:
+                state[name] = last
+
+        try:
+            found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"))
+            result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
+        except (ValueError, OSError, RuntimeError) as exc:
+            result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
+        with lock:
+            state[name] = {**state[name], "done": True}
+            left = sum(not s.get("done") for s in state.values())
+            tell(f"{name}: {'complete' if not result['exit_code'] else 'FAILED: ' + result['reason']}. {left} to go.")
+        return {"destination": name, **result}
+
+    with ThreadPoolExecutor(max_workers=SIDE_BY_SIDE) as pool:
+        try:
+            results = list(pool.map(run, pairs))
+        except KeyboardInterrupt:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    failed = [r for r in results if r["exit_code"]]
+    if failed:
+        first, *more = [r["destination"] for r in failed]
+        words = ["dot_bridge", "compute", "copy", args.source, first, *(w for name in more for w in ("--to", name))]
+        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words)}")
+    code = 0 if not failed else 75 if all(r["exit_code"] == 75 for r in failed) else 1
+    return ({"source": args.source, "receivers": results} if args.as_json else None), code
+
+
 def command(manager, args):
     try:
-        ends = [endpoint(value) for value in (args.source, args.destination)]
-        if any(not e.path or "\x00" in e.path for e in ends):
-            raise ValidationError("Specify a nonempty path at each endpoint.")
-        if not any(e.kind == "lease" for e in ends):
-            raise ValidationError("Specify a lease as at least one endpoint.")
-        with tempfile.TemporaryDirectory() as directory:
-            conf = Path(directory) / "config"
-            compute_session.write_ssh_names(manager.home, manager.records())
-            conf.write_text(compute_session.ssh_config(manager.home), encoding="utf-8")
-            ssh = compute_keys.binary("ssh")
-            forward = [ssh, "-F", str(conf), "-T", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
-            launch = shlex.join(["python3", "-IB", "-c", BOOT])
-            commands = []
-            for e in ends:
-                if e.kind == "local":
-                    commands.append([sys.executable, "-I", "-m", "dot_bridge.copy_peer"])
-                elif e.kind == "lease":
-                    commands.append([*forward, e.host, launch])
-                else:
-                    port = ["-p", str(e.port)] if e.port else []
-                    options = [
-                        "BatchMode=yes",
-                        "StrictHostKeyChecking=yes",
-                        "ControlPath=none",
-                        "ControlMaster=no",
-                        "ClearAllForwardings=yes",
-                        "ForwardAgent=no",
-                        "ServerAliveInterval=20",
-                        "ServerAliveCountMax=3",
-                        "ConnectTimeout=30",
-                    ]
-                    commands.append(
-                        [ssh, "-T", *(word for opt in options for word in ("-o", opt)), *port, e.host, launch]
-                    )
-            remote_pair = all(e.kind != "local" for e in ends)
-            for attempt in range(3):
-                try:
-                    with pairing(args.streams) if remote_pair else contextlib.nullcontext() as grant:
-                        result = transfer(ends, commands, forward, grant, args.streams)
-                    return (result if args.as_json else None), 0
-                except TransferError as exc:
-                    if not exc.retryable:
-                        raise
-                    if attempt == 2:
-                        print("compute copy: connection lost; repeat the command to resume", file=sys.stderr)
-                        return None, 75
-                    print("compute copy: connection lost, reconnecting", file=sys.stderr, flush=True)
-                    time.sleep(1 + attempt)
+        places = [args.destination, *(getattr(args, "to", None) or ())]
+        if len(set(places)) != len(places):
+            raise ValidationError("Name each destination once.")
+        source = endpoint(args.source)
+        pairs = [(place, [source, endpoint(place)]) for place in places]
+        for _, ends in pairs:
+            if any(not e.path or "\x00" in e.path for e in ends):
+                raise ValidationError("Specify a nonempty path at each endpoint.")
+            if not any(e.kind == "lease" for e in ends):
+                raise ValidationError("Specify a lease as at least one endpoint.")
+        with routes(manager) as (argv, forward):
+            if len(pairs) > 1:
+                return several(args, pairs, argv, forward)
+            result, code = one(pairs[0][1], argv, forward, args.streams)
+            return (result if args.as_json else None), code
     except KeyboardInterrupt:
         return None, 130
     except (ValueError, OSError, RuntimeError) as exc:
