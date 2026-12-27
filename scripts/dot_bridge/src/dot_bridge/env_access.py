@@ -3672,6 +3672,9 @@ class Environments:
                 raise ValidationError("Choose a pending lease from dot_bridge env gc.")
         stopped = {}
         for worker in [recheck] if recheck is not None else rows:
+            if recheck is None and rows[worker].get("reservation_released"):
+                stopped[worker] = cleanup_report(rows[worker], worker, home=self.home)
+                continue
             if automatic and rows[worker].get("state") == "running" and rows[worker].get("guarded"):
                 try:
                     if self._recheck("lease", worker, rows[worker]):
@@ -3925,12 +3928,24 @@ def doctor_cleanup(home, args):
             report = {"released": [], "pending": pending, "active": [], "error_code": exc.code}
             local = True
         else:
+            retained = {
+                name: cleanup_report(row, name, home=home)
+                for name, row in records.items()
+                if row.get("reservation_released")
+            }
             pending = [
                 name
                 for name, row in records.items()
+                if name not in retained
                 if row.get("state") != "running" and not (row.get("state") == "starting" and manager.busy(name))
             ]
-            report = {"released": [], "pending": sorted(pending), "active": sorted(records.keys() - set(pending))}
+            report = {
+                "released": [],
+                "pending": sorted(pending),
+                "active": sorted(records.keys() - set(pending) - retained.keys()),
+            }
+            if retained:
+                report["unverified_stopped"] = retained
         stopping = (ContainerLock(home).holder() or {}).get("state") == "stopping"
         if args is None:
             if stopping:

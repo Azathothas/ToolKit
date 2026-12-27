@@ -158,3 +158,15 @@ def test_retiring_alias(manager, monkeypatch, next_state):
     monkeypatch.setattr(manager.service, "status", lambda *a, **kw: {"phase": "stopped"})
     assert worker in manager.gc(recheck=slot.dir.name[:14])["unverified_stopped"]
     assert slot.owns(new) and not slot.owns(worker)
+
+
+def test_retained_stop_is_history_even_during_another_check(manager, monkeypatch):
+    worker, _ = pending(manager, last_phase="stopped", stopped_since=time.time() - 90000)
+    monkeypatch.setattr(manager.service, "status", lambda *a, **kw: {"phase": "stopped"})
+    assert worker in manager.gc(recheck=worker)["unverified_stopped"]
+    local = env_access.doctor_cleanup(manager.home, SimpleNamespace(local_only=True))
+    assert worker not in local["pending"] + local["active"]
+    assert "--forget" in local["unverified_stopped"][worker]["next_call"]
+    with manager._operation(worker):
+        report = manager.gc(automatic=True)
+    assert worker not in report["pending"] and worker in report["unverified_stopped"]
