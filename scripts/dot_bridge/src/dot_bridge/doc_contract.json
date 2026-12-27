@@ -3563,6 +3563,7 @@
     "scripts/dot_bridge/src/dot_bridge/contract.py routes": "7dVoyC/daXNwQuki+QvnhMTnFYm1DQbHqrNdE0icqmg=",
     "scripts/dot_bridge/src/dot_bridge/contract.py state": "c3lYEUg3/RjpsaT6SAodItQvAhA2qyHMC0lhz41d5U4=",
     "scripts/dot_bridge/src/dot_bridge/copy_files.py state": "XKH+0C1X9KWZ0yG7ePlPdGxYXwnEboruGPgs+8QBDQI=",
+    "scripts/dot_bridge/src/dot_bridge/copy_peer.py errors": "KZ46tEWaTvOhiy5RB6+llB1jmw/df4loHNK/gy3heKQ=",
     "scripts/dot_bridge/src/dot_bridge/copy_peer.py state": "UeqUY7QHXpVy1e/lfgcLr2ORAoTsHdh+JQG3C9MGQrg=",
     "scripts/dot_bridge/src/dot_bridge/credits.py errors": "WkvrGOgEel9W4OC1ZQheQPG+bXMiTXP8AOEoPFfu94o=",
     "scripts/dot_bridge/src/dot_bridge/delegate.py environment": "jRWSiWr2PwIDFN0XSb2yL0h/u+zRxOjPzJVofJGSmAY=",
