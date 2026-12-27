@@ -244,7 +244,9 @@ def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
         if len(matches) == 1:
             return matches[0], rows[matches[0]]
         if len(matches) > 1:
-            raise ValidationError("Ambiguous worker key prefix.")
+            raise ValidationError(
+                "Ambiguous worker key prefix. Use a longer prefix from dot_bridge dot-worker list --show-ids."
+            )
     raise BridgeError("Unknown worker. Check `dot_bridge dot-worker list` or worker_list.", code="unknown_id")
 
 
@@ -394,12 +396,14 @@ def resolve_target(
     khash, row = resolve_worker_row(home, str(worker))
     env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
     if env.get("mode") != "managed":
-        raise ValidationError("That worker has no managed container (it was not started with environment=managed).")
+        raise ValidationError(
+            "Choose a worker started with environment=managed, or use a standalone handle from dot_bridge env start."
+        )
     from .worker_plane import ACTIVE_STATES
 
     if row.get("status") not in ACTIVE_STATES or not isinstance(row.get("thread_id"), str):
         raise BridgeError(
-            "The managed container is unavailable. Check worker_list for the worker state.",
+            "The managed container is unavailable. Check dot_bridge dot-worker list in the same profile, or worker_list in the owning MCP session.",
             code="cloud_env_expired",
         )
     if attachment:
@@ -418,7 +422,10 @@ def resolve_target(
             code="environment_not_ready",
         )
     if row.get("stop_environment_id", env_id) != env_id:
-        raise BridgeError("Managed attachment changed.", code="environment_unverified")
+        raise BridgeError(
+            "Managed attachment changed. Recheck env status with the original --worker before retrying.",
+            code="environment_unverified",
+        )
     return Target("worker", env_id, worker=khash[:12], mode="managed")
 
 
@@ -445,7 +452,10 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
         res = asb.read_thread(thread_id)
     thread = res.get("thread") if isinstance(res, dict) else None
     if not isinstance(thread, dict) or thread.get("id", thread_id) != thread_id:
-        raise BridgeError("Cannot verify worker thread.", code="environment_unverified")
+        raise BridgeError(
+            "Cannot verify worker thread. Check the worker with dot_bridge dot-worker list in the owning profile.",
+            code="environment_unverified",
+        )
     envs = thread.get("environments", [])
     values = envs.get("values") if isinstance(envs, dict) else envs
     if not isinstance(values, list) or any(
@@ -454,12 +464,18 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
         if isinstance(page, dict)
         for k in ("has_more", "hasMore", "next_cursor", "nextCursor", "next", "error")
     ):
-        raise BridgeError("Invalid worker attachments.", code="environment_unverified")
+        raise BridgeError(
+            "Incomplete or unreadable worker attachments. Check the worker with dot_bridge dot-worker list and retry.",
+            code="environment_unverified",
+        )
     candidates = {_environment_id(env) for env in values}
     if not candidates:
         return None
     if len(candidates) != len(values):
-        raise BridgeError("Ambiguous managed attachments. Check worker_list.", code="environment_unverified")
+        raise BridgeError(
+            "Ambiguous managed attachments. Check the worker and its thread with dot_bridge dot-worker list.",
+            code="environment_unverified",
+        )
     previous = None
     if inventory is None:
         previous = attachment.proof["selected"]
@@ -476,12 +492,18 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
     if len(remaining) == 1:
         selected = remaining.pop()
         if previous and _sha(selected, 64) != previous:
-            raise BridgeError("Managed attachment changed.", code="environment_unverified")
+            raise BridgeError(
+                "Managed attachment changed. Recheck env status with the original --worker before retrying.",
+                code="environment_unverified",
+            )
         if attachment:
             attachment.remember(candidates, selected)
         return selected
     if remaining:
-        raise BridgeError("Ambiguous managed attachments.", code="environment_unverified")
+        raise BridgeError(
+            "Ambiguous managed attachments. Check the worker and its thread with dot_bridge dot-worker list.",
+            code="environment_unverified",
+        )
     raise BridgeError(
         "The worker's thread holds only the PC relay or the Dot workspace, not a managed container; refusing.",
         code="environment_unsupported",
@@ -742,14 +764,20 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
             env = self.target.env_id
             probe = self._check(["bash", "-c", READ_PROBE_SCRIPT, "_", target, str(cap)], "stat").split()
             if not probe or not probe[0].isdigit():
-                raise BridgeError("Could not read the remote file's size.", code="env_bad_response")
+                raise BridgeError(
+                    "Could not read the remote file's size. Check that the source is a readable file and retry env read.",
+                    code="env_bad_response",
+                )
             size = int(probe[0])
             if len(probe) != (2 if size > cap else 1):
                 raise BridgeError("Unexpected file size receipt. Retry env read.", code="env_bad_response")
             if len(probe) > 1:
                 head_dir = probe[1]
                 if not _PULL_DIR_RE.fullmatch(head_dir):
-                    raise BridgeError("The environment returned an unexpected directory.", code="env_bad_response")
+                    raise BridgeError(
+                        "The environment returned an unexpected directory. Check the source and retry env read.",
+                        code="env_bad_response",
+                    )
                 try:
                     data = self.service.read_file(env, head_dir + "/head")
                 finally:
@@ -809,7 +837,10 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
         ).rstrip("\n")
         rest = stage[len(prefix) :]
         if not stage.startswith(prefix) or len(rest) != 10 or not rest.isalnum():
-            raise BridgeError("mktemp returned an unexpected directory.", code="env_bad_response")
+            raise BridgeError(
+                "mktemp returned an unexpected directory. Check the remote destination directory and retry the upload.",
+                code="env_bad_response",
+            )
         parts = max(1, math.ceil(len(data) / self.chunk_bytes))
         try:
             upload = time.monotonic()
@@ -828,15 +859,20 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
             )
             if res["exit_code"] == EXIT_SHA_MISMATCH:
                 raise BridgeError(
-                    "Upload integrity check failed (sha256 mismatch); nothing was kept.", code="env_integrity"
+                    "Upload integrity check failed (sha256 mismatch). The destination was not replaced. Retry the upload.",
+                    code="env_integrity",
                 )
             if res["exit_code"] == EXIT_TARGET_IS_DIR:
                 raise BridgeError("The target is a directory; name a file path.", code="env_target_is_directory")
             if res["exit_code"] is None:
-                raise BridgeError("rename: the environment reported no exit code.", code="exit_code_missing")
+                raise BridgeError(
+                    "Upload finalization returned no exit code. Check the destination file before repeating the upload.",
+                    code="exit_code_missing",
+                )
             if res["exit_code"] != 0:
                 raise BridgeError(
-                    f"rename failed in the environment (exit {res['exit_code']}).", code="env_command_failed"
+                    f"Upload finalization failed in the environment (exit {res['exit_code']}). Check destination permissions and free space.",
+                    code="env_command_failed",
                 )
         except BaseException:
             self._cleanup(stage)
@@ -860,6 +896,8 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
         self._allow("pull")
         source = remote_path(remote)
         dest = Path(local)
+        if dest.is_dir():
+            raise ValidationError(f"{dest} is a directory. Choose a local file path.")
         if dest.exists() and not force:
             raise ValidationError(f"{dest} exists; pass --force to replace it.")
 
@@ -869,7 +907,10 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
             size_text = meta[0].strip() if meta else ""
             digest = _sha_of(meta[1]) if len(meta) > 1 else None
             if not size_text.isdigit() or digest is None:
-                raise BridgeError("Could not read the remote file's size and hash.", code="env_bad_response")
+                raise BridgeError(
+                    "Could not read the remote file's size and hash. Check the source file and retry env pull.",
+                    code="env_bad_response",
+                )
             size = int(size_text)
             parts = max(1, math.ceil(size / self.chunk_bytes))
             if parts == 1:
@@ -877,14 +918,20 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
             else:
                 tmp = self._check(["bash", "-c", SPLIT_SCRIPT, "_", str(self.chunk_bytes), source], "split").strip()
                 if not _PULL_DIR_RE.fullmatch(tmp):
-                    raise BridgeError("split returned an unexpected directory.", code="env_bad_response")
+                    raise BridgeError(
+                        "split returned an unexpected directory. Check free space under /tmp on the lease and retry the pull.",
+                        code="env_bad_response",
+                    )
                 try:
                     data = b"".join(self.service.read_file(env, f"{tmp}/p.{n:06d}") for n in range(parts))
                 finally:
                     self._cleanup(tmp)
             # Count what arrived; a declared size is never trusted on its own.
             if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-                raise BridgeError("Download integrity check failed (size or sha256 mismatch).", code="env_integrity")
+                raise BridgeError(
+                    "Download integrity check failed (size or sha256 mismatch). Stop writers to the source and retry the pull.",
+                    code="env_integrity",
+                )
             _write_local(dest, data, force=force)
             return {"target": self.target.describe(), "path": source, "bytes": size, "parts": parts, "sha256": digest}
 
@@ -905,7 +952,10 @@ def _write_local(dest: Path, data: bytes, *, force: bool) -> None:
         except FileExistsError:
             continue
     else:
-        raise BridgeError("Could not create a private temporary file beside the destination.", code="local_io")
+        raise BridgeError(
+            "Could not create a temporary file beside the destination. Choose another writable local directory.",
+            code="local_io",
+        )
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -973,7 +1023,10 @@ def open_target(
         current, fresh, measured = resolve()
         if current != selected or fresh.binding != attachment.binding:
             fresh.discard()
-            raise BridgeError("Managed attachment changed.", code="environment_unverified")
+            raise BridgeError(
+                "Managed attachment changed. Recheck env status with the original --worker before retrying.",
+                code="environment_unverified",
+            )
         fresh.refresh = refresh
         if current.service is not None:
             access.service = current.service
@@ -1049,7 +1102,7 @@ def _verified_computers(backend):
         identity = _environment_id(computer)
         if identity in seen or computer.get("kind") not in ("user", "openai_cloud"):
             raise BridgeError(
-                "Computer inventory is ambiguous. Retry dot_bridge env gc.",
+                "Computer inventory is ambiguous. Inspect dot_bridge dot computers and retry when each computer appears once with a known kind.",
                 code="environment_unverified",
                 details={"reason": "inventory_ambiguous"},
             )
@@ -1065,7 +1118,10 @@ def _timed_inventory(backend):
     items = _computer_inventory(backend)
     ids = {_environment_id(item) for item in items}
     if len(ids) != len(items):
-        raise BridgeError("Duplicate computer inventory. Retry env status.", code="environment_unverified")
+        raise BridgeError(
+            "Duplicate computer inventory. Inspect dot_bridge dot computers and retry when each computer appears once.",
+            code="environment_unverified",
+        )
     if (timings := _timings.get()) is not None:
         timings["inventory_ms"] = round((time.monotonic() - start) * 1000)
     return ids
@@ -1499,7 +1555,10 @@ class Environments:
                     return {}
             except (ValueError, OSError):
                 continue
-        raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+        raise BridgeError(
+            "Cannot read environment leases. Check read access to the profile's lease registry. Preserve the file before restoring a verified backup.",
+            code="invalid_registry",
+        )
 
     def _no_map(self):
         """No lease was stored yet. On Windows the file can also be missing for a moment while a writer replaces it,
@@ -1515,7 +1574,10 @@ class Environments:
     @staticmethod
     def _validate_record(worker, row):
         if not _HANDLE.fullmatch(worker) or not isinstance(row, dict) or row.get("mode") not in ("fork", "draft"):
-            raise BridgeError("Invalid environment lease record.", code="invalid_registry")
+            raise BridgeError(
+                "Invalid environment lease record. Preserve the registry and restore a verified backup.",
+                code="invalid_registry",
+            )
         # Older releases persisted the final state before releasing the slot.
         if row.get("state") == "unverified_stopped" and not row.get("reservation_released"):
             return dict(row, state="cleanup_pending", release_pending=True)
@@ -1581,7 +1643,9 @@ class Environments:
 
     def _operation(self, worker, kind=None):
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
-            raise BridgeError("Unknown standalone environment.", code="unknown_id")
+            raise BridgeError(
+                "Use the env- handle returned by dot_bridge env start in this profile.", code="unknown_id"
+            )
         if kind is None:
             return WorkLock(self.path.parent / (worker + ".lock"))
         return FileLock(str(self.path.parent / f"{worker}.{kind}.lock"), timeout=0)
@@ -1678,9 +1742,12 @@ class Environments:
     def target(self, worker, *, owner=None, attachment=None, operation_locked=False):
         row = self.record(worker)
         if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
-            raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
+            raise BridgeError(
+                "This handle is unavailable here. Check the handle, profile and original session before starting another environment.",
+                code="cloud_env_expired",
+            )
         if row.get("state") != "running" or self._stop_request(worker).exists():
-            action = "Call env_status with this worker." if owner else "Run dot_bridge env status --worker HANDLE."
+            action = "Call env_status with this worker." if owner else f"Run dot_bridge env status --worker {worker}."
             raise BridgeError(f"This lease is not running. {action}", code="cloud_env_expired")
         if "compute" in row:
             from .compute_admission import LeaseEnvironmentService, authority_check
@@ -1707,7 +1774,7 @@ class Environments:
         env = _check_attachment(row, self.backend, self.asb, attachment)
         if self.record(worker) != row or not self._reservation(row).owns(worker):
             raise BridgeError(
-                "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
+                f"Lease changed during attachment. Run dot_bridge env status --worker {worker}.",
                 code="environment_unverified",
             )
         name = (row.get("configuration") or {}).get("name")
@@ -1846,7 +1913,10 @@ class Environments:
             end = min(end, deadline)
         while time.monotonic() < end:
             if cancel and cancel.is_set():
-                raise BridgeError("Environment startup cancelled.", code="cancelled")
+                raise BridgeError(
+                    "Environment startup cancelled. Check pending cleanup with dot_bridge env gc before starting again.",
+                    code="cancelled",
+                )
             try:
                 status = self.service.status(env)
                 if starting and status.get("failure") == "caas_session_limit_reached":
@@ -1854,7 +1924,10 @@ class Environments:
                 if not starting and status["phase"] == "deleted":
                     return status
                 if starting and (status["phase"] in PHASE_STOPPED or status.get("failure")):
-                    raise BridgeError("Environment terminated during startup.", code="cloud_env_expired")
+                    raise BridgeError(
+                        "Environment terminated during startup. Check pending cleanup with dot_bridge env gc before starting again.",
+                        code="cloud_env_expired",
+                    )
                 if starting and status["status"] == "connected" and status["phase"] == "running":
                     self.service.info(env)
                     return status
@@ -1943,7 +2016,10 @@ class Environments:
         from .compute_draft import undispatched
 
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
-            raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
+            raise CloudEnvBusyError(
+                "Managed fork slot busy. Retry after the reported delay or use env start --draft.",
+                retry_after=busy["retry_after_s"],
+            )
         if row["mode"] == "draft":
             for handle, prior in self.records().items():
                 config = prior.get("environment_config_id")
@@ -2084,7 +2160,10 @@ class Environments:
                     row["configuration"] = {"source": "owned:draft", "fallback": False, "name": name}
             try:
                 if cancel and cancel.is_set():
-                    raise BridgeError("Environment startup cancelled.", code="cancelled")
+                    raise BridgeError(
+                        "Environment startup cancelled. Check pending cleanup with dot_bridge env gc before starting again.",
+                        code="cancelled",
+                    )
                 from .compute_admission import authority_check
 
                 with authority_check(self, worker, row) if "compute" in row else nullcontext():
@@ -2118,7 +2197,9 @@ class Environments:
         try:
             guard.acquire()
         except Timeout as exc:
-            raise BridgeError("The owner is alive. Use env_stop in the original session.", code="unknown_id") from exc
+            raise BridgeError(
+                "The owner lock is held. Use env_stop in the original session to stop this lease.", code="unknown_id"
+            ) from exc
         self.owner_guard = guard
 
     def release_owner(self):
@@ -2146,9 +2227,9 @@ class Environments:
                 if not row.get("transferable"):
                     action = (
                         "Use env_stop in the original session. "
-                        "After owner exit, run dot_bridge env stop --recover --worker HANDLE."
+                        f"After owner exit, run dot_bridge env stop --recover --worker {worker}."
                         if row.get("owner")
-                        else "Run dot_bridge env stop --worker HANDLE. Then run dot_bridge env start --allow-adoption."
+                        else f"Run dot_bridge env stop --worker {worker}. Then run dot_bridge env start --allow-adoption."
                     )
                     raise BridgeError(f"This lease does not allow adoption. {action}", code="unknown_id")
                 self._hold_owner(worker)
@@ -2157,9 +2238,9 @@ class Environments:
                     status = self.service.status(target.env_id)
                     if status.get("phase") != "running" or status.get("status") != "connected" or status.get("failure"):
                         raise BridgeError(
-                            "The environment is unavailable. Run dot_bridge env stop --recover --worker HANDLE."
+                            f"The environment is unavailable. Run dot_bridge env stop --recover --worker {worker}."
                             if row.get("owner")
-                            else "The environment is unavailable. Run dot_bridge env stop --worker HANDLE.",
+                            else f"The environment is unavailable. Run dot_bridge env stop --worker {worker}.",
                             code="environment_not_ready",
                         )
                     with self.lock:
@@ -2630,7 +2711,10 @@ class Environments:
 
             status = self.service.status(row["environment_id"], timeout=_remaining(10))
             if not status.get("phase"):
-                raise BridgeError("Cannot verify cleanup phase.", code="cleanup_pending")
+                raise BridgeError(
+                    "Cannot verify cleanup phase. Run dot_bridge env gc to recheck pending cleanup.",
+                    code="cleanup_pending",
+                )
             _record_phase(row, status["phase"])
             row.pop("observation_failed", None)
             return status
@@ -2829,7 +2913,10 @@ class Environments:
                     # Nothing was created and the reservation is not ours (any more): only the row is left.
                     self._store(worker, None)
                     return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
-                raise BridgeError("Lease owner unverified.", code="cleanup_pending")
+                raise BridgeError(
+                    "Lease owner unverified. Check the lease in its original profile before retrying cleanup.",
+                    code="cleanup_pending",
+                )
             if row.get("identity_conflict"):
                 raise BridgeError(
                     "Onboarding identities conflict. Ask cloud support to check the draft.",
@@ -2914,7 +3001,10 @@ class Environments:
                 status = self._wait(row["environment_id"], starting=False)
             with self.lock:
                 if slot.release(session=worker, worker=worker, stopped=True, provisioned=provisioned) != "released":
-                    raise BridgeError("Slot release unconfirmed.", code="cleanup_pending")
+                    raise BridgeError(
+                        "Slot release unconfirmed. Run dot_bridge env gc to recheck pending cleanup.",
+                        code="cleanup_pending",
+                    )
                 self._remove_released(slot, worker)
         except Exception as exc:
             if row.get("identity_conflict") or row.get("account_changed"):
@@ -3014,7 +3104,7 @@ class Environments:
                         )
             else:
                 raise BridgeError(
-                    "Cannot verify the environment state. Check dot_bridge env status --worker HANDLE.",
+                    f"Cannot verify the environment state. Check dot_bridge env status --worker {worker}.",
                     code="environment_unverified",
                 )
             return self._stop(worker, row)
@@ -3039,7 +3129,7 @@ class Environments:
                 if not own:
                     raise BridgeError(
                         "No matching lease here. For MCP handles, call env_stop in the original session. "
-                        "After owner exit, run dot_bridge env stop --recover --worker HANDLE.",
+                        f"After owner exit, run dot_bridge env stop --recover --worker {worker}.",
                         code="unknown_id",
                     )
                 if session_close and owner is not None:
@@ -3365,7 +3455,10 @@ class Environments:
             row.update(state="cleanup_pending", release_pending=True)
             self._store(worker, row)
             if slot.release(session=worker, worker=worker, stopped=True) != "released":
-                raise BridgeError("Local reservation release is pending.", code="cleanup_pending")
+                raise BridgeError(
+                    "Local reservation release is pending. Run dot_bridge env gc to recheck pending cleanup.",
+                    code="cleanup_pending",
+                )
         elif not row.get("release_pending") or not slot.released(worker, worker):
             raise ValidationError("The reservation changed. Recheck the current owner.")
         row.pop("release_pending", None)

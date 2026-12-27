@@ -116,6 +116,45 @@ def test_an_integrity_failure_removes_the_staging_directory(tmp_path):
     assert exc.value.code == "env_integrity" and asb.files["env-1"] == {}
 
 
+def test_upload_mismatch_can_be_retried_over_existing_contents(tmp_path):
+    access, asb = make(tmp_path, chunk_bytes=1024)
+    target = "/workspace/result"
+    asb.files["env-1"][target] = b"previous"
+    asb.corrupt_cat = True
+    with pytest.raises(BridgeError, match="destination was not replaced") as error:
+        access.write(target, b"x" * 3000)
+    assert error.value.code == "env_integrity" and asb.files["env-1"][target] == b"previous"
+    asb.corrupt_cat = False
+    assert access.write(target, b"x" * 3000)["bytes"] == 3000
+
+
+def test_pull_into_directory_requests_a_filename(tmp_path):
+    access, asb = make(tmp_path)
+    asb.files["env-1"]["/file"] = b"contents"
+    for force in (False, True):
+        with pytest.raises(ValidationError, match="file path"):
+            access.pull("/file", tmp_path, force=force)
+    assert access.pull("/file", tmp_path / "file")["bytes"] == 8
+
+
+def test_duplicate_inventory_recovery_is_read_only():
+    row = {"kind": "user", "environment_id": "pc"}
+    for read in (ea._verified_computers, ea._timed_inventory):
+        with pytest.raises(BridgeError, match="dot_bridge dot computers") as error:
+            read(computers_backend(row, row))
+        assert error.value.code == "environment_unverified"
+        assert read(computers_backend(row)) == {"pc"}
+
+
+def test_nonrunning_lease_names_the_actual_status_command(tmp_path, monkeypatch):
+    handle = "env-" + "a" * 32
+    manager = ea.Environments(tmp_path, None, None)
+    monkeypatch.setattr(manager, "record", lambda worker: {"state": "cleanup_pending"})
+    with pytest.raises(BridgeError, match=f"dot_bridge env status --worker {handle}") as error:
+        manager.target(handle)
+    assert error.value.code == "cloud_env_expired"
+
+
 def test_a_failed_pull_removes_its_remote_parts(tmp_path):
     access, asb = make(tmp_path, chunk_bytes=1024)
     asb.files["env-1"]["/workspace/f"] = b"z" * 3000
