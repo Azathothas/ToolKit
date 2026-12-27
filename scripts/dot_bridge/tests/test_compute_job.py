@@ -969,3 +969,13 @@ def test_short_final_write_preserves_the_exit_status(machine):
     machine.change = [("stream.write(data)", "stream.write(data[:6])")]
     machine.sh("exit 31", name="short")
     assert machine.ended("short").get("exit_code") == 31
+
+
+@LINUX
+def test_observed_job_name_opens_the_same_run_after_reuse(machine):
+    first = machine.sh("exit 9", name="build")
+    machine.ended("build")
+    machine.sh("exit 0", name="build")
+    seen = json.loads(subprocess.check_output([PYTHON, "-IB", "-c", compute_machine.OBSERVE], env=machine.env))
+    name, code = compute_machine.told_jobs(seen["jobs"])[first["id"]]
+    assert machine.state(name)["id"] == first["id"] and code == 9
