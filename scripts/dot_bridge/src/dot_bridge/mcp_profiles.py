@@ -159,6 +159,13 @@ class ProfileRouter:
                         **properties["target"],
                         "description": "Opt in to the Dot workspace. PC status only, to preserve the desktop guard and recorder.",
                     }
+                if name in ("compute_up", "env_start"):
+                    properties["request_key"] = {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Replay the original start receipt.",
+                    }
                 spec = replace(spec, properties=properties)
             elif "profile" in spec.properties:
                 spec = replace(
@@ -372,6 +379,7 @@ class ProfileRouter:
             return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
         folder = Path.home() / ".dot_bridge" / "mcp-routes"
+        _ensure_private_dir(folder)
         # Keep the entry anchor across configuration changes. Entries serving the same
         # homes share a binding even if their launch homes or profile order differ.
         entry = folder / digest([str(self.route_context.codex_home), key])
@@ -392,14 +400,14 @@ class ProfileRouter:
                 if record and (record["worker"] != worker or (legacy and record["home"] != legacy)):
                     raise BridgeError("This request_key belongs to another submission.", code="request_key_conflict")
 
-                def save(home):
-                    atomic_write_text(route, json.dumps(dict(home=home, worker=worker)), private=True)
+                def save(home, **details):
+                    atomic_write_text(route, json.dumps(dict(home=home, worker=worker, **details)), private=True)
 
                 if legacy and not record:
                     save(legacy)
                 if legacy or not entry.exists():
                     atomic_write_text(entry, shared, private=True)
-                yield save, record.get("home") or legacy
+                yield save, {**record, "home": record.get("home") or legacy}
 
     def spawn(self, args, ctx, handler, selected):
         names = [args.get("name") or batch_name(args), *(item["name"] for item in args.get("assignments", ()))]
@@ -424,7 +432,8 @@ class ProfileRouter:
             raise BridgeError("Worker name already in use on " + ", ".join(sorted(occupied)), code="name_in_use")
         candidates = list(occupied) or (list(self.profiles) if selected == "auto" else [selected])
         key = args.get("request_key")
-        with self._binding(key, names[0]) as (save, saved_home):
+        with self._binding(key, names[0]) as (save, record):
+            saved_home = record and record["home"]
             replay = False
             if saved_home:
                 saved = next((label for label, p in self.profiles.items() if str(p.codex_home) == saved_home), None)

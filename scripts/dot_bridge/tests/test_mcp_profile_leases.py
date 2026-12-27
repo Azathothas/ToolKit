@@ -450,3 +450,65 @@ def test_slow_verified_capacity_cannot_block_a_lease_start(tmp_path, monkeypatch
     finally:
         release.set()
         server.close()
+
+
+def test_keyed_compute_start_replays_across_entries_after_a_safe_refusal(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    first, _ = multi(tmp_path, 2, tool_set="compute")
+    second, _ = multi(tmp_path, 2, tool_set="compute")
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home.name)
+        if manager.home.name == "p0":
+            return {
+                "schema": "compute/1",
+                "state": "refused",
+                "reason": "compute_slot_held",
+                "before_dispatch": True,
+            }, 1
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    for profile in first.profiles.values():
+        write_auth_json(profile.codex_home, user_id=profile.name)
+    monkeypatch.setattr(compute_calls, "up", start)
+    try:
+        report, failed = call(first, "compute_up", plain=True, request_key="create")
+        assert not failed and report["profile"] == "p1"
+        second.router.route_context = second.profiles["p1"]
+        report, failed = call(second, "compute_up", plain=True, request_key="create")
+        assert not failed and report["replayed"] and report["profile"] == "p1" and report["handle"] == HANDLE
+        report, failed = call(second, "compute_up", plain=False, request_key="create")
+        assert failed and report["code"] == "request_key_conflict"
+        assert attempts == ["p0", "p1"]
+    finally:
+        first.close()
+        second.close()
+
+
+def test_keyed_environment_start_never_resubmits_after_a_lost_reply(tmp_path, monkeypatch):
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+    from test_mcp_compute import call
+
+    first, _ = multi(tmp_path, 2, tool_set="compute")
+    second, _ = multi(tmp_path, 2, tool_set="compute")
+    attempts = []
+
+    def uncertain(manager, **kwargs):
+        attempts.append(manager.home.name)
+        raise BridgeError("Lost reply", code="upstream_unavailable")
+
+    monkeypatch.setattr(Environments, "start", uncertain)
+    try:
+        report, failed = call(first, "env_start", profile="p1", draft=True, request_key="lost")
+        assert failed and report["code"] == "upstream_unavailable"
+        report, failed = call(second, "env_start", draft=True, request_key="lost")
+        assert failed and report["code"] == "submission_unresolved" and "p1" in report["error"]
+        assert attempts == ["p1"]
+    finally:
+        first.close()
+        second.close()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Local stdio lease selection. Ownership, admission and recovery belong to the selected home."""
 
+import json
 import re
 import time
 from concurrent.futures import CancelledError
@@ -262,6 +263,71 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
     raise BridgeError("No signed-in profile has an available configuration without a refusal.", code="cloud_env_busy")
 
 
+def _create(dispatcher, tool, args, ctx, handler, selected):
+    router = dispatcher.router
+    if tool == "compute_up" and "name" in args:
+        name = compute_session.lease_name(args["name"])
+        with router.name_locks(["compute:" + name]):
+            existing = _resolve(router, name, required=False)
+            if selected not in (None, "auto"):
+                if existing and existing[0] != selected:
+                    raise BridgeError(f"This name belongs to {existing[0]}.", code="compute_name_taken")
+                return _on_profile(router, selected, args, ctx, handler)
+            return _start(dispatcher, tool, args, ctx, handler, labels=[existing[0]] if existing else None)
+    if selected in (None, "auto"):
+        return _start(dispatcher, tool, args, ctx, handler)
+    return _on_profile(router, selected, args, ctx, handler)
+
+
+def _keyed_create(dispatcher, tool, args, ctx, handler, selected, key):
+    router = dispatcher.router
+    # Bind the arguments independently of JSON field order and the client entry's profile labels.
+    identity = json.dumps([tool, {k: v for k, v in args.items() if k != "verbose"}], sort_keys=True)
+    with router._binding(["lease", key], identity) as (save, record):
+        if home := record.get("home"):
+            label = next((k for k, p in router.profiles.items() if str(p.codex_home) == home), None)
+            if not label or selected not in (None, "auto", label):
+                raise ValidationError("The original request_key belongs to a different profile.")
+            ctx.profile_ctx = router.profiles[label]
+            ctx.routed_profile = label
+            if receipt := record.get("receipt"):
+                return dict(receipt, profile=label, profile_reason="request_key", replayed=True)
+            raise BridgeError(
+                f"The original start on {label} has no confirmed receipt. Inspect that profile before starting again.",
+                code="submission_unresolved",
+            )
+
+        def submit(arguments, routed):
+            home = str(routed.profile_ctx.codex_home)
+            save(home)  # A crash or a lost reply must never cause a second start.
+            try:
+                result = handler(arguments, routed)
+            except BridgeError as exc:
+                if getattr(exc, "before_dispatch", False) and not exc.details.get("cleanup"):
+                    save(None)
+                raise
+            if result.get("handle") or result.get("worker"):
+                fields = (
+                    "schema",
+                    "handle",
+                    "worker",
+                    "mode",
+                    "state",
+                    "status",
+                    "exit_code",
+                    "code",
+                    "reason",
+                    "error_code",
+                    "error",
+                )
+                save(home, receipt={k: result[k] for k in fields if k in result})
+            elif result.get("before_dispatch") and result.get("state") == "refused" and not result.get("cleanup"):
+                save(None)
+            return result
+
+        return _create(dispatcher, tool, args, ctx, submit, selected)
+
+
 def call(dispatcher, tool, arguments, ctx, handler):
     router = dispatcher.router
     args = arguments.copy()
@@ -271,17 +337,14 @@ def call(dispatcher, tool, arguments, ctx, handler):
     field = next((k for k in ("lease", "resume", "adopt_worker", "worker") if k in args), None)
     if field and not args[field]:
         raise ValidationError(f"{field} must name a lease or worker.")
-    if field is None and tool == "compute_up" and "name" in args:
-        name = compute_session.lease_name(args["name"])
-        with router.name_locks(["compute:" + name]):
-            existing = _resolve(router, name, required=False)
-            if selected not in (None, "auto"):
-                if existing and existing[0] != selected:
-                    raise BridgeError(f"This name belongs to {existing[0]}.", code="compute_name_taken")
-                return _on_profile(router, selected, args, ctx, handler)
-            return _start(dispatcher, tool, args, ctx, handler, labels=[existing[0]] if existing else None)
-    if field is None and tool in ("env_start", "compute_up") and selected in (None, "auto"):
-        return _start(dispatcher, tool, args, ctx, handler)
+    if tool in ("compute_up", "env_start"):
+        if "request_key" in args:
+            key = args.pop("request_key")
+            if field or not key.strip() or len(key) > 128:
+                raise ValidationError("Use a non-empty request_key of at most 128 characters for a new lease.")
+            return _keyed_create(dispatcher, tool, args, ctx, handler, selected, key)
+        if field is None:
+            return _create(dispatcher, tool, args, ctx, handler, selected)
     if selected in (None, "auto"):
         if not field:
             if len(router.profiles) != 1:
