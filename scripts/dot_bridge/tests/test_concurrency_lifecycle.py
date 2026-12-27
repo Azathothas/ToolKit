@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from test_fix_f import codex_bundle, server, tool
+from test_fix_f import codex_bundle, server, tool, wait_ready
 from test_mcp_concurrency import cancel, http_client, initialize
 from test_mcp_concurrency import tool as request
 from test_mcp_remote import call, rpc
@@ -602,7 +602,7 @@ def test_t05_default_effort_frozen_at_spawn(tmp_path, managed):
     args = dict(name="job", prompt="same", request_key="original")
     try:
         assert not tool(first, "spawn", **args)["isError"]
-        assert tool(first, "wait", timeout=2)["structuredContent"]["ready"]
+        assert wait_ready(first, ["job"])[0]["status"] == "completed"
         first.close()
         assert tool(second, "adopt", name="job")["structuredContent"]["mine"]
         assert tool(second, "spawn", **args)["structuredContent"]["replayed"]
