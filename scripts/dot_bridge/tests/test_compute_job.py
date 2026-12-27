@@ -865,3 +865,15 @@ def test_lost_setup_has_no_invented_process_exit_code(lease, monkeypatch):
     lease.answers = [dict(JOB, name="setup", state="running"), [{"job": lost}]]
     out = compute_job.setup(lease.manager, "dev", "file", b"true")
     assert out["state"] == "lost" and "exit_code" not in out and out["id"] == JOB["id"]
+
+
+def test_failed_log_destination_leaves_the_cursor_unchanged(lease, monkeypatch):
+    lease.answers = [{"job": ENDED, "output": page(b"abc")}]
+
+    def broken(*args):
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(compute_job, "_printer", lambda stream: broken)
+    with pytest.raises(BrokenPipeError):
+        lease.job("log", "dev", "build")
+    assert compute_job.seen(lease.manager.home, JOB["id"]) == 0

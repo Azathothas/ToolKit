@@ -458,13 +458,15 @@ def _log(manager, args):
     if "job" not in found:
         return found, code
     page = found["output"]
-    note_seen(manager.home, found["job"]["id"], page["next"])
     if args.as_json:
-        return _page(found), 0
+        out = _page(found)
+        note_seen(manager.home, found["job"]["id"], page["next"])
+        return out, 0
     left = page["end"] - page["next"]
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
+    note_seen(manager.home, found["job"]["id"], page["next"])
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
