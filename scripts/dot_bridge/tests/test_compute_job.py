@@ -559,8 +559,21 @@ def test_a_page_can_be_small(machine):
     assert base64.b64decode(whole["data"]) == b"234" and (whole["next"], whole["end"]) == (5, 10)
 
 
+def test_job_list_reports_unreadable_records(lease):
+    def records(*, errors):
+        errors["lease (invalid handle)"] = "invalid_registry"
+        return {}
+
+    lease.manager.records = records
+    report, code = lease.job("list", as_json=True)
+    assert code == 1
+    (row,) = report["machines"]
+    assert row["reason"] == "invalid_registry"
+    assert "backup" in compute_job.table([row])
+
+
 def test_one_silent_machine_hides_nothing_of_the_others(lease, monkeypatch):
-    monkeypatch.setattr(compute_job, "running_leases", lambda manager: [("a", "h1"), ("b", "h2")])
+    monkeypatch.setattr(compute_job, "running_leases", lambda manager, errors: [("a", "h1"), ("b", "h2")])
     monkeypatch.setattr(compute_job, "ThreadPoolExecutor", lambda max_workers: ThreadPoolExecutor(1))
     lease.answers = [{"raw": {"exit_code": 255, "transport_failure": True, "stderr": "cut"}}, {"jobs": [ENDED]}]
     found, code = lease.job("list")

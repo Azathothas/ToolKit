@@ -429,11 +429,11 @@ def setup(manager, lease, name, data, on_output=None):
 # --- the verbs --------------------------------------------------------------------------------------------------------
 
 
-def running_leases(manager):
+def running_leases(manager, errors):
     """[(name, handle)] of the machines of this profile that are not gone."""
     from .compute_session import alias_of
 
-    rows = manager.records(errors={}).items()
+    rows = manager.records(errors=errors).items()
     return [
         (alias_of(row["compute"]) or handle, handle)
         for handle, row in rows
@@ -458,8 +458,17 @@ def _list(manager, args):
         except BridgeError as exc:  # One machine that does not answer hides nothing of the others.
             return {"name": name, "handle": handle, "reason": exc.code, "detail": compute_calls.scrub(exc)}
 
+    errors = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        machines = list(pool.map(one, running_leases(manager)))
+        machines = list(pool.map(one, running_leases(manager, errors)))
+    for key, reason in errors.items():
+        machines.append(
+            {
+                "name": key,
+                "reason": reason,
+                "detail": "Cannot read this lease record. Preserve the registry and restore a verified backup.",
+            }
+        )
     return {"machines": machines}, int(any("jobs" not in m for m in machines))
 
 
