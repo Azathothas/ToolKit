@@ -830,3 +830,11 @@ def test_signal_suspension_is_visible_in_job_status(machine):
     assert j.get("phase") == "suspended" and "suspended" in compute_job.verdict(j)
     os.kill(pid, signal.SIGKILL)
     assert machine.ended("pause")["exit_code"] == 137
+
+
+def test_git_bash_preserves_remote_operands_matching_local_paths():
+    from dot_bridge.msys_paths import convert_argv
+
+    argv = ["--codex-home", "/c/work", "compute", "job", "start", "dev", "--", "echo", "/c/work"]
+    out = convert_argv(argv, cli._build_parser())
+    assert out[1] == r"C:\work" and out[-1] == "/c/work"

@@ -162,6 +162,9 @@ def convert_argv(
     out: list[str] = []
     transfer = ns.command == "env" and hasattr(ns, "local")
     for index, token in enumerate(indexed):
+        if getattr(ns, "job_action", None) == "start" and any(token is arg for arg in ns.argv):
+            out.append(str(token))
+            continue
         if index and indexed[index - 1] in remote_options:
             out.append(original(token))
             continue
