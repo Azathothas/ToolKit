@@ -190,7 +190,9 @@ def _configured_model(args: list[str]) -> str | None:
     return validate_worker_model(model) if model is not None else None
 
 
-def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) -> dict[str, Any]:
+def inspect_server(
+    entry: dict[str, Any], home: Path, *, probe: bool = False, profile_config: Path | None = None
+) -> dict[str, Any]:
     """Distinguish configuration, executable discovery and a real protocol handshake."""
     command = entry.get("command")
     args = entry.get("args")
@@ -236,6 +238,22 @@ def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) ->
         return status
     # Only probe one of our own complete argv patterns. Never run arbitrary commands from config.
     patterns = [expected["args"]]
+    if labels := _configured_option(options, "--profiles"):
+        config = cg_profiles_config_path(profile_config)
+        try:
+            discovery = resolve_profile(codex_home=home, config_path=config if config.is_file() else None)
+            labels = ",".join(selected_profiles(discovery, labels))
+            generated = build_mcp_server_entry(
+                home,
+                profiles=labels,
+                profile_config=config if config.is_file() else None,
+                tool_set=tool_set,
+                default_effort=effort,
+                default_model=model,
+            )
+            patterns.append(generated["args"])
+        except ValidationError:
+            pass
     if tool_set == "workers":
         # An entry may name the default set. Never admit other flags to a probe.
         patterns.append([*expected["args"][:3], "--tool-set", tool_set, *expected["args"][3:]])

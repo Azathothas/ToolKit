@@ -2518,7 +2518,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             entry = (parsed.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
             if isinstance(entry, dict):
                 mcp_status["configured"] = True
-                mcp_status.update(inspect_server(entry, pctx.codex_home, probe=args.probe_mcp))
+                mcp_status.update(
+                    inspect_server(entry, pctx.codex_home, probe=args.probe_mcp, profile_config=pctx.config_path)
+                )
                 if mcp_status.get("effort_error"):
                     issues.append(mcp_status["effort_error"])
                 if mcp_status["reachable"] is False:
@@ -2565,6 +2567,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         args.claude_desktop_dir,
         args.probe_mcp,
         all_claude_profiles=args.all_claude_profiles,
+        profile_config=pctx.config_path,
     )
     for host, details in hosts.items():
         if details.get("reachable") is False:

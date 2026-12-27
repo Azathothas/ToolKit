@@ -599,3 +599,37 @@ def test_auto_routes_around_a_locked_registry(tmp_path):
             settle(server)
     finally:
         server.close()
+
+
+def test_doctor_can_probe_installed_profile_entry(two_profiles_env, monkeypatch):
+    import json
+    import subprocess
+    from dot_bridge import install_mcp
+
+    home = two_profiles_env["alpha"]
+    config = install_mcp.cg_profiles_config_path(None)
+    entry = install_mcp.build_mcp_server_entry(home, profiles="alpha,beta", profile_config=config)
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout="\n".join(
+                map(
+                    json.dumps,
+                    [
+                        {"id": 1, "result": {"protocolVersion": "test"}},
+                        {"id": 2, "result": {"tools": [{"name": "worker_list"}]}},
+                    ],
+                )
+            ),
+        )
+
+    monkeypatch.setattr(install_mcp.subprocess, "run", run)
+    status = install_mcp.inspect_server(entry, home, probe=True)
+    assert status["reachable"] is True and len(calls) == 1
+    extra = dict(entry, args=[*entry["args"], "--enable-destructive-tools"])
+    assert "probe_skipped" in install_mcp.inspect_server(extra, home, probe=True)
+    assert len(calls) == 1

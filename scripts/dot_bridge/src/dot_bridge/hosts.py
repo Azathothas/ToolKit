@@ -511,7 +511,7 @@ def skill_repair(target, directory=None, home=None):
     return command + " --force"
 
 
-def inspect_hosts(home, code_dirs, desktop_dir, probe, *, all_claude_profiles=False, environ=None):
+def inspect_hosts(home, code_dirs, desktop_dir, probe, *, all_claude_profiles=False, environ=None, profile_config=None):
     hosts = {}
     rows = [("claude-code", d) for d in claude_code_dirs(code_dirs, all_profiles=all_claude_profiles, environ=environ)]
     rows.append(("claude-desktop", desktop_dir))
@@ -550,7 +550,7 @@ def inspect_hosts(home, code_dirs, desktop_dir, probe, *, all_claude_profiles=Fa
                 row["configured"] = True
                 if not isinstance(entry, dict):
                     raise ValidationError("Invalid bridge server entry.")
-                status = inspect_server(entry, home, probe=probe)
+                status = inspect_server(entry, home, probe=probe, profile_config=profile_config)
                 status.pop("repair")
                 row.update(status)
         except ValidationError as exc:
