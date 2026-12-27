@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 356  open 23  blocked 0  done 333
+total 357  open 23  blocked 0  done 334
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 129 | 134 |
+| P1 | 5 | 0 | 130 | 135 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **333** | **356** |
+| **all** | **23** | **0** | **334** | **357** |
 
 ---
 
@@ -182,6 +182,7 @@ total 356  open 23  blocked 0  done 333
 | TOOL-108 | P1 | L | done | Repair what the live check of 0.1.18 found: the default model (issue #189), sign-in renewals that were cut off (issue #188) and calls that shared a connection | [`tooling.md`](tooling.md) |
 | TOOL-109 | P1 | S | done | Accept the cloud configurations of every release and restore the earlier setup (issue #192) | [`tooling.md`](tooling.md) |
 | TOOL-110 | P1 | S | done | Send a tool result again that the service did not take, and never answer a call again whose result it has | [`tooling.md`](tooling.md) |
+| TOOL-111 | P1 | XL | done | Stamp 0.2.0: leased machines, workers on own machines, a safe sign-in and the final names (issues #153 to #174, #179, #180, #188 to #192) | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

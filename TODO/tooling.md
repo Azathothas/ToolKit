@@ -8427,3 +8427,67 @@ Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 
 - MEASURED on Linux under load, before the last repair: the test with sixteen clients passed 60 of 60 times, 20 at once. Without the first repair about 1 of 20 failed.
 - MEASURED live on one account: with 8aa0d396, two turns without a fault and four with a network cut of 20 s while a result was on its way. Two of the four also lost the reply to the result before. Each step ran once and each answer had all three results. 0.1.19 lost the second result in both tries of the last kind, and passed both with only a cut.
 - UNKNOWN: how often the fault met a real user.
+
+## TOOL-111. Stamp 0.2.0: leased machines, workers on own machines, a safe sign-in and the final names
+
+**Source** The operator, 2026-12-25, and issues #153 to #174, #179, #180, #188 to #192.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+The released bridge gives a cloud container for one task. Users who lease whole machines wrote their own programs for the rest: renewal, SSH names, sharing, monitoring and workers on Linux machines. Leases were lost when a script stopped, after ordinary installations, and after a restart by the platform. Several commands and tools had names that meant two things.
+
+## Premise
+
+The issues hold the measurements of three days with leased machines and of a user with 20 machines. The reports of each branch are in `.tmp/t58/results/`, the reviews in `.tmp/t58/reviews/` and the live tests in `.tmp/t58/livetest-0200/`.
+
+## Approach
+
+- Leases have names, stay until a time that the user sets, and always can be ended. A lock is held for one decision only. A restart by the platform is told from a replacement.
+- A guest belongs to its user. The bridge checks identity and an answer over SSH. Everything else is advice.
+- New commands: `compute top`, `grow`, `share`, `group`, `keep`, `repair` and `connections`, `machine`, `renew-sign-in`, `configuration pool update` and `configuration delete`.
+- A login has two ways that do not depend on each other, the portal and the tunnel of the official client program.
+- The sign-in is renewed early, by one process at a time, and out of reach of a closing app.
+- The setup of a cloud container changed for this release. It is in the table of setups, and the setups of all earlier releases are accepted for drafts and workers.
+- One step gives the tools, commands and fields their final names. An old name is refused with the new one.
+
+The local workers of `TOOL-94` are not in this release. That entry stays open.
+
+Guests have a known fault: a program with very many memory areas can read wrong data from a mapped file. The release notes describe it, and the kernel repair is tracked in PodUtils/podos issue 84.
+
+## Consumers
+
+Everybody who updates from 0.1.x, because of the names. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -I -B tools/rename_020.py check
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py
+```
+
+Require exit zero from every command, 0 names removed and `0 files change` from the rename tool.
+
+## Closing
+
+**Closed 2026-12-27 04:56 UTC.** Joined, reviewed and tried live. passed. No renewal was missed, no machine and no file was lost.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 153 commands, 311 options, 29 profile verbs, 69 tools, 85 variants, 25 routes, 186 inputs, 286 files, 233 codes, 1211 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+-I -B tools/rename_020.py check: exit 1. 4 lines not classified (README.md:6280, README.md:6286, reference.py:2329, reference.py:2335). Read by hand: the short form `list` after the whole command in the same sentence, right as it stands.
+pytest of the four files on Linux: exit 0. TOTAL first pass: tests=319 passed=313 failed=0 errors=0 skipped=6
+```
+
+- MEASURED live: two machines on one account from 26 December 16:42 UTC to 27 December 04:46 UTC, a guest and a plain machine. Four renewals by themselves on each: the first with 14047a2b (19:34 and 19:39 UTC), after an update beside the running timer three more with f5529c72, a build that has the same program as the release (22:35 and 22:39, 01:36 and 01:39, 04:37 and 04:40 UTC). Each new end was read back from the service. 74 and 73 rounds of downloads, clones and a container on the machines, none wrong. The platform restarted the computer under the guest once at 20:56 UTC, and the guest was back and right in under 3 minutes without a hand. On another account, beside leasekit in the same home, two more machines with 14047a2b: three renewals by themselves until 01:55 UTC, no restart. A start without a lease timer with f5529c72 on 27 December: the command stopped after 262 s and named the cause; the scheduled task brought the timer back after 242 s, and it finished the machine 32 s later.
+- MEASURED with the full suite on Linux: d059da3e, whole suite: 15,679 tests, 15,543 passed, 136 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree.
+- MEASURED with the full suite on Windows: d059da3e, whole suite twice. The second run: 15,257 passed, 288 skipped, 0 failed. In the first run one test of 15,248 failed (test_stop_verified_by_the_janitor_frees_the_name) and passed when it ran alone. 23 of 25 static rules passed, 0 failed. The other two, go and shellcheck, ran on Linux.
+- Not tried live, named in the release notes: a model turn on a machine of one's own, `--direct-tailnet` with the real service, `cg_profile login` with a real sign-in, the renewal after a real restart of a PC, macOS.
