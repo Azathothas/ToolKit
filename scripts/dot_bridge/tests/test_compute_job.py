@@ -542,7 +542,8 @@ def test_a_wrong_setup_script_costs_no_machine(tmp_path):
     (tmp_path / "empty").write_bytes(b" \n")
     (tmp_path / "program").write_bytes(b"\x7fELF\0\0")
     for name in ("missing", "empty", "program", "."):
-        with pytest.raises(ValidationError, match="--setup"):
+        hint = "readable local" if name in ("missing", ".") else "without NUL"
+        with pytest.raises(ValidationError, match=hint):
             compute_job.setup_script(tmp_path / name)
 
 
