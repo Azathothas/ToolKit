@@ -957,3 +957,33 @@ def test_corrupt_batched_reply_preserves_destination(tmp_path):
         copy_files.receive([Corrupt()], tmp_path, {"entries": rows}, lambda event: None)
     assert target.read_bytes() == b"old"
     assert not (tmp_path / "second").exists()
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_many_receivers_report_partial_progress_on_one_terminal_line(many, monkeypatch, terminal):
+    from threading import Barrier
+
+    partial = Barrier(2)
+    monkeypatch.setattr(copy.sys.stderr, "isatty", lambda: terminal)
+
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
+        last = {"bytes": 3, "total": 10, "sent": 3, "rate": 1}
+        show(last)
+        partial.wait(timeout=5)
+        return {**last, "bytes": 10, "sent": 10}
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    report, code, err = many.run("./src", "first:/x", "--to", "second:/x", "--json")
+    assert code == 0 and len(report["receivers"]) == 2
+    if terminal:
+        assert any("first:/x 30%" in line and "second:/x 30%" in line for line in err.splitlines())
+    else:
+        assert "\r" not in err
+    assert err.count("complete.") == 2
+
+
+def test_progress_line_fits_narrow_terminals_and_escapes_paths():
+    state = {"first:/x\n\x1b[2J": {"bytes": 3, "total": 10}, "second:/x": {}, "third:/x": {"exit_code": 1}}
+    line = copy.progress_line(state, 80)
+    assert line.isprintable() and "30%" in line and "waiting" in line and "failed" in line
+    assert copy.progress_line(state, 32) == "1/3 finished, 3 bytes verified"

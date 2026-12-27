@@ -425,13 +425,51 @@ def retry_words(args, failed):
     return words
 
 
+def progress_line(state, columns):
+    fields = []
+    for name, row in state.items():
+        if "exit_code" in row:
+            status = "failed" if row["exit_code"] else "done"
+        elif row.get("total"):
+            status = f"{100 * row['bytes'] // row['total']}%"
+        else:
+            status = "checking" if row else "waiting"
+        # A path can contain terminal escapes or line breaks. Keep its display on one row.
+        fields.append(f"{ascii(name)[1:-1]} {status}")
+    line = " | ".join(fields)
+    if len(line) > columns:
+        finished = sum("exit_code" in row for row in state.values())
+        checked = sum(row.get("bytes", 0) for row in state.values())
+        line = f"{finished}/{len(state)} finished, {checked} bytes verified"
+    return line[:columns]
+
+
 def several(args, pairs, argv, forward):
     """The same source to many places. Each copy ends alone, so one that fails stops nobody."""
-    lock, stop = threading.Lock(), threading.Event()
-    state = {name: {"bytes": 0, "total": 0} for name, _ in pairs}
+    lock, stop = threading.RLock(), threading.Event()
+    state = {name: {} for name, _ in pairs}
+    terminal = sys.stderr.isatty()
+    last_width = 0
+
+    def draw():
+        nonlocal last_width
+        if terminal:
+            try:
+                columns = os.get_terminal_size(sys.stderr.fileno()).columns
+            except OSError:
+                columns = 80
+            width = max(1, columns - 1)
+            line = progress_line(state, width)
+            print("\r" + line.ljust(min(last_width, width)), end="", file=sys.stderr, flush=True)
+            last_width = len(line)
 
     def tell(text):
-        print(f"compute copy: {text}", file=sys.stderr, flush=True)
+        nonlocal last_width
+        with lock:
+            if last_width:
+                print("\r" + " " * last_width + "\r", end="", file=sys.stderr)
+                last_width = 0
+            print(f"compute copy: {text}", file=sys.stderr, flush=True)
 
     def run(item):
         name, ends = item
@@ -441,6 +479,7 @@ def several(args, pairs, argv, forward):
                 raise RuntimeError(STOPPED)
             with lock:
                 state[name] = last
+                draw()
 
         try:
             found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop)
@@ -451,8 +490,11 @@ def several(args, pairs, argv, forward):
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())
             tell(f"{name}: {'complete' if not result['exit_code'] else 'FAILED: ' + result['reason']}. {left} to go.")
+            if left:
+                draw()
         return state[name]
 
+    draw()
     with ThreadPoolExecutor(max_workers=SIDE_BY_SIDE) as pool:
         try:
             futures = [pool.submit(run, pair) for pair in pairs]

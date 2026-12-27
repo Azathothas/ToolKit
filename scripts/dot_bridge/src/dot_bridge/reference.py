@@ -2375,7 +2375,8 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
 On the lease use Linux paths. The default is one stream with multiple pieces in flight. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
-and the payload rate. A stream interruption can reconnect twice automatically.
+and the payload rate. With several destinations, the terminal shows their progress together on one line.
+Narrow terminals show the combined byte count and number finished. A stream interruption can reconnect twice automatically.
 
 Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece and
