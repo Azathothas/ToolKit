@@ -382,7 +382,7 @@ def test_a_broken_connection_goes_on_and_nothing_comes_twice(lease, capsysbinary
     assert out == b"one\ntwo\nthree\n" and b"12 older bytes" in err and b"exit 3" in err
     assert [spec["since"] for verb, spec in lease.asked if verb == "follow"] == [0, 4, 4, 8]
     assert all(spec["id"] == JOB["id"] for verb, spec in lease.asked if verb == "follow") and len(lease.slept) == 2
-    assert compute_job.seen(lease.manager.home, JOB["id"]) == 26
+    assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 26
 
 
 def test_a_refusal_that_no_repeat_helps_ends_the_wait(lease):
@@ -880,7 +880,7 @@ def test_failed_log_destination_leaves_the_cursor_unchanged(lease, monkeypatch):
     monkeypatch.setattr(compute_job, "_printer", lambda stream: broken)
     with pytest.raises(BrokenPipeError):
         lease.job("log", "dev", "build")
-    assert compute_job.seen(lease.manager.home, JOB["id"]) == 0
+    assert compute_job.seen(lease.manager.home, "dev/" + JOB["id"]) == 0
 
 
 def test_mcp_read_wait_read_keeps_the_unread_offset(lease):
@@ -888,3 +888,11 @@ def test_mcp_read_wait_read_keeps_the_unread_offset(lease):
     out, _ = compute_job.tool(lease.manager, "dev", "log", name="build", since=0)
     again, _ = compute_job.tool(lease.manager, **out["next"]["arguments"])
     assert again["next"]["arguments"]["since"] == 3
+
+
+def test_equal_remote_ids_on_two_leases_have_independent_offsets(lease):
+    head = {"job": ENDED, "output": page(b"abc")}
+    lease.answers = [head, head, head]
+    lease.job("log", "first", "build", as_json=True)
+    lease.job("log", "second", "build", "--since-last", as_json=True)
+    assert lease.asked[-1][1]["since"] == 0

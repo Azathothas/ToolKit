@@ -436,12 +436,16 @@ def _printer(raw):
 
 def _log(manager, args):
     since = None
+
+    def cursor(job):
+        return f"{args.lease}/{job['id']}"
+
     if args.since_last or args.follow:
         head, code = ask(manager, args.lease, "log", name=args.name)
         if "job" not in head:
             return head, code
         job = head["job"]
-        since = seen(manager.home, job["id"]) if args.since_last else max(0, head["output"]["at"])
+        since = seen(manager.home, cursor(job)) if args.since_last else max(0, head["output"]["at"])
     if args.follow:
         if args.as_json:
             raise ValidationError("--follow prints the output itself. Leave out --json.")
@@ -456,7 +460,7 @@ def _log(manager, args):
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
             show(b"", 0)
-            note_seen(manager.home, job["id"], at[0])
+            note_seen(manager.home, cursor(job), at[0])
         if code:
             return found, code
         sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
@@ -469,13 +473,13 @@ def _log(manager, args):
     page = found["output"]
     if args.as_json:
         out = _page(found)
-        note_seen(manager.home, found["job"]["id"], page["next"])
+        note_seen(manager.home, cursor(found["job"]), page["next"])
         return out, 0
     left = page["end"] - page["next"]
     show = _printer(sys.stdout.buffer)
     show(base64.b64decode(page["data"]), page["dropped"])
     show(b"", 0)
-    note_seen(manager.home, found["job"]["id"], page["next"])
+    note_seen(manager.home, cursor(found["job"]), page["next"])
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
