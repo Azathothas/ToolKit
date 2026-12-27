@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=32a6f01c0b5a5dce7a26051d5028d756da832d5baff02a0b4869cd2d6be24369 -->
+<!-- bridge-sha256: PinnedSha256=3aa652e1d5f90cd396ac70285a4aec90197038d3e83963ec0ff623fb46e4cf89 -->
 
 # dot-bridge-compute
 
@@ -586,6 +586,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
+| `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest

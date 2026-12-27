@@ -2786,6 +2786,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
+| `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest
@@ -6614,12 +6615,15 @@ says so when it is missing.
 
 **What a guest brings.** Ubuntu with git, Docker, Podman, Python 3, Node.js, a C and C++ compiler, make, curl, jq, rsync and
 tmux. It has no `rg`, `gh`, `uv`, Codex or Claude Code. `sudo apt-get install -y ripgrep gh` adds the first two. Programs
-stay on its disk until the lease ends. To set up each new guest the same way, keep one script on the PC:
+stay on its disk until the lease ends. To set up each new machine the same way, keep one script on the PC:
 
 ```sh
-dot_bridge compute copy ./setup-tools.sh dev:/workspace/setup-tools.sh
-dot_bridge compute job start dev --name setup -- sh /workspace/setup-tools.sh
+dot_bridge compute up dev --setup ./setup-tools.sh
 ```
+
+The bridge sends the script when the machine is ready, runs it there as the job `setup`, shows its output and waits for
+its end. If the script fails, the command exits with 1 and the machine stays: `dot_bridge compute job log dev setup` shows
+why. A script with `#!` in its first line runs with that program, any other one with `sh`.
 
 **HTTPS in containers of a guest.** The network around a guest ends HTTPS and makes certificates of its own. The guest
 trusts them, and a container in it does not: `pip`, `npm` or `curl` there say `self-signed certificate in certificate
