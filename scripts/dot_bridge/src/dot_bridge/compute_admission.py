@@ -2176,6 +2176,11 @@ def launched(manager, args):
         name = getattr(exc, "compute_config", name)
         added = name if getattr(exc, "configuration_added", False) else added
         reason = getattr(exc, "code", type(exc).__name__)
+        if getattr(args, "profile_routing", False) and not worker and not cleanup:
+            from .compute_configurations import is_gone, is_taken
+
+            if is_gone(exc) or is_taken(exc) or getattr(exc, "before_dispatch", False):
+                out["before_dispatch"] = True
         if began:
             end_certification(manager, worker)
         out.update(

@@ -667,3 +667,27 @@ def test_creator_has_first_use_after_publication(account):
 
     assert configurations.allocate(account, start, name=BASE, named=False, adding=True, say=say)[0] == second
     assert not calls
+
+
+def test_compute_refusal_reports_whether_routing_can_retry(tmp_path, monkeypatch):
+    from dot_bridge import compute_calls
+    from dot_bridge.compute_errors import ConfirmedRefusal
+    from dot_bridge.env_access import Environments
+    from dot_bridge.errors import BridgeError
+
+    manager = Environments(tmp_path, None, None)
+
+    def refuse(**kwargs):
+        raise ConfirmedRefusal("Reserved before admission", code="compute_slot_held")
+
+    monkeypatch.setattr(manager, "start", refuse)
+    for routing in (True, False):
+        report, code = compute_calls.up(manager, plain=True, profile_routing=routing)
+        assert code and bool(report.get("before_dispatch")) == routing and not report.get("handle")
+
+    def uncertain(**kwargs):
+        raise BridgeError("Missing reply to create", code="upstream_unavailable")
+
+    monkeypatch.setattr(manager, "start", uncertain)
+    report, code = compute_calls.up(manager, plain=True, profile_routing=True)
+    assert code and not report.get("before_dispatch")

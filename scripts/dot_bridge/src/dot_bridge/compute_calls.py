@@ -281,6 +281,7 @@ def up(manager, **options):
     fields = dict(
         resume=None,
         session_bound=False,
+        profile_routing=False,
         config_name=None,
         name=None,
         net=None,

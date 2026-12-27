@@ -2338,17 +2338,26 @@ class Environments:
 
             require(draft and owner is None and not proxy and not transferable, "Invalid compute draft launch.")
             service = ConfigService(self.asb)
-            ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
-            cfg = steady("Reading the configuration", lambda: service.read(ident))
-            require(cfg.get("name") == compute_config, "Compute configuration name changed.")
-            row["compute"] = {
-                "schema": SCHEMA,
-                "generation": worker,
-                "session_bound": bool((compute_request or {}).get("session_bound")),
-                "class": "dot_draft",
-                "context": context(self),
-                "publication": publication(self, ident, cfg),
-            }
+            try:
+                ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
+                cfg = steady("Reading the configuration", lambda: service.read(ident))
+                require(cfg.get("name") == compute_config, "Compute configuration name changed.")
+                row["compute"] = {
+                    "schema": SCHEMA,
+                    "generation": worker,
+                    "session_bound": bool((compute_request or {}).get("session_bound")),
+                    "class": "dot_draft",
+                    "context": context(self),
+                    "publication": publication(self, ident, cfg),
+                }
+            except BridgeError as exc:
+                # Configuration verification only reads the service. No draft request has been sent.
+                if (
+                    exc.code in ("auth_error", "reauth_required", "cloud_env_config_error", "environment_unverified")
+                    or getattr(exc, "status_code", None) == 401
+                ):
+                    exc.before_dispatch = True
+                raise
             if compute_request is not None:
                 if "alias" in compute_request:
                     row["compute"]["alias"] = compute_request["alias"]
@@ -2439,6 +2448,22 @@ class Environments:
                     }
                 except BaseException as exc:
                     failure = exc
+                    # Capture admission evidence before settlement edits the journal. An uncertain
+                    # create keeps its intent even when the caller has received no handle.
+                    if (
+                        isinstance(exc, BridgeError)
+                        and exc.code
+                        in (
+                            "cloud_env_busy",
+                            "cloud_env_config_error",
+                            "auth_error",
+                            "reauth_required",
+                            "worker_unavailable",
+                        )
+                        and not row.get("create_intent")
+                        and not any(row.get(k) for k in ("draft_id", "thread_id", "environment_id"))
+                    ):
+                        exc.before_dispatch = True
                     self.release_owner()
                     # The start's own error wins; a failed cleanup is attached to it (details.cleanup).
                     self.settle(worker, row, failure)
