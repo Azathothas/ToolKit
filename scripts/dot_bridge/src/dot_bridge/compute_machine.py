@@ -458,9 +458,9 @@ def platform_start(row):
 def uptime_warning(row, now):
     if row.get("state") != "running" or condition(row) in ("stopped", "expired", "replaced"):
         return None
-    since = platform_start(row)
-    if isinstance(since, (int, float)) and now - since > 48 * 3600:
-        return "Platform uptime exceeds 48 hours. Based on a small user sample, outages may be more frequent on long-running machines."
+    since = row.get("create_at")
+    if isinstance(since, (int, float)) and now - since >= 44 * 3600:
+        return "This lease is at least 44 hours old. Based on a few cases, outages may be more frequent at this age. Use compute save and a fresh machine for long work."
     return None
 
 
