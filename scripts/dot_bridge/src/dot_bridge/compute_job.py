@@ -93,17 +93,27 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         spec["id"] = job_id
     failed_since, tries = None, 0
     while True:
-        rest, lines, last = [b""], [], {}
+        rest, last = bytearray(), {}
 
         def sink(chunk):
-            *whole, rest[0] = (rest[0] + chunk).split(b"\n")
-            for raw in whole:
-                line = json.loads(raw)
+            pieces = chunk.split(b"\n")
+            for i, piece in enumerate(pieces):
+                rest.extend(piece)
+                if len(rest) > compute_calls.MAX_OUTPUT_CAP:
+                    raise BridgeError("The machine sent an oversized job reply.", code="job_failed")
+                if i == len(pieces) - 1:
+                    break
+                try:
+                    line = json.loads(rest)
+                    if not isinstance(line, dict):
+                        raise ValueError
+                except (ValueError, RecursionError):
+                    raise BridgeError("The machine sent an invalid job reply.", code="job_failed") from None
+                rest.clear()
                 last.clear()
                 last.update(line)
                 if "watching" in line:
                     spec["id"] = line["watching"]
-                lines.append(1)
                 if on_output and (page := line.get("output")):
                     on_output(base64.b64decode(page["data"]), page["dropped"])
                     spec["since"] = page["next"]
@@ -125,7 +135,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if proc is None and report.get("error_class") != "transient" and report.get("reason") != "timeout":
             return report, code or 1
         now = time.monotonic()
-        if lines or failed_since is None:
+        if last or failed_since is None:
             failed_since, tries = now, 0
         if now - failed_since > GIVE_UP_S:
             raise BridgeError(

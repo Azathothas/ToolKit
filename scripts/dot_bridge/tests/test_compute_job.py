@@ -668,3 +668,15 @@ def test_wait_reconnects_to_the_run_it_saw(lease):
     lease.answers = [[{"watching": JOB["id"]}], [{"job": ENDED}]]
     assert lease.job("wait", "dev", "build", as_json=True)[1] == 3
     assert lease.asked[1][1]["id"] == JOB["id"]
+
+
+def test_follow_rejects_an_oversized_unterminated_frame(lease, monkeypatch):
+    def connect(manager, name, argv, route, capture):
+        for _ in range(160):
+            capture.sink(b"x" * 65536)
+        pytest.fail("accepted an unbounded frame")
+
+    monkeypatch.setattr(compute_calls, "_connect", connect)
+    with pytest.raises(BridgeError) as err:
+        lease.job("wait", "dev", "build")
+    assert err.value.code == "job_failed"
