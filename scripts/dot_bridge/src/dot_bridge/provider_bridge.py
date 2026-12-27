@@ -81,7 +81,7 @@ from .errors import (
     ValidationError,
     upstream_status,
 )
-from .media import MediaBudget, MediaError, MediaPart, newest_media, normalize_parts, text_part
+from .media import DEFAULT_HISTORY_BYTES, MediaBudget, MediaError, MediaPart, newest_media, normalize_parts, text_part
 from .responses import CLIENT_TOOL_POLICY, reject_media_envelope
 from .sessions import _atomic_write_json, parse_context_window_arg
 from .worker_plane import ClientToolPolicy, DotWorkerLimitError, short_hash
@@ -997,6 +997,7 @@ def parse_request(
     title: str | None = None,
     files: FileScope | None = None,
     cache_scope: Any = None,
+    max_history_bytes: int = DEFAULT_HISTORY_BYTES,
 ) -> ProviderRequest:
     """Validate a Responses-shaped body (Chat bodies go through chat_to_responses first)."""
     hdrs = _lower_headers(headers)
@@ -1035,6 +1036,7 @@ def parse_request(
     artifact_mode = hdrs.get("x-dot-bridge-artifacts", "").strip().lower()
     if artifact_mode and (wire != "chat" or artifact_mode != "references"):
         raise ValidationError("Chat supports x-dot-bridge-artifacts: references.")
+    history_bytes = 0
     for entry in raw:
         item = as_item(entry)
         if item.get("type") == "image_generation_call" and item.get("file_id"):
@@ -1054,6 +1056,7 @@ def parse_request(
         # The limits hold for one message to the worker. A client repeats its whole history, and the thread has it.
         budget = MediaBudget()
         item = _prepare_item(item, budget, files, cache_scope=cache_scope)
+        history_bytes = budget.charge_history(history_bytes, max_history_bytes)
         has_media = has_media or bool(budget.source.size)
         if item.get("type") == "additional_tools":
             if item.get("role") != "developer":

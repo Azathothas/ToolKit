@@ -5880,9 +5880,12 @@ Server memory holds 256 files or 128 MiB for one hour at most. Restart clears th
 
 Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
 
-One message can hold 32 source attachments and 40 converted media parts. Earlier messages of the conversation do not count. Keep each stage within 8 MiB per part and 32 MiB total.
-These limits hold for each message or tool result. Earlier messages of a repeated history do not count. A new worker
-that starts from the history gets the newest attachments, with a note in place of each older one.
+One message can hold 32 source attachments and 40 converted media parts. Keep each stage within 8 MiB per part and
+32 MiB total. A Messages user message shares these limits across its tool results and other content.
+A new worker gets the newest attachments that fit, with a note in place of each older attachment omitted for size.
+
+Across the request, expanded attachment bytes must fit the gateway's `--max-body-mib` setting (64 MiB by default).
+A 413 error reports the expanded size and limit. Shorten the history or reduce the attachments before retrying.
 
 Multipart overhead has 32 KiB extra. Validate strict base64, actual format and decoded dimensions.
 

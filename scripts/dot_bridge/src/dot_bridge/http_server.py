@@ -116,7 +116,7 @@ from .errors import (
 from .gateway import DEFAULT_CONFIRM_WAIT, DEFAULT_LIMIT_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait, limit_wait_seconds
 from .listener import checked_bind
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
-from .media import MediaError
+from .media import DEFAULT_HISTORY_BYTES, MediaError
 from .model_aliases import (
     alias_eligible,
     choices,
@@ -165,7 +165,7 @@ _LOG_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}")
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
 MIB = 1024 * 1024
-MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; ChatGPT Desktop replays whole histories
+MAX_BODY_BYTES = DEFAULT_HISTORY_BYTES  # serve --max-body-mib default; ChatGPT Desktop replays whole histories
 MAX_CONFIGURABLE_BODY_BYTES = 256 * MIB
 DEFAULT_RATE_LIMIT_PER_MIN = 600
 # Worker turns running on the server per profile. Spares and turns paused on client tools are not
@@ -2496,6 +2496,7 @@ def create_http_server(
                     count_only=count,
                     files=files,
                     cache_scope=self._picture_scope,
+                    max_history_bytes=state.config.max_body_bytes,
                 )
             except BridgeError as exc:
                 self._send_bridge_error(exc)
@@ -3294,6 +3295,7 @@ def create_http_server(
                     files=files,
                     # The headers of a converted Messages request have no credential any more.
                     cache_scope=self._picture_scope,
+                    max_history_bytes=state.config.max_body_bytes,
                 )
                 # Resolve developer-supplied additional tools before considering local generation.
                 title = None

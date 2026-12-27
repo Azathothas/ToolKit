@@ -255,12 +255,13 @@ class _History:
         }
         return item if isinstance(output, str) else _packed(item, "output", output)
 
-    def convert(self, messages: list) -> list[Obj]:
+    def convert(self, messages: list, max_history_bytes: int = media.DEFAULT_HISTORY_BYTES) -> list[Obj]:
         for raw in messages:
             if _object(raw).get("role") == "user":
                 count = sum(1 for _ in _attachments(raw.get("content")))
                 media.check_limit("Source media count", count, media.MAX_PARTS)
         items = []
+        history_bytes = 0
         for raw in messages:
             # As in parse_request: the limits hold for one message. The thread of the worker has the earlier ones.
             self.budget = MediaBudget()
@@ -308,6 +309,7 @@ class _History:
                     )
                 else:
                     parts.extend(self._parts(block, role))
+            history_bytes = self.budget.charge_history(history_bytes, max_history_bytes)
             if role == "user" and self.pending:
                 raise ValidationError("Missing tool_result for a pending tool_use.")
             if parts:
@@ -334,6 +336,7 @@ def parse_messages(
     signing_key: bytes | None = None,
     files: FileScope | None = None,
     cache_scope: Any = None,
+    max_history_bytes: int = media.DEFAULT_HISTORY_BYTES,
 ) -> MessagesRequest:
     """Convert after gateway authentication. Leave explicit profile aliases and effort for catalog validation."""
     _object(body)
@@ -378,7 +381,7 @@ def parse_messages(
     history = _History(request, files)
     token = image_cache_scope.set(cache_scope)
     try:
-        converted["input"] = history.convert(_list(body.get("messages")))
+        converted["input"] = history.convert(_list(body.get("messages")), max_history_bytes)
     finally:
         image_cache_scope.reset(token)
     if not converted["input"] or history.pending:

@@ -275,3 +275,33 @@ def test_rendered_pdf_pages_keep_the_converted_limit(server, monkeypatch):
         r = server.post(route, body, KEY)
         assert r.status_code == 200, r.text
     assert sum(p.rendered_page for p in server.asb.added[-1]["text"]) == 2
+
+
+@pytest.mark.parametrize("route", ["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"])
+def test_expanded_attachment_history_respects_body_budget(tmp_path, route):
+    h = Harness(tmp_path, max_body_bytes=1024)
+    try:
+        with httpx.Client(base_url=h.base, trust_env=False) as client:
+            upload = client.post(
+                "/v1/files",
+                files={"file": ("note.txt", b"x" * 600, "text/plain")},
+                data={"purpose": "user_data"},
+                headers=KEY,
+            )
+            assert upload.status_code == 200, upload.text
+            fid = upload.json()["id"]
+            if route == "/v1/responses":
+                msg = {"role": "user", "content": [{"type": "input_file", "file_id": fid}]}
+                body = {"model": MODEL, "input": [msg, msg]}
+            else:
+                msg = {"role": "user", "content": [{"type": "document", "source": {"type": "file", "file_id": fid}}]}
+                body = {"model": MODEL, "max_tokens": 8, "messages": [msg, msg]}
+            r = client.post(
+                route,
+                json=body,
+                headers={"anthropic-version": KEY["anthropic-version"], "Authorization": "Bearer " + TOKEN},
+            )
+            assert r.status_code == 413 and "Expanded history bytes" in r.text
+            assert not h.asb.added and not h.asb.forks
+    finally:
+        h.stop()

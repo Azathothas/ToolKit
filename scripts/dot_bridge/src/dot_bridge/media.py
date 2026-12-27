@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 MAX_FILE_BYTES = 8 << 20
 MAX_TOTAL_BYTES = 32 << 20
+DEFAULT_HISTORY_BYTES = 64 << 20
 MAX_PARTS = 32
 MAX_CONVERTED_PARTS = 40
 MAX_PIXELS = 16_000_000
@@ -245,10 +246,15 @@ class _Usage:
 
 @dataclass
 class MediaBudget:
-    """Track source and converted budgets separately across all messages in a request."""
+    """Track source and converted sizes for one input."""
 
     source: _Usage = field(default_factory=_Usage)
     output: _Usage = field(default_factory=_Usage)
+
+    def charge_history(self, previous: int, limit: int) -> int:
+        size = previous + self.output.size
+        check_limit("Expanded history bytes", size, limit, "Shorten the attachment history or reduce the files.")
+        return size
 
 
 def validate_parts(parts: Iterable[MediaPart], *, converted=False) -> None:
