@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections import defaultdict
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, Future, wait
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import replace
@@ -26,6 +26,7 @@ from .slot_holders import local_holders
 
 # MCP ToolAnnotations defaults apply when a hint is omitted from discovery.
 _HINT_DEFAULTS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+PROFILE_READ_SECONDS = 0.35
 
 
 def _tag(result, profile):
@@ -70,6 +71,7 @@ class ProfileRouter:
         self.inspected = set()
         self.creating_leases = set()
         self.reading = set()
+        self.capacity_reads = {}
         self.read_lock = threading.Lock()
 
     def _sample(self, labels, operation, read):
@@ -105,7 +107,7 @@ class ProfileRouter:
                         continue
                     self.reading.add((operation, label))
                 threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
-            changed.wait_for(lambda: len(values) + len(errors) == len(labels), timeout=0.35)
+            changed.wait_for(lambda: len(values) + len(errors) == len(labels), timeout=PROFILE_READ_SECONDS)
             accepting = False
             for label in labels:
                 if label not in values:
@@ -252,14 +254,29 @@ class ProfileRouter:
 
     def _capacity(self, candidates, args, ctx):
         managed = args.get("environment") == "managed"
-        samples, errors = self._sample(
-            candidates, "capacity", lambda name: self.observation(self.profiles[name], ctx, managed)
-        )
-        observed = [samples[name] for name in candidates if name in samples]
-        if not observed:
-            raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
+        reads = {}
 
-        return observed, errors
+        def read(key, future):
+            try:
+                future.set_result(self.observation(self.profiles[key[0]], ctx, managed))
+            except Exception as exc:
+                future.set_exception(exc)
+            finally:
+                with self.read_lock:
+                    del self.capacity_reads[key]
+
+        with self.read_lock:
+            for name in candidates:
+                key = (name, managed)
+                future = self.capacity_reads.get(key)
+                if future is None:
+                    self.capacity_reads[key] = future = Future()
+                    threading.Thread(target=copy_context().run, args=(read, key, future), daemon=True).start()
+                reads[name] = future
+        done, pending = wait(reads.values(), timeout=PROFILE_READ_SECONDS)
+        if not done:
+            raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
+        return [future.result() for future in reads.values() if future in done], bool(pending)
 
     def _choose(self, candidates, args, ctx, capacity=None):
         managed = args.get("environment") == "managed"

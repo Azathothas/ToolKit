@@ -758,3 +758,45 @@ def test_slow_profile_initialization_does_not_block_other_spawns(tmp_path, monke
         settle(server)
     finally:
         server.close()
+
+
+def test_concurrent_auto_spawns_share_pending_capacity_reads(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    server, _ = multi(tmp_path, 2)
+    started, release = Barrier(3), Event()
+    observation = server.router.observation
+    calls = []
+
+    def sample(profile, *args):
+        calls.append(profile.name)
+        started.wait(timeout=2)
+        assert release.wait(2)
+        return observation(profile, *args)
+
+    monkeypatch.setattr(server.router, "observation", sample)
+
+    def spawn(i):
+        args = dict(name=f"work{i}", prompt="task", backend="codex")
+        msg = dict(id=i, method="tools/call", params=dict(name="worker_spawn", arguments=args))
+        return server.handle_message(msg)["result"]["structuredContent"]
+
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            one = pool.submit(spawn, 1)
+            started.wait(timeout=2)
+            two = pool.submit(spawn, 2)
+            try:
+                two.result(timeout=0.075)
+            except TimeoutError:
+                pass
+            finally:
+                release.set()
+            receipts = [one.result(), two.result()]
+            assert all(receipt.get("generation_id") for receipt in receipts)
+            assert {r["profile"] for r in receipts} == set(server.profiles)
+        assert sorted(calls) == sorted(server.profiles)
+        settle(server)
+    finally:
+        server.close()
