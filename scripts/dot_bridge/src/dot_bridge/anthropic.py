@@ -208,7 +208,7 @@ class _History:
     files: FileScope | None
     budget: MediaBudget = field(default_factory=MediaBudget)
     pending: set[str] = field(default_factory=set)
-    seen: set[str] = field(default_factory=set)
+    seen: dict[str, str] = field(default_factory=dict)
     media_tokens: int = 0
 
     def _parts(self, block: Obj, role: str, call_id: str | None = None) -> list[MediaPart]:
@@ -239,7 +239,7 @@ class _History:
     def _result(self, block: Obj) -> Obj:
         cid = _call_id(block.get("tool_use_id"))
         if block["tool_use_id"] not in self.pending:
-            raise ValidationError("Orphan or duplicate tool_result.")
+            raise ValidationError("Orphan tool_result.")
         self.pending.remove(block["tool_use_id"])
         content = block.get("content", "")
         output = (
@@ -292,6 +292,17 @@ class _History:
                     # Authenticated display data has no instruction or transcript authority.
                     continue
                 if role == "user" and kind == "tool_result":
+                    wire_id = block.get("tool_use_id")
+                    cid = _call_id(wire_id)
+                    if self.seen.get(cid) == wire_id and wire_id not in self.pending:
+                        # A background tool has already answered. Keep its update in message order.
+                        label = "tool error" if _boolean(block.get("is_error", False)) else "tool output"
+                        parts.append(text_part(f"[Later {label} for call {cid}]"))
+                        for child in _blocks(block.get("content", "")):
+                            parts.extend(self._parts(child, "user"))
+                        items.append(_packed({"type": "message", "role": "user"}, "content", parts))
+                        parts = []
+                        continue
                     if parts:
                         raise ValidationError("tool_result must precede other user content.")
                     items.append(self._result(block))
@@ -303,7 +314,7 @@ class _History:
                     if cid in self.seen:
                         raise ValidationError("Duplicate tool_use ID.")
                     self.pending.add(block["id"])
-                    self.seen.add(cid)
+                    self.seen[cid] = block["id"]
                     items.append(
                         {
                             "type": "function_call",

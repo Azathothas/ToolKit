@@ -6550,6 +6550,11 @@ belong to the process that initialized them. If a new connection receives HTTP 4
 with `session_not_found`, initialize a new session and check the outcome of any pending
 tool call before sending it again.
 
+A background tool can report progress and later report completion using the same call ID.
+Send the later output in the conversation as usual. The first result answers the tool call.
+The worker sees later output, including an error or an attachment, as additional context.
+The Messages API also accepts a later `tool_result` for a tool use already answered in the history.
+
 Give each client a separate bearer in a single-entry token file with a unique filename.
 For example, `serve --token-file client.token` names the authenticated bearer `client`.
 Repeat `--token-file` for additional clients. A managed gateway uses `managed-token`.

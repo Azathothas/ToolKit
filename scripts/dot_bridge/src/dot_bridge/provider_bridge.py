@@ -4132,12 +4132,6 @@ class WorkerBridge:
             copies = seen.setdefault(cid, [])
             if fingerprints in copies:
                 continue
-            if copies:
-                flipped = _output_fingerprints({**item, "is_error": not item.get("is_error", False)})
-                if flipped in copies:
-                    error = ValidationError("One tool result is both a success and an error. Send it once.")
-                    error.reason = "contradictory_tool_result"
-                    raise error
             copies.append(fingerprints)
             if cid in pending:
                 accepted.setdefault(cid, fingerprints[0])

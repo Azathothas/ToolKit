@@ -1134,3 +1134,14 @@ def test_every_refusal_row_has_a_reason_and_a_version(h):
     assert unknown_tool == "unknown_tool_result" and bad_tools == "provider_bridge._array" and bad_model
     assert failed_turn in ("asb_rpc_error", "turn_failed")
     assert secret not in h.log_path.read_text(encoding="utf8")
+
+
+def test_later_error_is_context_for_an_answered_call(h):
+    headers = IDENTITY["header"]
+    body, _ = pause(h, headers)
+    first = body["input"][-1]
+    body["input"].append(dict(first, is_error=True))
+    result = h.post(PATH, body, headers)
+    assert completed(result)["status"] == "completed", result.text
+    assert len(h.asb.responses) == 1
+    assert "tool error" in flat(h.asb.responses[0][2])

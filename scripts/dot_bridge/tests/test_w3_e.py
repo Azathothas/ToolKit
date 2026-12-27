@@ -407,3 +407,22 @@ def test_reversible_id_requires_the_exact_returned_handle():
                 {"role": "user", "content": [result]},
             ]
         )
+
+
+def test_background_result_becomes_a_user_message_with_attachments():
+    use = dict(type="tool_use", id="background", name="run", input={})
+    first = dict(type="tool_result", tool_use_id="background", content="started")
+    later = dict(first, is_error=True, content=[dict(type="text", text="ended"), image()])
+    history = [
+        USER,
+        {"role": "assistant", "content": [use]},
+        {"role": "user", "content": [first]},
+        {"role": "user", "content": [{"type": "text", "text": "update"}, later]},
+    ]
+    items = request(messages=history).body["input"]
+    assert [i["type"] for i in items].count("function_call_output") == 1
+    assert items[-1]["role"] == "user"
+    content = items[-1]["content"]
+    text = " ".join(p["text"] for p in content if p["type"] == "input_text")
+    assert "background" in text and "error" in text and "ended" in text
+    assert content[-1]["type"] == "input_image"
