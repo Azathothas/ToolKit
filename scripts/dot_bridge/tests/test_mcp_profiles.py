@@ -601,14 +601,17 @@ def test_auto_routes_around_a_locked_registry(tmp_path):
         server.close()
 
 
-def test_doctor_can_probe_installed_profile_entry(two_profiles_env, monkeypatch):
+@pytest.mark.parametrize(
+    "tool_set,advertised", [("workers", "worker_list"), ("compute", "compute_list"), ("full", "env_start")]
+)
+def test_doctor_can_probe_installed_profile_entry(two_profiles_env, monkeypatch, tool_set, advertised):
     import json
     import subprocess
     from dot_bridge import install_mcp
 
     home = two_profiles_env["alpha"]
     config = install_mcp.cg_profiles_config_path(None)
-    entry = install_mcp.build_mcp_server_entry(home, profiles="alpha,beta", profile_config=config)
+    entry = install_mcp.build_mcp_server_entry(home, profiles="alpha,beta", profile_config=config, tool_set=tool_set)
     calls = []
 
     def run(argv, **kw):
@@ -621,7 +624,7 @@ def test_doctor_can_probe_installed_profile_entry(two_profiles_env, monkeypatch)
                     json.dumps,
                     [
                         {"id": 1, "result": {"protocolVersion": "test"}},
-                        {"id": 2, "result": {"tools": [{"name": "worker_list"}]}},
+                        {"id": 2, "result": {"tools": [{"name": advertised}]}},
                     ],
                 )
             ),
