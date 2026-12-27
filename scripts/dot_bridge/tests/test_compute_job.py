@@ -134,6 +134,17 @@ def test_what_a_job_leaves_in_its_group_ends_with_it_and_nothing_stays_dead(mach
 
 
 @LINUX
+def test_a_server_with_a_session_of_its_own_stays_as_the_guide_says(machine):
+    late = 'sh -c "sleep 3; echo x > $HOME/%s"'
+    script = f"setsid {late % 'server'} > server.log 2>&1 & {late % 'background'} & echo started"
+    machine.sh(script, name="s")
+    assert machine.ended("s")["exit_code"] == 0 and machine.text("s") == "started\n"
+    until(lambda: (machine.home / "server").exists(), 10)
+    assert not (machine.home / "background").exists()
+    until(lambda: not machine.left())
+
+
+@LINUX
 def test_stop_ends_a_job_that_ignores_the_friendly_signal(machine):
     machine.change = [("STOP_S = 10", "STOP_S = 0.5")]
     machine.sh("trap '' TERM; echo deaf; while :; do sleep 0.1; done", name="deaf")
