@@ -914,3 +914,35 @@ def test_multi_profile_handshake_has_the_worker_spec_stamp(tmp_path):
         assert not server._http_teams
     finally:
         server.close()
+
+
+def test_stalled_name_lookup_refuses_before_admission(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+    from dot_bridge import machine_workers
+
+    server, _ = multi(tmp_path, 2)
+    entered, release = threading.Event(), threading.Event()
+    find = server.router._registry_team
+
+    def stalled(profile, *args):
+        if profile.name == "p0":
+            entered.set()
+            assert release.wait(4)
+        return find(profile, *args)
+
+    dispatch = Mock(return_value={})
+    monkeypatch.setattr(server.router, "_registry_team", stalled)
+    monkeypatch.setattr(machine_workers, "call", dispatch)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(invoke, server, "spawn", profile="p1", name="job", prompt="task")
+            try:
+                assert entered.wait(1)
+                assert pending.result(timeout=1)["code"] == "busy"
+                dispatch.assert_not_called()
+            finally:
+                release.set()
+    finally:
+        server.close()

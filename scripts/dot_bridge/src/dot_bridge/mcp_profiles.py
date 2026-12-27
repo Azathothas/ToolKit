@@ -6,7 +6,7 @@ import json
 import re
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import CancelledError, Future, wait
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
@@ -94,11 +94,11 @@ class ProfileRouter:
         self.starting = dict.fromkeys(profiles, 0)
         self.inspected = set()
         self.creating_leases = set()
-        self.reading = set()
+        self.reading = Counter()
         self.capacity_reads = {}
         self.read_lock = threading.Lock()
 
-    def _sample(self, labels, operation, read):
+    def _sample(self, labels, operation, read, *, concurrency=1):
         """Bound aggregate reads. A late wait rolls back only its own reservations."""
         changed = threading.Condition()
         values, errors = {}, {}
@@ -119,17 +119,17 @@ class ProfileRouter:
                     errors[label] = exc
             finally:
                 with self.read_lock:
-                    self.reading.discard((operation, label))
+                    self.reading[operation, label] -= 1
                 with changed:
                     changed.notify_all()
 
         with changed:
             for label in labels:
                 with self.read_lock:
-                    if (operation, label) in self.reading:
+                    if self.reading[operation, label] >= concurrency:
                         errors[label] = BridgeError("Profile is busy.", code="busy")
                         continue
-                    self.reading.add((operation, label))
+                    self.reading[operation, label] += 1
                 threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
             changed.wait_for(lambda: len(values) + len(errors) == len(labels), timeout=PROFILE_READ_SECONDS)
             accepting = False
@@ -184,12 +184,11 @@ class ProfileRouter:
         return None
 
     def owners(self, names, ctx, *, closed=False):
-        owners = defaultdict(list)
-        previous = defaultdict(list)
-        for label, profile in self.profiles.items():
-            team = self._registry_team(profile, ctx, set(names), closed)
+        def inspect(label):
+            team = self._registry_team(self.profiles[label], ctx, set(names), closed)
+            live, prior = set(), set()
             if team is None:
-                continue
+                return live, prior
             mine = machine_workers.MachineWorkers.of(team)
             for name in names:
                 machine = machine_workers._read(mine._path(name), strict=True) or {}
@@ -199,11 +198,26 @@ class ProfileRouter:
                     or team._batch_of(name)
                     or (local_machine and not machine.get("closed_at"))
                 ):
-                    owners[name].append(label)
+                    live.add(name)
                 elif closed and (
                     name in team.closed_names or team._tombstone(name) or (local_machine and machine.get("closed_at"))
                 ):
-                    previous[name].append(label)
+                    prior.add(name)
+            return live, prior
+
+        found, errors = self._sample(self.profiles, "owners", inspect, concurrency=agent_spec.MAX_RUNNING_WORKERS)
+        if errors:
+            label = next(label for label in self.profiles if label in errors)
+            raise BridgeError(
+                f"Cannot verify worker ownership on {label}. Check its registry and retry.", code=errors[label]
+            )
+        owners, previous = defaultdict(list), defaultdict(list)
+        for label in self.profiles:
+            live, prior = found[label]
+            for name in live:
+                owners[name].append(label)
+            for name in prior:
+                previous[name].append(label)
         return {name: owners[name] or previous[name] for name in names}
 
     def observation(self, profile, ctx, managed, *, verify_login=False):
