@@ -848,3 +848,29 @@ def test_interrupt_reaps_helpers_waiting_for_setup(folders):
         assert time.monotonic() - start < 3
     finally:
         timer.join()
+
+
+def test_interrupt_names_only_unconfirmed_destinations(many, monkeypatch):
+    import threading
+    from concurrent.futures import wait as wait_for
+
+    gate = threading.Event()
+
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
+        if ends[1].path == "/done":
+            gate.set()
+            return {"bytes": 0, "total": 0}
+        assert stop.wait(5)
+        raise RuntimeError(copy.STOPPED)
+
+    def interrupt(futures, **kw):
+        assert gate.wait(5) and wait_for(futures[:1], timeout=5).done
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    monkeypatch.setattr(copy, "wait", interrupt)
+    places = ["lease:/done"] + [f"lease:/{i}" for i in range(7)]
+    _, code, err = many.run("./source", places[0], *(w for p in places[1:] for w in ("--to", p)))
+    assert code == 130
+    want = ["dot_bridge", "compute", "copy", "./source", places[1], *(w for p in places[2:] for w in ("--to", p))]
+    assert err.rstrip().endswith("1 of 8 are complete. For the rest: " + copy.command_text(want))

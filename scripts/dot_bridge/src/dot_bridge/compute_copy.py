@@ -399,10 +399,10 @@ def several(args, pairs, argv, forward):
         except (ValueError, OSError, RuntimeError) as exc:
             result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
         with lock:
-            state[name] = {**state[name], "done": True}
-            left = sum(not s.get("done") for s in state.values())
+            state[name] = {"destination": name, **result}
+            left = sum("exit_code" not in s for s in state.values())
             tell(f"{name}: {'complete' if not result['exit_code'] else 'FAILED: ' + result['reason']}. {left} to go.")
-        return {"destination": name, **result}
+        return state[name]
 
     with ThreadPoolExecutor(max_workers=SIDE_BY_SIDE) as pool:
         try:
@@ -411,16 +411,20 @@ def several(args, pairs, argv, forward):
                 pass
         except KeyboardInterrupt:
             stop.set()
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
-        results = [future.result() for future in futures]
+            pool.shutdown(wait=True, cancel_futures=True)
+            results = [
+                row if "exit_code" in row else {"destination": name, "exit_code": 130, "reason": STOPPED}
+                for name, row in state.items()
+            ]
+        else:
+            results = [future.result() for future in futures]
     failed = [r for r in results if r["exit_code"]]
     if failed:
         tell(
             f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {retry_command(args, failed)}"
         )
     code = 0 if not failed else 75 if all(r["exit_code"] == 75 for r in failed) else 1
-    return ({"source": args.source, "receivers": results} if args.as_json else None), code
+    return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
 
 
 def command(manager, args):
