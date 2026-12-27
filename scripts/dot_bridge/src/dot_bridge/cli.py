@@ -3938,7 +3938,12 @@ def main(argv: list[str] | None = None) -> int:
                             }
                             code = 130
                         except BridgeError as exc:  # The machine is there. Its report must not get lost.
-                            done = {"state": "unknown", "detail": f"{exc.code}: {exc}"}
+                            done = {
+                                "state": "not_started" if exc.code == "job_runs" else "unknown",
+                                "reason": exc.code,
+                                "detail": f"{exc.code}: {exc}",
+                                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
+                            }
                         if show:
                             show(b"", 0)
                         report["setup"] = done

@@ -329,3 +329,21 @@ def test_interrupted_setup_keeps_the_ready_report(run, monkeypatch, tmp_path):
     report, code = run("compute", "up", "--resume", HANDLE, "--plain", "--no-autostart", "--setup", str(file))
     assert code == 130 and report["handle"] == HANDLE
     assert report["setup"]["reason"] == "interrupted" and report["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
+
+
+def test_setup_busy_is_a_structured_result_on_resume(run, monkeypatch, tmp_path):
+    from dot_bridge import compute_job
+    from dot_bridge.errors import BridgeError
+
+    m = run.lease.m
+    monkeypatch.setattr(admission, "launch", lambda *args: (admission.derive(m, HANDLE, m.record(HANDLE)), 0))
+
+    def busy(*args):
+        raise BridgeError("already active", code="job_runs")
+
+    monkeypatch.setattr(compute_job, "setup", busy)
+    file = tmp_path / "my script"
+    file.write_text("true")
+    result, code = run("compute", "up", "--resume", HANDLE, "--setup", str(file))
+    assert code == 1 and result["setup"]["state"] == "not_started"
+    assert result["setup"]["reason"] == "job_runs" and result["setup"]["next_argv"][-2:] == [HANDLE, "setup"]
