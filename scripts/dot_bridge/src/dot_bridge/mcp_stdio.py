@@ -3373,6 +3373,10 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
     if warnings:
         text = "\n".join([*warnings, text])
     meta = "; ".join(f"[{name}] " + _meta_line(r) for r in rows)
+    if name == "worker_wait":
+        for key in ("profile_errors", "profile_notes"):
+            if structured.get(key):
+                meta += f" {key}=" + _wire_json(structured[key])
     if name == "worker_wait" and (counts := structured.get("counts")):
         meta += " outcome=mixed" if structured.get("outcome") == "mixed" else ""
         meta += " " + " ".join(f"{key}={value}" for key, value in counts.items())

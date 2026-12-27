@@ -837,3 +837,24 @@ def test_aggregate_list_keeps_profile_cleanup_advice(tmp_path, monkeypatch):
         assert all(receipt["profile_details"][p]["fork_cleanup"] == [dict(name="job")] for p in server.profiles)
     finally:
         server.close()
+
+
+def test_text_wait_reports_the_home_missing_from_a_partial_answer(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+    from dot_bridge.errors import BridgeError
+    from test_fix_f import tool
+
+    server, _ = multi(tmp_path, 2)
+
+    def observe(team, method, args, ctx, **kw):
+        if ctx.profile_ctx.name == "p0":
+            raise BridgeError("Unavailable.", code="busy")
+        return dict(ready=[dict(name="job", turn=1, status="completed", text="done")])
+
+    monkeypatch.setattr(machine_workers, "call", observe)
+    try:
+        reply = tool(server, "wait", timeout=0)
+        text = "\n".join(block["text"] for block in reply["content"])
+        assert "p0" in text and "busy" in text and "done" in text
+    finally:
+        server.close()
