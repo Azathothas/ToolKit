@@ -3925,14 +3925,10 @@ def main(argv: list[str] | None = None) -> int:
                     if script and report.get("state") == "ready":
                         args.progress(f"ready, now {args.setup_file.name} runs as the job setup")
 
-                        def show(data, dropped):
-                            sys.stderr.write(data.decode("utf-8", "replace"))
-                            sys.stderr.flush()
+                        show = None if args.as_json else compute_job._printer(sys.stderr.buffer)
 
                         try:
-                            done = compute_job.setup(
-                                manager, report["handle"], args.setup_file.name, script, None if args.as_json else show
-                            )
+                            done = compute_job.setup(manager, report["handle"], args.setup_file.name, script, show)
                         except KeyboardInterrupt:
                             done = {
                                 "state": "unknown",
@@ -3943,11 +3939,15 @@ def main(argv: list[str] | None = None) -> int:
                             code = 130
                         except BridgeError as exc:  # The machine is there. Its report must not get lost.
                             done = {"state": "unknown", "detail": f"{exc.code}: {exc}"}
+                        if show:
+                            show(b"", 0)
                         report["setup"] = done
                         if done.get("exit_code") != 0:
                             code = code or 1
                             what = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail")
-                            args.progress(f"the machine is ready, but its setup did not end well: {what}")
+                            from .compute_errors import printable
+
+                            args.progress(f"the machine is ready, but its setup did not end well: {printable(what)}")
                     if not args.as_json and report.get("state") == "ready":
                         from .compute_admission import ready_line
 

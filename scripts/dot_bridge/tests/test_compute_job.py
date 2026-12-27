@@ -692,3 +692,22 @@ def test_oversized_windows_job_is_a_structured_refusal():
     with pytest.raises(ValidationError) as err:
         compute_calls._check_windows_command(["ssh", *compute_job.remote_argv("start", {"argv": ["z" * 32000]})])
     assert err.value.code == "command_too_long"
+
+
+def test_job_output_keeps_text_and_filters_terminal_controls():
+    import io
+
+    class Terminal(io.BytesIO):
+        def isatty(self):
+            return True
+
+    stream = Terminal()
+    show = compute_job._printer(stream)
+    data = "snow ☃\b\x1b\x07\u009b\n".encode()
+    for b in data:
+        show(bytes([b]), 0)
+    show(b"", 0)
+    assert stream.getvalue().decode() == "snow ☃????\n"
+    bad = {"name": "test", "reason": "cut", "detail": "a\bb"}
+    assert "\b" not in compute_job.table([bad])
+    assert "\b" not in compute_job.verdict(dict(JOB, state="lost", reason="a\bb"))

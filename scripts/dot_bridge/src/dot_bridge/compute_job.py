@@ -2,6 +2,7 @@
 """`compute job`: a long command on a leased machine that goes on without this PC. job_remote.py runs over there."""
 
 import base64
+import codecs
 import hashlib
 import json
 import re
@@ -13,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import compute_calls
+from .compute_errors import printable
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text, read_shared
 
@@ -35,7 +37,7 @@ def remote_argv(verb, spec):
 
 def refused(answer):
     if "error" in answer:
-        raise BridgeError(answer["error"], code=answer.get("code", "job_refused"))
+        raise BridgeError(printable(answer["error"]), code=printable(answer.get("code", "job_refused")))
     return answer
 
 
@@ -47,12 +49,16 @@ def ask(manager, lease, verb, **spec):
     if "exit_code" not in out:
         return out, code or 1
     if out.get("transport_failure"):
-        raise BridgeError(f"The connection to {lease} broke. {out.get('stderr') or ''}".strip(), code="connection_lost")
+        raise BridgeError(
+            f"The connection to {lease} broke. {printable(out.get('stderr') or '')}".strip(), code="connection_lost"
+        )
     try:
         answer = json.loads(out["stdout"])
     except ValueError:
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
-        raise BridgeError(f"{lease} did not answer as expected (exit {out['exit_code']}): {said}", code="job_failed")
+        raise BridgeError(
+            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}", code="job_failed"
+        )
     return refused(answer), 0
 
 
@@ -165,20 +171,31 @@ def verdict(job, now=None):
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
         more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
-        return f"lost: {job['reason']}{more}"
+        return f"lost: {printable(job['reason'])}{more}"
     after = span(job["ended"] - job["started"])
     if job["state"] == "stopped":
         return f"stopped after {after}"
-    by = f" (signal {job['signal']})" if job.get("signal") else ""
-    lost = f", but {job['output_lost']} bytes of its output found no room on the disk" if job.get("output_lost") else ""
-    return f"ended with exit {job['exit_code']}{by} after {after}{lost}"
+    by = f" (signal {printable(job['signal'])})" if job.get("signal") else ""
+    lost = (
+        f", but {printable(job['output_lost'])} bytes of its output found no room on the disk"
+        if job.get("output_lost")
+        else ""
+    )
+    return f"ended with exit {printable(job['exit_code'])}{by} after {after}{lost}"
 
 
 def table(machines):
     rows = [("MACHINE", "JOB", "STATE", "LAST LINE")]
     for machine in machines:
         if "jobs" not in machine:
-            rows.append((machine["name"], "-", f"not asked: {machine['reason']}", machine.get("detail") or ""))
+            rows.append(
+                tuple(
+                    map(
+                        printable,
+                        (machine["name"], "-", f"not asked: {machine['reason']}", machine.get("detail") or ""),
+                    )
+                )
+            )
         for job in machine.get("jobs", ()):
             # The text comes from the machine. Nothing in it may steer the terminal of the reader.
             row = (machine["name"], job["name"], verdict(job), job["last_line"])
@@ -315,9 +332,14 @@ def _list(manager, args):
 
 
 def _printer(raw):
+    decoder = codecs.getincrementaldecoder("utf-8")("backslashreplace") if raw.isatty() else None
+
     def show(data, dropped):
+        if decoder:
+            text = decoder.decode(data, final=not data)
+            data = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text).encode()
         if dropped:
-            sys.stderr.write(f"dot_bridge: {dropped} older bytes of the output are gone.\n")
+            sys.stderr.write(f"dot_bridge: {printable(dropped)} older bytes of the output are gone.\n")
         raw.write(data)
         raw.flush()
 
@@ -345,6 +367,7 @@ def _log(manager, args):
         try:
             found, code = follow(manager, args.lease, args.name, output, since=since, job_id=job["id"])
         finally:
+            show(b"", 0)
             note_seen(manager.home, job["id"], at[0])
         if code:
             return found, code
@@ -358,7 +381,9 @@ def _log(manager, args):
     if args.as_json:
         return _page(found), 0
     left = page["end"] - page["next"]
-    _printer(sys.stdout.buffer)(base64.b64decode(page["data"]), page["dropped"])
+    show = _printer(sys.stdout.buffer)
+    show(base64.b64decode(page["data"]), page["dropped"])
+    show(b"", 0)
     note = f"dot_bridge: {args.name} {verdict(found['job'])}."
     if left:
         note += f" {left} more bytes: run the same command again with --since-last."
@@ -404,6 +429,8 @@ def command(manager, args):
         if "started" not in found or args.as_json:
             return found, code
         name = found["name"]
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
+            raise BridgeError("The machine returned an invalid job name.", code="job_failed")
         sys.stdout.write(
             f"{name} runs on {args.lease} and goes on without this PC.\n"
             f"  Output:   dot_bridge compute job log {args.lease} {name}\n"
