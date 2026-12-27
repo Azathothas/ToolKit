@@ -373,3 +373,26 @@ def test_late_renewal_note_preserves_completed_visit(live):
     timer = m.record(HANDLE)["compute"]["timer"]
     assert timer["last_tick"] == tick and timer["next_due"] == tick + 30
     assert timer["failed"]["step"] == "renewal"
+
+
+@pytest.mark.parametrize("race", ["generation", "admission", "save", "retirement"])
+def test_changed_lease_write_points_to_current_status(live, race):
+    manager = live.m
+    row = manager.record(HANDLE)
+    options = {}
+    if race == "generation":
+        current = manager.record(HANDLE)
+        current["state"] = "cleanup_pending"
+        manager._store(HANDLE, current)
+        row["compute"]["checks"] = {}
+    elif race == "admission":
+        row = dict(row)
+        row["compute"]["admission_revision"] = -1
+    elif race == "save":
+        row["compute"]["saved_source"] = {"token": "stale"}
+    else:
+        options["cancel_saved_retirement"] = {"token": "stale"}
+
+    with pytest.raises(BridgeError, match=f"compute status {HANDLE}") as error:
+        manager._store(HANDLE, row, **options)
+    assert error.value.code == "environment_unverified"

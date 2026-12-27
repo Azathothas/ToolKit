@@ -1698,14 +1698,20 @@ class Environments:
 
                     # Others stored a proof, a ticket or a new deadline since this row was read.
                     if worker not in rows or not reconcile(row, rows[worker]):
-                        raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
+                        raise LeaseRowChanged(
+                            f"Compute lease changed. Read the current state with dot_bridge compute status {worker} before retrying.",
+                            code="environment_unverified",
+                        )
                 # A certifying child can publish a refusal while its SSH parent holds the
                 # operation lock. No subsequent store may restore the parent's old revision.
                 previous = rows.get(worker, {}).get("compute") or {}
                 if previous.get("admission_revision", 0) > (row.get("compute") or {}).get("admission_revision", 0):
                     from .compute_draft import LeaseRowChanged
 
-                    raise LeaseRowChanged("Compute admission changed.", code="environment_unverified")
+                    raise LeaseRowChanged(
+                        f"Compute admission changed. Read the current state with dot_bridge compute status {worker} before retrying.",
+                        code="environment_unverified",
+                    )
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -1721,7 +1727,10 @@ class Environments:
                         and "discard_revision" not in stored
                         and not stored.get("discard_ack")
                     ):
-                        raise BridgeError("The retirement decision has changed.", code="environment_unverified")
+                        raise BridgeError(
+                            f"The retirement decision has changed. Read the current state with dot_bridge compute status {worker} before retrying.",
+                            code="environment_unverified",
+                        )
                 elif previous.get("saved_source") != (row.get("compute") or {}).get("saved_source"):
                     # Only a fresh retirement request may introduce a guard. Ordinary writes preserve it.
                     if (
@@ -1730,7 +1739,10 @@ class Environments:
                         or before != "running"
                         or row.get("state") != "cleanup_pending"
                     ):
-                        raise BridgeError("The saved retirement check has changed.", code="environment_unverified")
+                        raise BridgeError(
+                            f"The saved retirement check has changed. Read the current state with dot_bridge compute status {worker} before retrying.",
+                            code="environment_unverified",
+                        )
                 elif before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
                     row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row
