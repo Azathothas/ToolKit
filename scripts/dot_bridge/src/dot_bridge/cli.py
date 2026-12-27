@@ -2469,12 +2469,6 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         checks["upstream_last_failure"] = "edge_blocked"
         advisories.append(FORBIDDEN_MESSAGES["edge_blocked"])
     advisories.extend(version_advisories(cli_info, desktop_info))
-    from .agents import spec_hash
-    from .hosts import host_skill_advisories
-
-    # Host skill copies left behind by a tool upgrade (`uv tool install --force` without a skill refresh).
-    advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash()))
-
     if not pctx.codex_home.is_dir():
         issues.append(f"CODEX_HOME does not exist: {pctx.codex_home}")
     wire.bind_home(pctx.codex_home)
@@ -2561,7 +2555,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     if advice := provider_name_advice(pctx.codex_home, prov_entry):
         (issues if isinstance(prov_entry, dict) else advisories).append(advice)
     from .documentation import inspect_docs
-    from .hosts import inspect_hosts, skill_advisories, skill_repair, skill_status
+    from .agents import spec_hash
+    from .hosts import host_skill_advisories, inspect_hosts, skill_advisories, skill_repair, skill_status
 
     mcp_status["documents"] = inspect_docs(pctx.codex_home)
     checks["user_skills"] = inspect_docs(Path.home() / ".agents", "agents")
@@ -2583,6 +2578,12 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     for host, details in checks["hosts"].items():
         if details.get("different_install"):
             advisories.append(f"{host} MCP points to a different installation at {details['command']}.")
+    foreign_skills = {
+        Path(row["skill_path"]).parents[2].resolve()
+        for row in checks["hosts"].values()
+        if row.get("different_install") and row.get("skill_path")
+    }
+    advisories.extend(host_skill_advisories(pctx.codex_home, spec_hash(), skip=foreign_skills))
     advisories.extend(skill_advisories(checks["hosts"]))
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status

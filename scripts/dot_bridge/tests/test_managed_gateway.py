@@ -926,3 +926,24 @@ def test_managed_listener_starts_while_event_marker_disk_stalls(tmp_path, monkey
         events._flush(5)
     gw._listener_ended(root)
     assert [r["kind"] for r in events.read(tmp_path, None)] == ["gateway.started", "gateway.stopped"]
+
+
+def test_second_install_can_read_status_and_token_without_queuing_a_restart(tmp_path, monkeypatch):
+    port = _free_port()
+    home = _wired_home(tmp_path, port)
+    root = home / ".dot_bridge"
+    from dot_bridge import distribution, status
+
+    try:
+        gw.manage(home, "start", "worker", port)
+        record = gw._read_record(root / "managed.json")
+        with monkeypatch.context() as other:
+            other.setattr(distribution, "installed_command", lambda: tmp_path / "second" / "dot_bridge")
+            other.setattr(gw, "_code_version", lambda: "0.2.1+second")
+            report = gw.manage(home, "status")
+            assert report["different_install"] and not report["update_pending"]
+            assert status.status_screen(home)["gateway"]["running_version"] == record["code_version"]
+            assert gw.manage(home, "token") == {"token": (root / "managed-token.txt").read_text()}
+            assert not list(root.glob("gateway-update-*"))
+    finally:
+        gw.manage(home, "stop", "worker", port)

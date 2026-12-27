@@ -415,6 +415,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
 
             item.update(compute=projection(home, handle, lease), profile=profile)
             if other_build(lease):
+                command = None
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."

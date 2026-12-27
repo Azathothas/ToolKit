@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import sys
+import tomllib
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -12,6 +13,19 @@ from pathlib import Path
 NOT_LOCAL_LAUNCHER = "not_local_launcher"
 NOT_LOCAL = "The dot_bridge MCP entry is not a local launcher."
 OTHER_COMMAND = "Another command owns this MCP entry."
+
+
+def other_installation(command, launcher):
+    """A surviving absolute bridge launcher owns its client. Missing old launchers can still be repaired."""
+    if not isinstance(command, str):
+        return False
+    path = Path(command)
+    return (
+        path.is_absolute()
+        and path.name.lower() in ("dot_bridge", "dot_bridge.exe", "dot_bridge.cmd", "dot_bridge.ps1")
+        and path.is_file()
+        and path.resolve() != Path(launcher).resolve()
+    )
 
 
 def _claude_binding(config):
@@ -34,10 +48,10 @@ def _claude_binding(config):
         raise ValueError("Expected an absolute --codex-home in the managed entry.")
     if any(a.split("=")[0] == "--codex-home" for a in args[2:]):
         raise ValueError("Ambiguous --codex-home in the managed entry.")
-    return Path(args[1]).resolve(), args
+    return Path(args[1]).resolve(), args, entry.get("command")
 
 
-def _discover_claude(homes, launcher, out):
+def _discover_claude(homes, launcher, out, *, skip_other=True):
     from dot_bridge.errors import ValidationError
     from dot_bridge.hosts import claude_code_dirs, claude_path
     from dot_bridge.updater import command_line
@@ -83,7 +97,12 @@ def _discover_claude(homes, launcher, out):
                         if isinstance(state, dict) and any(k.startswith("skills/") for k in state):
                             owners.add(root)
                 continue
-            home, args = binding
+            home, args, command = binding
+            if skip_other and other_installation(command, launcher):
+                out[str(root)] = dict(
+                    target="claude-code", config_path=str(config), skipped="other_installation", launcher=command
+                )
+                continue
             if home not in managed:
                 out[str(root)] = dict(
                     target="claude-code", config_path=str(config), codex_home=str(home), skipped="other_codex_home"
@@ -112,7 +131,7 @@ def _profile_error(root, home, launcher, exc):
 
 
 def claude_profiles(homes):
-    profiles, _ = _discover_claude(homes, "dot_bridge", {})
+    profiles, _ = _discover_claude(homes, "dot_bridge", {}, skip_other=False)
     for root, home, args, config, _ in profiles:
         yield root, home, args, config
 
@@ -147,6 +166,15 @@ def repair(homes, launcher, apply, force, unattended, documents=None):
     for name in homes:
         home = Path(name)
         with config_lock(home) if apply else nullcontext():
+            config = home / "config.toml"
+            if config.is_file():
+                data = tomllib.loads(config.read_text(encoding="utf-8-sig"))
+                servers = data.get("mcp_servers", {})
+                entry = servers.get("dot_bridge") if isinstance(servers, dict) else None
+                command = entry.get("command") if isinstance(entry, dict) else None
+                if other_installation(command, launcher):
+                    out[name] = dict(config_path=str(config), skipped="other_installation", launcher=command)
+                    continue
             if documents is None:
                 rows = refresh(home, preview=True, force=force)
             else:

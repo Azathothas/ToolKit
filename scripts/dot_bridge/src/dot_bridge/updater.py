@@ -113,6 +113,7 @@ def gateway_info(home, launcher):
         running=True,
         owned=owned,
         port=row["port"],
+        install_launcher=row.get("install_launcher"),
         healthy=bool(proof),
         instance=row["instance"],
         running_version=row.get("code_version"),
@@ -431,7 +432,11 @@ def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
     if not previous["running"]:
         return previous
     if not previous["owned"]:
-        return dict(previous, restart_pending=True, command=command, then=start, reason="unverified installation owner")
+        return dict(
+            previous,
+            restart_pending=False,
+            reason="This installation does not own the gateway. Use its owning installation for maintenance.",
+        )
     if (previous.get("running_version") or "").partition("+")[0] == TAG.fullmatch(tag)[1] and previous["healthy"]:
         return previous
     if python and not guarded_start_available(python):
@@ -518,7 +523,7 @@ def leftovers(tools, launcher):
                 continue
         for home in sorted(gateways):
             row = gateway_info(home, launcher)
-            if row["running"] and row["running_version"] != _code_version():
+            if row["running"] and row.get("owned", True) and row["running_version"] != _code_version():
                 version = (row["running_version"] or "an unknown version").partition("+")[0]
                 prefix = [launcher, "--codex-home", home, "gateway"]
                 print(f"The gateway of {home} still runs {version}. Restart it when no work is open:")
@@ -668,7 +673,7 @@ def update_release(args, *, ask=None):
                 old_python = python_for(folder / "tools/dot-bridge" if target else root)
         planned_gateways = preflight(old_python, preview_assets)
         for name, row in planned_gateways.items():
-            if row["running"]:
+            if row["running"] and row.get("owned"):
                 prefix = [str(launcher), "--codex-home", name, "gateway"]
                 row["if_idle"] = command_line([*prefix, "stop", "--if-idle", "5"])
                 row["then"] = command_line([*prefix, "start"])

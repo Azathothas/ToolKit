@@ -2010,7 +2010,11 @@ def manage(
                 require_dot_settings(record)
                 require_dot_settings(record["settings"])
             pending = root / f"gateway-update-{record['instance']}"
-            if token_only:
+            from .distribution import installed_command
+
+            owner = record.get("install_launcher")
+            different_install = bool(owner and Path(owner) != installed_command())
+            if token_only and not different_install:
                 # Cancel a queued update if the checkout reverted. If the accept loop
                 # already claimed it, wait for cleanup instead of probing a closing socket.
                 pending.unlink(missing_ok=True)
@@ -2059,7 +2063,12 @@ def manage(
                         "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION to a supported version and restart the gateway."
                     )
             running_version = record.get("code_version")
-            out.update(running_version=running_version, update_pending=running_version != checkout_version)
+            out.update(
+                running_version=running_version,
+                install_launcher=owner,
+                different_install=different_install,
+                update_pending=not different_install and running_version != checkout_version,
+            )
             if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
                 out["passthrough_healthy"] = passthrough_health(settings.port, record["instance"])["healthy"]
             if action != "start":
@@ -2081,7 +2090,7 @@ def manage(
                 raise _port_in_use(settings.port, home)
             # Only the profile's leased child can be replaced. A stale record alone
             # falls through to the ordinary free-port check, never to a PID kill.
-            can_repair = token_only and wired and record["port"] == settings.port
+            can_repair = token_only and not different_install and wired and record["port"] == settings.port
             if can_repair and not out["healthy"]:
                 _stop_managed(root, record)
             else:
@@ -2170,6 +2179,8 @@ def manage(
                 done = dict(out, running=True, healthy=True, serving="gateway", settings_match=True, **extra)
                 done.update(
                     running_version=checkout_version,
+                    install_launcher=record["install_launcher"],
+                    different_install=False,
                     crash_count=0,
                     update_pending=False,
                     owner_revision=_owner_revision(record),

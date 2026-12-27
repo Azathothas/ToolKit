@@ -115,6 +115,8 @@ def _gateway_summary(root, live):
         raise ValueError
     # A held lease or listening port alone cannot prove health. Do not read secrets or clean stale records.
     result = {"state": "running" if running else "stale", "port": port, "running": running, "healthy": None}
+    if running:
+        result.update(running_version=record.get("code_version"), install_launcher=record.get("install_launcher"))
     if live:
         import socket
 
@@ -424,6 +426,11 @@ def status_text(screen):
             f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",
             f"Claude Code    {screen['claude_code']['state']}  [use claude --status]",
             f"Gateway        {gateway['state']}  port {gateway.get('port', '?')}"
+            + (
+                f"  {gateway['running_version']} ({gateway.get('install_launcher') or 'unknown launcher'})"
+                if gateway.get("running_version")
+                else ""
+            )
             + (f" listening {gateway['listening']}" if "listening" in gateway else "")
             + f"  upstream {screen.get('upstream_reachable')}, TCP ms {screen.get('connect_ms', {})}  [gateway status]",
             f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"

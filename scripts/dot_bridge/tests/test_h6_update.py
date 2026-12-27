@@ -164,7 +164,7 @@ def test_unowned_gateway_is_never_stopped(tmp_path):
     result = updater.maintenance(
         tmp_path, tmp_path / "dot_bridge", {"running": True, "owned": False}, "dot-bridge-v2.0.0"
     )
-    assert result["restart_pending"] and "--if-idle" in result["command"]
+    assert not result["restart_pending"] and "command" not in result and "own" in result["reason"]
 
 
 def test_installer_embeds_current_standalone_helper():

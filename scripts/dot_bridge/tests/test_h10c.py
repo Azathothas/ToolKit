@@ -266,3 +266,22 @@ def test_shared_consumer_rechecks_owner(profiles, monkeypatch):
     result = repair()
     assert "error" not in result[str(owner)]
     assert "Shared skill verification failed" in result[str(consumer)]["error"]
+
+
+def test_update_preserves_clients_of_a_second_live_installation(profiles):
+    home, profile, repair = profiles
+    foreign = home.parent / "other release" / "dot_bridge.exe"
+    foreign.parent.mkdir()
+    foreign.touch(mode=0o755)
+    root = profile("good", command=str(foreign))
+    config = home / "config.toml"
+    config.write_text(
+        "[mcp_servers.dot_bridge]\ncommand = " + json.dumps(str(foreign)) + '\nargs = ["mcp"]\nrequired = false\n'
+    )
+    before = config.read_bytes(), snapshot(root)
+    for apply in (False, True):
+        result = repair(apply)
+        for key in (home, root):
+            assert result[str(key)]["skipped"] == "other_installation"
+        assert (config.read_bytes(), snapshot(root)) == before
+        assert not (home / "skills").exists()

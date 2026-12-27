@@ -396,3 +396,16 @@ def test_changed_lease_write_points_to_current_status(live, race):
     with pytest.raises(BridgeError, match=f"compute status {HANDLE}") as error:
         manager._store(HANDLE, row, **options)
     assert error.value.code == "environment_unverified"
+
+
+def test_foreign_lease_inventory_offers_no_local_retirement(live):
+    from dot_bridge.owned_compute import inventory
+
+    m = live.m
+    data = json.loads(m.path.read_text())
+    data[HANDLE]["compute"]["schema"] = 1
+    m.path.write_text(json.dumps(data))
+    rows = inventory(m.home, m.backend, m.asb, offline=True)["resources"]
+    entries = [r for r in rows if r["name"] == HANDLE]
+    assert entries and all(r["action_argv"] is None for r in entries)
+    assert all(r["compute"]["next_argv"] is None for r in entries if "compute" in r)

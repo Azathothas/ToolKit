@@ -562,7 +562,7 @@ def skill_advisories(hosts):
     """One advisory per host whose skill is stale, or missing beside a configured server."""
     notes = []
     for name, row in hosts.items():
-        if row.get("skill_supported") is False or "skill_repair" not in row:
+        if row.get("different_install") or row.get("skill_supported") is False or "skill_repair" not in row:
             continue
         where = row.get("skill_link_target") or row.get("skill_path")
         stale = row.get("skill_installed") and row.get("skill_current") is False
@@ -584,7 +584,7 @@ def skill_advisories(hosts):
     return notes
 
 
-def host_skill_advisories(home, running, environ=None):
+def host_skill_advisories(home, running, environ=None, *, skip=()):
     """One line per installed host copy of the dot-bridge skill whose tool-spec stamp differs from the running
     server's (`running`), each naming its refresh command. Checks this profile's CODEX_HOME, ~/.agents and the
     Claude Code folder (CLAUDE_CONFIG_DIR, else ~/.claude). A copy that is not installed is not reported."""
@@ -599,6 +599,8 @@ def host_skill_advisories(home, running, environ=None):
     )
     notes, seen = [], set()
     for root, command in copies:
+        if root.resolve() in skip:
+            continue
         path = root / "skills" / "dot-bridge" / "SKILL.md"
         try:
             key = os.path.normcase(str(path.resolve()))

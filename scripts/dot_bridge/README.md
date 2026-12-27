@@ -43,6 +43,8 @@ Doctor checks the configured MCP executable at its saved path. A different insta
 
 Doctor keeps released reservations under `unverified_stopped`. No cleanup is due for those records. To preview removing a retained record, run its `dot_bridge env gc --forget HANDLE --dry-run` command.
 
+When two releases share a PC, update skips Codex and Claude Code entries pinned to another existing bridge launcher. To switch a client deliberately, run the desired launcher’s `install-mcp`. `status` shows the running gateway’s recorded version and launcher. For a lease marked “other build” in `compute list`, run `compute status HANDLE` with the installation that created it.
+
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
 ### First success in five steps
