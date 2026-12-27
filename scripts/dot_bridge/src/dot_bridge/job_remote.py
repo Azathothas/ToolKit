@@ -82,13 +82,18 @@ def boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
-def birth(pid):
-    """The start time of a process, or None when it does not run."""
+def process(pid):
+    """Linux process identity and scheduler state."""
     try:
         fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
-        return None if fields[0] == "Z" else fields[19]
+        return fields[19], fields[0]
     except (OSError, ValueError, IndexError, TypeError):
-        return None
+        return None, None
+
+
+def birth(pid):
+    born, status = process(pid)
+    return born if status != "Z" else None
 
 
 def runs(pid, born):
@@ -109,7 +114,15 @@ def state(job):
     if end:
         return {**out, "state": "stopped" if end.get("stopped") else "ended", **end}
     if alive:
-        return {**out, "state": "running"}
+        born, status = process(meta["pid"])
+        phase = (
+            "finishing"
+            if born != meta["pid_birth"] or status in (None, "Z")
+            else "suspended"
+            if status in ("T", "t")
+            else None
+        )
+        return {**out, "state": "running", **({"phase": phase} if phase else {})}
     same = meta["boot"] == boot()
     reason = "The keeper of the job was ended." if same else "The machine restarted while the job ran."
     left = {"still_runs": True} if same and runs(meta["pid"], meta["pid_birth"]) else {}

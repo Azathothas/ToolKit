@@ -819,3 +819,14 @@ def test_next_tool_call_identifies_the_run(lease):
     assert args["id"] == JOB["id"]
     end, _ = compute_job.tool(lease.manager, **args)
     assert lease.asked[-1][1]["id"] == end["next"]["arguments"]["id"] == JOB["id"]
+
+
+@LINUX
+def test_signal_suspension_is_visible_in_job_status(machine):
+    machine.sh("exec sleep 60", name="pause")
+    pid = json.loads((machine.folder("pause") / "job.json").read_text())["pid"]
+    os.kill(pid, signal.SIGSTOP)
+    j = machine.state("pause")
+    assert j.get("phase") == "suspended" and "suspended" in compute_job.verdict(j)
+    os.kill(pid, signal.SIGKILL)
+    assert machine.ended("pause")["exit_code"] == 137

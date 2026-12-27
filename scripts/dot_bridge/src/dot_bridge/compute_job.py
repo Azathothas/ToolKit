@@ -171,6 +171,8 @@ def verdict(job, now=None):
     """`running for 4 min`, `ended with exit 0 after 12 s`, `lost after ...: why`."""
     now = time.time() if now is None else now
     if job["state"] == "running":
+        if job.get("phase") in ("suspended", "finishing"):
+            return job["phase"]
         return f"running for {span(now - job['started'])}"
     if job["state"] == "lost":
         more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
