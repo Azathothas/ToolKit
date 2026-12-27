@@ -308,7 +308,7 @@ def keep(job, meta, ready, lock):
             closing = now
             group(pid, signal.SIGTERM)
         elif now - closing > 2:
-            os.close(release)
+            group(pid, signal.SIGKILL)
         if (not opened and not group(pid, 0)) or now - closing > 3:
             break
     code = os.waitstatus_to_exitcode(status)
