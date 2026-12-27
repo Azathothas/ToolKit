@@ -27,7 +27,8 @@
   ],
   "gateways": {
     "profile": {
-      "running": false
+      "running": false,
+      "preview": "The gateway is stopped and will stay stopped."
     }
   },
   "profiles": {
