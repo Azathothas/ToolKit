@@ -958,6 +958,70 @@ def test_partial_quota_closes_without_protocol_terminal(h, route):
     assert all(s not in response.text for s in ("dot_worker_limit", '"error"', "message_stop", "[DONE]"))
 
 
+def test_pool_learns_scoped_service_model_refusal_then_uses_other_member(h, clock, monkeypatch, tmp_path):
+    from dot_bridge import model_health
+
+    pooled(h, monkeypatch, tmp_path)
+    h.asb.list_items = lambda *args, **kwargs: {"data": {"values": []}}
+    seen = []
+
+    def script(thread, turn, text):
+        seen.append(h.asb.added[-1]["model"])
+        if len(seen) == 1:
+            error = {"code": "model_unavailable", "message": "refused"}
+            return [
+                notif(
+                    "turnCompleted", threadId=thread, turn={"id": turn, "status": "TURN_STATUS_FAILED", "error": error}
+                )
+            ]
+        return h.service.answer(thread, turn)
+
+    h.asb.script = script
+    reply = h.post(PATH, SIMPLE | {"stream": False}, {"idempotency-key": "model-refusal"})
+    assert reply.status_code == 200 and "DONE" in reply.text, reply.text
+    assert seen == [SIMPLE["model"]] * 2
+    assert model_health.observations(tmp_path / "a")[SIMPLE["model"]]["status"] == "refused"
+    assert SIMPLE["model"] not in model_health.refused_models(tmp_path / "b")
+
+
+def test_substitute_and_effort_survive_keyed_pool_replay(h, monkeypatch, tmp_path):
+    from dot_bridge import model_health
+    from dot_bridge.profiles import ModelRoute
+
+    _, served = pooled(h, monkeypatch, tmp_path)
+    original, other = SIMPLE["model"], "gpt-6.3-astra"
+    h.server.state.dot_pool.config.model_routes[original] = ModelRoute("b", other, "low")
+    for name in ("a", "b"):
+        home = tmp_path / name
+        model_health.observe(home, dot_limits.scope(home), original, accepted=False)
+    count = h.post(
+        "/v1/messages/count_tokens",
+        {"model": original, "messages": [{"role": "user", "content": "check"}]},
+        {"anthropic-version": "2023-06-01"},
+    )
+    assert count.status_code == 200 and count.json()["input_tokens"] > 0 and not served
+    body = SIMPLE | {"stream": False}
+    for _ in range(2):
+        reply = h.post(PATH, body, {"idempotency-key": "substitute"})
+        assert reply.status_code == 200 and reply.json()["model"] == other
+    assert served == [("b", "turn", False)]
+    assert [(r["model"], r["effort"]) for r in h.asb.added] == [(other, "low")]
+
+
+def test_unnamed_gateway_request_skips_refused_default(tmp_path):
+    from dot_bridge import model_health
+
+    h = Harness(tmp_path, default_model=SIMPLE["model"])
+    try:
+        write_auth_json(h.home)
+        model_health.observe(h.home, dot_limits.scope(h.home), SIMPLE["model"], accepted=False)
+        reply = h.post(PATH, {"input": "check"})
+        assert all(row["model"] != SIMPLE["model"] for row in h.asb.added)
+        assert reply.status_code == 200 or reply.json()["error"]["code"] == "model_unavailable"
+    finally:
+        h.stop()
+
+
 @pytest.mark.parametrize("route", ["responses", "messages", "chat/completions"])
 def test_pool_can_move_after_a_heartbeat_before_content(h, clock, monkeypatch, tmp_path, route):
     limited, served = pooled(h, monkeypatch, tmp_path)

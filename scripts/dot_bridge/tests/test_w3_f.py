@@ -728,3 +728,18 @@ def test_inline_pool_prefers_the_first_window_to_end_with_room(config):
     usage(earlier, 0, 500000000)
     assert run(pool, request("more")).member == later
     assert run(pool, request("new")).member == earlier  # pinned conversation
+
+
+def test_pool_model_routes_try_requested_model_before_substitution(base):
+    model = "gpt-6.3-astra"
+    cfg = configure(
+        base, model_routes={model: {"first_choice": "two", "instead": {"model": "gpt-6.2-sol", "effort": "low"}}}
+    )
+    pool = DotPool(cfg)
+    available = {"one", "two"}
+    for index, expected in enumerate(["two", "one", "two"]):
+        turn = run(pool, request(str(index)), compatible=lambda m, r: r.model != model or m.profile.name in available)
+        assert turn.member.profile.name == expected
+        choice = turn.attempt.request
+        assert (choice.model, choice.effort) == ((model, "high") if available else ("gpt-6.2-sol", "low"))
+        available.discard(expected)

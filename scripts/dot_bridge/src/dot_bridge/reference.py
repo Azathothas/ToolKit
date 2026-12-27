@@ -190,8 +190,8 @@ Zero gives the refusal at once.
 A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 
-After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
-Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
+After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
+Check `reset_at` for a service reset and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
@@ -1845,8 +1845,8 @@ estimated limit. The default is eight slots per member and one second of queuing
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
 
 The gateway skips members with a recorded worker block when work can move.
-After dispatch, only a confirmed dot_worker_limit rejection before output permits a switch.
-A started turn stays on its owner. Look for x-dot-bridge-profile-failover set to 1.
+A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
+Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
 
 When a limited member is due for a check, the gateway sends its own small test turn.
 If the check is inconclusive, a later request may establish the member's state.

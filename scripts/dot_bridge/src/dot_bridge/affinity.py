@@ -51,6 +51,8 @@ class Intent:
     resume_only: bool = False
     # The request replaces a lost turn. Its history is all that is left, so nobody may trim it, also on a repeat.
     anew: bool = False
+    substitute: str = ""
+    effort: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,10 +68,11 @@ class Route:
     refused: bool = False
     # When a request first found that nobody can say how the turn of `intent` stands.
     open_since: float = 0
+    substituted_for: str = ""
 
 
 # 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
-_LATER_FIELDS = {"anew", "open_since"}
+_LATER_FIELDS = {"anew", "open_since", "substitute", "effort", "substituted_for"}
 
 
 def _dump(record: Intent | Route | Health) -> str:

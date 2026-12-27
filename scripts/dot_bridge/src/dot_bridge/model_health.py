@@ -223,7 +223,10 @@ def dispatch_guard(home, model, catalog):
             account = dot_limits._read(path, strict=True).get(key, {})
         except ValueError as exc:
             raise BridgeError("Unreadable model health at admission.", code="invalid_registry") from exc
-        health = _default_health(account, time.time(), model, catalog, key)
+        now = time.time()
+        if model in (refused := _refusals(account, now)):
+            raise RecordedModelRefusal(model, _iso(refused[model]["at"]))
+        health = _default_health(account, now, model, catalog, key)
         if health["model_status"] == "refused" or health["effective_reason"] == "model_unavailable":
             raise RecordedModelRefusal(model, health["selection_observed_at"])
         yield

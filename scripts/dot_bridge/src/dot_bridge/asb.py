@@ -794,6 +794,10 @@ def _unwrap_asb_error(
             return daily
         codex_error_info = _extract_codex_error_info(err_obj) or _extract_codex_error_info(parsed)
         if (
+            err_obj.get("code") == "model_unavailable"
+            and status_code in (None, 400, 404, 422)
+            and method in (RPC_METHODS["ADD_USER_MESSAGE"], RPC_METHODS["ATTACH"], RPC_METHODS["LIST_TURNS"])
+        ) or (
             status_code is None
             and method in (RPC_METHODS["ATTACH"], RPC_METHODS["LIST_TURNS"])
             and codex_error_info == "CODEX_ERROR_INFO_STRING_OTHER"

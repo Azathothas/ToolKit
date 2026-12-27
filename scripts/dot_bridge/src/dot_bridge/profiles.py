@@ -326,6 +326,13 @@ class Member:
 
 
 @dataclass(frozen=True)
+class ModelRoute:
+    first_choice: str
+    model: str
+    effort: str
+
+
+@dataclass(frozen=True)
 class PoolConfig:
     id: str
     revision: str
@@ -334,6 +341,7 @@ class PoolConfig:
     probe: bool
     root: Path
     labels: tuple[str, ...] = ()
+    model_routes: dict[str, ModelRoute] = field(default_factory=dict)
 
 
 def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -438,6 +446,7 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
             "share_history",
             "probe",
             "member_key",
+            "model_routes",
         }:
             raise ValidationError("Invalid Dot pool fields.")
         label = _labels([entry.get("id")])[0]
@@ -467,7 +476,33 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
     if len(set(homes)) != len(homes) or len({m.account for m in members}) != len(members):
         raise ProfileIsolationError("Dot pool members must have distinct homes and accounts.")
     identities = [(m.profile.name, os.path.normcase(str(m.profile.codex_home)), m.account) for m in members]
-    revision = sha256(json.dumps([pool_id, identities, sorted(principals), probe]).encode()).hexdigest()
+    from .agent_spec import WORKER_UNSUPPORTED_EFFORTS
+    from .asb import known_efforts
+    from .model_health import valid_model
+
+    routes = {}
+    rules = selected.get("model_routes", {})
+    if not isinstance(rules, dict):
+        raise ValidationError("Expected a model_routes object in the pool.")
+    for name, rule in rules.items():
+        if not valid_model(name) or not isinstance(rule, dict) or set(rule) != {"first_choice", "instead"}:
+            raise ValidationError("Each model route needs first_choice and instead.")
+        first, other = rule["first_choice"], rule["instead"]
+        if (
+            first not in names
+            or not isinstance(other, dict)
+            or set(other) != {"model", "effort"}
+            or not valid_model(other["model"])
+            or other["model"] == name
+            or not isinstance(other["effort"], str)
+            or other["effort"] not in known_efforts() - WORKER_UNSUPPORTED_EFFORTS.keys()
+        ):
+            raise ValidationError("Choose a pool member and a distinct substitute model with its effort.")
+        routes[name] = ModelRoute(members[names.index(first)].profile.name, other["model"], other["effort"])
+    revision_fields = [pool_id, identities, sorted(principals), probe]
+    if routes:
+        revision_fields.append(sorted((k, r.first_choice, r.model, r.effort) for k, r in routes.items()))
+    revision = sha256(json.dumps(revision_fields).encode()).hexdigest()
     return PoolConfig(
         pool_id,
         revision,
@@ -476,6 +511,7 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
         probe,
         folder / "pools" / sha256(pool_id.encode()).hexdigest(),
         tuple(names),
+        routes,
     )
 
 

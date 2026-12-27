@@ -3793,7 +3793,9 @@ def create_http_server(
 
         def _serve_pool(self, principal, req, log, started, environment, body):
             response_id = self._response_id(req)
-            for remaining in reversed(range(len(state.dot_pool.config.members))):
+            cfg = state.dot_pool.config
+            attempts = len(cfg.members) * (2 if req.model in cfg.model_routes else 1)
+            for remaining in reversed(range(attempts)):
                 self._pool_attempts_left = remaining
                 self._retrying_pool = False
                 try:
@@ -3806,14 +3808,17 @@ def create_http_server(
             router = state.dot_pool
             deadline = started + config.worker_turn_timeout_s
             refused = []
-            window = req.context_window
+            windows = {}
 
             def compatible(member, candidate):
-                nonlocal window
+                from .model_health import refused_models
+
                 ctx = member.profile
                 bundle = dispatcher._get_clients(ctx)
                 try:
                     member.verify_account(_account_id(bundle, member))
+                    if candidate.model in refused_models(ctx.codex_home):
+                        return False
                     rows = self._catalog_rows(principal, ctx, bundle, candidate.model)
                     aliases = profile_aliases(ctx.codex_home)
                     model, effort, size, _ = resolve_model(
@@ -3827,18 +3832,24 @@ def create_http_server(
                         if resolved[3] and resolved[:3] != (model, effort, size):
                             return False
                     row = self._validate_generation(rows, candidate, aliases)
+                    window = candidate.context_window
                     if not row or (window and window > worker_window(row)):
                         return False
                     if window is None:
                         window = worker_window(row, standard=config.default_context_window == "default")
+                    windows[(member.account, model)] = window
                     return True
                 except (AuthError, ProfileIsolationError, ValidationError):
                     return False
 
             if self._route == _Route.COUNT:
                 log["route"] = "local"
+                models = [req]
+                if rule := router.config.model_routes.get(req.model):
+                    models.append(replace(req, model=rule.model, effort=rule.effort))
                 if not any(
-                    compatible(member, req)
+                    compatible(member, candidate)
+                    for candidate in models
                     for member in router.config.members
                     if self._artifact_account in (None, member.account)
                 ):
@@ -3907,6 +3918,7 @@ def create_http_server(
                 request = attempt.request
                 request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
+                window = windows.get((member.account, request.model), request.context_window)
                 request.context_window = window
                 if attempt.failover and not request.untrimmed:
                     from .provider_bridge import render_transcript
@@ -3955,7 +3967,7 @@ def create_http_server(
                             raise busy
                     fields = dict(
                         plane="worker",
-                        model=req.model,
+                        model=request.model,
                         response_id=response_id,
                         account=member.account,
                         pool=router.config.id,
@@ -4049,7 +4061,9 @@ def create_http_server(
                         ctx,
                         dispatcher._get_clients(ctx),
                         response_id,
-                        {},
+                        {"fallback_from": req.model, "fallback_reason": "pool_model_route"}
+                        if turn.attempt.request.model != req.model
+                        else {},
                         account=turn.member.account,
                         retry=bool(turn.attempt.failover or ex.mode == "resume"),
                         attempt_id=self._attempt_id(turn.member.account),
@@ -4100,12 +4114,24 @@ def create_http_server(
         ) -> None:
             requested_window = req.context_window
             preferred = self.headers.get("x-dot-bridge-preferred-model")
-            if plane == "worker" and preferred == req.model:
-                from .model_health import selected_default
+            omitted = not body.get("model")
+            if plane == "worker" and (preferred == req.model or omitted):
+                from .model_health import refused_models, selected_default
 
+                preferred = req.model
                 saved = req.receipt.data if req.receipt else {}
                 if not saved:
-                    req.model = selected_default(pctx.codex_home, preferred)
+                    req.model = selected_default(pctx.codex_home, preferred) if preferred else preferred
+                    if omitted and req.model in refused_models(pctx.codex_home):
+                        self._generation_error(
+                            BridgeError(
+                                "This account refused its default model. Name an available model.",
+                                code="model_unavailable",
+                            ),
+                            log,
+                            started,
+                        )
+                        return
                 elif saved.get("preferred_model") == preferred:
                     req.model = saved["selected_model"]
                 if req.receipt and req.model != preferred:
@@ -4343,11 +4369,20 @@ def create_http_server(
             def unrun_alternative(error):
                 if (
                     error.code != "model_unavailable"
-                    or turn
-                    or retry
-                    or fallback
                     or self._stream_started
-                    or self.headers.get("x-dot-bridge-preferred-model") != req.model
+                    or (
+                        not turn
+                        and (retry or fallback or self.headers.get("x-dot-bridge-preferred-model") != req.model)
+                    )
+                    or (
+                        turn
+                        and (
+                            not self._pool_attempts_left
+                            or self._artifact_account
+                            or ex.environment.mode != "none"
+                            or not pool._portable(self._limit_request[0])
+                        )
+                    )
                 ):
                     return None
                 from .dots_workers import settled
@@ -4371,6 +4406,14 @@ def create_http_server(
                     # The next model uses the same thread, so the service must have ended this turn first.
                     or not settled(handle.session, handle, threading.Event())
                 ):
+                    return None
+                if turn:
+                    from .model_health import refused_models
+
+                    if req.model in refused_models(pctx.codex_home):
+                        req.receipt.rejected()
+                        self._retrying_pool = True
+                        raise _RetryPoolMember
                     return None
                 candidate = selected_default(pctx.codex_home, req.model)
                 return candidate if candidate != req.model else None
@@ -4502,18 +4545,14 @@ def create_http_server(
                         response_id=response_id if req.store else None,
                         pending=tuple(ex.binding.calls),
                         output_items=()
-                        if ex.error_code == dot_limits.WORKER and not ex._output_seen
+                        if (ex.error_code == dot_limits.WORKER or self._retrying_pool) and not ex._output_seen
                         else self._output_items
                         if status == 200
                         else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
-                        repeatable=ex.error_code == dot_limits.WORKER
-                        and (
-                            self._continuable(req)
-                            or self._retrying_pool
-                            or partial_quota
-                            and self._portable_worker(req)
-                        ),
+                        repeatable=self._retrying_pool
+                        or ex.error_code == dot_limits.WORKER
+                        and (self._continuable(req) or partial_quota and self._portable_worker(req)),
                     )
 
         def _finish_worker_log(
@@ -4589,6 +4628,14 @@ def create_http_server(
                     raise _PartialQuota
                 if out.kind == "end" and out.code == PolicyRefusal.code and self._refusals:
                     self._refusals.remember()
+                if (
+                    state.dot_pool
+                    and out.kind == "end"
+                    and out.code == "model_unavailable"
+                    and not self._stream_started
+                    and not ex._output_seen
+                ):
+                    raise getattr(ex.handle, "upstream_error", None) or BridgeError(out.message, code=out.code)
                 if out.kind == "end" and out.code == PolicyRefusal.code and not self._stream_started:
                     cause = getattr(ex.handle, "upstream_error", None)
                     raise cause if isinstance(cause, PolicyRefusal) else BridgeError(out.message, code=out.code)

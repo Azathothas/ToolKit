@@ -19,7 +19,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from . import dot_limits, replay
+from . import dot_limits, model_health, replay
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import BridgeError, PolicyRefusal, ProfileIsolationError, ValidationError, refusal_reason
@@ -179,6 +179,8 @@ def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -
     # The adapter may resolve a member-specific alias in place. Never let a previous
     # member's mutations (including upstream identifiers) enter the next attempt.
     request = copy.deepcopy(req)
+    if intent.substitute:
+        request.model, request.effort = intent.substitute, intent.effort
     request.conv_id = intent.binding
     request.conv_source = "header"
     request.meta = {k: v for k, v in request.meta.items() if k in ("agent_name", "request_kind")}
@@ -493,7 +495,9 @@ class DotPool:
         return (1, "")
 
     @contextmanager
-    def _reserve(self, candidates: list[Member], deadline: float | None, *, resume: bool) -> Iterator[Member]:
+    def _reserve(
+        self, candidates: list[Member], deadline: float | None, *, resume: bool, preference=None
+    ) -> Iterator[Member]:
         """No network, callback or sleep while holding the load mutex."""
         end = time.monotonic() + self._queue_s
         if deadline is not None:
@@ -516,6 +520,7 @@ class DotPool:
                     member = min(
                         available,
                         key=lambda m: (
+                            (preference or {}).get(m.account, ()),
                             priority.get(m.account),
                             self._load[m.account].running,
                             self._load[m.account].used,
@@ -729,10 +734,18 @@ class DotPool:
             owner = route.intent.account if route.intent else route.account
             failover = route.intent.failover if route.intent else route.refused
             skipped = {owner} if route.refused and not route.intent else set()
+            rule = self.config.model_routes.get(req.model)
             limited = []
+            rejected_models = set()
             while True:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
+                    if (
+                        can_move
+                        and req.model in model_health.refused_models(current.profile.codex_home)
+                        and _portable(req)
+                    ):
+                        owner = ""
                     evidence = dot_limits.health(current.profile.codex_home)
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     if testable and self._test_limit:
@@ -754,6 +767,8 @@ class DotPool:
                 ]
                 if not candidates and artifact_account is not None:
                     raise ProfileIsolationError("Unknown artifact owner.")
+                choices = {}
+                preference = {}
                 if not route.intent:
                     ready = []
                     due = []
@@ -761,10 +776,27 @@ class DotPool:
                         evidence = dot_limits.health(m.profile.codex_home)
                         if dot_limits.blocked(evidence):
                             limited.append(evidence)
-                        elif compatible(m, copy.deepcopy(req)) is True:
-                            ready.append(m)
-                            if evidence.get("probe_due"):
-                                due.append(m)
+                            continue
+                        candidate = copy.deepcopy(req)
+                        continuing_substitute = bool(
+                            rule and (pinned or previous) and route.substituted_for == req.model
+                        )
+                        if (
+                            continuing_substitute
+                            or (m.account, req.model) in rejected_models
+                            or not compatible(m, candidate)
+                        ):
+                            if not rule or (pinned or previous) and not continuing_substitute:
+                                continue
+                            candidate.model, candidate.effort = rule.model, rule.effort
+                            if (m.account, candidate.model) in rejected_models or not compatible(m, candidate):
+                                continue
+                            choices[m.account] = rule
+                        if rule:
+                            preference[m.account] = (m.account in choices, m.profile.name != rule.first_choice)
+                        ready.append(m)
+                        if evidence.get("probe_due"):
+                            due.append(m)
                     if self._test_limit and due:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
@@ -778,8 +810,16 @@ class DotPool:
                         raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if limited:
                         failover = True
+                    if not ready and (
+                        rejected_models
+                        or any(req.model in model_health.refused_models(m.profile.codex_home) for m in candidates)
+                    ):
+                        raise BridgeError(
+                            "No eligible pool member accepts the model with the requested settings.",
+                            code="model_unavailable",
+                        )
                     candidates = ready
-                with self._reserve(candidates, deadline, resume=bool(route.intent)) as member:
+                with self._reserve(candidates, deadline, resume=bool(route.intent), preference=preference) as member:
                     fresh = member.account != route.account
                     intent = route.intent or Intent(
                         member.account,
@@ -790,6 +830,8 @@ class DotPool:
                         failover,
                         bool(identity),
                         anew=advancing or dropped,
+                        substitute=choices[member.account].model if member.account in choices else "",
+                        effort=choices[member.account].effort if member.account in choices else "",
                     )
                     attempt = _attempt(member, req, seed, intent)
                     if route.intent:
@@ -848,6 +890,17 @@ class DotPool:
                                 )
                             elif _refused(exc):
                                 conv.save(route)
+                                if (
+                                    exc.code == "model_unavailable"
+                                    and can_move
+                                    and _portable(req)
+                                    and closed_turn(exc) == "unsent"
+                                ):
+                                    rejected_models.add((member.account, attempt.request.model))
+                                    if owner == member.account:
+                                        owner = ""
+                                    failover = True
+                                    continue
                             raise
                     if exchange is None:
                         raise PoolError("pool_uncertain")
@@ -859,6 +912,7 @@ class DotPool:
                                 binding=intent.binding,
                                 environment=environment,
                                 intent=intent,
+                                substituted_for=req.model if intent.substitute else "",
                                 refused=False,
                                 open_since=0,
                             )

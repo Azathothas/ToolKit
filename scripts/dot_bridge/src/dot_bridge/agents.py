@@ -4781,7 +4781,11 @@ class AgentTeam:
             message_id = str(uuid.uuid4()) if state == "dispatching" else None
             guard_args = None
             # Every user turn kind (a queued interrupt included) goes through the same refusal guard.
-            if message_id and row.get("_kind") in ADMITTED_KINDS and helper in row.get("omitted_models", {}):
+            if (
+                message_id
+                and row.get("_kind") in ADMITTED_KINDS
+                and (helper in row.get("omitted_models", {}) or helper in row.get("configured_default_helpers", ()))
+            ):
                 guard_args = self.root.parent.parent, helper_settings(row, helper)["model"], self._catalog(bundle)
 
             def publish():
@@ -10575,6 +10579,7 @@ class AgentTeam:
 
                     # Fail fast on configuration; the join itself runs after the first turn.
                     TailnetConfig.from_env().credentials()
+                configured_default_helpers = []
                 selection = creates_configuration = None
                 substitution = {}
                 per_helper = {}
@@ -10586,6 +10591,8 @@ class AgentTeam:
                 if backend == "dots" and any(a.get("ephemeral") is False for a in (args, *tasks)):
                     raise ValidationError(EPHEMERAL_REFUSAL)
                 if self.default_model and "model" not in args:
+                    if backend == "dots":
+                        configured_default_helpers = [task["name"] for task in tasks or [args] if "model" not in task]
                     args = {**args, "model": self.default_model}
                 if backend == "dots":
                     home = self.root.parent.parent
@@ -10999,6 +11006,8 @@ class AgentTeam:
                     context_window=window if backend == "dots" else window or "default",
                     service_tier=args.get("service_tier"),
                 )
+                if backend == "dots" and configured_default_helpers:
+                    row["configured_default_helpers"] = configured_default_helpers
                 if backend == "dots" and "model" not in args:
                     row["omitted_models"] = {
                         task["name"]: {k: task.get(k, args.get(k)) for k in ("effort", "context_window")}

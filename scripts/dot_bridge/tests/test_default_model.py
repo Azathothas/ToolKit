@@ -143,7 +143,7 @@ def test_a_named_model_is_never_replaced(tmp_path, monkeypatch, source):
             assert page["model"] == MODEL
             finish_batch(d, name)
             assert tool(d, "result", name=name, turn=1)["structuredContent"]["error_code"] == "model_unavailable"
-        assert models() == [MODEL, MODEL]
+        assert models() == ([MODEL, MODEL] if source == "call" else [MODEL])
         if source != "call":
             defaults = call(d, "capabilities")["defaults"]
             assert defaults["model"] == defaults["effective_model"] == MODEL

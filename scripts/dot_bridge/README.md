@@ -6600,8 +6600,8 @@ estimated limit. The default is eight slots per member and one second of queuing
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
 
 The gateway skips members with a recorded worker block when work can move.
-After dispatch, only a confirmed dot_worker_limit rejection before output permits a switch.
-A started turn stays on its owner. Look for x-dot-bridge-profile-failover set to 1.
+A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
+Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
 
 When a limited member is due for a check, the gateway sends its own small test turn.
 If the check is inconclusive, a later request may establish the member's state.
@@ -8766,3 +8766,24 @@ the answer starts, including buffered requests and streams with limit waiting di
 After part of the answer has streamed, the gateway closes the stream without a completion
 event. Retry with the same identity and the full history. An open tool call or an
 account-bound artifact still needs its original member.
+
+In a named pool entry in `.dot_bridge/dot-pools.json`, add an optional routing table.
+Replace the model and member names below with entries from your pool and worker catalogs.
+
+```json
+"model_routes": {
+  "requested-model": {
+    "first_choice": "primary",
+    "instead": {"model": "substitute-model", "effort": "high"}
+  }
+}
+```
+
+Start the listener with `dot_bridge serve --dot-pool POOL --token-file FILE`.
+The pool prefers the requested model on its first-choice member, then other eligible
+members. The substitute uses its own configured effort. Responses identify the model
+that ran. Run `dot_bridge --profile PROFILE models --workers` for account observations.
+A catalog listing can coexist with a worker refusal. An omitted model cannot start a
+new gateway worker turn on a default the account currently records as refused.
+A worker spawn that inherits a configured Dot model also checks the account's recorded
+refusal at dispatch. Naming the model explicitly still lets the caller try it again.
