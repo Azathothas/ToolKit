@@ -40,3 +40,31 @@ def test_two_concurrent_placements_spread_jobs(tmp_path, monkeypatch):
 
     with ThreadPoolExecutor(2) as pool:
         assert set(pool.map(submit, range(2))) == set(rows)
+
+
+def test_wait_for_job_returns_while_another_machine_is_blocked(monkeypatch):
+    import threading
+    from dot_bridge import machine_work
+
+    release = threading.Event()
+
+    def read(group):
+        if group == ("job", "first"):
+            assert release.wait(5)
+        return [
+            {
+                "kind": "job",
+                "machine": group[1],
+                "name": "work",
+                "state": "ended",
+                "why": "exit 0",
+                "last_line": "saved",
+            }
+        ]
+
+    try:
+        found, code = machine_work.wait({"job/first/work", "job/second/work"}, read, timeout=1)
+        assert code == 0 and found["machine"] == "second"
+        assert "saved" in machine_work.table([found])
+    finally:
+        release.set()

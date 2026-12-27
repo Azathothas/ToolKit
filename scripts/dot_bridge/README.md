@@ -2035,7 +2035,7 @@ dot_bridge machine status HOST
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `MACHINE` | `required` | `name` |
+| `[MACHINE]` | `optional` | `name` |
 
 ### machine answer
 
@@ -2076,6 +2076,19 @@ dot_bridge machine kill HOST NAME
 | --- | --- | --- |
 | `MACHINE` | `required` | `name` |
 | `WORKER` | `required` | `worker` |
+
+### machine wait
+
+`Return when any selected worker or job ends.`
+
+```sh
+dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `KIND/MACHINE/NAME ...` | `required` | `Work shown by machine status.` |
+| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
 
 ### machine remove
 
@@ -7009,6 +7022,8 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
+
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. Placement compares running jobs and workers first, then load per CPU and memory use. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.

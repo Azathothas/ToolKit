@@ -102,7 +102,7 @@ def add_parser(parser, parent):
         ("kill", "Stop a worker's current work and keep its conversation."),
     ):
         command = sub.add_parser(action, parents=[parent], help=help_text)
-        command.add_argument("name", metavar="MACHINE", nargs="?" if action == "run" else None)
+        command.add_argument("name", metavar="MACHINE", nargs="?" if action in ("run", "status") else None)
         if action != "status":
             command.add_argument("worker", metavar="WORKER")
         if action in ("run", "send"):
@@ -111,6 +111,9 @@ def add_parser(parser, parent):
             command.add_argument("--workdir", "--dir", help="Working directory on the machine.")
             command.add_argument("--model")
             command.add_argument("--effort")
+    wait = sub.add_parser("wait", parents=[parent], help="Return when any selected worker or job ends.")
+    wait.add_argument("work", nargs="+", metavar="KIND/MACHINE/NAME", help="Work shown by machine status.")
+    wait.add_argument("--timeout", metavar="DURATION", help="Maximum wait, for example 30m.")
     remove = sub.add_parser("remove", parents=[parent], help="Revoke the machine's token and forget it. Files stay.")
     remove.add_argument("name", metavar="NAME")
     remove.add_argument("--force", action="store_true", help="Remove it even while workers run there.")
@@ -756,6 +759,12 @@ def _signin_note(home):
 
 def run(args, home, emit):
     action = args.machine_action
+    if action == "wait" or (action == "status" and args.name is None):
+        from .machine_work import command
+
+        result, code = command(home, args)
+        emit(result, as_json=args.as_json)
+        return code
     if action in ("run", "status", "answer", "send", "kill"):
         from .machine_workers import cli_command
 

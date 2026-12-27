@@ -136,6 +136,7 @@ OWNERS = {
             "machine add": "machine add HOST --install-client",
             "machine run": "machine run HOST NAME prompt.md",
             "machine status": "machine status HOST",
+            "machine wait": "machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m",
             "machine answer": "machine answer HOST NAME",
             "machine send": "machine send HOST NAME next.md",
             "machine kill": "machine kill HOST NAME",

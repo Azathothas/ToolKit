@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d2777eaaace8603bd00bf799c6f32d0494a6fad0cfe8c31d162794af10e30af4 -->
+<!-- bridge-sha256: PinnedSha256=b7b5d315d841415e48b660bc73770eb206e27e2255e918f7c2d378e04404d997 -->
 
 # dot-bridge-operator
 
@@ -635,7 +635,7 @@ dot_bridge machine status HOST
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `MACHINE` | `required` | `name` |
+| `[MACHINE]` | `optional` | `name` |
 
 ### machine answer
 
@@ -676,6 +676,19 @@ dot_bridge machine kill HOST NAME
 | --- | --- | --- |
 | `MACHINE` | `required` | `name` |
 | `WORKER` | `required` | `worker` |
+
+### machine wait
+
+`Return when any selected worker or job ends.`
+
+```sh
+dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `KIND/MACHINE/NAME ...` | `required` | `Work shown by machine status.` |
+| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
 
 ### machine remove
 
