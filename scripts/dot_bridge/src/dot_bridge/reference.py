@@ -2279,8 +2279,8 @@ dot_bridge compute job log dev check
 dot_bridge compute job wait dev check
 ```
 
-`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
-is still running at the timeout or its state could not be confirmed. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the timeout expires
+without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
 
 Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.

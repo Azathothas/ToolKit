@@ -113,7 +113,8 @@ def ask(manager, lease, verb, **spec):
     next_step = f"Check the recorded jobs with dot_bridge compute job list {lease}."
     if out.get("transport_failure"):
         raise BridgeError(
-            f"The connection to {lease} broke. {printable(compute_calls.scrub(out.get('stderr') or ''))} {next_step}".strip(), code="connection_lost"
+            f"The connection to {lease} broke. {printable(compute_calls.scrub(out.get('stderr') or ''))} {next_step}".strip(),
+            code="connection_lost",
         )
     try:
         answer = json.loads(out["stdout"])
@@ -122,7 +123,8 @@ def ask(manager, lease, verb, **spec):
             return unconfirmed()
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
         raise BridgeError(
-            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}. {next_step}", code="job_failed"
+            f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}. {next_step}",
+            code="job_failed",
         )
     if not isinstance(answer, dict):
         raise BridgeError(f"The machine sent an invalid job reply. {next_step}", code="job_failed")
@@ -180,7 +182,6 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
     if job_id:
         spec["id"] = job_id
     failed_since, tries = None, 0
-    confirmed_running = False
     while True:
         rest, last = bytearray(), {}
 
@@ -227,8 +228,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
             code_of(last["job"])
             return last["job"], 0
         refused(last)
-        confirmed_running = bool(last.get("again"))
-        if confirmed_running:
+        if last.get("again"):
             failed_since, tries = None, 0
             continue
         if proc is None and report.get("error_class") != "transient" and report.get("reason") != "timeout":

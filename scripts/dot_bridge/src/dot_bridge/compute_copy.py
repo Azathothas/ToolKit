@@ -303,7 +303,8 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             with contextlib.suppress(subprocess.TimeoutExpired):
                 processes[0].wait(3)
             raise TransferError(
-                failure or "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
+                failure
+                or "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
                 [p.poll() for p in processes],
             )
         monitor.join()
