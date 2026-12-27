@@ -93,7 +93,11 @@ def _resolve(router, value, *, worker=False, required=True):
     if len(matches) > 1:
         raise ValidationError(f"{value!r} exists on {', '.join(matches)}. Supply profile.")
     if unreadable:
-        raise ValidationError(f"Cannot check the registry on {', '.join(unreadable)} for {value!r}. Supply profile.")
+        labels = [label for label in router.profiles if label in unreadable]
+        raise BridgeError(
+            f"Cannot check the registry on {', '.join(labels)} for {value!r}. Supply profile.",
+            code=unreadable[labels[0]],
+        )
     if not matches:
         if not required:
             return None
@@ -152,6 +156,14 @@ def _inventory(router, args, ctx, handler):
     )
 
 
+def _safe_refusal(result):
+    return (
+        result.get("state") == "refused"
+        and result.get("before_dispatch")
+        and not any(result.get(key) for key in ("handle", "worker", "cleanup"))
+    )
+
+
 def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
     from .mcp_compute import environments
 
@@ -165,9 +177,8 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
         try:
             if not (home / "auth.json").is_file():
                 return "signed out"
-            load_auth_file(home)
-            if revoked_sign_in(home) or dot_limits.blocked(dot_limits.member_evidence(home)):
-                return "signed out"
+            if label in router.inspected:
+                load_auth_file(home)
             lock = Environments(home, None, None).lock
             if Path(lock.lock_file).is_file():
                 with lock.acquire(timeout=0):
@@ -181,6 +192,10 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
     def verify(label):
         profile = router.profiles[label]
         try:
+            home = profile.codex_home
+            load_auth_file(home)
+            if revoked_sign_in(home) or dot_limits.blocked(dot_limits.member_evidence(home)):
+                return False
             manager = environments(dispatcher, replace(ctx, profile_ctx=profile))
             return capacity(profile.codex_home, tool, args, manager=manager) != 0
         except (BridgeError, OSError, AttributeError, KeyError, ValueError, TypeError):
@@ -241,9 +256,8 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
                 raise CancelledError
             result = _on_profile(router, label, args, ctx, handler)
             result["profile_reason"] = reason
-            safe = (
-                result.get("state") == "refused" and not result.get("handle") and result.pop("before_dispatch", False)
-            )
+            safe = _safe_refusal(result)
+            result.pop("before_dispatch", None)
             if not safe or not remaining:
                 return result
             last = result
@@ -321,7 +335,7 @@ def _keyed_create(dispatcher, tool, args, ctx, handler, selected, key):
                     "error",
                 )
                 save(home, receipt={k: result[k] for k in fields if k in result})
-            elif result.get("before_dispatch") and result.get("state") == "refused" and not result.get("cleanup"):
+            elif _safe_refusal(result):
                 save(None)
             return result
 

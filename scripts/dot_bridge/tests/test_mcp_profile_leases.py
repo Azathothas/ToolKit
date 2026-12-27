@@ -412,7 +412,7 @@ def test_slow_home_allows_partial_inventory_but_blocks_ambiguous_mutations(tmp_p
         report, _ = call(server, "compute_list", offline=True)
         assert report["profile_errors"] == {"p0": "busy"} and report["resources"][0]["profile"] == "p1"
         result, failed = call(server, "env_stop", worker=HANDLE)
-        assert failed and "Cannot check the registry on p0" in result["error"]
+        assert failed and result["code"] == "busy" and "Cannot check the registry on p0" in result["error"]
     finally:
         release.set()
         server.close()
@@ -512,3 +512,108 @@ def test_keyed_environment_start_never_resubmits_after_a_lost_reply(tmp_path, mo
     finally:
         first.close()
         second.close()
+
+
+def test_auto_opens_credentials_only_for_a_selected_or_inspected_lease_home(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls, mcp_profile_leases
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 3, tool_set="compute")
+    for p in server.profiles.values():
+        write_auth_json(p.codex_home, user_id=p.name)
+    checked = []
+    load = mcp_profile_leases.load_auth_file
+
+    def read(home):
+        checked.append(home.name)
+        return load(home)
+
+    monkeypatch.setattr(mcp_profile_leases, "load_auth_file", read)
+    monkeypatch.setattr(
+        compute_calls, "up", lambda *a, **k: ({"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0)
+    )
+    server.router.inspected.add("p1")
+    try:
+        report, failed = call(server, "compute_up", plain=True)
+        assert not failed and report["profile"] == "p0"
+        assert set(checked) == {"p1", "p0"}
+    finally:
+        server.close()
+
+
+def test_cleanup_receipt_never_releases_a_lease_request_key(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    for p in server.profiles.values():
+        write_auth_json(p.codex_home, user_id=p.name)
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home.name)
+        return {
+            "schema": "compute/1",
+            "state": "refused",
+            "before_dispatch": True,
+            "cleanup": "pending",
+            "reason": "lease_busy",
+        }, 1
+
+    monkeypatch.setattr(compute_calls, "up", start)
+    try:
+        out, failed = call(server, "compute_up", request_key="cleanup")
+        assert failed and out["profile"] == "p0" and out["cleanup"] == "pending"
+        out, failed = call(server, "compute_up", request_key="cleanup")
+        assert failed and out["code"] == "submission_unresolved" and attempts == ["p0"]
+    finally:
+        server.close()
+
+
+def test_corrupt_sibling_lease_blocks_automatic_alias_routing(tmp_path, monkeypatch):
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    put_lease(server.profiles["p0"].codex_home, HANDLE, "work")
+    other = put_lease(server.profiles["p1"].codex_home, HANDLE, "other")
+    other.path.write_text('{"broken":{"mode":"unknown"}}')
+    touched = []
+
+    def status(manager, lease):
+        touched.append(lease)
+        return {"schema": "compute/1", "state": "ready"}, 0
+
+    monkeypatch.setattr(compute_calls, "status", status)
+    try:
+        out, failed = call(server, "compute_status", lease="work")
+        assert failed and out["code"] == "invalid_registry" and not touched
+        out, failed = call(server, "compute_status", lease="work", profile="p0")
+        assert not failed and out["profile"] == "p0" and touched == [HANDLE]
+    finally:
+        server.close()
+
+
+def test_keyed_env_start_avoids_a_held_registry_and_replays_its_handle(tmp_path):
+    from conftest import write_auth_json
+    from dot_bridge.env_access import Environments
+    from test_mcp_compute import call, Compute, make_bundle
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    upstream = {label: Compute() for label in server.profiles}
+    server._client_factory = lambda p: make_bundle(upstream[p.name])
+    for profile in server.profiles.values():
+        write_auth_json(profile.codex_home, user_id=profile.name)
+    manager = Environments(server.profiles["p0"].codex_home, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with manager.lock:
+            first, failed = call(server, "env_start", draft=True, request_key="environment")
+            assert not failed and first["profile"] == "p1"
+        again, failed = call(server, "env_start", draft=True, request_key="environment")
+        assert not failed and again["worker"] == first["worker"] and again["profile"] == first["profile"]
+        assert again["replayed"] and len(server._standalone) == 1
+    finally:
+        server.close()
