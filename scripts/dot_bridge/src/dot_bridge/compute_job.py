@@ -36,6 +36,8 @@ def remote_argv(verb, spec):
 
 
 def refused(answer):
+    if not isinstance(answer, dict):
+        raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
     if "error" in answer:
         raise BridgeError(printable(answer["error"]), code=printable(answer.get("code", "job_refused")))
     return answer
@@ -133,6 +135,7 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if proc is not None and proc.sink_error is not None:
             raise proc.sink_error
         if "job" in last:
+            code_of(last["job"])
             return last["job"], 0
         refused(last)
         if last.get("again"):
@@ -207,7 +210,12 @@ def table(machines):
 
 
 def code_of(job):
-    return LOST if job["state"] == "lost" else job["exit_code"]
+    if isinstance(job, dict):
+        if job.get("state") == "lost":
+            return LOST
+        if job.get("state") in ("ended", "stopped") and type(code := job.get("exit_code")) is int and 0 <= code <= 255:
+            return code
+    raise BridgeError("The machine sent an invalid final job status.", code="job_failed")
 
 
 # --- for a program ----------------------------------------------------------------------------------------------------

@@ -781,3 +781,19 @@ def test_log_stays_in_its_directory_during_name_reuse(machine):
     machine.sh("printf new", name="reuse")
     result = json.loads(proc.communicate(timeout=3)[0])
     assert result["job"]["id"] == first["id"] and base64.b64decode(result["output"]["data"]) == b"old"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"state": "ended", "exit_code": 256},
+        {"state": "ended", "exit_code": False},
+        {"state": "gone", "exit_code": 0},
+        {"state": "running"},
+    ],
+)
+def test_wait_requires_a_valid_final_outcome(lease, bad):
+    lease.answers = [[{"job": ENDED | bad}]]
+    with pytest.raises(BridgeError) as err:
+        lease.job("wait", "dev", "build", as_json=True)
+    assert err.value.code == "job_failed"
