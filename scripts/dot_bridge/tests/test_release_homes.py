@@ -15,6 +15,22 @@ from conftest import write_auth_json
 FIXTURES = Path(__file__).parent / "fixtures" / "upgrade"
 
 
+def restore_home(home, release):
+    # The lease identity includes the absolute profile directory. No snapshot
+    # includes credentials, machine keys, process locks or bundled skill text.
+    profile = json.dumps(home.as_posix(), ensure_ascii=False)[1:-1].encode("utf-8")
+    with ZipFile(FIXTURES / f"{release}.zip") as archive:
+        recorded = json.loads(archive.read(".dot_bridge/env/leases.json"))
+        for name in archive.namelist():
+            target = home / name
+            assert target.resolve().is_relative_to(home.resolve())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = archive.read(name)
+            target.write_bytes(data if target.suffix == ".zip" else data.replace(b"@HOME@", profile))
+    write_auth_json(home, account_id="account", user_id="principal")
+    return recorded
+
+
 @pytest.mark.parametrize(
     ("release", "lease_count", "has_workers"),
     [
@@ -25,18 +41,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "upgrade"
     ],
 )
 def test_start_on_previous_home(tmp_path, release, lease_count, has_workers):
-    # The lease identity includes the absolute profile directory. No snapshot
-    # includes credentials, machine keys, process locks or bundled skill text.
-    profile = json.dumps(tmp_path.as_posix(), ensure_ascii=False)[1:-1].encode("utf-8")
-    with ZipFile(FIXTURES / f"{release}.zip") as archive:
-        recorded = json.loads(archive.read(".dot_bridge/env/leases.json"))
-        for name in archive.namelist():
-            target = tmp_path / name
-            assert target.resolve().is_relative_to(tmp_path.resolve())
-            target.parent.mkdir(parents=True, exist_ok=True)
-            data = archive.read(name)
-            target.write_bytes(data if target.suffix == ".zip" else data.replace(b"@HOME@", profile))
-    write_auth_json(tmp_path, account_id="account", user_id="principal")
+    recorded = restore_home(tmp_path, release)
     env = {**os.environ, "CODEX_HOME": str(tmp_path)}
     run = subprocess.run(
         [sys.executable, "-m", "dot_bridge", "--codex-home", str(tmp_path), "compute", "list", "--offline", "--json"],
@@ -72,3 +77,52 @@ def test_start_on_previous_home(tmp_path, release, lease_count, has_workers):
             checkpoint = leases[handle]["compute"]["checkpoint"]
             assert checkpoint["sha256"] == saved["sha256"]
             assert hashlib.sha256(Path(checkpoint["path"]).read_bytes()).hexdigest() == saved["sha256"]
+
+
+@pytest.mark.parametrize("release", ["0.1.20", "0.2.0-base", "0.2.0-guest", "0.2.0-fleet"])
+def test_combined_stdio_starts_on_previous_homes(tmp_path, release):
+    homes = {name: tmp_path / name for name in ("left", "right")}
+    records = {name: restore_home(home, release) for name, home in homes.items()}
+    registries = [home / ".dot_bridge" / "env" / "leases.json" for home in homes.values()]
+    original = [path.read_bytes() for path in registries]
+    config = tmp_path / "profiles.json"
+    config.write_text(json.dumps({"profiles": {name: {"codexHomeDir": str(home)} for name, home in homes.items()}}))
+    request = {"id": 1, "method": "tools/call", "params": {"name": "compute_list", "arguments": {"offline": True}}}
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dot_bridge",
+            "--config",
+            str(config),
+            "--codex-home",
+            str(tmp_path),
+            "mcp",
+            "--profiles",
+            "left,right",
+            "--tool-set",
+            "compute",
+        ],
+        input=json.dumps(request) + "\n",
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "CODEX_HOME": str(tmp_path)},
+        cwd=tmp_path,
+        check=True,
+        timeout=30,
+    )
+    result = json.loads(run.stdout)["result"]
+    report = result["structuredContent"]
+    assert not result["isError"] and not report["profile_errors"], report
+    assert set(report["profiles"]) == homes.keys()
+    for name in homes:
+        assert not report["profiles"][name].get("errors")
+        visible = {
+            handle
+            for handle, row in records[name].items()
+            if not row.get("owner") and ("compute" not in row or row["compute"].get("session_bound") is False)
+        }
+        actual = {r["name"] for r in report["resources"] if r["kind"] == "lease" and r["profile"] == name}
+        assert actual == visible
+    assert [path.read_bytes() for path in registries] == original
