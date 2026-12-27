@@ -723,3 +723,11 @@ def test_exit_record_and_command_are_private_on_setup_failure(machine):
         machine.change = [('        stream.write(b" " * END_BYTES)', "        raise OSError(28,'full')")]
     assert machine.sh("touch marker")["code"] in ("not_started", "machine_error")
     assert not (machine.home / "marker").exists()
+
+
+@LINUX
+def test_long_line_ending_in_newline_has_a_readable_tail(machine):
+    machine.sh("printf abcdefghijklmnop; echo")
+    machine.ended("job-1")
+    page = machine("log", name="job-1", limit=4)["output"]
+    assert base64.b64decode(page["data"]) == b"nop\n"

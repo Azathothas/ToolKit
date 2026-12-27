@@ -186,7 +186,7 @@ def read(job, since, limit=READ_BYTES):
                 stream.seek(spot - start)
                 piece = stream.read(limit - len(data))
                 data, spot = data + piece, spot + len(piece)
-    if tail and at > first and b"\n" in data:  # Begin with a whole line.
+    if tail and at > first and b"\n" in data[:-1]:  # Begin with a whole line.
         cut = data.index(b"\n") + 1
         data, at = data[cut:], at + cut
     dropped = 0 if tail else max(0, first - since)
