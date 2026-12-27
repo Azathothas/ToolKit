@@ -533,11 +533,14 @@ def test_later_output_of_an_answered_call(h, identity, restart):
 
 
 @pytest.mark.parametrize("identity", ["keyed", "header"])
-def test_later_output_after_the_turn(h, identity):
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])
+def test_later_output_after_the_turn(h, identity, restart):
     headers = IDENTITY[identity]
     body, thread = pause(h, headers)
     first = body["input"][-1]["call_id"]
     reply = completed(h.post(PATH, body, headers))
+    if restart:
+        h.restart()
     answer_with(h.asb, "noted")
     body["input"] += [*reply["output"], output(first, "cell ended"), user("next")]
     reply = h.post(PATH, body, {**headers, "x-codex-turn-id": "next", "turn-id": "next"})
