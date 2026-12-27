@@ -926,3 +926,20 @@ def test_final_record_retry_stays_with_the_archived_run(machine):
     until(lambda: birth(keeper) is None)
     assert machine.state("build")["state"] == "running"
     assert machine.state("build.1")["exit_code"] == 0
+
+
+def test_parallel_log_readers_preserve_each_jobs_offset(tmp_path, monkeypatch):
+    read = compute_job._cursors
+
+    def delayed(home):
+        snapshot = read(home)
+        time.sleep(0.05)
+        return snapshot
+
+    monkeypatch.setattr(compute_job, "_cursors", delayed)
+    keys = ["lease/00000001", "lease/00000002"]
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda key: compute_job.note_seen(tmp_path, key, 7), keys))
+    assert read(tmp_path)[1] == dict.fromkeys(keys, 7)
+    compute_job.note_seen(tmp_path, keys[0], 3)
+    assert read(tmp_path)[1][keys[0]] == 7

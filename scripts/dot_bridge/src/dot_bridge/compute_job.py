@@ -13,6 +13,8 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from filelock import FileLock
+
 from . import compute_calls
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
@@ -131,11 +133,13 @@ def seen(home, job_id):
 
 
 def note_seen(home, job_id, offset):
-    path, found = _cursors(home)
-    found.pop(job_id, None)
-    found[job_id] = offset
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
+    directory = home / ".dot_bridge"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with FileLock(directory / "job-cursors.lock"):
+        path, found = _cursors(home)
+        previous = found.pop(job_id, None)
+        found[job_id] = max(previous, offset) if type(previous) is int else offset
+        atomic_write_text(path, json.dumps(dict(list(found.items())[-CURSORS:])), private=True)
 
 
 # --- one connection that stays ----------------------------------------------------------------------------------------
