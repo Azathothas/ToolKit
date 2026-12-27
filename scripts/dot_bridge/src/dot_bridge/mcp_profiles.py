@@ -37,15 +37,30 @@ def _tag(result, profile):
     return result
 
 
-def _records(home, pattern):
+def _records(home, pattern, *, strict=False):
     """Read atomically replaced rows without starting a team or opening credentials."""
-    for path in (home / ".dot_bridge" / "agents").glob(pattern):
-        try:
-            row = json.loads(read_shared(path))
-        except (ValueError, OSError):
-            continue
-        if isinstance(row, dict) and isinstance(row.get("name"), str):
-            yield row
+    root = home / ".dot_bridge" / "agents"
+    try:
+        for path in root.iterdir():
+            if not path.match(pattern):
+                continue
+            try:
+                row = json.loads(read_shared(path))
+            except FileNotFoundError:
+                continue  # Closed while listing.
+            except (ValueError, OSError):
+                row = None
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                yield row
+            elif strict:
+                raise BridgeError(
+                    "Cannot verify worker ownership. Check the profile registry.", code="invalid_registry"
+                )
+    except FileNotFoundError:
+        return
+    except OSError:
+        if strict:
+            raise BridgeError("Cannot read the worker registry to verify ownership.", code="invalid_registry") from None
 
 
 def _claims(row):
@@ -149,7 +164,7 @@ class ProfileRouter:
 
     def _registry_team(self, profile, ctx, names, closed):
         home = profile.codex_home
-        if any(names.intersection(_claims(r)) for r in _records(home, "*.json")):
+        if any(names.intersection(_claims(r)) for r in _records(home, "*.json", strict=True)):
             return self.agent_team(replace(ctx, profile_ctx=profile))
         if closed and any(r["name"] in names for r in _records(home, "*.closed")):
             return self.agent_team(replace(ctx, profile_ctx=profile))
@@ -168,7 +183,7 @@ class ProfileRouter:
                 continue
             mine = machine_workers.MachineWorkers.of(team)
             for name in names:
-                machine = machine_workers._read(mine._path(name)) or {}
+                machine = machine_workers._read(mine._path(name), strict=True) or {}
                 local_machine = machine.get("custody") == mine._custody()
                 if (
                     team._path(name).is_file()

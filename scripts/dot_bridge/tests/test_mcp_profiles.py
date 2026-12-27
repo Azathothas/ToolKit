@@ -858,3 +858,20 @@ def test_text_wait_reports_the_home_missing_from_a_partial_answer(tmp_path, monk
         assert "p0" in text and "busy" in text and "done" in text
     finally:
         server.close()
+
+
+def test_unreadable_registry_cannot_confirm_a_new_worker_name(tmp_path, monkeypatch):
+    from dot_bridge import machine_workers
+    from unittest.mock import Mock
+
+    server, _ = multi(tmp_path, 2)
+    dispatch = Mock(return_value={"name": "job"})
+    monkeypatch.setattr(machine_workers, "call", dispatch)
+    root = server.profiles["p0"].codex_home / ".dot_bridge" / "agents"
+    root.mkdir(parents=True)
+    (root / ("0" * 64 + ".json")).write_text("{")
+    try:
+        assert invoke(server, "spawn", name="job", prompt="task", profile="p1").get("code") == "invalid_registry"
+        dispatch.assert_not_called()
+    finally:
+        server.close()
