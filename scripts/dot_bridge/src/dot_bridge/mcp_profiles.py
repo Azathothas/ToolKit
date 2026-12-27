@@ -81,8 +81,14 @@ class ProfileRouter:
                 if name == "compute_reap":
                     selector["description"] = "Required for profile-wide reap."
                 elif name.startswith("env_") and name not in ("env_start", "env_stop"):
-                    selector["description"] = "Required without a worker in a multi-account server."
-                spec = replace(spec, properties={**spec.properties, "profile": selector})
+                    selector["description"] = "Required without a worker."
+                properties = {**spec.properties, "profile": selector}
+                if name.startswith("env_") and "target" in properties:
+                    properties["target"] = {
+                        **properties["target"],
+                        "description": "Opt in to the Dot workspace. PC status only, to preserve the desktop guard and recorder.",
+                    }
+                spec = replace(spec, properties=properties)
             elif "profile" in spec.properties:
                 spec = replace(
                     spec, properties={**spec.properties, "profile": dict(type="string", enum=list(self.profiles))}
