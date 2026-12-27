@@ -2266,6 +2266,7 @@ class QuotaInspector:
         self.ledger = ledger
         self.cache_ttl = cache_ttl
         self._lock = threading.Lock()
+        self._publish_lock = threading.Lock()
         self._cached_at: float = 0.0
         self._cached_preflight: dict[str, Any] | None = None
 
@@ -2280,7 +2281,7 @@ class QuotaInspector:
                 self._flight[0].set()
                 self._flight = None
 
-    def preflight(self, *, use_cache: bool = True) -> dict[str, Any]:
+    def preflight(self, *, use_cache: bool = True, _report: dict[str, Any] | None = None) -> dict[str, Any]:
         """Coalesce reads without holding the admission lock across disk or network I/O."""
         from .quota_cache import reset_due
 
@@ -2290,6 +2291,7 @@ class QuotaInspector:
                 observed = dt.datetime.now(dt.UTC)
                 if (
                     use_cache
+                    and _report is None
                     and self._cached_preflight is not None
                     and now - self._cached_at < self.cache_ttl
                     and not reset_due(self._cached_preflight, self._observed, observed)
@@ -2307,21 +2309,31 @@ class QuotaInspector:
             from .recovery import track
 
             with track(getattr(self.ledger, "codex_home", None), "quota_refresh"):
-                snap = self._fetch_preflight(now)
-            with self._lock:
-                if not self._flight or self._flight[0] is not done:
-                    raise BridgeError("Quota check superseded. Retry.", code="quota_busy")
-                self._cached_preflight = snap
-                self._cached_at = time.monotonic()
-                self._observed = observed
-                return dict(snap)
+                snap = self._fetch_preflight(now) if _report is None else self._fetch_preflight(now, _report)
+            # Serialize publication to memory and disk. Readers can still use the
+            # memory cache while a writer persists it.
+            with self._publish_lock:
+                with self._lock:
+                    if not self._flight or self._flight[0] is not done:
+                        raise BridgeError("Quota check superseded. Retry.", code="quota_busy")
+                    self._cached_preflight = snap
+                    self._cached_at = time.monotonic()
+                    self._observed = observed
+                if snap.get("source") not in (None, "none") or workspace_exhausted(snap):
+                    from .quota_cache import store_preflight
+
+                    try:
+                        store_preflight(self.ledger.codex_home, snap)
+                    except OSError:
+                        pass  # Failure to save local advisories must not fail admission.
+            return dict(snap)
         finally:
             with self._lock:
                 if self._flight and self._flight[0] is done:
                     self._flight = None
             done.set()
 
-    def _fetch_preflight(self, now: float) -> dict[str, Any]:
+    def _fetch_preflight(self, now: float, report: dict[str, Any] | None = None) -> dict[str, Any]:
         from .upstream import ask_once
 
         allowed: bool | None = None
@@ -2357,7 +2369,9 @@ class QuotaInspector:
 
         try:
             raw = self.backend.get_usage()
-            wham = quota_fields(raw) or {}
+            wham = _codex_fields(raw) or {}
+            if report is not None:
+                report["wham_usage"] = wham
             exhausted = workspace_exhausted(raw)
             source = "wham_usage" if wham else "none"
             plan_type = wham.get("plan_type")
@@ -2374,6 +2388,8 @@ class QuotaInspector:
             if exc.code == "reauth_required":
                 raise  # Every other source of the quota has the same key.
             exhausted = workspace_exhausted(exc)
+            if report is not None:
+                component_error(report, "wham_usage_error", exc)
             try:
                 # Without a connection to the first service, one look at the second is enough.
                 with ask_once(bool(network.failure(exc))):
@@ -2381,6 +2397,8 @@ class QuotaInspector:
                 # Admission uses the original envelope. The by-ID view is diagnostic only.
                 asb_rl = quota_fields(raw) or {}
                 diagnostic = _asb_quota_fields(raw) or {}
+                if report is not None:
+                    report["asb_rate_limits"] = diagnostic
                 exhausted |= workspace_exhausted(diagnostic)
                 source = "asb_rate_limits"
                 asb_nulls = _asb_nulls(diagnostic)
@@ -2399,6 +2417,18 @@ class QuotaInspector:
                     limit_reached = primary_used_pct >= 100.0
             except BridgeError as fallback:
                 exhausted |= workspace_exhausted(fallback)
+                if report is not None:
+                    component_error(report, "asb_rate_limits_error", fallback)
+        else:
+            if report is not None:
+                try:
+                    diagnostic = _asb_quota_fields(self.asb.read_account_rate_limits())
+                    report["asb_rate_limits"] = diagnostic
+                    asb_nulls = _asb_nulls(diagnostic)
+                    exhausted |= workspace_exhausted(diagnostic)
+                except BridgeError as exc:
+                    component_error(report, "asb_rate_limits_error", exc)
+                    exhausted |= workspace_exhausted(exc)
 
         # Enrich passively from inline x-codex-* headers captured on recent backend responses (zero extra calls).
         inline_parsed: dict[str, Any] | None = None
@@ -2446,14 +2476,6 @@ class QuotaInspector:
             snap["inline_headers"] = inline_parsed
         if exhausted:
             snap["workspace_credits"] = workspace_credits("out_of_workspace_credits")
-        if source != "none" or exhausted:
-            # Persist for offline doctor advisories. Local import: quota_cache imports this module.
-            from .quota_cache import store_preflight
-
-            try:
-                store_preflight(self.ledger.codex_home, snap)
-            except OSError:
-                pass  # The cache only feeds advisories; a full or read-only disk must not fail admission.
         return snap
 
     def snapshot(
@@ -2467,12 +2489,14 @@ class QuotaInspector:
         from .dot_limits import snapshot
         from .upstream import ask_once
 
-        out: dict[str, Any] = {
-            "preflight": self.preflight(use_cache=False),
+        sources: dict[str, Any] = {}
+        out = {
+            "preflight": self.preflight(use_cache=False, _report=sources),
             "dot": snapshot(self.ledger.codex_home),
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
+            **sources,
         }
-        # The preflight repeated its requests to both services. If none answered, every part here asks once.
+        # Reuse the service readings that determined admission for this report.
         with ask_once(out["preflight"]["source"] == "none"):
             self._add_parts(
                 out,
@@ -2483,32 +2507,8 @@ class QuotaInspector:
         return out
 
     def _add_parts(self, out, *, include_history, include_breakdown, include_flags):
-        try:
-            out["wham_usage"] = _codex_fields(self.backend.get_usage())
-        except BridgeError as exc:
-            component_error(out, "wham_usage_error", exc)
-        try:
-            out["asb_rate_limits"] = _asb_quota_fields(self.asb.read_account_rate_limits())
-        except BridgeError as exc:
-            component_error(out, "asb_rate_limits_error", exc)
-        state = workspace_credits(
-            out["preflight"],
-            out.get("wham_usage"),
-            out.get("wham_usage_error"),
-            out.get("asb_rate_limits"),
-            out.get("asb_rate_limits_error"),
-        )
-        if workspace_exhausted(state):
-            out["preflight"]["workspace_credits"] = state
-        out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"), wham=out.get("wham_usage"))
+        out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"))
         add_workspace_history(out["codex"], self.ledger.codex_home)
-        if workspace_exhausted(state) or (out["codex"]["asb_nulls"] and out["preflight"]["source"] != "none"):
-            from .quota_cache import store_preflight
-
-            try:
-                store_preflight(self.ledger.codex_home, dict(out["preflight"], asb_nulls=out["codex"]["asb_nulls"]))
-            except OSError:
-                pass
         try:
             out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())
         except BridgeError as exc:

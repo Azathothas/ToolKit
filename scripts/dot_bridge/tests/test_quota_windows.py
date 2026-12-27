@@ -441,3 +441,83 @@ def test_policy_refusals_in_quota_and_doctor(tmp_path, capsys, services):
         shown = capsys.readouterr().out
         assert f"Refused by policy 4 times in the last 7 days, last at {latest}" in shown
         assert "unrelated service text" not in shown
+
+
+def test_new_clock_for_same_refused_turn_replaces_old_clock(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+    from dot_bridge import dot_limits
+
+    write_auth_json(tmp_path)
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=UTC).timestamp()
+    clock = Mock(return_value=now)
+    monkeypatch.setattr(dot_limits, "time", Mock(time=clock))
+    first = typed("Try again at 3:00 PM.")
+    dot_limits.remember_worker(tmp_path, first, turn="same")
+    clock.return_value += 30
+    dot_limits.remember_worker(tmp_path, typed("Try again at 12:10 PM."), turn="same")
+    dot_limits.remember_worker(tmp_path, first, turn="same")
+    health = dot_limits.health(tmp_path)
+    assert health["count"] == 1 and health["reset_at"] == health["retry_after"] == dot_limits._stamp(now + 600)
+
+
+def test_latest_codex_windows_reach_local_status_and_admission(tmp_path, services):
+    from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
+
+    backend, asb = services
+
+    def reading(full, reset):
+        return {
+            "rate_limit": {
+                "allowed": not full,
+                "limit_reached": full,
+                "primary_window": {"used_percent": 100 if full else 3, "reset_at": reset},
+                "secondary_window": {"used_percent": 100 if full else 8, "reset_at": reset + 86400},
+            }
+        }
+
+    backend.get_usage.side_effect = [reading(True, 2100000000), reading(False, 2099990000)]
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    backend.get_rate_limit_reset_credits.return_value = asb.read_account_rate_limits.return_value = {}
+    inspector = QuotaInspector(backend, asb, AnalyticsLedger(tmp_path))
+    assert inspector.preflight()["limit_reached"]
+    live = inspector.snapshot()["codex"]
+    cached = status._codex_summary(tmp_path)
+    assert inspector.preflight()["allowed"] and not cached["limit_reached"]
+    assert backend.get_usage.call_count == 2
+    for slot, label, pct in (("five_hour", "window_5h", 3), ("weekly", "window_week", 8)):
+        assert cached[slot]["used_percent"] == live[label]["used_percent"] == pct
+        assert cached[slot]["reset_at"] == live[label]["resets_at"].replace("Z", "+00:00")
+
+
+def test_superseded_codex_read_cannot_restore_old_disk_refusal(tmp_path, services):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
+    from dot_bridge.errors import BridgeError
+
+    backend, asb = services
+    started, release = threading.Event(), threading.Event()
+
+    def read():
+        stale = not started.is_set()
+        if stale:
+            started.set()
+            assert release.wait(5)
+        return {"rate_limit": {"allowed": not stale, "limit_reached": stale}}
+
+    backend.get_usage.side_effect = read
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    inspector = QuotaInspector(backend, asb, AnalyticsLedger(tmp_path))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(inspector.preflight)
+        try:
+            assert started.wait(5)
+            inspector.invalidate()
+            assert inspector.preflight()["allowed"]
+        finally:
+            release.set()
+        with pytest.raises(BridgeError, match="superseded"):
+            older.result()
+    assert status._codex_summary(tmp_path)["limit_reached"] is False

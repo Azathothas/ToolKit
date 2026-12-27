@@ -352,8 +352,13 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
     def change(old):
         seen = old.get("seen", [])
         if digest and digest in seen:
-            if digest == old.get("turn") and hint and not old.get("hint"):
-                return dict(old, hint=hint, source=source)
+            if (
+                digest == old.get("turn")
+                and hint
+                and hint != old.get("hint")
+                and (at > old["at"] or (at == old["at"] and not old.get("hint")))
+            ):
+                return dict(old, at=at, hint=hint, source=source)
             return old
         if digest:
             seen = (seen + [digest])[-256:]

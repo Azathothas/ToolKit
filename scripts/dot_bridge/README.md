@@ -8759,7 +8759,10 @@ portion of the window total when present. Both portions contribute to the 80% an
 Clients of Responses, Chat Completions and Messages receive `dot_worker_limit` for an
 exhausted worker quota. The message gives the service reset when known. A bridge
 recheck time is labelled separately. Use `dot_bridge quota --all-profiles` for the
-account evidence. A streaming request can wait under the existing `--limit-wait` setting.
+account evidence. A fresh worker observation can move a named reset earlier, including
+a correction for the same refused turn. Run `dot_bridge quota` to refresh the Codex
+five-hour and weekly windows. Admission and local `dot_bridge status` use that reading.
+A streaming request can wait under the existing `--limit-wait` setting.
 
 A pool retries a portable request on another eligible member if quota runs out before
 the answer starts, including buffered requests and streams with limit waiting disabled.
