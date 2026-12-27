@@ -7018,6 +7018,28 @@ A restart keeps /workspace, the SSH key and the lease. It ends running programs,
 guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
 container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
+### How compute configurations are built
+
+In 0.2.0 every named compute create took the same profile lock, `cloud-config.lock`, before
+looking up its name. It held the lock through onboarding, installation, snapshot approval and
+verification. Six simultaneous commands could therefore spend six build times on independent
+names. The separate allocation lock in `compute up --add-configuration` also covered the build
+and start. The old worker `configuration pool add` creates numbered worker configurations and
+waits for their service state to become ready. Its elapsed time measures a different operation.
+
+A compute configuration has a private service ID, a name (for example `dot-bridge compute 2`)
+and one draft slot. A machine alias names a lease. The recipe and guest kit inputs can be identical
+across configurations. The service API used here approves a snapshot from an onboarding environment
+against its own draft and base version. It provides no verified cross-configuration snapshot import.
+A build therefore needs a slot reservation, its own pending journal and approval evidence for its
+configuration. An interrupted approval must be reconciled against that same configuration.
+
+The local publication receipt binds the account, ID, name, version, revision, recipe digest and
+manifest digest. Guest admission also checks the requested inbox, guest kit and proxy CA evidence.
+Copying a receipt to another configuration cannot establish these facts. The receipt map already
+has a short lock around its read, merge and write. Only conflicting publications need to share a
+build lock. Independent names can build side by side subject to service capacity.
+
 ### Run a long job on a lease
 
 Start a command that goes on when this PC sleeps, the login ends or the bridge is updated:

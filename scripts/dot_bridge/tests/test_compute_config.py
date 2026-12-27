@@ -424,3 +424,12 @@ def test_compute_tailnet_override_and_preallocation_check(tmp_path, monkeypatch)
     assert request["tailscale_credential_file"] == str(path)
     del manager.tailscale_credential_file
     assert workers(manager, request).config.oauth_file == path
+
+
+def test_guide_explains_the_two_pool_costs():
+    from pathlib import Path
+
+    guide = (Path(__file__).parents[1] / "README.md").read_text()
+    page = guide.split("### How compute configurations are built\n", 1)[1].split("\n### ", 1)[0]
+    for term in ("cloud-config.lock", "configuration pool add", "snapshot", "draft slot", "proxy CA", "guest kit"):
+        assert term in page
