@@ -23,6 +23,10 @@ from .fileio import _ensure_private_dir, atomic_write_text, read_shared
 from .slot_holders import local_holders
 
 
+# MCP ToolAnnotations defaults apply when a hint is omitted from discovery.
+_HINT_DEFAULTS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+
+
 def _tag(result, profile):
     result = dict(result, profile=profile)
     for group in ("agents", "ready", "pending", "activity", "workers"):
@@ -84,7 +88,10 @@ class ProfileRouter:
                 spec = replace(
                     spec, properties={**spec.properties, "profile": dict(type="string", enum=list(self.profiles))}
                 )
-            listing[name] = spec
+            listing[name] = replace(
+                spec,
+                annotations={key: value for key, value in spec.annotations.items() if value != _HINT_DEFAULTS.get(key)},
+            )
         return listing
 
     def _registry_team(self, profile, ctx, names, closed):
