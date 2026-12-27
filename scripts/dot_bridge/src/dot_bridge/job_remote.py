@@ -223,6 +223,11 @@ def keep(job, meta, ready, lock):
         for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
             signal.signal(number, signal.SIG_DFL)
 
+    with os.fdopen(os.open(job / "end.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(b" " * END_BYTES)
+        stream.flush()
+        os.fsync(stream.fileno())
+
     try:
         child = subprocess.Popen(
             meta["argv"],
@@ -240,7 +245,6 @@ def keep(job, meta, ready, lock):
     os.close(sink)
     meta.update(pid=child.pid, pid_birth=birth(child.pid), keeper=os.getpid(), keeper_birth=birth(os.getpid()))
     try:
-        (job / "end.json").write_bytes(b" " * END_BYTES)
         put(job / "job.json", meta)
     except OSError as exc:  # A job without a record would run unseen.
         group(child.pid, signal.SIGKILL)

@@ -711,3 +711,15 @@ def test_job_output_keeps_text_and_filters_terminal_controls():
     bad = {"name": "test", "reason": "cut", "detail": "a\bb"}
     assert "\b" not in compute_job.table([bad])
     assert "\b" not in compute_job.verdict(dict(JOB, state="lost", reason="a\bb"))
+
+
+@LINUX
+def test_exit_record_and_command_are_private_on_setup_failure(machine):
+    machine.change = [
+        ('        (job / "end.json").write_bytes(b" " * END_BYTES)', '        time.sleep(.3); raise OSError(28,"full")')
+    ]
+    # Fault injection follows the reserve operation after the implementation moves it.
+    if machine.change[0][0] not in Path(compute_job.__file__).with_name("job_remote.py").read_text():
+        machine.change = [('        stream.write(b" " * END_BYTES)', "        raise OSError(28,'full')")]
+    assert machine.sh("touch marker")["code"] in ("not_started", "machine_error")
+    assert not (machine.home / "marker").exists()
