@@ -191,17 +191,17 @@ class ProfileRouter:
             signed_in = (home / "auth.json").is_file()
             if verify_login:
                 self.inspected.add(profile.name)
-            if verify_login and signed_in:
+            known_login = profile.name in self.inspected or bool(self.last_used[profile.name])
+            if known_login and signed_in:
                 try:
                     load_auth_file(home)
                 except BridgeError as exc:
                     row["error"] = exc.code
                     signed_in = False
-            worker, usage = dot_limits.worker_window(
-                home, verify_login=profile.name in self.inspected or bool(self.last_used[profile.name])
-            )
+            worker, usage = dot_limits.worker_window(home, verify_login=known_login)
             limited = dot_limits.blocked(worker)
             row.update(
+                signed_in=signed_in,
                 ready=signed_in and not limited,
                 limited=limited,
                 limited_until=worker.get("reset_at") or worker.get("retry_after") if limited else None,
@@ -271,7 +271,7 @@ class ProfileRouter:
             return (
                 bool(row.get("error")),
                 bool(row.get("registry_busy")),
-                dots and not row["ready"] and not (args.get("force") and row.get("limited")),
+                dots and not row["ready"] and not (args.get("force") and row.get("signed_in") and row.get("limited")),
                 managed and not row["managed_free"],
                 row["queued"] + row["running"] + self.starting[name],
                 (row["estimate"] or 0) if dots else 0,

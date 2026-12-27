@@ -662,3 +662,17 @@ def test_load_counts_only_unfinished_batch_members(tmp_path):
             assert (seen["running"], seen["queued"]) == (1, 2)
     finally:
         server.close()
+
+
+def test_auto_uses_the_sign_in_status_it_just_reported(tmp_path):
+    from conftest import write_auth_json
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        (server.profiles["p0"].codex_home / "auth.json").write_text("{}")
+        write_auth_json(server.profiles["p1"].codex_home)
+        rows = invoke(server, "capabilities", slot_only=True)["profiles"]
+        assert [r["ready"] for r in rows] == [False, True]
+        assert server.router._choose(list(server.profiles), {}, None)[0] == "p1"
+    finally:
+        server.close()
