@@ -286,14 +286,16 @@ def test_credentials_refused_if_reused_folder_cannot_be_protected(pc, monkeypatc
     assert (pc.dest / "manifest.json").read_bytes() == previous
 
 
-@pytest.mark.parametrize("outcome", ["matched", "changed", "unreadable", "missing_confirmation", "prior_discard"])
+@pytest.mark.parametrize(
+    "outcome", ["matched", "changed", "unreadable", "missing_confirmation", "prior_discard", "damaged_guard"]
+)
 def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, outcome):  # noqa: F811
     from dot_bridge import compute_draft, compute_lifecycle
 
     # A different invocation reaps a saved retirement after the PC process that requested it is gone.
     saved, code = compute_save.save(pc.manager, HANDLE, pc.dest, for_retirement=True)
     assert code == 0, saved
-    guard = saved["saved_source"]
+    guard = "damaged" if outcome == "damaged_guard" else saved["saved_source"]
     compute_lifecycle.request_retirement(pc.manager, HANDLE, skip_copy=True, saved_source=guard)
     assert pc.manager.record(HANDLE)["compute"]["saved_source"] == guard
     if outcome == "prior_discard":
@@ -302,7 +304,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
         pc.manager._store(HANDLE, row)
     events = []
     changed = ["/workspace/one", "/workspace/two\nlines"]
-    digest = guard["sha256"]
+    digest = saved["saved_source"]["sha256"]
 
     def verify(manager, row, argv, **kwargs):
         if argv[0] == "rm":
@@ -344,7 +346,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
         assert f"compute status {HANDLE}" in receipt["detail"]
         assert pc.manager.record(HANDLE)["compute"]["saved_source"] == guard
     else:
-        assert events == ["recheck"] and code == 1, receipt
+        assert events == ([] if outcome == "damaged_guard" else ["recheck"]) and code == 1, receipt
         assert receipt["changed_paths"] == (changed if outcome == "changed" else [])
         assert pc.manager.record(HANDLE)["state"] == "running"
         assert not pc.manager.record(HANDLE)["compute"].get("skip_final_copy")

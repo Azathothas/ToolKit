@@ -355,8 +355,8 @@ def check_before_discard(manager, worker, row):
     source = member["saved_source"]
     paths = []
     path = None
-    require(isinstance(source, dict), "Invalid saved source reference.")
     try:
+        require(isinstance(source, dict), "Invalid saved source reference.")
         token, digest = source["token"], source["sha256"]
         require(re.fullmatch(r"[0-9a-f]{32}", token) and DIGEST.fullmatch(digest), "Invalid saved source reference.")
         path = "/tmp/dot-bridge-save-" + token + ".check/observed"
