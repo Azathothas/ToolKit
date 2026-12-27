@@ -1457,6 +1457,20 @@ def create_http_server(
                 dict(event="ledger_error", req_id=request_id, error_code="ledger_" + type(exc).__name__)
             )
 
+    def catalog_rows(pctx, bundle, version, **fields):
+        def refused():
+            record_turn(
+                pctx,
+                bundle,
+                plane="local",
+                status="refused",
+                error_code=PolicyRefusal.code,
+                pool=state.dot_pool.config.id if state.dot_pool else None,
+                **fields,
+            )
+
+        return state.catalog.rows(bundle.backend, pctx.codex_home, version, refused)
+
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
@@ -2772,7 +2786,7 @@ def create_http_server(
                 if raw_cv and _CLIENT_VERSION_RE.fullmatch(raw_cv):
                     with state.usage_lock:
                         state.seen_client_versions[principal.principal_id] = raw_cv
-                rows, source = state.catalog.rows(bundle.backend, pctx.codex_home, client_ver)
+                rows, source = catalog_rows(pctx, bundle, client_ver, surface="unknown")
                 patterns = {}
                 models_out = state.advertise(
                     rows,
@@ -3086,22 +3100,23 @@ def create_http_server(
                 if ver and ver not in candidates:
                     candidates.append(ver)
             try:
-                row_sets = [state.catalog.rows(bundle.backend, pctx.codex_home, ver)[0] for ver in candidates]
+                row_sets = [
+                    catalog_rows(
+                        pctx,
+                        bundle,
+                        ver,
+                        model=model,
+                        surface=self._limit_request[0].wire,
+                        client=analytics.current_client(),
+                        client_home=self._client_home,
+                        request_id=self._request_id(),
+                    )[0]
+                    for ver in candidates
+                ]
             except PolicyRefusal as exc:
                 # Concurrent callers share the catalog decision. Each request retains its marker.
                 if exc.replayed:
                     self._refusals.remember()
-                else:
-                    self._record_ledger(
-                        pctx,
-                        bundle,
-                        plane="local",
-                        model=model,
-                        status="refused",
-                        error_code=exc.code,
-                        surface=self._limit_request[0].wire,
-                        pool=state.dot_pool.config.id if state.dot_pool else None,
-                    )
                 raise
             if not any(row_sets) or not any(any(r.get("slug") == model for r in rows) for rows in row_sets):
                 # Codex's own cache file, only when no live catalog offers the model (it is large).
@@ -5325,7 +5340,7 @@ def create_http_server(
         def run() -> None:
             try:
                 bundle = dispatcher._get_clients(pctx)
-                state.catalog.rows(bundle.backend, pctx.codex_home, state.client_version())
+                catalog_rows(pctx, bundle, state.client_version(), surface="unknown")
             except Exception:  # noqa: BLE001 - a failed priming leaves the previous file in place
                 log.debug("catalog priming failed", exc_info=True)
 

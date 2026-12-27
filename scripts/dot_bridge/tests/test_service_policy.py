@@ -461,7 +461,8 @@ def test_keyed_retry_waiting_for_catalog_refusal(tmp_path, monkeypatch):
         h.stop()
 
 
-def test_concurrent_token_counts_share_one_refused_catalog_check(tmp_path, monkeypatch):
+@pytest.mark.parametrize("picker_first", [False, True])
+def test_concurrent_token_counts_share_one_refused_catalog_check(tmp_path, monkeypatch, picker_first):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from provider_harness import Harness
@@ -489,7 +490,7 @@ def test_concurrent_token_counts_share_one_refused_catalog_check(tmp_path, monke
     catalog.side_effect = refuse
     try:
         with ThreadPoolExecutor(2) as clients:
-            first = clients.submit(count, "first")
+            first = clients.submit(h.get, "/v1/codex/models") if picker_first else clients.submit(count, "first")
             assert fetching.wait(5)
             flight = next(iter(h.server.state.catalog._inflight.values()))
             wait = flight.wait
@@ -504,7 +505,7 @@ def test_concurrent_token_counts_share_one_refused_catalog_check(tmp_path, monke
                 reply = pending.result(10)
                 assert reply.status_code == 400 and "catalog reason" in reply.json()["error"]["message"]
         h.restart()
-        for text in ("first", "second"):
+        for text in ("second",) if picker_first else ("first", "second"):
             assert count(text).json()["error"]["code"] == "cyber_policy"
         catalog.assert_called_once()
         assert not h.asb.added

@@ -285,7 +285,9 @@ class ModelCatalog:
             hits = [hit for key, hit in self._rows.items() if key[0] == prefix and hit[2] == "live"]
         return [list(rows) for _at, rows, _src in sorted(hits, key=lambda h: h[0], reverse=True)]
 
-    def rows(self, backend: Any, home: Path, client_version: str | None) -> tuple[list[dict[str, Any]], str]:
+    def rows(
+        self, backend: Any, home: Path, client_version: str | None, on_refusal: Callable[[], None] | None = None
+    ) -> tuple[list[dict[str, Any]], str]:
         """(rows, source) where source is live, local_cache or none.
 
         Fresh rows are served from memory. Expired live rows (younger than stale_max_s) are served at
@@ -326,14 +328,17 @@ class ModelCatalog:
             if owner and stale_ok and self.background:
                 try:
                     threading.Thread(
-                        target=self._refresh, args=(backend, home, client_version, key, waiter), daemon=True
+                        target=self._refresh,
+                        args=(backend, home, client_version, key, waiter, on_refusal),
+                        kwargs={"background": True},
+                        daemon=True,
                     ).start()
                 except (RuntimeError, OSError):
                     self._finish(key, waiter)
                 assert hit is not None
                 return list(hit[1]), hit[2] + "_stale"
             if owner:
-                return self._refresh(backend, home, client_version, key, waiter)
+                return self._refresh(backend, home, client_version, key, waiter, on_refusal)
             if stale_ok:
                 assert hit is not None
                 return list(hit[1]), hit[2] + "_stale"
@@ -350,6 +355,9 @@ class ModelCatalog:
         client_version: str | None,
         key: tuple[str, str],
         done: _CatalogFetch,
+        on_refusal: Callable[[], None] | None,
+        *,
+        background: bool = False,
     ) -> tuple[list[dict[str, Any]], str]:
         try:
             from .recovery import track
@@ -358,6 +366,11 @@ class ModelCatalog:
                 return self._fetch(backend, home, client_version, key, done)
         except PolicyRefusal as exc:
             done.refusal_reason = exc.service_reason
+            if on_refusal and not exc.replayed:
+                on_refusal()
+            if background:
+                # The stale reader already returned. Waiting readers receive the decision via done.
+                return [], "none"
             raise
         finally:
             self._finish(key, done)
