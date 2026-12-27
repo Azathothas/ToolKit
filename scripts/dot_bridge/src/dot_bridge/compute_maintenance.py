@@ -210,6 +210,7 @@ class Renewal(threading.Thread):
     def run(self):
         from .compute_admission import unavailable
         from .compute_lifecycle import renew
+        from .compute_draft import service_time
 
         manager = self.manager()
         self.sign_in = auth_stamp(manager.home)
@@ -224,6 +225,10 @@ class Renewal(threading.Thread):
                 delay = BACKOFF_S
                 if mark := revoked_sign_in(manager.home, asking=True):
                     self.failed["since"] = mark.get("since")
+            # Leave every remaining timer tick available in the final minute of the grant.
+            grant = self.row["compute"].get("grant")
+            if isinstance(grant, (int, float)) and 0 < grant - service_time() <= 60:
+                delay = PASS_S
             self.retry_at = time.time() + delay
             note(manager, self.worker, failed=self.failed)
 

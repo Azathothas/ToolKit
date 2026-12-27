@@ -2107,3 +2107,12 @@ def test_damaged_event_state_cannot_change_renewal(cut_off):
     assert cut_off.visits.renewals[HANDLE].failed is None
     assert cut_off.seen == [31_600]
     assert read(cut_off.m.home, None)[-1]["kind"] == "lease.renewed"
+
+
+def test_timer_retries_when_network_returns_on_last_tick(cut_off):
+    row = cut_off.wake(8, httpx.ConnectError("no route"))
+    cut_off.visit()
+    cut_off.now[0] += maintenance.PASS_S
+    cut_off.m.asb.unary.side_effect = lambda method, *a, **kw: spec(row, 31600) if "Read" in method else {}
+    cut_off.visit()
+    assert cut_off.m.record(HANDLE)["compute"]["grant"] == 31600
