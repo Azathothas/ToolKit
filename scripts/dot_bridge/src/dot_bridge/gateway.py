@@ -2297,15 +2297,22 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
     parser.add_argument(
         "action",
-        choices=("start", "status", "stop", "restart", "token", "configure", "autostart"),
+        choices=("start", "status", "stop", "restart", "share", "token", "configure", "autostart"),
         help="Profile gateway operation, including token management and autostart registration.",
     )
     parser.add_argument(
         "registration",
         nargs="?",
-        choices=("enable", "disable", "status", "check"),
-        help="Autostart registration operation.",
+        choices=("enable", "disable", "status", "check", "set", "list", "remove"),
+        help="Autostart registration or share operation.",
     )
+    subject = parser.add_mutually_exclusive_group()
+    subject.add_argument("--client", help="Name of a bearer token for gateway share.")
+    subject.add_argument("--account", help="Pool member profile name for gateway share.")
+    parser.add_argument(
+        "--max", dest="maximum", type=int, help="Maximum active conversations. Zero closes new admissions."
+    )
+    parser.add_argument("--until", help="Expire the share limit at this ISO 8601 time with UTC offset.")
     parser.add_argument(
         "--graceful", action="store_true", help="Restart on the same listening socket and drain active requests."
     )
@@ -2426,8 +2433,25 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.action in ("share", "restart") and any(
+        getattr(args, name, None) not in (None, False)
+        for name in ("dry_run", "owner_only", "if_unused", "expected_owner", "rotate_token")
+    ):
+        raise ValidationError("Status, stop and configuration options do not apply to gateway share or restart.")
+    if args.action in ("share", "restart") and getattr(args, "if_idle", None) is not None:
+        raise ValidationError("--if-idle requires gateway stop.")
+    if args.action == "share":
+        if args.graceful or args.port is not None:
+            raise ValidationError("Share limits apply to the profile. Omit --port and --graceful.")
+        from .gateway_share import command
+
+        return command(home, args)
+    if any(getattr(args, key, None) is not None for key in ("client", "account", "maximum", "until")):
+        raise ValidationError("Client and account limits require gateway share.")
+    if args.action == "autostart" and args.registration in ("set", "list", "remove"):
+        raise ValidationError("Choose gateway autostart enable, disable, status or check.")
     if args.action == "restart" or getattr(args, "graceful", False):
-        if args.action != "restart" or not args.graceful:
+        if args.action != "restart" or not args.graceful or args.registration:
             raise ValidationError("Use gateway restart --graceful.")
         from .gateway_restart import request_restart
 

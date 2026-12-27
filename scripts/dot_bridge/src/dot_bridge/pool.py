@@ -20,6 +20,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from . import dot_limits, model_health, replay
+from .gateway_share import ShareLimit
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .agent_spec import DEFAULT_MODEL
 from .errors import BridgeError, PolicyRefusal, ProfileIsolationError, ValidationError, refusal_reason
@@ -496,7 +497,7 @@ class DotPool:
 
     @contextmanager
     def _reserve(
-        self, candidates: list[Member], deadline: float | None, *, resume: bool, preference=None
+        self, candidates: list[Member], deadline: float | None, *, resume: bool, preference=None, admit=None
     ) -> Iterator[Member]:
         """No network, callback or sleep while holding the load mutex."""
         end = time.monotonic() + self._queue_s
@@ -509,6 +510,7 @@ class DotPool:
             delays = []
             if self._closed or (deadline is not None and time.monotonic() >= deadline):
                 raise PoolError()
+            share_refusals = []
             remaining = candidates.copy()
             while remaining:
                 # Choose and reserve in one critical section. Health checks can block,
@@ -542,6 +544,14 @@ class DotPool:
                         load.used = self._sequence
                     if self._closed or (deadline is not None and time.monotonic() >= deadline):
                         raise PoolError()
+                    if admit:
+                        try:
+                            admit(member)
+                        except ShareLimit as exc:
+                            if exc.kind != "account":
+                                raise
+                            share_refusals.append(exc)
+                            continue
                     yield member
                 finally:
                     with self._condition:
@@ -549,6 +559,8 @@ class DotPool:
                         self._condition.notify_all()
                 return
             left = end - time.monotonic()
+            if share_refusals and (not remaining or left <= 0):
+                raise min(share_refusals, key=lambda exc: exc.retry_after)
             if left <= 0 or not candidates:
                 if delays and len(delays) == len(candidates):
                     raise PoolError("pool_limited", status_code=429, retry_after=min(delays))
@@ -590,6 +602,7 @@ class DotPool:
         deadline: float | None = None,
         dropped: bool = False,
         refusal_history=None,
+        admit_member=None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -819,7 +832,12 @@ class DotPool:
                             code="model_unavailable",
                         )
                     candidates = ready
-                with self._reserve(candidates, deadline, resume=bool(route.intent), preference=preference) as member:
+                admit = (
+                    functools.partial(admit_member, conversation=digest(conv.scope, conv.key)) if admit_member else None
+                )
+                with self._reserve(
+                    candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit
+                ) as member:
                     fresh = member.account != route.account
                     intent = route.intent or Intent(
                         member.account,

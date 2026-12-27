@@ -1672,3 +1672,17 @@ def test_first_repeat_delivers_unattempted_parallel_result(h, monkeypatch):
     assert [rid for rid, _ in service.taken] == ["a", "b"]
     assert reply and reply["output_text"] == "both arrived"
     assert len(h.asb.added) == 1
+
+
+def test_hot_member_share_skips_closed_member(h):
+    from dot_bridge.gateway_share import Shares
+
+    shares = Shares(h.home)
+    shares.set("account", "a", 0, None)
+    assert Client(h).say().work() == "finished after 1"
+    assert h.where() == ["b"]
+    shares.set("account", "b", 0, None)
+    client = Client(h, 2).say()
+    result = h.post(PATH, client.body, client.headers)
+    assert result.status_code == 429 and "account" in result.json()["error"]
+    assert h.where() == ["b"]

@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: 0BSD
+"""Profile-local conversation limits shared by the command and serving processes."""
+
+import math
+import re
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+
+from .errors import BridgeError, ValidationError
+
+ACTIVE = 180
+RETURN = 900
+
+
+def timestamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+
+
+def expiry(value):
+    if value is None:
+        return None
+    try:
+        date = datetime.fromisoformat(value)
+        if date.tzinfo and date.timestamp() > time.time():
+            return date.timestamp()
+    except (ValueError, OverflowError, OSError):
+        pass
+    raise ValidationError("Use a future ISO 8601 time with a UTC offset for --until.")
+
+
+def valid_name(name):
+    return isinstance(name, str) and re.fullmatch(r"[\w.-]{1,128}", name, re.ASCII) is not None
+
+
+class ShareLimit(BridgeError):
+    code = "gateway_share_limit"
+
+    def __init__(self, kind, name, maximum, until, retry_at, now):
+        self.kind = kind
+        self.retry_after = max(1, math.ceil(retry_at - now))
+        self.fields = {
+            kind: name,
+            "max": maximum,
+            "until": timestamp(until) if until else None,
+            "retry_at": timestamp(now + self.retry_after),
+        }
+        super().__init__(
+            f"{kind.capitalize()} {name} has a limit of {maximum} conversations "
+            f"until {self.fields['until'] or 'changed'}. Retry at {self.fields['retry_at']}."
+        )
+
+
+class Shares:
+    def __init__(self, home):
+        self.path = home / ".dot_bridge" / "gateway-shares.sqlite3"
+
+    @contextmanager
+    def transaction(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS limits (kind TEXT, name TEXT, maximum INTEGER, until REAL, PRIMARY KEY(kind,name))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS visits (kind TEXT, name TEXT, conversation TEXT, seen REAL, PRIMARY KEY(kind,name,conversation))"
+                )
+                db.execute("CREATE INDEX IF NOT EXISTS visits_seen ON visits(seen)")
+                yield db
+        except (OSError, sqlite3.Error) as exc:
+            raise BridgeError("Cannot read or update gateway conversation shares.") from exc
+
+    def set(self, kind, name, maximum, until):
+        if type(maximum) is not int or not 0 <= maximum < 2**63:
+            raise ValidationError("Use a nonnegative whole number for --max.")
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO limits VALUES(?,?,?,?)", (kind, name, maximum, until))
+
+    def remove(self, kind, name):
+        with self.transaction() as db:
+            db.execute("DELETE FROM limits WHERE kind=? AND name=?", (kind, name))
+
+    def list(self):
+        with self.transaction() as db:
+            rows = db.execute("SELECT * FROM limits WHERE until IS NULL OR until>? ORDER BY kind,name", (time.time(),))
+            return [{kind: name, "max": n, "until": timestamp(end) if end else None} for kind, name, n, end in rows]
+
+    def admit(self, subjects, conversation, *, now=None):
+        self.admit_many(subjects, [conversation], now=now)
+
+    def admit_many(self, subjects, conversations, *, now=None):
+        with self.transaction() as db:
+            now = time.time() if now is None else now
+            db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
+            for conversation in conversations:
+                for subject in subjects:
+                    row = db.execute(
+                        "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
+                        (*subject, now),
+                    ).fetchone()
+                    if (
+                        row
+                        and not db.execute(
+                            "SELECT 1 FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
+                        ).fetchone()
+                    ):
+                        maximum, until = row
+                        active = db.execute(
+                            "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
+                            (*subject, now - ACTIVE),
+                        ).fetchall()
+                        if maximum == 0 or len(active) >= maximum:
+                            retry = active[maximum - 1][0] + ACTIVE if maximum else (until or now + 60)
+                            raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
+                    db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
+
+
+def command(home, args):
+    shares = Shares(home)
+    op = args.registration
+    if op not in ("list", "set", "remove"):
+        raise ValidationError("Choose gateway share set, list or remove.")
+    if op == "list":
+        if any(x is not None for x in (args.client, args.account, args.maximum, args.until)):
+            raise ValidationError("gateway share list takes no share options.")
+    else:
+        kind, name = ("account", args.account) if args.account is not None else ("client", args.client)
+        if not valid_name(name):
+            raise ValidationError("Select a token or pool member with --client NAME or --account NAME.")
+        if op == "set":
+            shares.set(kind, name, args.maximum, expiry(args.until))
+        else:
+            if args.maximum is not None or args.until is not None:
+                raise ValidationError("--max and --until require gateway share set.")
+            shares.remove(kind, name)
+    return {"shares": shares.list()}

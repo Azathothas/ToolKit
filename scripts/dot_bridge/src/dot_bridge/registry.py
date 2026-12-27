@@ -619,6 +619,24 @@ FILES = {
         "gateway",
         "Checksummed settings for verified repair",
     ),
+    "D/gateway-shares.sqlite3": FileFamily(
+        "D/gateway-shares.sqlite3",
+        "Managed gateway, remote plan and logs",
+        "gateway_share",
+        "Operator limits and recent conversation activity",
+    ),
+    "D/restart-{port}.json": FileFamily(
+        "D/restart-{port}.json",
+        "Managed gateway, remote plan and logs",
+        "gateway_restart",
+        "Port, supervisor identity and current serving generation",
+    ),
+    "D/restart-{generation}": FileFamily(
+        "D/restart-{generation}",
+        "Managed gateway, remote plan and logs",
+        "gateway_restart",
+        "Request to replace this serving generation",
+    ),
     "D/gateway-exit.json": FileFamily(
         "D/gateway-exit.json", "Managed gateway, remote plan and logs", "gateway", "Supervisor exit and retry record"
     ),
@@ -1540,6 +1558,9 @@ FAILURES = {
     ),
     "forbidden_host": Failure("other", "http_server", "Check the configured host allowlist and request authority."),
     "forbidden_origin": Failure("other", "http_server", "Use an authorized native client for the loopback endpoint."),
+    "gateway_share_limit": Failure(
+        "other", "gateway_share", "Continue an existing conversation or retry a new one after Retry-After."
+    ),
     "gateway_busy": Failure("other", "gateway", "The gateway is busy. Retry gateway status before sending work."),
     "gateway_record_invalid": Failure("other", "gateway", "Check ownership and the managed record before repair."),
     "gateway_running": Failure(

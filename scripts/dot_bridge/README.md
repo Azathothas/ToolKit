@@ -4168,24 +4168,28 @@ dot_bridge gateway status --owner-only
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{start,status,stop,restart,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
-| `[{enable,disable,status,check}]` | `optional` | `Autostart registration operation.` |
+| `{start,status,stop,restart,share,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
+| `[{enable,disable,status,check,set,list,remove}]` | `optional` | `Autostart registration or share operation.` |
+| `--client CLIENT` | `at most one in group 1` | `Name of a bearer token for gateway share.` |
+| `--account ACCOUNT` | `at most one in group 1` | `Pool member profile name for gateway share.` |
+| `--max N` | `optional` | `Maximum active conversations. Zero closes new admissions.` |
+| `--until UNTIL` | `optional` | `Expire the share limit at this ISO 8601 time with UTC offset.` |
 | `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
 | `--dry-run` | `optional` | `Preview autostart registration changes.` |
-| `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
-| `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
+| `--if-unused` | `at most one in group 2` | `Stop only an unused, unchanged managed gateway.` |
+| `--if-idle SECONDS` | `at most one in group 2` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this profile gateway uses from its next start.` |
-| `--no-dot-pool` | `at most one in group 2` | `Configure single-profile routing.` |
+| `--dot-pool DOT_POOL` | `at most one in group 3` | `Profile pool this profile gateway uses from its next start.` |
+| `--no-dot-pool` | `at most one in group 3` | `Configure single-profile routing.` |
 | `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex credits are never a fallback.` |
 | `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
 | `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
 | `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
-| `--idle-refresh-days N` | `at most one in group 3` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 3` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 4` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 4` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
@@ -6546,6 +6550,25 @@ belong to the process that initialized them. If a new connection receives HTTP 4
 with `session_not_found`, initialize a new session and check the outcome of any pending
 tool call before sending it again.
 
+Give each client a separate bearer in a single-entry token file with a unique filename.
+For example, `serve --token-file client.token` names the authenticated bearer `client`.
+Repeat `--token-file` for additional clients. A managed gateway uses `managed-token`.
+Raw tokens, multi-entry files and existing profile-to-token mappings still authenticate as before.
+
+Run `dot_bridge gateway share set --client NAME --max N` in the gateway profile.
+For a pool member, use `--account PROFILE` in place of `--client NAME`.
+An optional `--until 2027-01-31T18:00:00Z` makes the rule expire automatically.
+Use `dot_bridge gateway share list` to view current rules and
+`dot_bridge gateway share remove --client NAME` or `--account PROFILE` to lift one.
+These changes apply to the next provider turn and survive a gateway restart.
+For MCP tool calls, each session counts as a conversation for its named client.
+
+Each conversation active in the past three minutes occupies a place. Its authenticated
+owner can return within fifteen minutes of its last admission, even if the limit has
+since fallen to zero. Set zero to let existing conversations finish. A new conversation
+that exceeds the limit gets HTTP 429 with the subject, maximum, expiry and retry time.
+An open-ended zero limit asks clients to check again in one minute.
+
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
 Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
@@ -8280,6 +8303,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
+| `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits and recent conversation activity` |
 | `D/gateway-update-{instance}.idle or .checking` | `Managed gateway, remote plan and logs` | `gateway` | `One-shot idle stop request and listener claim` |
 | `D/gateway-update-{instance}[.draining]` | `Managed gateway, remote plan and logs` | `gateway` | `Queued replacement` |
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
@@ -8317,6 +8341,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
 | `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
+| `D/restart-{generation}` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Request to replace this serving generation` |
+| `D/restart-{port}.json` | `Managed gateway, remote plan and logs` | `gateway_restart` | `Port, supervisor identity and current serving generation` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
 | `D/room-abandoned.lock` | `Sessions and reporting` | `delegate` | `Serializes abandoned turn updates` |
 | `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
@@ -8575,6 +8601,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
 | `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |
+| `gateway_share_limit` | `gateway_share` | `Continue an existing conversation or retry a new one after Retry-After.` |
 | `gateway_start_failed` | `gateway` | `Read the managed child log. Verify the configured port is free.` |
 | `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
 | `gateway_unhealthy` | `gateway` | `The gateway failed verification. Check the selected port, ownership and recent child log.` |

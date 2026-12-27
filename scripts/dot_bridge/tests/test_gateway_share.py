@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: 0BSD
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from provider_harness import Harness, TOKEN
+from test_worker_plane import done
+
+from dot_bridge import cli, http_server
+
+
+def test_live_client_limit(tmp_path, capsys):
+    path = tmp_path / "client.token"
+    path.write_text(TOKEN)
+    h = Harness(tmp_path, principals=http_server.load_token_file(path))
+    h.asb.script = lambda t, u, _: [done(t, u)]
+    args = ["--codex-home", str(h.home), "--json", "gateway", "share"]
+
+    def post(thread):
+        return h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "work"}, {"thread-id": thread})
+
+    try:
+        assert post("working").status_code == 200
+        assert cli.main(args + ["set", "--client", "client", "--max", "0", "--dry-run"]) != 0
+        assert post("preview").status_code == 200
+        assert cli.main(args + ["set", "--client", "client", "--max", "0"]) == 0
+        capsys.readouterr()
+        assert cli.main(args + ["list"]) == 0
+        assert json.loads(capsys.readouterr().out)["shares"][0]["max"] == 0
+        response = post("fresh")
+        assert response.status_code == 429 and int(response.headers["retry-after"]) > 0
+        assert response.json()["error"]["client"] == "client"
+        mcp = h.post("/mcp", {"id": 1, "method": "tools/call", "params": {"name": "agent_spawn", "arguments": {}}})
+        assert mcp.status_code == 429
+        tasks = [{"project_id": "test", "prompt": "hello"}]
+        assert h.post("/v1/projects/fanout", {"tasks": tasks}).status_code == 429
+        h.bundle.sessions.fanout.assert_not_called()
+        assert len(h.asb.added) == 2
+        assert post("working").status_code == 200
+        assert cli.main(args + ["remove", "--client", "client"]) == 0
+        assert post("fresh").status_code == 200
+    finally:
+        h.stop()
+
+
+def test_atomic_places_and_return_window(tmp_path):
+    from dot_bridge.gateway_share import Shares, ShareLimit
+
+    shares = Shares(tmp_path)
+    shares.set("account", "member", 1, None)
+
+    def attempt(n):
+        try:
+            shares.admit([("account", "member")], str(n), now=100)
+        except ShareLimit:
+            return None
+        return n
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        winners = [n for n in pool.map(attempt, range(16)) if n is not None]
+    assert len(winners) == 1
+    shares.admit([("account", "member")], "second", now=280)
+    shares.set("account", "member", 0, None)
+    shares.admit([("account", "member")], str(winners[0]), now=999)
+    with pytest.raises(ShareLimit):
+        shares.admit([("account", "member")], "second", now=1180)
+
+
+def test_expiry_releases_both_subjects_and_refusal_rolls_back(tmp_path):
+    from dot_bridge.gateway_share import ShareLimit, Shares
+
+    limits = Shares(tmp_path)
+    client, account = ("client", "client"), ("account", "member")
+    limits.set(*client, 1, None)
+    limits.set(*account, 0, 160)
+    with pytest.raises(ShareLimit) as denied:
+        limits.admit([client, account], "first", now=100)
+    assert denied.value.retry_after == 60 and denied.value.fields["until"] is not None
+    limits.admit([client], "other", now=101)
+    with pytest.raises(ShareLimit) as full:
+        limits.admit([client], "first", now=102)
+    assert full.value.retry_after == 179
+    limits.admit([client, account], "other", now=160)

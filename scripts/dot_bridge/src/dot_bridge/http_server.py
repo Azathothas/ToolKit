@@ -51,6 +51,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from . import gateway_share
 from . import (
     __version__,
     analytics,
@@ -435,6 +436,8 @@ def _status_for(exc: BaseException) -> int:
     """One HTTP status per typed error; `_send_bridge_error` and the access log both read it."""
     if getattr(exc, "code", None) in _WORKER_QUOTA_CODES:
         return 400
+    if isinstance(exc, gateway_share.ShareLimit):
+        return 429
     if isinstance(exc, (MediaError, pool.PoolError)):
         return exc.status_code
     if isinstance(exc, _GenerationCancelled):
@@ -510,6 +513,7 @@ class TokenPrincipal:
     principal_id: str
     token_sha256: str
     profile: str | None = None
+    client_name: str | None = field(default=None, compare=False)
 
 
 @dataclass
@@ -670,7 +674,10 @@ def load_token_file(path: str | Path) -> tuple[TokenPrincipal, ...]:
     if not file_path.is_file():
         raise ValidationError(f"Token file not found: {file_path}")
     lines = file_path.read_text(encoding="utf-8-sig").splitlines()
-    return parse_token_specs(lines, already_hashed=False)
+    principals = parse_token_specs(lines, already_hashed=False)
+    if len(principals) == 1 and gateway_share.valid_name(Path(path).stem):
+        return (replace(principals[0], client_name=Path(path).stem),)
+    return principals
 
 
 def _strip_host_port(host_header: str) -> str:
@@ -1383,7 +1390,10 @@ def create_http_server(
     principals: dict[str, TokenPrincipal] = {}
     for principal in config.principals:
         digest = principal.token_sha256.lower()
-        if principals.setdefault(digest, replace(principal, token_sha256=digest)).profile != principal.profile:
+        previous = principals.setdefault(digest, replace(principal, token_sha256=digest))
+        if not previous.client_name and principal.client_name:
+            principals[digest] = replace(principal, token_sha256=digest)
+        if previous.profile != principal.profile:
             raise ValidationError("One bearer cannot select multiple profiles.")
     config.principals = tuple(principals.values())
     instance = config.instance or bridge_env.get("DOT_BRIDGE_MANAGED_INSTANCE")
@@ -1470,6 +1480,8 @@ def create_http_server(
             allow_codex_credits=config.allow_codex_credits,
         ),
     )
+
+    shares = gateway_share.Shares(dispatcher.profile_ctx.codex_home)
 
     if config.pool_profiles:
         from .profiles import foreground_pool
@@ -1813,6 +1825,16 @@ def create_http_server(
                     err_code=exc.code,
                     extra_headers=extra,
                     retryable=False,
+                )
+            elif isinstance(exc, gateway_share.ShareLimit):
+                self._send_error(
+                    429,
+                    str(exc),
+                    err_type="rate_limit_error",
+                    err_code=exc.code,
+                    extra_headers=extra,
+                    limit_fields=exc.fields,
+                    retryable=True,
                 )
             elif status == 429 and exc.code == dot_limits.DAILY:
                 self._send_error(
@@ -2690,6 +2712,12 @@ def create_http_server(
             try:
                 if self.server.closing.is_set():
                     return
+                if principal.client_name and message.get("method") == "tools/call":
+                    try:
+                        shares.admit([("client", principal.client_name)], hash_token("mcp:" + scope))
+                    except BridgeError as exc:
+                        self._send_bridge_error(exc)
+                        return
                 admitted = None
                 if stream:
                     # A client can cancel as soon as it sees the response headers.
@@ -2967,6 +2995,14 @@ def create_http_server(
             except BridgeError as exc:
                 self._send_bridge_error(exc)
 
+        def _admit_projects(self, principal, projects):
+            if principal.client_name:
+                keys = {
+                    hash_token(json.dumps([principal.principal_id, "project", validate_project_id(pid)]))
+                    for pid in projects
+                }
+                shares.admit_many([("client", principal.client_name)], keys)
+
         def _handle_v1_project_turn(self, principal: TokenPrincipal, project_id: str) -> None:
             ok, body = self._read_json_body()
             if not ok:
@@ -3003,6 +3039,7 @@ def create_http_server(
                     scope = [principal.principal_id, _account_id(bundle), pid, identity, body]
                     key = "gw:" + hash_token(json.dumps(scope, sort_keys=True, separators=(",", ":")))
                 self.server.check_admission()
+                self._admit_projects(principal, [pid])
                 res = bundle.sessions.run(
                     pid,
                     str(body["prompt"]),
@@ -3040,6 +3077,7 @@ def create_http_server(
                     raise ValidationError("max_workers must be a positive integer.")
                 timeout_val = clamp_timeout(body.get("timeout"))
                 self.server.check_admission()
+                self._admit_projects(principal, (t.get("project_id") for t in body["tasks"] if isinstance(t, dict)))
                 res = bundle.sessions.fanout(
                     body["tasks"],
                     max_workers=mw_val,
@@ -3424,6 +3462,8 @@ def create_http_server(
                         log.update(
                             title_generation="not_attempted", title_fallback="not_attempted", title_rename="unknown"
                         )
+                if principal.client_name and not count and not state.dot_pool:
+                    req.admit_binding = partial(shares.admit, [("client", principal.client_name)])
                 if self._messages:
                     req.has_attachments = self._messages.has_attachments
                 if state.dot_pool:
@@ -4047,8 +4087,15 @@ def create_http_server(
 
             with ExitStack() as claims:
                 claims.callback(log_refusal, True)
+
+                def admit_member(member, conversation):
+                    subjects = [("client", principal.client_name)] if principal.client_name else []
+                    subjects.append(("account", member.profile.name))
+                    shares.admit(subjects, conversation)
+
                 with router.dispatch(
                     req,
+                    admit_member=admit_member,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,
@@ -5102,8 +5149,12 @@ def create_http_server(
                         replace(req, submission_key=submission, turn_id=None), principal.principal_id
                     )
                     nonce = hmac.digest(principal.token_sha256.encode(), key.encode(), "sha256").hex()[:16]
+                if project_id:
+                    self._admit_projects(principal, [project_id])
+                elif req.admit_binding:
+                    req.admit_binding(hash_token(json.dumps(scope)))
                 turn = Turn.prepare(body, state.history, scope, req.meta, nonce=nonce)
-            except ValidationError as exc:
+            except (ValidationError, gateway_share.ShareLimit) as exc:
                 self._generation_error(exc, log, started, hdrs)
                 return
             cancel_ev = threading.Event()

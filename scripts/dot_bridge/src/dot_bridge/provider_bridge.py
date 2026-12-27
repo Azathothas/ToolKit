@@ -757,6 +757,7 @@ class ProviderRequest:
     full_history: bool = False
     # A lost turn starts anew: this history is all that is left, so it is sent whole or not at all.
     untrimmed: bool = False
+    admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
     def helper(self) -> bool:
@@ -2909,6 +2910,8 @@ class WorkerBridge:
             kind = "previous_response" if req.previous_response_id else binding.kind
         else:
             binding, kind = self._resolve_binding(st, req, owner, hashes)
+        if req.admit_binding:
+            req.admit_binding(binding.key)
         binding = self._lock_binding(st, binding, whole_history=whole_history)
         rebuild = False
         # A failed turn is reported once. A repeat of its request then starts a new turn.
