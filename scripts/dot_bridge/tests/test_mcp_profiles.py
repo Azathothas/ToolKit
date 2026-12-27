@@ -875,3 +875,30 @@ def test_unreadable_registry_cannot_confirm_a_new_worker_name(tmp_path, monkeypa
         dispatch.assert_not_called()
     finally:
         server.close()
+
+
+def test_busy_route_key_has_a_bounded_refusal(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from filelock import FileLock
+    from dot_bridge import mcp_profiles
+
+    server, _ = multi(tmp_path, 2)
+    args = dict(name="job", prompt="task", backend="codex", request_key="key")
+    try:
+        first = invoke(server, "spawn", **args)
+        settle(server)
+        assert first.get("generation_id")
+        folder = tmp_path / ".dot_bridge" / "mcp-routes"
+        pin_lock = next(folder.glob("set-*.lock"))
+        monkeypatch.setattr(mcp_profiles, "ADMISSION_LOCK_SECONDS", 0.1, raising=False)
+        finished = threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            with FileLock(str(pin_lock)):
+                retry = pool.submit(invoke, server, "spawn", **args)
+                retry.add_done_callback(lambda _: finished.set())
+                assert finished.wait(0.8)
+                assert retry.result()["code"] == "busy"
+        assert invoke(server, "spawn", **args)["generation_id"] == first["generation_id"]
+    finally:
+        server.close()

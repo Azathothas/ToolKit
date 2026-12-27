@@ -27,6 +27,15 @@ from .slot_holders import local_holders
 # MCP ToolAnnotations defaults apply when a hint is omitted from discovery.
 _HINT_DEFAULTS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
 PROFILE_READ_SECONDS = 0.35
+ADMISSION_LOCK_SECONDS = 5
+
+
+def _admission_lock(path):
+    lock = FileLock(str(path))
+    try:
+        return lock.acquire(timeout=ADMISSION_LOCK_SECONDS)
+    except Timeout:
+        raise BridgeError("Worker admission is busy. Retry the same request.", code="busy") from None
 
 
 def _tag(result, profile):
@@ -346,7 +355,7 @@ class ProfileRouter:
         entry = folder / digest([str(self.route_context.codex_home), key])
         homes = sorted(str(profile.codex_home) for profile in self.profiles.values())
         shared = "set-" + digest([homes, key])
-        with FileLock(str(entry) + ".lock"):
+        with _admission_lock(str(entry) + ".lock"):
             legacy = None
             if entry.exists():
                 previous = read_shared(entry)
@@ -355,7 +364,7 @@ class ProfileRouter:
                 else:
                     legacy = previous  # Older pins held the absolute home directly.
             route = folder / shared
-            with FileLock(str(route) + ".lock"):
+            with _admission_lock(str(route) + ".lock"):
                 record = json.loads(read_shared(route)) if route.exists() else {}
                 worker = digest(name)
                 if record and (record["worker"] != worker or (legacy and record["home"] != legacy)):
@@ -379,10 +388,7 @@ class ProfileRouter:
         stripes = sorted({hashlib.sha256(name.encode()).hexdigest()[:3] for name in names})
         with ExitStack() as locks:
             for stripe in stripes:
-                try:
-                    locks.enter_context(FileLock(str(folder / f"name-{stripe}.lock"), timeout=5))
-                except Timeout:
-                    raise BridgeError("Worker admission is busy. Retry the same request.", code="busy") from None
+                locks.enter_context(_admission_lock(folder / f"name-{stripe}.lock"))
             return self._spawn_locked(args, ctx, handler, selected, names)
 
     def _spawn_locked(self, args, ctx, handler, selected, names):
