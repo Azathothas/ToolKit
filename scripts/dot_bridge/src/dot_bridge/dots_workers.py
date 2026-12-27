@@ -2124,7 +2124,7 @@ def settle_forks(pool, refs):
     return reconcile(list(dict.fromkeys(refs)))
 
 
-def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> dict:
+def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0, slot_passed_on: bool = False) -> dict:
     """Combine release and lookup evidence as confirmed, not_needed, failed, pending, unknown or ambiguous.
     fork_final ends cleanup with an unknown or ambiguous warning. Keep all lookup references while any
     work remains. Managed workers also report the container state.
@@ -2142,6 +2142,8 @@ def release_dot_workers(pool, row: dict, *, verify_container_s: float = 0.0) -> 
     had_container = previous.get("remote_archive") == "confirmed" and bool(
         {"still_running", "stopping", "unverified", "stopped"} & set((previous.get("container") or "").split(","))
     )
+    # An owner that left can start this and never write what it saw. That its slot went on is the same proof.
+    had_container = had_container or (slot_passed_on and bool(row.get("container_started_s")))
     helpers = [n for n in row.get("helpers") or [] if n not in row.get("released_names", ())]
     refs = [*earlier, *(ref for name in helpers for ref in _fork_refs(row, name))]
     settled = settle_forks(pool, refs) if settleable else None

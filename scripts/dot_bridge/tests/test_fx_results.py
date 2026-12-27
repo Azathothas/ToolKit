@@ -461,9 +461,9 @@ def released(client):
 
 
 def given_back(client):
-    """The next worker can get the slot, and even finish, just before the list says so."""
-    until(lambda: released(client))
-    return released(client)["slot"] == "released"
+    """The next worker can get the slot, and even finish, just before the list says so. A release can need a second try."""
+    until(lambda: (released(client) or {}).get("slot") == "released")
+    return True
 
 
 @pytest.mark.parametrize("other_profile", [False, True])
@@ -548,6 +548,12 @@ def test_a_worker_adopted_at_work_gives_the_slot_back_later(clients, managed, mo
         return (state, "answer" if state == "completed" else "", 1, None)
 
     monkeypatch.setattr(asb, "_try_recover_completed_turn", lookup)
+
+    def gone(*args, **kwargs):
+        raise BridgeError("This process is gone.", code="cleanup_pending")
+
+    # Its threads go on in this test. They must not stop the container that a dead process leaves behind.
+    monkeypatch.setattr(first.team, "_release_managed", gone)
     leave(first)
     for stop, *_ in first.team.jobs.values():
         stop.set()
@@ -564,6 +570,33 @@ def test_a_worker_adopted_at_work_gives_the_slot_back_later(clients, managed, mo
     assert given_back(second)
     if known:
         assert call(second, "result", name="one")["text"] == "answer"
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_an_adopted_worker_notes_a_release_that_the_janitor_finished(clients, managed, monkeypatch, real_queue):
+    """The slot is free before the next worker asks, so nobody ever waits for the adopted one."""
+    asb, finish = managed.asb, managed.asb.script
+    asb.script = lambda thread, turn, text: [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="x")]
+    first, second = clients(), clients()
+    call(first, "spawn", name="one", environment="managed", prompt="run")
+    until(lambda: call(first, "list", name="one")["agents"][0]["phase"] == "working")
+    monkeypatch.setattr(asb, "_try_recover_completed_turn", lambda *args, **kwargs: ("completed", "answer", 1, None))
+    leave(first)
+    for stop, *_ in first.team.jobs.values():
+        stop.set()
+    pool = second.team._worker_pool(second.team.clients())
+
+    def free():
+        pool.gc(older_than_s=0)
+        return not pool.managed_slot_busy()
+
+    until(free)
+    call(second, "adopt", name="one")
+    asb.script = finish
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    assert given_back(second)
+    assert call(second, "result", name="one")["text"] == "answer"
 
 
 def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):

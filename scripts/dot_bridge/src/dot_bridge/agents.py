@@ -3185,7 +3185,10 @@ class AgentTeam:
         return out
 
     def _release_managed(self, pool, row, *, verify=True):
-        released = release_dot_workers(pool, row, verify_container_s=CONTAINER_STOP_WAIT_S if verify else 0.0)
+        options = {"slot_passed_on": True} if self._slot_passed_on(row) else {}
+        released = release_dot_workers(
+            pool, row, verify_container_s=CONTAINER_STOP_WAIT_S if verify else 0.0, **options
+        )
         if not self._release_slot(row, released["remote_archive"], released.get("container")):
             if released["remote_archive"] == "not_needed":
                 released.update(remote_archive="pending", reservation="held")
@@ -3413,6 +3416,26 @@ class AgentTeam:
             # Nothing proves that this turn ended. It can still run in the container.
             return "unsettled"
 
+    def _slot_passed_on(self, row):
+        """Whether the slot of this worker is free or has gone to another one. Then its container is gone too.
+
+        An owner that left, or the janitor, can finish the release. Neither of them writes this record."""
+        if not row.get("slot_id"):
+            return False
+        gate = self._container_lock()
+
+        def passed():
+            left = gate._read(gate.path)
+            return left.get("slot_id") != row["slot_id"] if left else not gate.path.exists()
+
+        try:
+            if not passed():
+                return False
+            with gate.mutex:
+                return passed()
+        except (OSError, Timeout, BridgeError):
+            return False
+
     def _yield_slot(self, row):
         """Fence new turns, and stop waiting for files that the container cannot supply."""
         lost = []
@@ -3469,6 +3492,9 @@ class AgentTeam:
                         return
                     if current["id"] in self._retirements:
                         # The upload retirement still owns this release.
+                        continue
+                elif self._slot_passed_on(current):
+                    if self._has_collectors(current):
                         continue
                 else:
                     queue = self._managed_queue()
