@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ea4e0bbe24fb48780d2f93395a5cff72540f9712a7c616df465da23eb3f873b3 -->
+<!-- bridge-sha256: PinnedSha256=5bcebadbd2e4285371b979be0f6fe18f8e03f422fdf97d5ef11655eef9b2488a -->
 
 # dot-bridge-compute
 

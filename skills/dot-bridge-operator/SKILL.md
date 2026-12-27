@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5fe713a76ae44c22ef5da6901b46dc5b193f43136df7ab52d09efea5b34794cd -->
+<!-- bridge-sha256: PinnedSha256=0843aeae21dba4e6bf108303b06aee6d6bfd080b528874eaf0f63b0b5b12bd29 -->
 
 # dot-bridge-operator
 
