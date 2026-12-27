@@ -613,3 +613,12 @@ def test_retention_preserves_lost_live_process(machine):
         job = machine.sh("true")
         machine.ended(job["name"])
     assert machine("stop", name="held").get("state") == "lost"
+
+
+@LINUX
+def test_list_names_address_the_run_listed(machine):
+    first = machine.sh("exit 3", name="build")
+    machine.ended("build")
+    machine.sh("exit 0", name="build")
+    old = next(j for j in machine("list")["jobs"] if j["id"] == first["id"])
+    assert machine.state(old["name"])["id"] == first["id"]
