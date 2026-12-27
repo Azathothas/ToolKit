@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=5efd20a1dbdcb4648326e5737b67c4b28e0376de5b4a5d128a959e813e24a9e1 -->
+<!-- bridge-sha256: PinnedSha256=f4a619d3ff61ea58c419b4e96204e87f81ed13e5c01c17eb09837680f0e1a26f -->
 
 # dot-bridge
 
@@ -423,7 +423,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 <!-- agent_spec:begin errors -->
 | Code | Meaning and action |
 | --- | --- |
-| `cyber_policy` | The service refused this request under its rules. Repeating it, including in a new thread, will also be refused and may have consequences for your account. |
+| `cyber_policy` | The service declined this request under its rules. You can ask for help with a different task. |
 | `codex_credits_disabled` | backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example `dot_bridge mcp --tool-set workers --allow-codex-credits`), then restart the host. The install-mcp command does not accept this flag. |
 | `out_of_credits` | Codex credits are exhausted until reset_at. Use backend=dots (Dot credits). |
 | `out_of_workspace_credits` | Members share the workspace's Codex credits. Add credits or use Dot credits. |
@@ -526,7 +526,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `253577cfdbb4`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `584e0d26327d`. `worker_list` and `bridge_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `worker_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `worker_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

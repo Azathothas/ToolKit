@@ -4565,7 +4565,7 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 ### compute_job
 
-`Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.`
+`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
@@ -4574,7 +4574,7 @@ Required inputs are `lease, action`.
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"id":{"pattern":"^[0-9a-f]{8}$","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
 ```
 
 ### compute_list
@@ -6767,8 +6767,8 @@ dot_bridge compute job log dev job-1
 dot_bridge compute job wait dev job-1
 ```
 
-`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
-still runs after `--timeout`. It makes a broken connection again.
+`compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if `--timeout` expires
+without a final status. It makes a broken connection again.
 
 Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` prints new output until the job ends.
@@ -6780,7 +6780,8 @@ The job starts in `/workspace` if that folder exists. Choose another one with `-
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
-stays with `systemctl`, `docker run -d` or `setsid program > server.log 2>&1 &`. If the machine restarts, the job does not
+stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
+for the service to confirm startup before the script exits. If the machine restarts, the job does not
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 

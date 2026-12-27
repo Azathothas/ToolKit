@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=3aa652e1d5f90cd396ac70285a4aec90197038d3e83963ec0ff623fb46e4cf89 -->
+<!-- bridge-sha256: PinnedSha256=ea4e0bbe24fb48780d2f93395a5cff72540f9712a7c616df465da23eb3f873b3 -->
 
 # dot-bridge-compute
 
@@ -1562,13 +1562,13 @@ Check availability for `disk, keep, lease, ttl, verbose`.
 
 ### compute_job
 
-`Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.`
+`Start, list, read, wait for or stop persistent lease jobs. Follow next for the same run.`
 
 `compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
 
 Required inputs are `lease, action`.
 
-Check availability for `action, argv, cwd, lease, name, since, timeout_s`.
+Check availability for `action, argv, cwd, id, lease, name, since, timeout_s`.
 
 ### compute_list
 

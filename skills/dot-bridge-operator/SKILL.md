@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b7617a97b86b4c431d9213e74f91cdc81da69c56b873cbb2e6373ef99e155af8 -->
+<!-- bridge-sha256: PinnedSha256=5fe713a76ae44c22ef5da6901b46dc5b193f43136df7ab52d09efea5b34794cd -->
 
 # dot-bridge-operator
 
@@ -155,7 +155,7 @@ For a standalone listener, use --dot-pool with explicit sharing consent in .dot_
 Pin exact unbound principals. Check x-dot-bridge-profile-failover and Retry-After.
 Keep the dot_bridge provider. Resend complete history only when requested for migration.
 
---hedge-first-output can double Dot usage during degradation.
+--hedge-first-output reserves a spare during degradation. A confirmed overload can cost a second attempt.
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
@@ -3062,7 +3062,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `context_window_too_large` | `agent_spec` | `The context_window exceeds the model limit. Call bridge_capabilities with refresh=true for model bounds.` |
 | `context_window_too_small` | `agent_spec` | `That context_window leaves no room above the worker's preamble. Use at least 56000.` |
 | `conversation_conflict` | `provider_bridge replay` | `Conversation or delivery evidence conflicts. Check the prior result and replay status before resending.` |
-| `cyber_policy` | `agent_spec` | `The service refused this request under its rules. Repeating it, including in a new thread, will also be refused and may have consequences for your account.` |
+| `cyber_policy` | `agent_spec` | `The service declined this request under its rules. You can ask for help with a different task.` |
 | `delegation_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `destructive_tool_disabled` | `agent_spec` | `This server blocks mutations. Ask the operator to enable the required tools.` |
 | `disabled` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
