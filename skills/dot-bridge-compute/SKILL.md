@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=5bcebadbd2e4285371b979be0f6fe18f8e03f422fdf97d5ef11655eef9b2488a -->
+<!-- bridge-sha256: PinnedSha256=8a0169a4b5db635fd7675ccf9eb3a444eb514e53d4636b9ad83b41e1d5a8ae9d -->
 
 # dot-bridge-compute
 
@@ -1692,7 +1692,7 @@ Check availability for `lease, profile, verbose`.
 
 Required inputs are `none`.
 
-Check availability for `compute_configuration, group, keep, name, net, outputs, plain, profile, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `compute_configuration, group, keep, name, net, outputs, plain, profile, ram_percent, request_key, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 
@@ -1772,7 +1772,7 @@ Check availability for `output_bytes_cap, path, profile, target, worker`.
 
 Required inputs are `none`.
 
-Check availability for `adopt_worker, draft, profile`.
+Check availability for `adopt_worker, draft, profile, request_key`.
 
 ### env_status
 
