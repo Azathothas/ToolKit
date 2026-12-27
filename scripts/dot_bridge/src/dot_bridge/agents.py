@@ -11550,7 +11550,10 @@ class AgentTeam:
             elif row.get("backend") == "dots" and row.get("route") != ROUTE_COORDINATOR and not row.get("dot_receipt"):
                 managed = (row.get("environment") or {}).get("mode") == "managed"
                 released = release_dot_workers(
-                    self._worker_pool(bundle), row, verify_container_s=CONTAINER_STOP_WAIT_S if managed else 0.0
+                    self._worker_pool(bundle),
+                    row,
+                    verify_container_s=CONTAINER_STOP_WAIT_S if managed else 0.0,
+                    **({"slot_passed_on": True} if managed and self._slot_passed_on(row) else {}),
                 )
                 archive, container = (released["remote_archive"], released.get("container"))
                 settled = released

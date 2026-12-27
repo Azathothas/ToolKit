@@ -1115,3 +1115,19 @@ def test_a_result_is_read_again_while_its_file_is_replaced(wire_client, durable,
         manager._saved(result["id"])
     busy.clear()
     assert path.exists()
+
+
+def test_explicit_close_recovers_release_before_receipt(managed_client, managed, monkeypatch):
+    d = managed_client
+    monkeypatch.setattr(d.team, "_start_cleaner", lambda: None)
+    tool(d, "spawn", name="unit", environment="managed", prompt="work")
+    assert wait_ready(d, ["unit"])[0]["status"] == "completed"
+    row = d.team._load(d.team._path("unit"))
+    # The retirement completed but its process stopped before saving the receipt.
+    released = d.team._release_managed(d.team._pool, row)
+    assert released["container"] == "stopped" and released["slot"] == "released"
+    monkeypatch.setattr(d.team._pool, "clock", lambda: time.time() + 2 * 86400)
+    assert d.team._pool.reconcile()["pruned"] == 1
+    assert not d.team._pool.list_registry()
+    closed = tool(d, "close", name="unit")["structuredContent"]
+    assert (closed["status"], closed["remote_archive"], closed["container"]) == ("closed", "confirmed", "stopped")
