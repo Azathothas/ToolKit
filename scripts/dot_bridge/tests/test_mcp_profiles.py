@@ -397,6 +397,19 @@ def test_retry_after_lost_admission_reply_stays_on_first_home(tmp_path, monkeypa
         server.close()
 
 
+def test_full_tool_set_scopes_dot_tools_and_explains_deferred_leases(tmp_path):
+    from test_mcp_compute import call
+
+    server, made = multi(tmp_path, 2, tool_set="full")
+    try:
+        # Account-wide cleanup is deferred until the caller selects its home.
+        out, failed = call(server, "compute_reap")
+        assert failed and "needs a profile" in out["error"]
+        assert made == []
+    finally:
+        server.close()
+
+
 def test_full_tool_set_scopes_dot_tools_and_exposes_profile_leases(tmp_path):
     from unittest.mock import Mock
     from test_fix_f import codex_bundle

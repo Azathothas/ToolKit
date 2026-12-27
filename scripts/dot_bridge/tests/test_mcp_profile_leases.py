@@ -262,8 +262,8 @@ def test_single_home_compute_and_full_discovery_bytes(tmp_path):
 
     # Measured over the wire from the branch before enabling profile leases.
     for tool_set, digest in (
-        ("compute", "a2a0d051616993b4bab8471d43613a7a5a6d03c25bd840636e702fcda602336b"),
-        ("full", "877a70bda9ec9739d4526d6180f7d96870ff655c92b0b0360ca360cd02491191"),
+        ("compute", "f2be75779bc02fb9f484e02a19934627811b769fb0a7bcc3ae9c1b9eeaaad853"),
+        ("full", "68b513d5538dc0fba514b64a70d52e7bf2c1a655c9b4020d49d4b9dff54e1b71"),
     ):
         server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)
         try:
