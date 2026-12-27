@@ -2875,6 +2875,7 @@ dot_bridge compute copy dev:/workspace/file ./file
 | --- | --- | --- |
 | `SRC` | `required` | `source` |
 | `DST` | `required` | `destination` |
+| `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
 | `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 8` | `streams` |
 
 ### compute ssh-config
@@ -6481,6 +6482,7 @@ Give the source first and the destination second. Reverse the operands to copy t
 | Lease to PC | `dot_bridge compute copy dev:/workspace/data ./data` |
 | Lease to lease | `dot_bridge compute copy dev:/workspace/data other:/workspace/data` |
 | Lease to outside Linux | `dot_bridge compute copy dev:/workspace/data ssh://host/data` |
+| PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
 
 A PC copy uses the profile's pinned SSH route. Between remote endpoints, SSH carries setup and progress through
 the PC and the file travels through the existing rendezvous Worker. Keep the command running on the PC. This route
@@ -6493,6 +6495,10 @@ For example, run
 For an outside host, use an SSH alias with a known host key and noninteractive login, or `ssh://user@host:port/path`.
 SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper and its WebSocket
 library and releases the pairing at the end.
+
+With `--to` the same source goes to more places. Each copy is complete in itself, and up to four run at once. One that fails
+stops no other. The command then names the places that are missing and prints the command for them. The source is read and
+sent once for each place.
 
 A file goes to the named path, or into an existing directory under its source name. A directory's contents go into
 the named directory. Copy handles regular files and directories and refuses source symlinks and special files.

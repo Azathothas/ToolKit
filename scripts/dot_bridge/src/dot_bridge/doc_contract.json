@@ -523,6 +523,7 @@
       "--asb-url",
       "source",
       "destination",
+      "--to",
       "--streams"
     ],
     "compute down": [
@@ -3493,6 +3494,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint_guest.py state": "ExBnOGgzA3tZgCzx9SosfLtv5R5rMhhsb/XOF6OTeuI=",
     "scripts/dot_bridge/src/dot_bridge/compute_configurations.py errors": "Eue5vVkSoJ9HHNBhzmMYRHESMOoqbwr6Pg8B7d3OmcM=",
     "scripts/dot_bridge/src/dot_bridge/compute_configurations.py state": "REPNLWWKxoWdlMGfeXxRZO0Djws66tYxaUm6S9k/2JM=",
+    "scripts/dot_bridge/src/dot_bridge/compute_copy.py errors": "K9bxrxi01jE5dq4Kiq7EeoE1wana2ZyWUNle/PRbSto=",
     "scripts/dot_bridge/src/dot_bridge/compute_copy.py routes": "jr7sIv6EDffzF7nqiJKDzfzVTHbC8qgrv+PLui8xaig=",
     "scripts/dot_bridge/src/dot_bridge/compute_copy.py state": "4pyldn5ZVsx7+4U4I8/O32QGwxIEpSdmfhVLjY3NhHM=",
     "scripts/dot_bridge/src/dot_bridge/compute_dial.py environment": "EiomdJ0/E4N6q/vtxXCYSgVErNpPJfrRCRGqe7LMPK8=",
