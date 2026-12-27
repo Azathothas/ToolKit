@@ -409,6 +409,37 @@ def test_a_wait_with_a_limit_never_sleeps_past_it(lease):
     assert all(pause <= 25 for pause in lease.slept)
 
 
+@pytest.mark.parametrize("first", ["#!/bin/bash", "set -e"])
+def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_path, first):
+    file, sent, shown = tmp_path / "my tools.sh", [], []
+    file.write_bytes(first.encode() + b"\r\necho hi\r\n")
+    data = compute_job.setup_script(file)
+    assert b"\r" not in data
+
+    def push(manager, name, local, remote):
+        sent.append((Path(local).read_bytes(), remote))
+        return {"sha256": "x"}, 0
+
+    monkeypatch.setattr(compute_calls, "push", push)
+    lease.answers = [dict(JOB, name="setup", state="running"), [{"output": page(b"hi\n")}, {"job": ENDED}]]
+    out = compute_job.setup(lease.manager, "dev", file.name, data, lambda text, dropped: shown.append(text))
+    assert out == {"state": "ended", "exit_code": 3} and shown == [b"hi\n"]
+    assert sent == [(data, "/workspace/.dot-bridge-setup/my tools.sh")]
+    verb, spec = lease.asked[0]
+    assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
+    assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")
+    lease.answers = [{"refuse": {"reason": "lease_busy"}}]
+    assert compute_job.setup(lease.manager, "dev", "x", data) == {"state": "not_started", "detail": "lease_busy"}
+
+
+def test_a_wrong_setup_script_costs_no_machine(tmp_path):
+    (tmp_path / "empty").write_bytes(b" \n")
+    (tmp_path / "program").write_bytes(b"\x7fELF\0\0")
+    for name in ("missing", "empty", "program", "."):
+        with pytest.raises(ValidationError, match="--setup"):
+            compute_job.setup_script(tmp_path / name)
+
+
 def test_no_text_of_a_machine_steers_the_terminal(lease):
     evil = dict(JOB, state="running", last_line="a\x1b]0;x\x07\x9b2Jb")
     assert not set(compute_job.table([{"name": "dev", "jobs": [evil]}])) & set("\x1b\x07\x9b")

@@ -176,6 +176,43 @@ def test_up_answers_with_the_lease_or_a_reason(run, monkeypatch):
     assert code == 0 and out["state"] == "ready" and out["autostart"] == "not_registered"
 
 
+def test_up_runs_a_setup_script_and_never_loses_the_machine_over_it(run, monkeypatch, tmp_path, capsys):
+    from dot_bridge import compute_job
+    from dot_bridge.errors import BridgeError
+
+    m, started, ran = run.lease.m, [], []
+
+    def launch(manager, args):
+        started.append(1)
+        return admission.derive(m, HANDLE, m.record(HANDLE)), 0
+
+    monkeypatch.setattr(admission, "launch", launch)
+    file = tmp_path / "tools.sh"
+    file.write_text("echo hi\n")
+    answers = [{"state": "ended", "exit_code": 0}, {"state": "ended", "exit_code": 4}, BridgeError("cut", code="lost")]
+
+    def setup(manager, machine, name, data, show):
+        ran.append((machine, name, data))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(compute_job, "setup", setup)
+    words = ("compute", "up", "dev", "--plain", "--no-autostart", "--setup", str(file))
+    out, code = run(*words)
+    assert code == 0 and out["state"] == "ready" and out["setup"] == {"state": "ended", "exit_code": 0}
+    assert ran == [(HANDLE, "tools.sh", b"echo hi\n")]
+    out, code = run(*words)
+    assert code == 1 and out["state"] == "ready" and out["setup"]["exit_code"] == 4
+    out, code = run(*words)
+    assert code == 1 and out["state"] == "ready" and out["setup"]["detail"] == "lost: cut"
+    assert len(started) == 3 and run("compute", "up", "dev", "--plain", "--no-autostart")[0].get("setup") is None
+    assert (
+        cli.main(["--codex-home", str(m.home), *words[:-1], str(tmp_path / "missing"), "--json"]) and len(started) == 4
+    )
+
+
 def test_a_partial_list_of_computers_has_a_code_of_its_own(run, monkeypatch):
     """A tool had to read this text to tell a fault of the moment from a lasting one."""
 

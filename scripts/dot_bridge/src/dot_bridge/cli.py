@@ -697,6 +697,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     up.add_argument("--resume", metavar="LEASE", help="Verify an existing compute allocation again.")
     up.add_argument(
+        "--setup",
+        dest="setup_file",
+        type=Path,
+        metavar="FILE",
+        help="Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.",
+    )
+    up.add_argument(
         "--no-autostart",
         action="store_true",
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
@@ -3909,7 +3916,30 @@ def main(argv: list[str] | None = None) -> int:
 
                     args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
                     args.on_lease = lambda: register(manager.home, args.progress, off=args.no_autostart)
+                    script = None
+                    if args.setup_file:
+                        from . import compute_job
+
+                        script = compute_job.setup_script(args.setup_file)
                     report, code = launch(manager, args)
+                    if script and report.get("state") == "ready":
+                        args.progress(f"ready, now {args.setup_file.name} runs as the job setup")
+
+                        def show(data, dropped):
+                            sys.stderr.write(data.decode("utf-8", "replace"))
+                            sys.stderr.flush()
+
+                        try:
+                            done = compute_job.setup(
+                                manager, report["handle"], args.setup_file.name, script, None if args.as_json else show
+                            )
+                        except BridgeError as exc:  # The machine is there. Its report must not get lost.
+                            done = {"state": "unknown", "detail": f"{exc.code}: {exc}"}
+                        report["setup"] = done
+                        if done.get("exit_code") != 0:
+                            code = code or 1
+                            what = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail")
+                            args.progress(f"the machine is ready, but its setup did not end well: {what}")
                     if not args.as_json and report.get("state") == "ready":
                         from .compute_admission import ready_line
 

@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import sys
+import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -221,6 +222,41 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
     if found is None:
         return {"job": {"name": name, "state": "running"}, "next": then("wait", name)}, 0
     return (found, code) if code else ({"job": found, "next": then("log", name)}, 0)
+
+
+# --- compute up --setup ------------------------------------------------------------------------------------------------
+
+SETUP_BYTES = 1 << 20
+
+
+def setup_script(path):
+    """The script for a new machine, read before the start so that a wrong name costs no machine."""
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ValidationError(f"--setup cannot read {path}: {exc.strerror or exc}") from None
+    if not data.strip() or b"\0" in data or len(data) > SETUP_BYTES:
+        raise ValidationError(f"--setup needs a script of up to {SETUP_BYTES >> 20} MiB, and {path} is none.")
+    return data.replace(b"\r\n", b"\n")  # An editor on Windows wrote it, and sh reads the other half as a word.
+
+
+def setup(manager, lease, name, data, on_output=None):
+    """Run it as the job `setup` and stay to its end: what the report of `compute up` says of it."""
+    with tempfile.TemporaryDirectory() as folder:
+        local = Path(folder) / "setup"
+        local.write_bytes(data)
+        remote = f"/workspace/.dot-bridge-setup/{name}"
+        sent, code = compute_calls.push(manager, lease, str(local), remote)
+        if "sha256" not in sent:
+            return {"state": "not_started", "detail": sent.get("detail") or sent.get("reason")}
+    run = ["sh", "-c", 'chmod u+x "$1" && exec "$1"', "_", remote] if data[:2] == b"#!" else ["sh", remote]
+    job, code = ask(manager, lease, "start", argv=run, name="setup")
+    if "started" not in job:
+        return {"state": "not_started", "detail": job.get("detail") or job.get("reason")}
+    job, code = follow(manager, lease, "setup", on_output, job_id=job["id"])
+    if code or job is None:
+        return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
+    return {"state": job["state"], "exit_code": code_of(job)}
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------

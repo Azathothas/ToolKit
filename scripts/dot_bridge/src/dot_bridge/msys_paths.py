@@ -59,6 +59,7 @@ LOCAL_PATH_DESTS = frozenset(
         "out",
         "output",
         "result_root",
+        "setup_file",
         "mcp_result_root",
         "tailscale_oauth_file",
         "tailscale_credential_file",
