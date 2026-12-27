@@ -57,6 +57,7 @@ def test_worker_environment_must_not_be_a_listed_computer():
     with pytest.raises(BridgeError) as exc:
         managed_environment_id(ThreadAsb("pc-env"), pc, "t")
     assert exc.value.code == "environment_unsupported"
+    assert "environment=managed" in str(exc.value)
     assert managed_environment_id(ThreadAsb("pc-env", "ctr-env"), pc, "t") == "ctr-env"
     assert managed_environment_id(ThreadAsb(), pc, "t") is None
 
@@ -373,3 +374,26 @@ def test_preflight_preserves_a_typed_refusal(tmp_path, monkeypatch):
     result = ea.executor_preflight(tmp_path, None, None, worker="task")
     assert result["error_code"] == "validation_error"
     assert "environment=managed" in result["detail"]
+
+
+@pytest.mark.parametrize("mode", ["draft", "fork"])
+def test_unverified_attachment_points_to_status(mode):
+    with pytest.raises(BridgeError) as failure:
+        ea._check_attachment({"mode": mode, "thread_id": "t"}, computers_backend(), ThreadAsb())
+    assert failure.value.code == "environment_unverified"
+    assert "original --worker" in str(failure.value)
+
+
+def test_attachment_change_points_to_the_original_selector(tmp_path):
+    attachment = ea._Attachment(tmp_path)
+    attachment.check = lambda: False
+    for check in (attachment.validate, lambda: attachment.match(set())):
+        with pytest.raises(BridgeError, match="original --worker"):
+            check()
+
+
+def test_invalid_row_points_to_both_inventories():
+    with pytest.raises(BridgeError) as failure:
+        ea._environment_id({"environmentId": None})
+    assert "dot_bridge dot computers" in str(failure.value)
+    assert "dot_bridge dot-worker list" in str(failure.value)

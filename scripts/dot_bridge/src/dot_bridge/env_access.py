@@ -315,7 +315,7 @@ class _Attachment:
         if not valid:
             self.discard()
             raise BridgeError(
-                "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
+                "Lease changed during attachment. Repeat dot_bridge env status with the original --worker value.",
                 code="environment_unverified",
             )
 
@@ -354,7 +354,10 @@ class _Attachment:
                         timings.update(attachment_reused=True, inventory_ms=0)
                     return candidate
         self.discard()
-        raise BridgeError("Managed attachment changed. Recheck env status.", code="environment_unverified")
+        raise BridgeError(
+            "Managed attachment changed. Repeat dot_bridge env status with the original --worker value.",
+            code="environment_unverified",
+        )
 
 
 def _worker_binding(key, row):
@@ -437,7 +440,8 @@ def _environment_id(row: Any) -> str:
     kind = row.get("kind") if isinstance(row, dict) else None
     label = kind if kind in ("openai_cloud", "user") else "unknown"
     raise BridgeError(
-        f"The {label} row has a missing, invalid or conflicting environment_id.",
+        f"The {label} row has a missing, invalid or conflicting environment_id. "
+        "Inspect dot_bridge dot computers for a computer row or dot_bridge dot-worker list for a worker attachment.",
         code="environment_unverified",
     )
 
@@ -505,7 +509,7 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment
             code="environment_unverified",
         )
     raise BridgeError(
-        "The worker's thread holds only the PC relay or the Dot workspace, not a managed container; refusing.",
+        "The thread is attached only to an account computer. Choose a worker started with environment=managed.",
         code="environment_unsupported",
     )
 
@@ -1143,12 +1147,18 @@ def _check_attachment(lease, backend, asb, attachment=None):
     if lease["mode"] == "fork":
         attached = managed_environment_id(asb, backend, lease["thread_id"], attachment=attachment)
         if not attached or (env and attached != env):
-            raise BridgeError("Missing or changed managed attachment.", code="environment_unverified")
+            raise BridgeError(
+                "Missing or changed managed attachment. Repeat dot_bridge env status with the original --worker value in its owning profile.",
+                code="environment_unverified",
+            )
         return attached
     if attachment and attachment.proof and env:
         return attachment.match({env})
     if not env or not _other_environments(backend, {env}):
-        raise BridgeError("Unverified draft environment.", code="environment_unverified")
+        raise BridgeError(
+            "Unverified draft environment. Check dot_bridge dot computers, then repeat env status with the original --worker value.",
+            code="environment_unverified",
+        )
     if attachment:
         attachment.remember({env}, env)
     return env
