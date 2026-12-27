@@ -1,0 +1,100 @@
+# dot-bridge 0.2.1
+
+DRAFT. Every FILL needs a fact from a live test before release.
+
+Leave a job running on a lease, copy a tree or bring unfinished work home. One feed shows changes across your profiles. One MCP server can use several profiles.
+
+## New
+
+### Long jobs on a leased machine
+
+On a ready lease called `dev`, start a named job and come back for its output.
+
+```sh
+dot_bridge compute job start dev --name check -- uname -s
+dot_bridge compute job log dev check --follow
+dot_bridge compute job wait dev check
+```
+
+The job survives a lost connection. Add `--since-last` to the log command to resume reading. Wait returns the job's exit code, 70 for a lost job, or 75 when the wait expires without a final result. Stop ends the job's process group. Agents can use the MCP tool `compute_job`.
+
+### A new machine with your tools
+
+Write your setup commands in a local file. Then `dot_bridge compute up dev --setup ./setup-tools.sh` uploads the file, runs it when the lease is ready and waits. If the script fails, the lease stays available. FILL: live test.
+
+### Copy files and folders
+
+These examples use a local folder called `data` and ready leases called `dev`, `other` and `build`.
+
+```sh
+dot_bridge compute copy ./data dev:/workspace/data
+dot_bridge compute copy dev:/workspace/data other:/workspace/data
+dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data
+```
+
+Each finished file appears after verification. Repeat an interrupted copy to reuse verified pieces. A failed destination leaves the others running. The receipt tells you which ones to retry. FILL: measured speed, PC to lease and lease to lease.
+
+### Save unfinished work
+
+`dot_bridge compute save dev` brings back loose files and Git work, including unpushed commits and stashes. Read the receipt for omissions and use its `restore_argv` with an empty directory. Credential-like filenames are excluded by default. File contents and Git history can still hold secrets.
+
+Stop writers before using `dot_bridge compute down dev --save`. It checks the saved work again before ending the lease. A failed or partial save keeps the lease. FILL: live test with a restore on a computer without the bridge.
+
+### See what changed
+
+`dot_bridge events --all-profiles --follow` shows recorded changes to machines, leases, jobs, workers, gateways, quota and sign-ins. Use `dot_bridge events --until machine.back=dev` to wait for a recovery in the current profile. Add `--json` for JSON Lines. Pass the last cursor to `--since` with the same profiles to resume. A full disk or a stopped writer can leave gaps.
+
+### One command on every machine
+
+`dot_bridge compute each -- uptime` reports each lease's result across your profiles, including machines it could not reach. Add `--this-profile` before the command separator to limit the run. `dot_bridge compute assign dev "build team"` adds a local label visible in `dot_bridge compute top`.
+
+### Workers on your own Linux machine
+
+Put the brief in `prompt.md` on the PC. Replace `HOST` with a Linux SSH alias with Python 3.10 or newer. From a signed-in profile, wait for registration to report ready, then run the worker and check its status before reading the answer.
+
+```sh
+dot_bridge machine add HOST --install-client
+dot_bridge machine run HOST review prompt.md
+dot_bridge machine status HOST
+dot_bridge machine answer HOST review
+```
+
+Send a follow-up from a file or stop the current turn. On a registered lease, agents can start up to four named assignments in separate folders in one call. FILL: live test with two hosts.
+
+### Gateway and profiles
+
+- Use one local MCP server for several homes with `dot_bridge install-mcp --profiles p1,p2`. Substitute configured profile names. A worker or lease keeps its owning profile.
+- Share a model gateway with `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`. Supply a private file with one unbound bearer. Failover can send the conversation history to another member. Use `--pool-slots` to set concurrency per member.
+- See measured tokens and estimated Dot usage with `dot_bridge quota --all-profiles`. Warnings mark 80% and 95% of the estimate. Responses streams pass on token counts when the service supplies them.
+- Send the HTTP header `X-Dot-Bridge-Limit-Wait: 0` for an immediate streaming limit refusal. Workers started through the gateway inherit its model and effort defaults.
+- Set up a remote client from the short plan printed by `dot_bridge remote-mcp HOST`. For a Windows SSH host, use `dot_bridge remote-mcp HOST --windows-host`.
+
+## Better
+
+- Long conversations can keep using pictures. The limit is 32 in one new worker message. Repeated pictures can reuse a verified decode.
+- After two confirmed failed turns, the gateway can start a replacement thread from complete history. An unresolved tool call stays on its worker.
+- A service policy refusal ends the turn. The gateway reports it once, ends any parallel first-output attempt and counts the refusal in quota and doctor.
+- Leases show platform uptime after a restart. A home checks up to four machines at once while due renewals run independently.
+
+## Repaired
+
+- Retrying a request after a lost parallel tool reply can deliver the outstanding results without running a completed call twice.
+- A missing final text item can be recovered from the turn history. When the service rejects a tool result for its size, the worker can continue with a short notice.
+- A worker stuck in cleanup can release its slot when the bridge verifies the container ended. A reconnected HTTP client with the same bearer can reclaim a finished, idle worker.
+- A failed service check no longer stops later timer visits. After sleep the timer can report a confirmed lease expiry.
+- A replacement lease keeps its checkpoint and remaining grant when the final copy fails. The operator can retry while the grant lasts.
+- A new compute configuration checks account inventory before creation and stays reserved for the first start. A slot refusal tells you when to wait.
+- On Windows, quoted paths and Linux command arguments survive the trip through Git Bash. Remote setup preserves paths with spaces.
+- Repeated portal checks reuse the guest’s running keeper. They no longer leave an ended process behind on each visit.
+
+## Before you upgrade
+
+- Existing single-profile clients keep their tool lists. Serving several profiles is opt-in.
+- The offline upgrade check opens saved 0.1.20 and 0.2.0 homes and reads their workers, leases and checkpoints. FILL: confirm on live homes made by both releases.
+- To return to 0.2.0, use `dot_bridge update --to dot-bridge-v0.2.0`. FILL: test the rollback and record what 0.2.0 does with a lease that has jobs.
+
+## Known limits
+
+- The guest image is the one shipped with 0.2.0. Its limit on very large numbers of memory areas still applies.
+- Each copy needs a lease at one end. Two remote endpoints need the rendezvous store. Without it, stage the transfer on the PC and use scp for an outside SSH host.
+- A tree is published one file at a time. With `--to`, each destination reads the source again.
