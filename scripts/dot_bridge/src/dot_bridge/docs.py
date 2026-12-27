@@ -1129,18 +1129,23 @@ def release_install(known):
         "On Windows, stop gateways and close Codex and Claude Code first. "
         "Close the programs named by a deferred update. Rerun it. "
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
-        "On Windows, prefer `dot_bridge update` or `install.ps1` while leases are running. "
-        "For a direct forced uv reinstall, close clients and stop the timer for each home using that installation. "
-        'Replace PATH_TO_HOME with the full profile directory in `dot_bridge --codex-home "PATH_TO_HOME" '
-        "compute autostart stop`. On `lease_busy`, inspect that timer before continuing.\n\n"
-        "If a failed forced install left the launcher unable to start (for example, `ModuleNotFoundError`), "
-        f"list the timers in PowerShell with `{LIST_TIMERS}`. "
-        "Find the row whose executable belongs to the damaged installation and whose final argument is the full "
-        "profile directory. For that row only, enter its process ID with "
-        "`$timerProcessId = [int](Read-Host 'Timer process ID')`, "
-        f"then run `{END_TIMER}`. Repeat for any other affected home.\n\n"
-        f'After the affected timers have stopped, reinstall with `uv tool install --force --python 3.13 "{url}"`. '
-        'Restart each affected home’s timer with `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.'
+        "For running Windows leases, prefer `dot_bridge update` or `install.ps1`. "
+        "Before a forced uv reinstall, close clients. "
+        "Stop each home’s timer for this installation. "
+        "Replace PATH_TO_HOME with its full profile directory. "
+        '`dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
+        "On `lease_busy`, inspect the timer before retrying.\n\n"
+        "A broken launcher may report `ModuleNotFoundError` or `Connection closed`. "
+        "List the timers in PowerShell. "
+        f"`{LIST_TIMERS}`. "
+        "Find the damaged installation’s executable. "
+        "Match its final argument to the full profile directory.\n\n"
+        "Enter that row’s process ID. "
+        "`$timerProcessId = [int](Read-Host 'Timer process ID')`. "
+        f"Run `{END_TIMER}`. Repeat for each affected home.\n\n"
+        f'Reinstall with `uv tool install --force --python 3.13 "{url}"`. '
+        "Restart each affected home’s timer. "
+        '`dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.'
     )
 
 
