@@ -749,3 +749,9 @@ def test_keeper_death_during_publication_never_launches_untracked_work(machine):
     assert result["code"] == "not_started"
     assert not (machine.home / "ran").exists()
     until(lambda: not machine.left())
+
+
+def test_start_reports_a_command_that_already_ended(lease, capsys):
+    lease.answers = [ENDED]
+    assert lease.job("start", "dev", "--", "true") == (None, 0)
+    assert "ended with exit 3" in capsys.readouterr().out

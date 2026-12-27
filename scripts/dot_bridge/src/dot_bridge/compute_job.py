@@ -433,8 +433,9 @@ def command(manager, args):
         name = found["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
             raise BridgeError("The machine returned an invalid job name.", code="job_failed")
+        status = f"runs on {args.lease} and goes on without this PC" if found["state"] == "running" else verdict(found)
         sys.stdout.write(
-            f"{name} runs on {args.lease} and goes on without this PC.\n"
+            f"{name} {status}.\n"
             f"  Output:   dot_bridge compute job log {args.lease} {name}\n"
             f"  The end:  dot_bridge compute job wait {args.lease} {name}\n"
         )
