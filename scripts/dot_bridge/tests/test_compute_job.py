@@ -647,3 +647,18 @@ def test_wait_never_claims_an_unobserved_job_is_running(lease):
     lease.answers = [{"refuse": {"reason": "timeout", "error_class": "transient"}}]
     found, code = lease.job("wait", "dev", "build", "--timeout", "1m", as_json=True)
     assert code == 75 and found["state"] == "unknown"
+
+
+def test_capture_delivers_short_frame_before_writer_exits():
+    import threading
+
+    ready = threading.Event()
+    r, w = os.pipe()
+    with os.fdopen(r, "rb") as reader, os.fdopen(w, "wb", buffering=0) as writer:
+        drain = compute_calls._Drain(reader, 0, lambda data: ready.set())
+        drain.start()
+        writer.write(b"data\n")
+        delivered = ready.wait(0.5)
+        writer.close()
+        drain.join(2)
+        assert delivered

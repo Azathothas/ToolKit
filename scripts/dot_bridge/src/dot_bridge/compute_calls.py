@@ -129,7 +129,7 @@ class _Drain(threading.Thread):
 
     def run(self):
         try:
-            while chunk := self.stream.read(CHUNK_BYTES):
+            while chunk := self.stream.read1(CHUNK_BYTES):
                 self.total += len(chunk)
                 if self.sink is not None and self.error is None:
                     try:
