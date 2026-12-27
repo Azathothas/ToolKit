@@ -158,7 +158,7 @@ def note_seen(home, job_id, offset):
 # --- one connection that stays ----------------------------------------------------------------------------------------
 
 
-def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None):
+def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=None, on_identified=None):
     """Watch a job to its end: (state, 0), or (None, code) when time is over or the machine refused.
 
     A connection that breaks is made again, and it goes on at the byte where the last one stopped."""
@@ -191,6 +191,8 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                     if not isinstance(run, str) or not re.fullmatch("[0-9a-f]{8}", run) or spec.get("id", run) != run:
                         invalid()
                     spec["id"] = run
+                    if on_identified:
+                        on_identified(run)
                 if on_output and (page := line.get("output")):
                     on_output(page_bytes(page), page["dropped"])
                     spec["since"] = page["next"]
@@ -346,7 +348,12 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
             )
         return out, 0
     cursor = {} if since is None else {"since": since}
-    found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s)
+
+    def identified(run):
+        nonlocal id
+        id = run
+
+    found, code = follow(manager, lease, name, job_id=id, until=time.monotonic() + timeout_s, on_identified=identified)
     if found is None:
         return {
             "job": {"name": name, "state": "unknown"},

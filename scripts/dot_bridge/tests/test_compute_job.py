@@ -1035,3 +1035,10 @@ def test_list_reads_the_exit_and_output_from_one_run(machine):
         machine.sh("echo second; touch reused", name="build")
         old = next(j for j in json.loads(reader.communicate(timeout=5)[0])["jobs"] if j["id"] == first["id"])
     assert old["last_line"] == "first" and old["exit_code"] == 12
+
+
+def test_wait_timeout_keeps_the_run_seen_during_the_call(lease):
+    lease.clock.monotonic = iter([0, 1, 30]).__next__
+    lease.answers = [[{"watching": JOB["id"]}, {"again": True}]]
+    result, _ = compute_job.tool(lease.manager, "dev", "wait", name="build")
+    assert result["next"]["arguments"]["id"] == JOB["id"]
