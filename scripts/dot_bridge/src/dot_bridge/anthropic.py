@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from . import media
 from .errors import BridgeError, ValidationError
 from .media import MediaBudget, normalize_parts
 
@@ -82,6 +83,17 @@ def _blocks(content: Any) -> Iterator[Obj]:
     else:
         for block in _list(content):
             yield _object(block)
+
+
+def _attachments(content):
+    for block in _blocks(content):
+        children = _blocks(block.get("content", "")) if block.get("type") == "tool_result" else (block,)
+        for child in children:
+            kind = child.get("type")
+            if kind == "document" and _object(child.get("source")).get("type") == "content":
+                yield from (p for p in _blocks(child["source"].get("content")) if p.get("type") == "image")
+            elif kind in ("image", "document"):
+                yield child
 
 
 def _system(content: Any) -> str:
@@ -235,6 +247,10 @@ class _History:
         }
 
     def convert(self, messages: list) -> list[Obj]:
+        for raw in messages:
+            if _object(raw).get("role") == "user":
+                count = sum(1 for _ in _attachments(raw.get("content")))
+                media.check_limit("Source media count", count, media.MAX_PARTS)
         items = []
         for raw in messages:
             # As in parse_request: the limits hold for one message. The thread of the worker has the earlier ones.

@@ -232,3 +232,22 @@ def test_token_count_shares_verified_picture_across_credential_headers(server, m
             assert reply.status_code == 200 and reply.json()["input_tokens"] >= 1600
     assert len(documents._KNOWN_IMAGES) == 1
     assert not server.asb.forks and not server.asb.added
+
+
+@pytest.mark.parametrize("route", ["/v1/messages", "/v1/messages/count_tokens"])
+def test_oversize_late_tool_result_is_refused_before_media_work(server, monkeypatch, route):
+    from dot_bridge import media
+    from test_w3_e import image
+
+    monkeypatch.setattr(media, "MAX_PARTS", 2)
+    calls = []
+    monkeypatch.setattr("dot_bridge.documents.inspect_media", lambda *a, **kw: calls.append(1) or {"pixels": 9})
+    doc = {"type": "document", "source": {"type": "content", "content": [image(), image()]}}
+    messages = [
+        {"role": "user", "content": [image()]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "read", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [doc]}, image()]},
+    ]
+    r = server.post(route, {"model": MODEL, "messages": messages, "max_tokens": 1}, KEY)
+    assert r.status_code == 413
+    assert not calls and not server.asb.forks and not server.asb.added
