@@ -420,3 +420,42 @@ def test_cold_catalog_refusal_stops_generation_and_replay(tmp_path):
         assert snapshot(h.home)["policy_refusals"]["count"] == 1
     finally:
         h.stop()
+
+
+def test_keyed_retry_waiting_for_catalog_refusal(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from provider_harness import Harness
+    from dot_bridge import replay
+    from dot_bridge.errors import PolicyRefusal
+
+    h = Harness(tmp_path)
+    fetching, retry_arrived = Event(), Event()
+    claim = replay.claim_after_same_request
+
+    def observe_claim(*args):
+        if fetching.is_set():
+            retry_arrived.set()
+        return claim(*args)
+
+    def refuse(**kwargs):
+        fetching.set()
+        assert retry_arrived.wait(5)
+        raise PolicyRefusal("catalog reason")
+
+    monkeypatch.setattr(replay, "claim_after_same_request", observe_claim)
+    catalog = h.bundle.backend.get_wham_models
+    catalog.side_effect = refuse
+    args = ("/v1/responses", dict(model="gpt-6.3-astra", input="question"), {"idempotency-key": "original"})
+    try:
+        with ThreadPoolExecutor(2) as clients:
+            original = clients.submit(h.post, *args)
+            assert fetching.wait(5)
+            retry = clients.submit(h.post, *args)
+            for pending in (original, retry):
+                response = pending.result(10)
+                assert response.status_code == 400 and response.json()["error"]["code"] == "cyber_policy"
+        catalog.assert_called_once()
+        assert not h.asb.added
+    finally:
+        h.stop()

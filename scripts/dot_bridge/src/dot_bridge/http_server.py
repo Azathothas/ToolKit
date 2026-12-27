@@ -3541,6 +3541,8 @@ def create_http_server(
                     waiting = partial(self._await_same_request, req, started)
                     with replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt:
                         # The claim may have waited for another request to publish.
+                        if receipt:
+                            self._refusals.check_request()
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
                         req.receipt = receipt
