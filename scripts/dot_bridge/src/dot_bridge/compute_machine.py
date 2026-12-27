@@ -415,6 +415,27 @@ def restarts(member):
     }
 
 
+def platform_start(row):
+    """When the platform last started the machine, with a guest its container. None if the record cannot tell."""
+    member = row["compute"]
+    last, pending = member.get("restarted") or {}, member.get("restart") or {}
+    from .compute_session import LISTENER_ENDED
+
+    count = last.get("count", 0)
+    if (
+        pending
+        and pending.get("reason") != LISTENER_ENDED
+        and ("guest_options" not in member or pending.get("container"))
+    ):
+        return pending["at"]
+    if not count:
+        return row.get("create_at")
+    if "guest_options" not in member or last.get("container"):
+        return last["at"]
+    # The last one was only the guest. 0.2.0 keeps no older one, so with more than one nobody knows.
+    return last.get("container_at") or (row.get("create_at") if count == 1 else None)
+
+
 def condition(row):
     """One word for the state of a lease, from the stored record."""
     member = row["compute"]
@@ -458,6 +479,14 @@ def span(seconds):
     return f"{hours}h{minutes % 60:02d}m" if hours < 24 else f"{hours // 24}d{hours % 24}h"
 
 
+def age_text(lease):
+    """`2d4h`, and `2d4h, up 3h55m` if the platform has started the machine again since."""
+    age, up = lease.get("age_seconds"), lease.get("platform_up_seconds")
+    if age is None:
+        return None
+    return span(age) + (f", up {span(up)}" if up is not None and age - up >= 120 else "")
+
+
 def lease_row(row):
     lease, dash = row.get("compute") or {}, "-"
     seen = lease.get("machine") or {}
@@ -477,7 +506,7 @@ def lease_row(row):
         share("disk_used_percent"),
         share("process_percent"),
         dash if seen.get("observed_seconds_ago") is None else span(seen["observed_seconds_ago"]) + " ago",
-        dash if lease.get("age_seconds") is None else span(lease["age_seconds"]),
+        age_text(lease) or dash,
         ends,
         seen.get("kernel") or dash,
         row.get("profile") or dash,

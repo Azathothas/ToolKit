@@ -100,6 +100,7 @@ HTTP_FIELDS = (
     "lifetime",
     "kept_until",
     "age_seconds",
+    "platform_up_seconds",
     "condition",
     "machine",
     "direct_tailnet",

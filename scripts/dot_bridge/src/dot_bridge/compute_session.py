@@ -506,8 +506,10 @@ def count_restart(member, at, reason=None, container=False):
     """A restart of the machine, or of the bridge's SSH server on it (reason LISTENER_ENDED). `container`: that of a
     guest, which ends the guest, too."""
     field = "server_restarted" if reason == LISTENER_ENDED else "restarted"
-    count = (member.get(field) or {}).get("count", 0) + 1
-    member[field] = {"at": at, "count": count, **({"container": True} if container else {})}
+    before = member.get(field) or {}
+    member[field] = {"at": at, "count": before.get("count", 0) + 1, **({"container": True} if container else {})}
+    if not container and (outer := before["at"] if before.get("container") else before.get("container_at")):
+        member[field]["container_at"] = outer  # Only the guest started again. Its container runs since then.
 
 
 def setup_container(manager, worker, row, platform_key, *, host_plane=False):

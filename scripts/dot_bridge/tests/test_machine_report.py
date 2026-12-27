@@ -15,7 +15,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 
-from dot_bridge import cli, compute_checkpoint, compute_guest, mcp_compute, owned_compute
+from dot_bridge import cli, compute_checkpoint, compute_guest, compute_machine, mcp_compute, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
@@ -256,6 +256,35 @@ def test_a_restart_is_told_in_one_sentence_with_its_time(machine, monkeypatch): 
         "all its sessions and programs ended"
         in lifecycle.projection(machine.m.home, HANDLE, row)["restarted"]["detail"]
     )
+
+
+def test_the_platform_time_starts_again_with_the_container_and_not_with_the_guest():
+    from dot_bridge.compute_session import LISTENER_ENDED, count_restart
+
+    plain = {"create_at": 100.0, "compute": {}}
+    guest = {"create_at": 100.0, "compute": {"guest_options": {}}}
+    assert compute_machine.platform_start(plain) == compute_machine.platform_start(guest) == 100.0
+    count_restart(plain["compute"], 200.0, LISTENER_ENDED)  # Only the SSH server of the bridge.
+    count_restart(guest["compute"], 200.0)  # Only the guest.
+    assert compute_machine.platform_start(plain) == compute_machine.platform_start(guest) == 100.0
+    count_restart(plain["compute"], 300.0)
+    count_restart(guest["compute"], 300.0, container=True)
+    assert compute_machine.platform_start(plain) == compute_machine.platform_start(guest) == 300.0
+    for at in (400.0, 500.0):
+        count_restart(guest["compute"], at)
+        assert compute_machine.platform_start(guest) == 300.0 and guest["compute"]["restarted"]["at"] == at
+    guest["compute"]["restart"] = {"at": 600.0, "reason": "restarted", "container": True}  # It is not back yet.
+    assert compute_machine.platform_start(guest) == 600.0
+    # 0.2.0 stored no time of the container under a later restart of the guest.
+    old = {"create_at": 100.0, "compute": {"guest_options": {}, "restarted": {"at": 300.0, "count": 2}}}
+    assert compute_machine.platform_start(old) is None
+
+
+def test_the_table_names_the_platform_time_only_after_a_restart():
+    text = compute_machine.age_text
+    assert text({"age_seconds": 180000, "platform_up_seconds": 180000}) == "2d2h"
+    assert text({"age_seconds": 180000, "platform_up_seconds": 14100}) == "2d2h, up 3h55m"
+    assert text({"age_seconds": 60, "platform_up_seconds": None}) == "1m" and text({}) is None
 
 
 def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch, capsys):  # noqa: F811

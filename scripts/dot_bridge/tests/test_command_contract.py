@@ -38,6 +38,7 @@ LEASE = {
     "expires_at": TEXT,
     "remaining_seconds": int,
     "age_seconds": int,
+    "platform_up_seconds": int,
     "lifetime": TEXT,
     "kept_until": MAYBE,
     "short_grant": bool,
@@ -270,7 +271,7 @@ def test_the_report_keeps_its_keys(tmp_path):
     keys = (
         "schema state reason profile handle name condition lease_class route_requested route_chosen route_reason "
         "routes checks core_checks tool_checks allocated_at requested_expires_at service_expires_at expires_at "
-        "remaining_seconds short_grant lifetime kept_until age_seconds machine shares restarted timer autostart checkpoint "
-        "worker retry_after_s ssh_argv attach_argv recovery_argv worker_action_argv next_argv"
+        "remaining_seconds short_grant lifetime kept_until age_seconds platform_up_seconds machine shares restarted timer "
+        "autostart checkpoint worker retry_after_s ssh_argv attach_argv recovery_argv worker_action_argv next_argv"
     )
     assert set(keys.split()) <= set(lifecycle.result(tmp_path))

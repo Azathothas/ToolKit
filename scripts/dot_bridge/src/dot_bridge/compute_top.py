@@ -108,6 +108,7 @@ def machine(home, profile, handle, row, now):
         "net_out_bytes_per_second": seen.get("net_out_bytes_per_second"),
         "answer_seconds": seen.get("answer_seconds"),
         "age_seconds": lease["age_seconds"],
+        "platform_up_seconds": lease["platform_up_seconds"],
         "expires_at": lease["expires_at"],
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],

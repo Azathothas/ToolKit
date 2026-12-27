@@ -81,6 +81,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "lifetime": None,
         "kept_until": None,
         "age_seconds": None,
+        "platform_up_seconds": None,
         "machine": None,
         "shares": None,
         "group": None,
@@ -992,6 +993,8 @@ def projection(home, worker, row):
     now = time.time()
     if isinstance(row.get("create_at"), (int, float)):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
+        if isinstance(since := compute_machine.platform_start(row), (int, float)):
+            out["platform_up_seconds"] = max(0, int(now - since))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     if member.get("shares"):
         from .compute_share import views

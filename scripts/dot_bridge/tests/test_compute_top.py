@@ -57,6 +57,7 @@ KEYS = [
     "net_out_bytes_per_second",
     "answer_seconds",
     "age_seconds",
+    "platform_up_seconds",
     "expires_at",
     "remaining_seconds",
     "kept_until",

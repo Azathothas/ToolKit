@@ -2474,7 +2474,8 @@ Use `dot_bridge compute reap LEASE --dry-run` to inspect pending cleanup, then
 
 In a terminal `dot_bridge compute list` prints a table of the leases: size, disk, processes, age, end, kernel and
 profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
-column SEEN tells how long ago, so ls opens no connection.
+column SEEN tells how long ago, so ls opens no connection. If the platform has started the machine again,
+AGE also tells since when it runs, as in `2d4h, up 3h55m`. In JSON that is `platform_up_seconds`.
 
 `dot_bridge compute top` shows every lease of every profile on this PC: processors, load, memory, disk, processes and
 network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
