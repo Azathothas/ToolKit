@@ -3344,7 +3344,11 @@ def create_http_server(
                         row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                         families = recommended_aliases(merged_rows(row_sets), default=state.config.default_model)
                     aliases = family_aliases(aliases, families)
-                if req.model.split("@", 1)[0].endswith((CLOUD_SUFFIX, MAX_SUFFIX)) and title is None:
+                if (
+                    row_sets is None
+                    and title is None
+                    and req.model.split("@", 1)[0].endswith((CLOUD_SUFFIX, MAX_SUFFIX))
+                ):
                     row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                 req.model, req.effort, cloud = resolve_alias(
                     req.model, req.effort, merged_rows(row_sets or []), configured=aliases

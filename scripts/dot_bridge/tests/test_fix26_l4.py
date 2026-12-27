@@ -760,3 +760,26 @@ def test_preset_scopes_share_targets_until_last_rollback(profile):
     assert patterns["claude-haiku*"]["model"] == "fast"
     use(*alternate, "--rollback")
     assert not model_aliases.project_aliases(profile, rows)[1]
+
+
+def test_recommended_family_with_picker_suffix_reads_catalog_once(tmp_path, monkeypatch):
+    from provider_harness import Harness, WORKER_CATALOG
+    from test_fix22_g4 import BODY, COUNT, VERSION
+
+    gateway = Harness(tmp_path, claude_aliases="recommended")
+    gateway.bundle.backend.get_wham_models.return_value = {"models": WORKER_CATALOG}
+    handler = gateway.server.RequestHandlerClass
+    catalog = handler._catalog_rows
+    requests = []
+
+    def read_catalog(self, principal, ctx, bundle, model):
+        requests.append(model)
+        return catalog(self, principal, ctx, bundle, model)
+
+    monkeypatch.setattr(handler, "_catalog_rows", read_catalog)
+    try:
+        response = gateway.post(COUNT, dict(BODY, model="claude-haiku-4-5-max"), VERSION)
+        assert response.status_code == 200, response.text
+        assert requests == ["claude-haiku-4-5-max"]
+    finally:
+        gateway.stop()
