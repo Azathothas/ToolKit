@@ -601,6 +601,7 @@ class McpDispatcher:
         self._client_roots = None
         if self.profiles:
             profile_ctx = next(iter(self.profiles.values()))
+            self._profile_locks = {p.codex_home: threading.RLock() for p in self.profiles.values()}
         self.team = None
         self._team_lock = threading.Lock()
         self._standalone: dict[str | tuple[Path, str], _EnvironmentLease] = {}
@@ -669,8 +670,9 @@ class McpDispatcher:
             assert self.team is not None
             return self.team
         profile = ctx.profile_ctx
-        local = bool(self.profiles) and ctx.http_client is None
         key = (profile.codex_home, profile.allow_cross_profile, ctx.scope)
+        if self.profiles and ctx.http_client is None:
+            return self._local_team(profile, key)
         try:
             parts = json.loads(ctx.scope)
             principal, _ = parts
@@ -683,20 +685,11 @@ class McpDispatcher:
             if self._closed:
                 raise BridgeError("Dispatcher closed.", code="closed")
             team = self._http_teams.get(key)
-            if team is None and inspect_only and not local:
+            if team is None and inspect_only:
                 team = self._http_diagnostics.get(diagnostics_key)
             if team is None:
-                options = self._team_options if local else {**self._team_options, "result_root": self.team.result_root}
+                options = {**self._team_options, "result_root": self.team.result_root}
                 team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **options)
-                if local:
-                    from .stdio_recovery import identity
-
-                    team.host = getattr(self, "client_name", "unknown")
-                    team.version = getattr(self, "client_version", "")
-                    team.recovery_identity = identity(team.root, team.host, self._init_params)
-                    team.client_roots = self._client_roots
-                    self._http_teams[key] = team
-                    return team
                 team.pool_factory = self.team.pool_factory
                 team.http = True
                 team.http_principal = hashlib.sha256(principal.encode()).hexdigest()
@@ -706,11 +699,30 @@ class McpDispatcher:
                     self._http_diagnostics[diagnostics_key] = team
                 else:
                     self._http_teams[key] = team
-            if local:
-                return team
             team.http_workspace_root = self.allowed_file_root
             team.result_root = self.team.result_root
             return team
+
+    def _local_team(self, profile, key):
+        from .stdio_recovery import identity
+
+        with self._profile_locks[profile.codex_home]:
+            with self._team_lock:
+                if self._closed:
+                    raise BridgeError("Dispatcher closed.", code="closed")
+                if team := self._http_teams.get(key):
+                    return team
+            team = AgentTeam(profile.codex_home, lambda: self._get_clients(profile), **self._team_options)
+            with self._team_lock:
+                if not self._closed:
+                    team.host = getattr(self, "client_name", "unknown")
+                    team.version = getattr(self, "client_version", "")
+                    team.recovery_identity = identity(team.root, team.host, self._init_params)
+                    team.client_roots = self._client_roots
+                    self._http_teams[key] = team
+                    return team
+            team.close()
+            raise BridgeError("Dispatcher closed.", code="closed")
 
     def _set_roots(self, roots):
         with self._team_lock:
@@ -794,56 +806,74 @@ class McpDispatcher:
         target = ctx.resolve_target(requested_profile)
         # Key by (codex_home, allow_cross_profile) so mixed pinned/unpinned HTTP callers never share or freeze flags.
         key = f"{target.codex_home}|xprof={int(bool(target.allow_cross_profile))}"
+        if self.profiles:
+            with self._profile_locks[target.codex_home]:
+                with self._clients_lock:
+                    if self._closed:
+                        raise BridgeError("Dispatcher closed.", code="closed")
+                    if bundle := self._clients_by_home.get(key):
+                        return bundle
+                bundle = self._create_clients(target)
+                with self._clients_lock:
+                    if not self._closed:
+                        self._clients_by_home[key] = bundle
+                        return bundle
+                bundle.backend.close()
+                bundle.asb.close()
+                raise BridgeError("Dispatcher closed.", code="closed")
         with self._clients_lock:
             bundle = self._clients_by_home.get(key)
             if bundle is None:
-                if self._client_factory is not None:
-                    bundle = self._client_factory(target)
-                else:
-                    auth = AuthManager(target.codex_home, allow_direct_refresh=self.allow_direct_refresh)
-                    backend = DotsBackendClient(auth, base_url=self.base_url)
-                    asb = AsbClient(auth, asb_url=self.asb_url)
-                    ws = DotsWsClient(backend)
-                    ledger = AnalyticsLedger(target.codex_home)
-                    quota = QuotaInspector(backend, asb, ledger)
-                    delegates = DelegationManager(
-                        backend,
-                        asb,
-                        ws_client=ws,
-                        ledger=ledger,
-                        profile_name=target.name,
-                    )
-                    sessions = ProjectSessionManager(
-                        backend,
-                        asb,
-                        profile_name=target.name,
-                        ws_client=ws,
-                        ledger=ledger,
-                        quota=quota,
-                    )
-                    # Efforts and windows of the profile's cached catalog become acceptable at once.
-                    cached_models(target.codex_home)
-                    bundle = _ProfileClients(
-                        backend=backend,
-                        asb=asb,
-                        ws=ws,
-                        delegates=delegates,
-                        profile_name=target.name,
-                        ledger=ledger,
-                        quota=quota,
-                        sessions=sessions,
-                    )
-                # The server's Codex-credit opt-in governs every manager it hands out.
-                for manager in (getattr(bundle, "delegates", None), getattr(bundle, "sessions", None)):
-                    if manager is not None:
-                        manager.allow_codex_credits = self.allow_codex_credits
-                if self.tool_set == "full":
-                    bundle.delegates.results_root = target.codex_home / ".dot_bridge" / "delegations"
-                if bundle.ledger is not None:
-                    bundle.ledger.host = getattr(self, "client_name", None)
-                    bundle.ledger.host_version = getattr(self, "client_version", None)
-                self._clients_by_home[key] = bundle
+                bundle = self._clients_by_home[key] = self._create_clients(target)
             return bundle
+
+    def _create_clients(self, target):
+        if self._client_factory is not None:
+            bundle = self._client_factory(target)
+        else:
+            auth = AuthManager(target.codex_home, allow_direct_refresh=self.allow_direct_refresh)
+            backend = DotsBackendClient(auth, base_url=self.base_url)
+            asb = AsbClient(auth, asb_url=self.asb_url)
+            ws = DotsWsClient(backend)
+            ledger = AnalyticsLedger(target.codex_home)
+            quota = QuotaInspector(backend, asb, ledger)
+            delegates = DelegationManager(
+                backend,
+                asb,
+                ws_client=ws,
+                ledger=ledger,
+                profile_name=target.name,
+            )
+            sessions = ProjectSessionManager(
+                backend,
+                asb,
+                profile_name=target.name,
+                ws_client=ws,
+                ledger=ledger,
+                quota=quota,
+            )
+            # Efforts and windows of the profile's cached catalog become acceptable at once.
+            cached_models(target.codex_home)
+            bundle = _ProfileClients(
+                backend=backend,
+                asb=asb,
+                ws=ws,
+                delegates=delegates,
+                profile_name=target.name,
+                ledger=ledger,
+                quota=quota,
+                sessions=sessions,
+            )
+        # The server's Codex-credit opt-in governs every manager it hands out.
+        for manager in (getattr(bundle, "delegates", None), getattr(bundle, "sessions", None)):
+            if manager is not None:
+                manager.allow_codex_credits = self.allow_codex_credits
+        if self.tool_set == "full":
+            bundle.delegates.results_root = target.codex_home / ".dot_bridge" / "delegations"
+        if bundle.ledger is not None:
+            bundle.ledger.host = getattr(self, "client_name", None)
+            bundle.ledger.host_version = getattr(self, "client_version", None)
+        return bundle
 
     @staticmethod
     def _request_key(request_id: Any, scope: str) -> str:

@@ -706,3 +706,55 @@ def test_retry_after_definite_refusals_can_use_a_recovered_home(tmp_path, monkey
         assert attempts == ["p0", "p1", "p0"]
     finally:
         second.close()
+
+
+@pytest.mark.parametrize("stage", ["team", "client"])
+def test_slow_profile_initialization_does_not_block_other_spawns(tmp_path, monkeypatch, stage):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge.agents import AgentTeam
+
+    server, _ = multi(tmp_path, 2)
+    entered, release = Event(), Event()
+
+    def delay(home):
+        if home == server.profiles["p0"].codex_home:
+            entered.set()
+            assert release.wait(5)
+
+    if stage == "team":
+        init = AgentTeam.__init__
+
+        def build(self, home, *args, **kw):
+            delay(home)
+            init(self, home, *args, **kw)
+
+        monkeypatch.setattr(AgentTeam, "__init__", build)
+    else:
+        factory = server._client_factory
+
+        def build_client(profile):
+            delay(profile.codex_home)
+            return factory(profile)
+
+        server._client_factory = build_client
+    try:
+        with ThreadPoolExecutor(2) as pool:
+
+            def spawn(i):
+                args = dict(profile=f"p{i}", name=f"job{i}", prompt="work", backend="codex")
+                response = server.handle_message(
+                    dict(id=i, method="tools/call", params=dict(name="worker_spawn", arguments=args))
+                )
+                return response["result"]["structuredContent"]
+
+            one = pool.submit(spawn, 0)
+            try:
+                assert entered.wait(2)
+                assert pool.submit(spawn, 1).result(timeout=1)["profile"] == "p1"
+            finally:
+                release.set()
+            assert one.result()["profile"] == "p0"
+        settle(server)
+    finally:
+        server.close()
