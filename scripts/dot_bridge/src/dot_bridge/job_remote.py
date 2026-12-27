@@ -49,10 +49,7 @@ def folder():
 def alone(root):
     with os.fdopen(os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)  # The keeper has a copy of this descriptor, so closing it frees nothing.
+        yield lock  # Last close releases the lock, even if the starter dies before publication.
 
 
 def put(path, value):
@@ -212,7 +209,7 @@ def group(pid, number):
     return False
 
 
-def keep(job, meta, ready):
+def keep(job, meta, ready, lock):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     with suppress(OSError, AttributeError):
         ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
@@ -249,7 +246,9 @@ def keep(job, meta, ready):
         group(child.pid, signal.SIGKILL)
         os.write(ready, f"The record of the job was not written: {exc.strerror or exc}.".encode())
         return
-    os.write(ready, b"ok")
+    lock.close()
+    with suppress(BrokenPipeError):
+        os.write(ready, b"ok")
     os.close(ready)
     null = os.open(os.devnull, os.O_RDWR)
     for fd in range(3):
@@ -298,7 +297,7 @@ def start(spec):
     place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser()
     if not place.is_dir():
         raise Refused("no_such_folder", f"This machine has no folder {str(place)!r}.")
-    with alone(root):
+    with alone(root) as lock:
         name = spec.get("name")
         if name is None:
             used = [int(m[1]) for p in root.iterdir() if (m := re.fullmatch(r"job-(\d+)(\.\d+)?", p.name))]
@@ -327,7 +326,7 @@ def start(spec):
             if os.fork():
                 os._exit(0)
             try:
-                keep(job, meta, ready)
+                keep(job, meta, ready, lock)
             finally:
                 os._exit(0)
         os.close(ready)

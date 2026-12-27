@@ -578,3 +578,20 @@ def test_rotation_enospc_preserves_the_job_exit(machine):
     machine.sh("printf abcdefghi; exit 6")
     end = machine.ended("job-1")
     assert (end["state"], end["exit_code"], end["bytes"], end["output_lost"]) == ("ended", 6, 4, 5)
+
+
+@LINUX
+def test_starter_killed_between_forks_does_not_lose_job(machine):
+    machine.change = [
+        ("            if os.fork():", "            os.kill(os.getppid(), signal.SIGKILL)\n            if os.fork():")
+    ]
+    proc = subprocess.run(
+        machine.argv("start", {"name": "keep", "argv": ["sh", "-c", "sleep .2; exit 9"]}),
+        env=machine.env,
+        capture_output=True,
+        timeout=5,
+    )
+    assert proc.returncode == -9
+    machine.change = ()
+    assert machine.ended("keep").get("exit_code") == 9
+    assert machine.sh("true")["id"]
