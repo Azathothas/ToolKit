@@ -1089,7 +1089,9 @@ class McpDispatcher:
             "serverInfo": {
                 "name": "dot-bridge",
                 "version": __version__,
-                **({"server_version": self.team.version_info()["server_version"]} if self.team else {}),
+                **(
+                    {"server_version": AgentTeam.version_info()["server_version"]} if self.team or self.profiles else {}
+                ),
             },
             # R2: tool set compute has its own server instructions (mcp_compute.INSTRUCTIONS).
             "instructions": _compute_instructions()

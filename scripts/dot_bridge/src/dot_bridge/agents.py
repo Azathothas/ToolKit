@@ -8422,7 +8422,8 @@ class AgentTeam:
                 item["source_turn"] = span["source_turn"]
         return {**page, "text_omitted": True, "written": written}
 
-    def version_info(self):
+    @staticmethod
+    def version_info():
         """This server's version and spec hash, and the checkout skill's stamp when it differs."""
         from . import __version__
 

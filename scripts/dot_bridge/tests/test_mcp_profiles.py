@@ -902,3 +902,15 @@ def test_busy_route_key_has_a_bounded_refusal(tmp_path, monkeypatch):
         assert invoke(server, "spawn", **args)["generation_id"] == first["generation_id"]
     finally:
         server.close()
+
+
+def test_multi_profile_handshake_has_the_worker_spec_stamp(tmp_path):
+    from dot_bridge.agents import AgentTeam
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        info = server.handle_message(dict(id=1, method="initialize", params={}))["result"]["serverInfo"]
+        assert info.get("server_version") and info["server_version"] == AgentTeam.version_info()["server_version"]
+        assert not server._http_teams
+    finally:
+        server.close()
