@@ -112,10 +112,37 @@ def gateway_info(home, launcher):
     return dict(
         running=True,
         owned=owned,
+        port=row["port"],
         healthy=bool(proof),
         instance=row["instance"],
         running_version=row.get("code_version"),
         **_activity(proof),
+    )
+
+
+def gateway_preview(home, row, tag, candidate):
+    from .gateway import _saved_settings, _wired
+
+    if not row["running"]:
+        return "The gateway is stopped and will stay stopped."
+    keep = f"The gateway will keep running {row.get('running_version') or 'its current version'}"
+    if not row.get("owned"):
+        return keep + " because this installation cannot verify ownership."
+    if row.get("healthy") and (row.get("running_version") or "").partition("+")[0] == TAG.fullmatch(tag)[1]:
+        return keep + " because it already runs the target version."
+    if not row.get("healthy") or row.get("in_flight") is None or row.get("idle_seconds") is None:
+        return keep + " because gateway activity is unverified."
+    if row["in_flight"]:
+        return keep + " because requests are in flight."
+    if row["idle_seconds"] < 5:
+        return keep + " because it has been idle for less than five seconds."
+    port = row["port"]
+    if _saved_settings(home).get("port") != port or not _wired(home, port):
+        return keep + " because the profile is no longer pinned to this gateway."
+    if candidate.is_file() and not guarded_start_available(candidate):
+        return keep + " because the target release requires a manual start."
+    return "The idle gateway will be restarted automatically if it is still owned, pinned and idle at apply time." + (
+        "" if candidate.is_file() else " The downloaded release must also support a guarded start."
     )
 
 
@@ -620,6 +647,11 @@ def update_release(args, *, ask=None):
         def preflight(python, documents=None):
             gateways = {str(h): gateway_info(h, launcher) for h in homes}
             report["gateways"] = gateways
+            if args.dry_run:
+                candidate = python_for(folder / "tools/dot-bridge" if target else root)
+                for home in homes:
+                    row = gateways[str(home)]
+                    row["preview"] = gateway_preview(home, row, tag, candidate)
             if args.unattended and any(
                 busy_workers(h) or (gateways[str(h)].get("owned") and gateways[str(h)]["in_flight"] != 0) for h in homes
             ):

@@ -298,3 +298,32 @@ def test_update_finds_the_uv_of_the_installer(update, monkeypatch, tmp_path, dry
     private.touch()
     report = updater.update_release(args)
     assert "error" not in report and report["install"][0] == str(private)
+
+
+@pytest.mark.parametrize(
+    ("changes", "words"),
+    [
+        ({}, "will be restarted"),
+        ({"in_flight": 1}, "in flight"),
+        ({"idle_seconds": 4}, "five seconds"),
+        ({"owned": False}, "ownership"),
+        ({"running_version": "2.0.0"}, "already runs"),
+        ({"pinned": False}, "pinned"),
+        ({"in_flight": None}, "unverified"),
+        ({"running": False}, "stopped"),
+    ],
+)
+def test_preview_explains_each_gateway(update, monkeypatch, changes, words):
+    args, root, home, _ = update
+    args.dry_run, args.unattended = True, False
+    row = dict(
+        running=True, owned=True, healthy=True, pinned=True, running_version="1.0.0", idle_seconds=5, in_flight=0
+    )
+    monkeypatch.setattr(updater, "gateway_info", lambda *_: row | changes)
+    from dot_bridge import gateway
+
+    row["port"] = 18444
+    monkeypatch.setattr(gateway, "_saved_settings", lambda _: {"port": 18444})
+    monkeypatch.setattr(gateway, "_wired", lambda *_: changes.get("pinned", True))
+    message = updater.update_release(args)["gateways"][str(home)]["preview"]
+    assert words in message and not (root / VERSIONS).exists()
