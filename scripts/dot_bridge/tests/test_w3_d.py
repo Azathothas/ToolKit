@@ -867,3 +867,155 @@ def test_simultaneous_replays_decode_a_shared_picture_once(monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         assert list(pool.map(inspect, range(2))) == [{"pixels": 9}] * 2
     assert len(calls) == 1
+
+
+def test_cold_picture_batches_preserve_order_and_cache_good_siblings(monkeypatch):
+    from dot_bridge import documents
+
+    calls = []
+    run = documents.subprocess.run
+
+    def counted(argv, **kwargs):
+        calls.append(argv[-2])
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(documents.subprocess, "run", counted)
+    files = ArtifactStore().scope("user", "member")
+    pictures = [picture((n, 90, 80)) for n in range(40)]
+    bad = {**pictures[0], "image_url": "data:image/png;base64," + base64.b64encode(png()[:24]).decode()}
+    items = [msg(p) for p in pictures]
+    with pytest.raises(media.MediaError, match=r"Picture 3\b"):
+        parse([*items[:2], result("t", bad), *items[2:]], files)
+    assert len(calls) == 1
+    req = parse(items, files)
+    assert [item.parts[0].data_url() for item in req.items] == [p["image_url"] for p in pictures]
+    assert all(item.parts[0].pixels == 72 for item in req.items)
+    assert len(calls) == 1
+    parse(items)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("limit,expected", [("BATCH_IMAGES", 3), ("BATCH_BYTES", 2)])
+def test_picture_batch_bounds(monkeypatch, limit, expected):
+    from dot_bridge import documents
+
+    calls = []
+    run = documents.subprocess.run
+
+    def counted(argv, **kwargs):
+        calls.append(argv[-2])
+        assert "-I" in argv and kwargs["timeout"] == documents._TIMEOUT
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(documents, limit, 2 if limit == "BATCH_IMAGES" else 3 * len(png()))
+    monkeypatch.setattr(documents.subprocess, "run", counted)
+    parse([msg(picture((n, 10, 20))) for n in range(5)])
+    assert len(calls) == expected
+
+
+def test_large_picture_gets_own_decoder(monkeypatch):
+    from dot_bridge import documents
+
+    calls = []
+    run = documents.subprocess.run
+
+    def counted(argv, **kwargs):
+        calls.append(argv[-2])
+        return run(argv, **kwargs)
+
+    buf = io.BytesIO()
+    Image.new("L", (1001, 1000)).save(buf, "PNG")
+    raster = {"type": "image", "data": base64.b64encode(buf.getvalue()).decode()}
+    large = {"type": "image", "data": base64.b64encode(png() + bytes(documents.SMALL_IMAGE_BYTES)).decode()}
+    monkeypatch.setattr(documents.subprocess, "run", counted)
+    req = parse([msg(picture(), raster, large)])
+    assert [p.pixels for p in req.items[0].parts] == [72, 1001000, 72]
+    assert calls == ["image/png", "batch", "image/png"]
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_interrupted_batch_keeps_completed_and_unstarted_pictures(monkeypatch, crash):
+    from dot_bridge import documents
+
+    calls = []
+    run = documents.subprocess.run
+
+    def interrupted(argv, **kwargs):
+        calls.append(argv[-2])
+        if argv[-2] != "batch":
+            return run(argv, **kwargs)
+        prefix = b'start\n[0, {"pixels": 72}]\nstart\n'
+        if crash:
+            return SimpleNamespace(returncode=-9, stdout=prefix)
+        raise documents.subprocess.TimeoutExpired(argv, kwargs["timeout"], output=prefix)
+
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    monkeypatch.setattr(documents.subprocess, "run", interrupted)
+    files = ArtifactStore().scope("user", "member")
+    inputs = [msg(picture(color)) for color in ("red", "blue", "green")]
+    with pytest.raises(media.MediaError, match="Picture 2") as caught:
+        parse(inputs, files)
+    assert caught.value.code == ("media_unavailable" if crash else "media_timeout")
+    assert calls == ["batch", "image/png"]
+    parse(inputs, files)
+    assert calls == ["batch", "image/png", "image/png"]
+    assert not documents._PENDING and documents.decoder_status()["active"] == 0
+
+
+def test_repeated_batched_pictures_charge_original_message(monkeypatch):
+    monkeypatch.setattr(media, "MAX_TOTAL_PIXELS", 100)
+    with pytest.raises(media.MediaError, match="Source total pixels: 144"):
+        parse([msg(picture(), picture())])
+    assert len(parse([msg(picture()), msg(picture())]).items) == 2
+
+
+def test_simultaneous_cold_histories_share_inflight_batch(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dot_bridge import documents
+
+    entered = threading.Event()
+    waiting = threading.Barrier(8)
+    claim = documents._claim
+
+    def observe_claim(key):
+        future, owner = claim(key)
+        if not owner and not future.done() and key[-1] == blue_digest:
+            waiting.wait(timeout=10)
+        return future, owner
+
+    import hashlib
+
+    blue_digest = hashlib.sha256(png("blue")).digest()
+    monkeypatch.setattr(documents, "_claim", observe_claim)
+    release = threading.Event()
+    run = documents.subprocess.run
+    calls = []
+
+    def held(argv, **kwargs):
+        calls.append(argv[-2])
+        entered.set()
+        assert release.wait(15)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    monkeypatch.setattr(documents.subprocess, "run", held)
+    files = ArtifactStore().scope("user", "member")
+    items = [msg(picture("red")), msg(picture("blue"))]
+    with ThreadPoolExecutor(8) as pool:
+        first = pool.submit(parse, items, files)
+        assert entered.wait(5)
+        others = [pool.submit(parse, items[::-1], files) for _ in range(7)]
+        try:
+            waiting.wait(timeout=10)
+        finally:
+            release.set()
+        for job in [first, *others]:
+            assert [i.parts[0].data for i in job.result().items] == (
+                [png("red"), png("blue")] if job is first else [png("blue"), png("red")]
+            )
+    assert calls == ["batch"]
+
+
+def test_picture_source_error_names_message_and_attachment():
+    with pytest.raises(media.MediaError, match=r"Message 2, attachment 2: Expected canonical base64"):
+        parse([msg("look"), msg(picture(), {"type": "image", "data": "!"})])

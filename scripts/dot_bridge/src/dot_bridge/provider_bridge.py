@@ -33,7 +33,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +246,49 @@ class _MediaItem(dict):
         super().__init__(item)
         self.parts = tuple(parts)
         self[key] = [part.to_input() for part in parts]
+
+
+class _RequestPictures:
+    """Finish staged image snapshots and charge each occurrence to its original message."""
+
+    def __init__(self, scope):
+        self.scope = scope if scope is not None else object()
+        self.rows = []
+        self.size = 0
+        self.number = 0
+
+    def add(self, item, budget):
+        from .documents import BATCH_BYTES, BATCH_IMAGES
+
+        if not isinstance(item, _MediaItem):
+            return
+        for index, part in enumerate(item.parts):
+            if part.kind != "image" or part.rendered_page:
+                continue
+            self.number += 1
+            if part.pixels:
+                continue
+            if len(self.rows) == BATCH_IMAGES or self.size + part.size > BATCH_BYTES:
+                self.flush()
+            self.rows.append((item, index, budget, part, self.number))
+            self.size += part.size
+
+    def flush(self):
+        from .documents import inspect_small_images
+
+        if not self.rows:
+            return
+        futures = inspect_small_images([part for _, _, _, part, _ in self.rows], self.scope)
+        for (item, index, budget, part, number), future in zip(self.rows, futures, strict=True):
+            try:
+                pixels = json.loads(future.result())["pixels"]
+            except MediaError as exc:
+                raise exc.at(f"Picture {number}") from None
+            budget.source.add_pixels(pixels, "Source")
+            budget.output.add_pixels(pixels, "Converted")
+            item.parts = (*item.parts[:index], replace(part, pixels=pixels), *item.parts[index + 1 :])
+        self.rows.clear()
+        self.size = 0
 
 
 def _turn_items(items: list[dict]) -> list[dict]:
@@ -1036,8 +1079,9 @@ def parse_request(
     artifact_mode = hdrs.get("x-dot-bridge-artifacts", "").strip().lower()
     if artifact_mode and (wire != "chat" or artifact_mode != "references"):
         raise ValidationError("Chat supports x-dot-bridge-artifacts: references.")
+    pictures = _RequestPictures(cache_scope)
     history_bytes = 0
-    for entry in raw:
+    for position, entry in enumerate(raw, 1):
         item = as_item(entry)
         if item.get("type") == "image_generation_call" and item.get("file_id"):
             if not files or "result" in item or not isinstance(item["file_id"], str):
@@ -1054,9 +1098,10 @@ def parse_request(
                 ],
             }
         # The limits hold for one message to the worker. A client repeats its whole history, and the thread has it.
-        budget = MediaBudget()
+        budget = MediaBudget(request_message=position)
         item = _prepare_item(item, budget, files, cache_scope=cache_scope)
         history_bytes = budget.charge_history(history_bytes, max_history_bytes)
+        pictures.add(item, budget)
         has_media = has_media or bool(budget.source.size)
         if item.get("type") == "additional_tools":
             if item.get("role") != "developer":
@@ -1085,6 +1130,7 @@ def parse_request(
             if not items and not isinstance(item, _MediaItem):
                 continue
         items.append(item)
+    pictures.flush()
     _validate_tools(tools)
     tools, tool_note = _apply_tool_choice(tools, body.get("tool_choice", "auto"))
     conv_id, conv_source = None, None

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import hashlib
 import http.client
 import ipaddress
@@ -52,6 +53,12 @@ class MediaError(ValidationError):
     def __init__(self, message="Invalid media input.", *, code="invalid_media", status_code=400):
         super().__init__(message, code=code)
         self.status_code = status_code
+
+    def at(self, location):
+        # Concurrent callers may share the decoder verdict, but have different input positions.
+        error = copy.copy(self)
+        error.args = (f"{location}: {self}",)
+        return error
 
 
 def too_large(budget, value, limit, fix=None) -> MediaError:
@@ -183,8 +190,8 @@ def _sniff(data: bytes) -> str:
     raise _unsupported()
 
 
-def _inspect(data, mime, role, call_id, detail, *, convert):
-    from .documents import inspect_media
+def _inspect(data, mime, role, call_id, detail, *, convert, defer_small_images=False):
+    from .documents import SMALL_IMAGE_BYTES, inspect_media
 
     if not isinstance(data, bytes) or not data:
         raise MediaError("Expected nonempty media bytes.")
@@ -201,6 +208,8 @@ def _inspect(data, mime, role, call_id, detail, *, convert):
         except UnicodeError:
             raise MediaError("Expected UTF-8 document.") from None
         info = {}
+    elif defer_small_images and kind == "image" and len(data) <= SMALL_IMAGE_BYTES:
+        info = {}  # The request parser fills the pixel count before returning the snapshot.
     else:
         if mime != _sniff(data):
             raise MediaError("Media type and signature disagree.")
@@ -234,14 +243,17 @@ class _Usage:
             return
         self.count += part.kind != "text"
         self.size += part.size
-        self.pixels += part.pixels
         self.seconds += part.audio_seconds
         _file_size(part.size)
         stage = "Converted" if derived else "Source"
         check_limit(f"{stage} media count", self.count, MAX_CONVERTED_PARTS if derived else MAX_PARTS)
         check_limit(f"{stage} total bytes", self.size, MAX_TOTAL_BYTES)
-        check_limit(f"{stage} total pixels", self.pixels, MAX_TOTAL_PIXELS)
+        self.add_pixels(part.pixels, stage)
         check_limit(f"{stage} audio duration (seconds)", self.seconds, MAX_AUDIO_SECONDS)
+
+    def add_pixels(self, pixels, stage):
+        self.pixels += pixels
+        check_limit(f"{stage} total pixels", self.pixels, MAX_TOTAL_PIXELS)
 
 
 @dataclass
@@ -250,6 +262,8 @@ class MediaBudget:
 
     source: _Usage = field(default_factory=_Usage)
     output: _Usage = field(default_factory=_Usage)
+
+    request_message: int | None = None
 
     def charge_history(self, previous: int, limit: int) -> int:
         size = previous + self.output.size
@@ -579,12 +593,20 @@ def normalize_parts(
             continue
         if typ not in _MEDIA_TYPES:
             raise _unsupported()
-        data, mime, detail = _payload(block, files, allow_https)
-        check_limit("Source total bytes", len(data) + budget.source.size, MAX_TOTAL_BYTES)
-        mime = mime if mime is not None else _sniff(data)
-        if _MEDIA_TYPES[typ] and MIME_KINDS[mime] != _MEDIA_TYPES[typ]:
-            raise MediaError("Media type and block disagree.")
-        part, info = _inspect(data, mime, role, call_id, detail, convert=True)
+        try:
+            data, mime, detail = _payload(block, files, allow_https)
+            check_limit("Source total bytes", len(data) + budget.source.size, MAX_TOTAL_BYTES)
+            mime = mime if mime is not None else _sniff(data)
+            if _MEDIA_TYPES[typ] and MIME_KINDS[mime] != _MEDIA_TYPES[typ]:
+                raise MediaError("Media type and block disagree.")
+            part, info = _inspect(
+                data, mime, role, call_id, detail, convert=True, defer_small_images=budget.request_message is not None
+            )
+        except MediaError as exc:
+            if budget.request_message is not None and _MEDIA_TYPES[typ] == "image":
+                location = f"Message {budget.request_message}, attachment {budget.source.count + 1}"
+                raise exc.at(location) from None
+            raise
         budget.source.add(part)
         for output in converted_parts(part, info):
             budget.output.add(output, derived=True)

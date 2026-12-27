@@ -34,11 +34,19 @@ from dot_bridge.media import (
     MAX_TOTAL_PIXELS,
     MediaError,
     MediaPart,
+    _sniff,
     check_limit,
     decode_base64,
     text_part,
     too_large,
 )
+
+# Leave room for framing inside the existing decoder input limit.
+SMALL_IMAGE_BYTES = 128 << 10
+SMALL_IMAGE_PIXELS = 1_000_000
+BATCH_IMAGES = 64
+BATCH_BYTES = 2 << 20
+_IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
 MAX_PAGES = MAX_CONVERTED_PARTS
 MAX_PAGE_SIDE = 2048
@@ -134,12 +142,16 @@ def _pixels(width, height):
     return width * height
 
 
-def _image(data, mime):
+def _image(data, mime, *, small_only=False):
     from PIL import Image
 
+    if _sniff(data) != mime:
+        raise MediaError("Media type and signature disagree.")
     formats = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WEBP"}
     allowed = [formats[mime]]
     with Image.open(io.BytesIO(data), formats=allowed) as img:
+        if small_only and img.width * img.height > SMALL_IMAGE_PIXELS:
+            return None  # Give a large raster its own child and deadline.
         pixels = _pixels(*img.size)
         if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) != 1:
             raise MediaError("Use static images.")
@@ -324,6 +336,35 @@ def _decode(data, mime, convert):
     return out.result()
 
 
+def _image_batch(data):
+    stream = io.BytesIO(data)
+    count = size = 0
+    while header := stream.read(5):
+        length = int.from_bytes(header[1:], "big")
+        size += length
+        if len(header) != 5 or not 0 < length <= SMALL_IMAGE_BYTES or size > BATCH_BYTES or count >= BATCH_IMAGES:
+            raise MediaError()
+        mime = _IMAGE_MIMES[header[0]]
+        raw = stream.read(length)
+        if len(raw) != length:
+            raise MediaError()
+        # A flushed marker locates a crash or deadline inside a native codec.
+        print("start", flush=True)
+        try:
+            info = _image(raw, mime, small_only=True)
+            row = [0, info]
+        except ImportError:
+            row = [4, None]
+        except MemoryError:
+            row = [3, None]
+        except MediaError as exc:
+            row = [3, str(exc)] if exc.status_code == 413 else [2, None]
+        except Exception:
+            row = [2, None]
+        print(json.dumps(row), flush=True)
+        count += 1
+
+
 def _worker():
     try:
         _limit_memory()
@@ -334,6 +375,9 @@ def _worker():
         if not data:
             return 2
         check_limit("Media file bytes", len(data), MAX_FILE_BYTES, "Compress the file.")
+        if sys.argv[1] == "batch":
+            _image_batch(data)
+            return 0
         result = _decode(data, sys.argv[1], sys.argv[2] == "1")
         sys.stdout.buffer.write(json.dumps(result).encode("ascii"))
         return 0
@@ -350,48 +394,148 @@ def _worker():
         return 2
 
 
+def _claim(key):
+    """Return a future containing immutable JSON and whether this caller must fill it."""
+    with _DECODER_LOCK:
+        if key in _KNOWN_IMAGES:
+            _KNOWN_IMAGES.move_to_end(key)
+            payload = json.dumps(_KNOWN_IMAGES[key]).encode()
+        elif key in _KNOWN_PAGES:
+            _KNOWN_PAGES.move_to_end(key)
+            payload = _KNOWN_PAGES[key]
+        elif key in _PENDING:
+            return _PENDING[key], False
+        else:
+            future = Future()
+            _PENDING[key] = future
+            return future, True
+    future = Future()
+    future.set_result(payload)
+    return future, False
+
+
+def _finish(key, future, result):
+    with _DECODER_LOCK:
+        del _PENDING[key]
+        if isinstance(result, BaseException):
+            future.set_exception(result)
+            return
+        info, payload = result
+        if key[1].startswith("image/"):
+            _KNOWN_IMAGES[key] = dict(info)
+            while len(_KNOWN_IMAGES) > MAX_KNOWN_IMAGES:
+                _KNOWN_IMAGES.popitem(last=False)
+        elif len(payload) <= MAX_KNOWN_PAGE_BYTES:
+            _KNOWN_PAGES[key] = payload
+            while len(_KNOWN_PAGES) > MAX_KNOWN_PAGES or sum(map(len, _KNOWN_PAGES.values())) > MAX_KNOWN_PAGE_BYTES:
+                _KNOWN_PAGES.popitem(last=False)
+        future.set_result(payload)
+
+
 def inspect_media(data: bytes, mime: str, *, convert: bool, cache_scope=None) -> dict:
     scope = image_cache_scope.get() if cache_scope is None else cache_scope
-    asked = (scope, mime, convert, hashlib.sha256(data).digest()) if scope is not None else None
-    picture = asked if mime.startswith("image/") else None
-    with _DECODER_LOCK:
-        if known := _KNOWN_IMAGES.get(picture):
-            _KNOWN_IMAGES.move_to_end(picture)
-            return dict(known)
-        pages = _KNOWN_PAGES.get(asked)
-        pending = _PENDING.get(asked)
-        if pages is not None:
-            _KNOWN_PAGES.move_to_end(asked)
-        elif asked is not None and pending is None:
-            _PENDING[asked] = Future()
-    if pages is not None:
-        return json.loads(pages)
-    if pending is not None:
-        return json.loads(pending.result())
+    if scope is None:
+        return _run_decoder(data, mime, convert)[0]
+    key = (scope, mime, convert, hashlib.sha256(data).digest())
+    future, owner = _claim(key)
+    if owner:
+        try:
+            result = _run_decoder(data, mime, convert)
+        except BaseException as exc:
+            _finish(key, future, exc)
+            raise
+        _finish(key, future, result)
+        return result[0]
+    return json.loads(future.result())
+
+
+def inspect_small_images(parts, scope):
+    owned = {}
+    futures = []
     try:
-        info, payload = _run_decoder(data, mime, convert)
-        with _DECODER_LOCK:
-            if picture:
-                _KNOWN_IMAGES[picture] = dict(info)
-                while len(_KNOWN_IMAGES) > MAX_KNOWN_IMAGES:
-                    _KNOWN_IMAGES.popitem(last=False)
-            elif asked and len(payload) <= MAX_KNOWN_PAGE_BYTES:
-                _KNOWN_PAGES[asked] = payload
-                while (
-                    len(_KNOWN_PAGES) > MAX_KNOWN_PAGES or sum(map(len, _KNOWN_PAGES.values())) > MAX_KNOWN_PAGE_BYTES
-                ):
-                    _KNOWN_PAGES.popitem(last=False)
-            if asked is not None:
-                _PENDING.pop(asked).set_result(payload)
-        return info
+        for part in parts:
+            key = (scope, part.mime, True, bytes.fromhex(part.sha256))
+            future, owner = _claim(key)
+            futures.append(future)
+            if owner:
+                owned[key] = (future, part)
+        if len(owned) > 1:
+            wire = bytearray()
+            for _, part in owned.values():
+                wire.append(_IMAGE_MIMES.index(part.mime))
+                wire.extend(part.size.to_bytes(4, "big"))
+                wire.extend(part.data)
+            rows, _ = _run_decoder(wire, "batch", False, batch_count=len(owned))
+        else:
+            rows = [(0, None)] * len(owned)
+        # Finish our own claims before waiting on anyone else, including overlapping batches.
+        for (key, (future, part)), (status, info) in zip(owned.items(), rows, strict=True):
+            try:
+                if isinstance(info, MediaError):
+                    raise info
+                if status:
+                    raise _decoder_error(status, info)
+                result = _run_decoder(part.data, part.mime, True) if info is None else (info, json.dumps(info).encode())
+            except MediaError as exc:
+                result = exc
+            _finish(key, future, result)
     except BaseException as exc:
-        if asked is not None:
-            with _DECODER_LOCK:
-                _PENDING.pop(asked).set_exception(exc)
+        for key, (future, _) in owned.items():
+            if not future.done():
+                _finish(key, future, exc)
         raise
+    return futures
 
 
-def _run_decoder(data, mime, convert):
+def _decoder_error(status, message=None):
+    if status == 3:
+        if message:
+            return MediaError(message, code="media_too_large", status_code=413)
+        return too_large("Decoder memory bytes", "allocation failed", _MEMORY, "Reduce the input resolution.")
+    if status == 2:
+        return MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
+    return MediaError(
+        "Media decoder unavailable. Convert locally or use a client tool.", code="media_unavailable", status_code=503
+    )
+
+
+def _batch_reply(output, count, failure):
+    # Discard any partially written line. Only complete verdicts can enter the cache.
+    lines = [line.rstrip(b"\r") for line in (output or b"").split(b"\n")[:-1]]
+    rows = []
+    while len(lines) >= 2 and lines[0] == b"start":
+        status, info = json.loads(lines[1])
+        if status not in (0, 2, 3, 4) or (
+            status == 0
+            and info is not None
+            and not (
+                isinstance(info, dict)
+                and info.keys() == {"pixels"}
+                and type(info["pixels"]) is int
+                and 0 < info["pixels"] <= SMALL_IMAGE_PIXELS
+            )
+        ):
+            raise ValueError("Invalid image verdict")
+        rows.append((status, info))
+        lines = lines[2:]
+    if failure is None:
+        if len(rows) != count or lines:
+            raise ValueError("Incomplete image verdicts")
+    else:
+        if not rows and not lines:
+            raise failure
+        if lines == [b"start"]:
+            rows.append((1, failure))
+        elif lines:
+            raise failure
+        # Any unstarted pictures get their ordinary single-image inspection.
+        rows.extend([(0, None)] * (count - len(rows)))
+    if len(rows) != count:
+        raise ValueError("Unexpected image verdict count")
+    return rows, b""
+
+
+def _run_decoder(data, mime, convert, *, batch_count=0):
     from .registry import process as bridge_env
 
     ticket = object()
@@ -415,25 +559,25 @@ def _run_decoder(data, mime, convert):
                 env={key: bridge_env[key] for key in ("SYSTEMROOT", "WINDIR") if key in bridge_env},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        if child.returncode == 3:
-            if child.stdout:
-                raise MediaError(json.loads(child.stdout), code="media_too_large", status_code=413)
-            raise too_large("Decoder memory bytes", "allocation failed", _MEMORY, "Reduce the input resolution.")
-        if child.returncode == 2:
-            raise MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
+        if batch_count:
+            failure = _decoder_error(child.returncode) if child.returncode else None
+            return _batch_reply(child.stdout, batch_count, failure)
+        if child.returncode in (2, 3):
+            raise _decoder_error(child.returncode, json.loads(child.stdout) if child.stdout else None)
         if child.returncode == 0:
             return json.loads(child.stdout), child.stdout
-    except subprocess.TimeoutExpired:
-        raise MediaError("Media decoder timed out.", code="media_timeout", status_code=413) from None
+    except subprocess.TimeoutExpired as exc:
+        failure = MediaError("Media decoder timed out.", code="media_timeout", status_code=413)
+        if batch_count:
+            return _batch_reply(exc.stdout, batch_count, failure)
+        raise failure from None
     except (OSError, ValueError):
         pass
     finally:
         with _DECODER_LOCK:
             _DECODERS.pop(ticket, None)
         _SLOTS.release()
-    raise MediaError(
-        "Media decoder unavailable. Convert locally or use a client tool.", code="media_unavailable", status_code=503
-    )
+    raise _decoder_error(4)
 
 
 def converted_parts(part: MediaPart, info: dict) -> list[MediaPart]:

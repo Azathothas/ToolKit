@@ -256,15 +256,20 @@ class _History:
         return item if isinstance(output, str) else _packed(item, "output", output)
 
     def convert(self, messages: list, max_history_bytes: int = media.DEFAULT_HISTORY_BYTES) -> list[Obj]:
+        from .documents import image_cache_scope
+        from .provider_bridge import _RequestPictures
+
+        pictures = _RequestPictures(image_cache_scope.get())
         for raw in messages:
             if _object(raw).get("role") == "user":
                 count = sum(1 for _ in _attachments(raw.get("content")))
                 media.check_limit("Source media count", count, media.MAX_PARTS)
         items = []
         history_bytes = 0
-        for raw in messages:
+        for position, raw in enumerate(messages, 1):
             # As in parse_request: the limits hold for one message. The thread of the worker has the earlier ones.
-            self.budget = MediaBudget()
+            first_item = len(items)
+            self.budget = MediaBudget(request_message=position)
             message = _object(raw)
             role = message.get("role")
             # Claude Code can append a text system reminder after a user message.
@@ -314,6 +319,9 @@ class _History:
                 raise ValidationError("Missing tool_result for a pending tool_use.")
             if parts:
                 items.append(_packed({"type": "message", "role": role}, "content", parts))
+            for item in items[first_item:]:
+                pictures.add(item, self.budget)
+        pictures.flush()
         return items
 
 

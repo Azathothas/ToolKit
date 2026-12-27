@@ -305,3 +305,39 @@ def test_expanded_attachment_history_respects_body_budget(tmp_path, route):
             assert not h.asb.added and not h.asb.forks
     finally:
         h.stop()
+
+
+def test_bad_batched_tool_picture_never_starts_a_turn(server, monkeypatch):
+    from dot_bridge import documents
+
+    launches = []
+    run = documents.subprocess.run
+
+    def counted(argv, **kwargs):
+        if "documents.py" in str(argv):
+            launches.append(argv[-2])
+        return run(argv, **kwargs)
+
+    def image(data):
+        return {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(data).decode()},
+        }
+
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    monkeypatch.setattr(documents.subprocess, "run", counted)
+    content = [image(b"broken"), image(png("green"))]
+    messages = [
+        {"role": "user", "content": [image(png("red"))]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "read", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": content}]},
+    ]
+    body = {"model": MODEL, "max_tokens": 10, "messages": messages}
+    result = server.post("/v1/messages", body, KEY)
+    assert result.status_code == 400 and "Picture 2" in result.json()["error"]["message"]
+    assert launches == ["batch"] and not server.asb.forks and not server.asb.added
+    content.pop(0)
+    assert server.post("/v1/messages/count_tokens", body, KEY).json()["input_tokens"] >= 3200
+    assert launches == ["batch"] and not server.asb.forks and not server.asb.added
+    assert server.post("/v1/messages", body, KEY).status_code == 200
+    assert launches == ["batch"] and len(server.asb.added) == 1
