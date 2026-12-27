@@ -64,6 +64,29 @@ def test_compute_only_recipe(spec):
         examples('`compute_exec(lease="HANDLE")`', spec, set())
 
 
+def test_powershell_lease_walkthrough_uses_the_uploaded_file(spec):
+    for path, text in docs.outputs(spec):
+        if path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-compute/SKILL.md"):
+            section = text.split("### Try a lease from PowerShell", 1)[1].split("### ", 1)[0]
+            steps = [
+                "compute up dev",
+                "Set-Content",
+                "compute copy",
+                "compute job start",
+                "compute job wait",
+                "compute job log",
+                "compute each --this-profile",
+                "compute save",
+                "restore_argv",
+                "compute down",
+                "compute list",
+            ]
+            pos = 0
+            for step in steps:
+                pos = section.index(step, pos) + len(step)
+            assert "ConvertFrom-Json" in section and "$LASTEXITCODE" in section
+
+
 def test_compute_only_delayed_cleanup(spec):
     for path, text in docs.outputs(spec):
         if path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-compute/SKILL.md"):
@@ -358,6 +381,7 @@ def test_machine_quickstarts_cover_a_new_profile():
     quick = manual.split("### Run workers on your Linux machine\n", 1)[1].split("\n### ", 1)[0]
     assert quick.index("Create prompt.md") < quick.index("dot_bridge machine run")
     lease = manual.split("### Parallel workers on a leased machine\n", 1)[1].split("\n5. ", 1)[0]
+    assert "PowerShell" in lease and lease.index("compute copy") < lease.index("worker_spawn(")
     assert "dot_bridge use dots" not in lease
     assert "machine add dev --lease dev --install-client --json" in lease
 

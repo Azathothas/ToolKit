@@ -22,7 +22,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
-| [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev -- make test` |
+| [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev --name check -- uname -s` |
 | See lease health and assignments | `dot_bridge compute top` |
 | Note who uses a lease | `dot_bridge compute assign dev "build team"` |
 | Save unfinished work to this PC | `dot_bridge compute save dev` |
@@ -1126,11 +1126,11 @@ Choose where to run your commands.
 1. Use one signed-in profile throughout. The machine uses its worker gateway and the local client can keep its selected provider. The PC needs OpenSSH. For the first lease, prepare the private image as described in [Standalone compute and checkpoints](#standalone-compute-and-checkpoints).
 2. Run `dot_bridge compute up dev --ephemeral-tailnet --json`. This makes guest tailnet enrollment optional. For persistent enrollment, supply the profile's tailnet credential instead. Save the handle. Wait for `state=ready`. If admission is incomplete, follow `next_argv` on the same lease.
 3. Run `dot_bridge machine add dev --lease dev --install-client --json` to install the pinned client and companion and check the tunnel. Omit `--install-client` when both programs are already installed. If the reply has `registered=true` and `ready=false`, follow its repair and repeat `dot_bridge machine check dev --json`. Continue when `ready=true`.
-4. Use the workers or full MCP tool set. One call starts up to four independently named workers in their own default folders on the registered machine.
+4. From PowerShell in the local project directory, stage the input first with `dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. Give each assignment the absolute input path /workspace/project and its own output directory under /workspace/outputs. Enter the following call in the MCP client with the workers or full tool set. One call starts up to four independently named workers in their own default folders on the registered machine.
 
    `worker_spawn(environment="machine", machine="dev", request_key="run-1", assignments=[{"name":"build","prompt":"Build the project"},{"name":"review","prompt":"Review the design"},{"name":"test","prompt":"Run the tests"},{"name":"docs","prompt":"Check the documentation"}])`
 
-   Stage any required inputs first. Omit the batch name and workdir. The folders share the machine user's permissions. The receipt lists each submission and a wait call for the accepted names. Repeat a lost reply with the same assignments and request key. Read, send to or close each worker by its own name.
+   Include those paths in each prompt. Omit the batch name and workdir. The folders share the machine user's permissions. The receipt lists each submission and a wait call for the accepted names. Repeat a lost reply with the same assignments and request key. Read, send to or close each worker by its own name.
 5. Save the files you want to keep. Checkpoints cover declared paths under `/workspace`, so have workers write their deliverables there. After collecting the results, close the workers, run `dot_bridge machine remove dev` and then `dot_bridge compute down dev --json`.
 
 A forked worker normally has no environment. The client's tools are its only tools. Three modes change that, and in each the worker uses its own built-in tools, so client tools are not registered.
@@ -1194,7 +1194,7 @@ After close, check `container: stopped` and the slot state. A confirmed archive 
 | Run a control job and several workers side by side (#117) | For shell jobs, use one standalone draft per free owned worker configuration. For model turns, use `environment="machine"` with named assignments on a registered lease. Each worker gets its own folder. Give a timing job a separately named lease for its own guest resources. Managed fork workers still queue and can release their containers after a turn. [Parallel worker setup](#parallel-workers-on-a-leased-machine) |
 | Choose CPU, RAM and disk (#116) | Request a UML guest with `dot_bridge compute up dev --size 4v24g53d`. Admission checks what fits. A managed fork has no size selector. Inspect its actual limits with `dot_bridge env exec --worker HANDLE -- cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max`. Neither route guarantees a particular physical CPU model. |
 | Keep outputs after release (#118) | For a managed container, pull files before release. On a lease, write under `/workspace/outputs` or declare workspace-relative paths with `compute up --output`. Run `dot_bridge compute checkpoint dev --json` and verify the local ZIP. A checkpoint saves declared files. Whole-disk restore, shared named volumes and persistent Docker caches across lease retirement remain open. |
-| Disconnect from a long shell job and return (#120) | On a lease, start the job in tmux with `dot_bridge compute attach dev`. Detach with Ctrl-B then D and reattach while the lease lives. On a retained managed container, redirect stdin, stdout and stderr and save the exit code in a file. Neither route exposes the requested `env job` handles or log cursors. |
+| Disconnect from a long shell job and return (#120) | On a lease, start the job in tmux with `dot_bridge compute attach dev`. Detach with Ctrl-B then D and reattach while the lease lives. On a retained managed container, redirect stdin, stdout and stderr and save the exit code in a file. For a named lease job with a log cursor, see [Run a long job on a lease](#run-a-long-job-on-a-lease). |
 | Sync a tree or copy between machines (#121) | For one file, use `env push` or `env pull`. For trees, run `dot_bridge compute ssh-config --output compute.conf` once, then e.g. `rsync -az --partial --exclude .venv -e 'ssh -F compute.conf' ./ dev.dbr:/workspace/project/`. For a verified, resumable transfer, use `dot_bridge compute copy dev:/workspace/data ./data`. See "Copy a file or directory" for the remote-to-remote requirements. Ordinary env handles have no built-in directory sync. |
 | Stage a project, build it and collect results (#122) | On a lease, rsync the project, run `dot_bridge compute ssh dev -- make -C /workspace/project test`, then rsync back the artifacts or checkpoint declared outputs. On an env handle, push an archive, unpack it, exec the build and pull the results. The single `env run` command with automatic collection is still open. |
 | Inspect Docker or choose its storage (#126) | Use `dot_bridge env info --worker HANDLE --docker` for the driver, usage and free space. The measured managed daemon used rootless Docker with `vfs`. For control of the daemon, use a UML lease and check `docker info` inside it. Verify the active driver before budgeting disk. The bridge provides no managed overlay switch, registry-login helper or persistent layer cache. |
@@ -2947,7 +2947,7 @@ dot_bridge compute job list
 `Start a command after -- and return at once.`
 
 ```sh
-dot_bridge compute job start dev -- make test
+dot_bridge compute job start dev --name check -- uname -s
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2974,7 +2974,7 @@ dot_bridge compute job list
 `Print the end of the output of a job.`
 
 ```sh
-dot_bridge compute job log dev job-1
+dot_bridge compute job log dev check
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -2989,7 +2989,7 @@ dot_bridge compute job log dev job-1
 `Wait until a job ends, and exit with its exit code.`
 
 ```sh
-dot_bridge compute job wait dev job-1
+dot_bridge compute job wait dev check
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -3003,7 +3003,7 @@ dot_bridge compute job wait dev job-1
 `End a job and the processes it started.`
 
 ```sh
-dot_bridge compute job stop dev job-1
+dot_bridge compute job stop dev check
 ```
 
 | Usage | Requirement and default | Purpose |
@@ -6566,21 +6566,24 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
 2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
-   immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
+   immediately, including on partial setup. In commands below replace LEASE with that handle, or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
    the current
      recovery step. If publication used a custom guest inbox, verify with that inbox. Do this before any update.
    - Correct the reported credential, timer or trust prerequisite first. Then resume the same handle.
    - Stop if the cause is unclear. Keep the handle for cleanup. A refusal can leave a lease allocated.
-   - Run a suitable next step as an argument array. Keep the profile and the argument boundaries.
+   - Read the proposed action before running it. In PowerShell, with the parsed receipt in `$receipt`,
+     use `$exe, $arguments = $receipt.next_argv` then `& $exe @arguments`. This preserves the selected
+     profile and paths containing spaces.
 3. Run one command with `dot_bridge compute ssh LEASE -- uname -a`. This is the CLI spelling of compute exec.
    - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
-     Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
+     On Windows the user SSH configuration is `$HOME/.ssh/config`. Check the effective configuration with
+     `ssh -G dev.dbr`, then connect with `ssh dev.dbr`. Type `exit` to return to PowerShell.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status LEASE --json`.
@@ -6599,13 +6602,74 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - If cleanup is pending, keep the handle. Respect the retry delay and follow the returned reap step.
    - An operation is incomplete until its result confirms it. Look for the release or the new deadline.
 
+### Try a lease from PowerShell
+
+Use this as a separate walkthrough in an empty local working directory. It uses a new plain Linux lease,
+the currently selected signed-in profile and Windows OpenSSH. Use the configuration creation step above once
+if the profile lacks its private compute configuration. Choose an unused lease name and use it throughout.
+Run one command at a time. Keep the handle if any step fails.
+
+```powershell
+$reply = dot_bridge compute up dev --plain --ttl 2h --json
+$receipt = $reply | ConvertFrom-Json
+$receipt | Select-Object state,handle,reason,detail,next_argv
+```
+
+Continue when the receipt says `ready`. The following commands create an input on the PC, upload it,
+read it in a job, and copy it back. Both copies should contain the same line. All commands run from
+PowerShell. Paths starting with `/workspace` belong to Linux.
+
+```powershell
+Set-Content -LiteralPath './lease note.txt' -Value 'hello from the PC' -Encoding ascii
+dot_bridge compute copy './lease note.txt' dev:/workspace/lease-note.txt
+dot_bridge compute job start dev --name check -- cat /workspace/lease-note.txt
+dot_bridge compute job wait dev check
+$LASTEXITCODE
+dot_bridge compute job log dev check
+dot_bridge compute copy dev:/workspace/lease-note.txt './returned note.txt'
+Get-Content -LiteralPath './returned note.txt'
+dot_bridge compute each --this-profile -- uptime
+```
+
+Wait should return 0. In the last response, inspect `machines` for the lease and its exit code, and
+`errors` for unreadable registries. Without `--this-profile`, each includes leases of other profiles.
+To pass a Linux shell expression, quote it on the PC, for example
+`dot_bridge compute each --this-profile -- sh -c 'echo $PWD'`.
+
+```powershell
+$reply = dot_bridge compute save dev './lease save'
+$saveExit = $LASTEXITCODE
+$save = $reply | ConvertFrom-Json
+$save | Select-Object state,path,excluded,detail,recovery
+```
+
+Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2 inspect the
+partial receipt and copy anything else you need while the lease is running. With exit 1 correct the
+reported cause before trying again.
+
+To test the offline snapshot on Windows, use a WSL Linux distribution with Git, tar, sh and sha256sum.
+Keep the entire save directory together. The following commands convert its Windows script path and
+restore into a newly created directory in your Linux home. The last command should print the original line.
+
+```powershell
+$scriptPath = wsl.exe --exec wslpath -a ($save.restore_argv[0])
+$target = wsl.exe --cd '~' --exec mktemp -d './lease-restore.XXXXXXXX'
+wsl.exe --cd '~' --exec sh $scriptPath $target ($save.restore_argv[2])
+wsl.exe --cd '~' --exec cat "$target/workspace/lease-note.txt"
+```
+
+After verifying the files, run `dot_bridge compute down dev --json`. If it lists unsaved files,
+answer no while anything you need is missing. Once you have verified every needed file, confirm at the prompt or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile
+and check that the successful, complete inventory no longer contains the handle.
+
 ### MCP from a native subagent
 
 Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
 
 1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
 2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
-3. Use paths relative to the server's configured file root. For example, try
+3. In the MCP server's configured file root, create input.txt first (in PowerShell, run
+   `Set-Content -LiteralPath ./input.txt -Value hello`). Use paths relative to that root. Try
    `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
    and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
@@ -6617,9 +6681,8 @@ original profile. The owner then cleans up and verifies with the CLI.
 
 ## Standalone compute and checkpoints
 
-Copy results to this PC with `dot_bridge compute copy dev:/workspace/data ./data`.
-Run the same command across leases with `dot_bridge compute each -- uptime`.
-Use `dot_bridge compute assign dev "build team"` to label the lease in compute top. The label grants no access.
+For a start-to-finish example of `compute copy`, jobs, `compute each` and offline save, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
+The sections below describe individual operations on a ready lease. Retirement ends that lease.
 
 compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
 workers and released bridges share. Create and publish it once with
@@ -6766,26 +6829,28 @@ container ended, the timer or `compute up --resume` starts it again on the same 
 Start a command that goes on when this PC sleeps, the login ends or the bridge is updated:
 
 ```sh
-dot_bridge compute job start dev -- make test
+dot_bridge compute job start dev --name check -- uname -s
 ```
 
-The command returns at once with a name such as `job-1`. Look at the end of its output, or wait for its exit code:
+This example names the job `check` and needs only the Linux uname command. Read its output or wait for its exit code:
 
 ```sh
-dot_bridge compute job log dev job-1
+dot_bridge compute job log dev check
 ```
 
 ```sh
-dot_bridge compute job wait dev job-1
+dot_bridge compute job wait dev check
 ```
 
 `compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the job
 is still running at the timeout or its state could not be confirmed. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
 
-Use `compute job log --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
-how much is left. `--follow` prints new output until the job ends.
+Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
+how much is left. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
 
-For several commands, write a script on the lease and start it: `dot_bridge compute job start dev --name nightly -- sh nightly.sh`.
+Create nightly.sh on the PC first. In PowerShell, use
+`Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
+For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
 Use `--dir` to choose an existing working directory there. Use an absolute Linux path for predictable results.
 
@@ -6793,7 +6858,8 @@ A new job name starts with an ASCII letter or digit and contains up to 48 ASCII 
 underscores. Without `--name`, the lease picks the next number above its retained `job-N` names.
 Reusing an ended name keeps the older run as `NAME.1`, then `NAME.2` and so on. Copy the exact name from
 `dot_bridge compute job list dev` into log, wait or stop. A job inherits the lease login environment and
-gets `DOT_BRIDGE_JOB` set to its original name.
+gets `DOT_BRIDGE_JOB` set to its original name. Lookup accepts up to 64 characters and also allows a dot
+after the first letter or digit for archive suffixes.
 
 The lease login user's home contains `.local/state/dot-bridge/jobs/`. Its `.lock` serializes starts.
 Each run directory contains `job.json` (command, directory, process identities and start time),
@@ -6807,7 +6873,7 @@ the last 200 logs read. A missing cursor starts `--since-last` at byte zero of t
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
 `/workspace/.dot-bridge-setup/` under its filename. The job name is `setup`.
 
-`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
+`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev check` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
@@ -6819,6 +6885,10 @@ ended. If its disk is full, output gets lost, and the end of the job says how mu
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
+In the examples, data must already exist on the source. The names dev, other and build refer to ready
+leases in the same profile. Substitute your outside Linux SSH alias for host. A single-letter lease
+name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
+Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
 | From and to | Command |
 | --- | --- |
@@ -6839,7 +6909,8 @@ For an outside host, use an SSH alias with a known host key and noninteractive l
 SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper and its WebSocket
 library and releases the pairing at the end.
 
-With `--to` the same source goes to more places. Each copy is complete in itself, and up to four run at once. One that fails
+With `--to`, all endpoint arguments must pass validation before any copy starts.
+Once transfers start, each copy is complete in itself, and up to four run at once. One that fails
 stops no other. The command then names the places that are missing and prints the command for them. The source is read and
 sent once for each place.
 
@@ -6853,7 +6924,7 @@ mode 0600 and new directories are private. Copy uses destination timestamps. Res
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
-The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
+A drive path such as `C:\Work` is local in Windows PowerShell. On the lease use Linux paths. The default is eight streams. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
 and the payload rate. A stream interruption can reconnect twice automatically.
 
 Repeat the same command to resume
@@ -6862,8 +6933,8 @@ removes partial state after publication. Exit 0 confirms completion, 75 means a 
 its retries, and 130 means interruption at the keyboard. Other failures return a nonzero status.
 
 For a bulk transfer, select the resumable Worker with `dot_bridge compute ssh LEASE --route rendezvous`. For stock
-SSH, scp or rsync, save the output of `dot_bridge compute ssh-config --route rendezvous` and pass that file to
-OpenSSH with -F. To select rendezvous for auto sessions and generated stanzas in one profile, set
+SSH, scp or rsync, run `dot_bridge compute ssh-config --route rendezvous --output ./bulk.conf` and pass
+`-F ./bulk.conf` to OpenSSH. This also sets the required file permissions on Windows. To select rendezvous for auto sessions and generated stanzas in one profile, set
 `bulk_route = "rendezvous"` under `[dot_bridge.compute]` in its config.toml. Select --route portal to use the owner
 portal explicitly.
 
@@ -7126,7 +7197,7 @@ Check remote work before repeating a timed-out command.
 
 Read `machines` in the JSON response for each profile, name, handle and exit code or refusal reason. Exit 255
 can come from SSH or the command. The CLI exits 1 if any machine failed or a registry could not be read,
-and 0 on success. Each output stream keeps up to 64 KiB.
+and 0 on success, including when no leases were found. Check that `machines` contains each expected lease. Each output stream keeps up to 64 KiB.
 
 Check `stdout_truncated` and `stderr_truncated`.
 Invalid UTF-8 uses base64 in the corresponding field with `stdout_encoding` or `stderr_encoding` set to
@@ -7253,7 +7324,7 @@ Save unfinished work with `dot_bridge compute save dev`, or save and end the lea
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
 Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
-It selects the saved snapshot even after a later save.
+It selects the saved snapshot even after a later save. For Windows path conversion and a WSL restore, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 
 Names containing a colon or backslash need a POSIX filesystem on restore. Restore needs Git, tar, a POSIX shell and sha256sum or shasum.
 The final receipt and manifest list excluded paths and counts by reason. A partial save exits with 2 and keeps the
