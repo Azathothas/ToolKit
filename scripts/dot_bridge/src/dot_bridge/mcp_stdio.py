@@ -607,7 +607,7 @@ class McpDispatcher:
             profile_ctx = next(iter(self.profiles.values()))
         self.team = None
         self._team_lock = threading.Lock()
-        self._standalone: dict[str, _EnvironmentLease] = {}
+        self._standalone: dict[str | tuple[Path, str], _EnvironmentLease] = {}
         self._stdio_owner = "stdio-" + secrets.token_hex(16)
         self._http_teams: dict[tuple[Path, bool, str], AgentTeam] = {}
         self._http_diagnostics: dict[tuple[Path, bool, str], AgentTeam] = {}
@@ -759,9 +759,12 @@ class McpDispatcher:
             raise BridgeError("Missing session scope.", code="not_owner")
         return ctx.scope
 
+    def _lease_key(self, ctx, worker):
+        return (ctx.profile_ctx.codex_home, worker) if self.profiles else worker
+
     def _owned_lease(self, ctx, worker):
         with self._team_lock:
-            lease = self._standalone.get(worker)
+            lease = self._standalone.get(self._lease_key(ctx, worker))
             if not lease or lease.owner != self._env_owner(ctx) or lease.manager.home != ctx.profile_ctx.codex_home:
                 raise BridgeError(
                     "Unknown environment in this session. Use the MCP session that started it. "
@@ -2744,14 +2747,14 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             if success and not ctx.cancel_event.is_set():
                 return
             with dispatcher._team_lock:
-                if dispatcher._standalone.get(worker) is not lease:
+                if dispatcher._standalone.get(dispatcher._lease_key(ctx, worker)) is not lease:
                     return
-                del dispatcher._standalone[worker]
+                del dispatcher._standalone[dispatcher._lease_key(ctx, worker)]
             rollback()
 
         with dispatcher._team_lock:
             if not dispatcher._closed and not ctx.cancel_event.is_set():
-                dispatcher._standalone[worker] = lease
+                dispatcher._standalone[dispatcher._lease_key(ctx, worker)] = lease
                 on_delivery(settle)
                 return result
         rollback()
@@ -2780,8 +2783,8 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         result = lease.manager.stop(worker, owner=lease.owner)
         lease.manager.release_owner()
         with dispatcher._team_lock:
-            if dispatcher._standalone.get(worker) is lease:
-                del dispatcher._standalone[worker]
+            if dispatcher._standalone.get(dispatcher._lease_key(ctx, worker)) is lease:
+                del dispatcher._standalone[dispatcher._lease_key(ctx, worker)]
         return result
 
     return [

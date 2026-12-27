@@ -179,7 +179,9 @@ def environments(dispatcher, ctx):
     return Environments(ctx.profile_ctx.codex_home, bundle.backend, bundle.asb)
 
 
-def _owners(dispatcher):
+def _owners(dispatcher, home=None):
+    if home is not None and getattr(dispatcher, "profiles", None):
+        return dispatcher.__dict__.setdefault("_profile_compute_owners", {}).setdefault(home, {})
     return dispatcher.__dict__.setdefault("_compute_owners", {})
 
 
@@ -215,11 +217,13 @@ def visible_leases(dispatcher, ctx, *, home=None):
     home = home or ctx.profile_ctx.codex_home
     handles = set() if http else profile_visible_leases(home)
     with dispatcher._team_lock:
-        owners = _owners(dispatcher)
+        owners = _owners(dispatcher, home)
         handles.difference_update(h for h, o in owners.items() if o != owner)
         handles.update(h for h, o in owners.items() if o == owner)
         handles.update(
-            h for h, lease in dispatcher._standalone.items() if lease.owner == owner and lease.manager.home == home
+            lease.worker
+            for lease in dispatcher._standalone.values()
+            if lease.owner == owner and lease.manager.home == home
         )
     return handles
 
@@ -294,9 +298,9 @@ def _remember(dispatcher, ctx, report, handle=None):
     if owner is not None and handle:
         with dispatcher._team_lock:
             if report.get("state") == "released":
-                _owners(dispatcher).pop(handle, None)
+                _owners(dispatcher, ctx.profile_ctx.codex_home).pop(handle, None)
             else:
-                _owners(dispatcher)[handle] = owner
+                _owners(dispatcher, ctx.profile_ctx.codex_home)[handle] = owner
 
 
 def detach_compute(dispatcher, scope, *, ending):
@@ -553,7 +557,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             owner = dispatcher._env_owner(ctx)
             worker = args.get("lease") or args.get("resume")
             with dispatcher._team_lock:
-                lease = dispatcher._standalone.get(worker)
+                lease = dispatcher._standalone.get(dispatcher._lease_key(ctx, worker))
             if lease and lease.owner == owner and lease.manager.home == ctx.profile_ctx.codex_home:
                 row = lease.manager.record(worker)
                 if row and row.get("mode") == "draft" and "compute" not in row:
@@ -583,7 +587,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 _remember(dispatcher, ctx, report, handle)
             elif report.get("state") == "released":
                 with dispatcher._team_lock:
-                    _owners(dispatcher).pop(report.get("handle"), None)
+                    _owners(dispatcher, ctx.profile_ctx.codex_home).pop(report.get("handle"), None)
             return compact(
                 report,
                 code,
