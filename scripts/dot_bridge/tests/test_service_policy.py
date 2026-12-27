@@ -397,3 +397,22 @@ def test_legacy_refusal_marker_stops_a_new_thread(tmp_path):
     (history.root / legacy).touch()
     with pytest.raises(BridgeError, match="prior decision"):
         history.check_request()
+
+
+def test_cold_catalog_refusal_stops_generation_and_replay(tmp_path):
+    from provider_harness import Harness
+    from dot_bridge.errors import PolicyRefusal
+
+    h = Harness(tmp_path)
+    catalog = h.bundle.backend.get_wham_models
+    catalog.side_effect = PolicyRefusal("catalog reason")
+    try:
+        body = dict(model="gpt-6.3-astra", input="question")
+        for _ in range(2):
+            response = h.post("/v1/responses", body)
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == "cyber_policy"
+        catalog.assert_called_once()
+        assert not h.asb.added
+    finally:
+        h.stop()

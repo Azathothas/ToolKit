@@ -17,7 +17,7 @@ from typing import Any
 
 from .asb import MAX_MODEL_CONTEXT_WINDOW, known_efforts, register_catalog_limits
 from .credits import billing_of
-from .errors import BridgeError, UpstreamForbidden, ValidationError
+from .errors import BridgeError, PolicyRefusal, UpstreamForbidden, ValidationError
 from .model_aliases import project_aliases
 
 # Fallback only when a worker model has no advertised maximum.
@@ -377,7 +377,7 @@ class ModelCatalog:
             if isinstance(res, dict) and isinstance(res.get("models"), list):
                 rows = [m for m in res["models"] if isinstance(m, dict) and m.get("slug")]
                 source = "live" if rows else "none"
-        except UpstreamForbidden:
+        except (PolicyRefusal, UpstreamForbidden):
             raise
         except BridgeError:
             rows = []
