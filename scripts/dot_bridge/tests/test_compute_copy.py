@@ -757,3 +757,26 @@ def test_a_place_is_named_once_and_one_end_is_a_lease(many):
         with pytest.raises(ValidationError):
             many.run(*words)
     assert not many.ran
+
+
+def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
+    import _thread
+
+    began = []
+
+    def transfer(ends, commands, forward, grant, streams, show):
+        began.append(ends[1].path)
+        if len(began) == 4:
+            _thread.interrupt_main()
+        if ends[1].path == "/0":  # Ctrl-C reaches the connection too. That must not count as a break.
+            time.sleep(1)
+            raise copy.TransferError("cut", [255, 255])
+        for _ in range(200):
+            time.sleep(0.05)
+            show({"bytes": 1, "total": 5, "rate": 1})
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    start = time.monotonic()
+    report, code, err = many.run("./src", "one:/0", *(w for n in range(1, 9) for w in ("--to", f"two:/{n}")))
+    assert (report, code) == (None, 130) and time.monotonic() - start < 6
+    assert sorted(began) == ["/0", "/1", "/2", "/3"]

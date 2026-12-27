@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -283,6 +283,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress):
 
 
 SIDE_BY_SIDE = 4
+STOPPED = "stopped at the keyboard"
 
 
 @contextlib.contextmanager
@@ -318,12 +319,14 @@ def routes(manager):
         yield argv, forward
 
 
-def one(ends, argv, forward, streams, show=show_progress, say=None):
+def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
     """One verified copy: (result, 0), (None, 75) after the third break, or an exception."""
     say = say or (lambda text: print(f"compute copy: {text}", file=sys.stderr, flush=True))
     commands = [argv(end) for end in ends]
     remote_pair = all(e.kind != "local" for e in ends)
     for attempt in range(3):
+        if stop is not None and stop.is_set():
+            raise RuntimeError(STOPPED)
         try:
             with pairing(streams) if remote_pair else contextlib.nullcontext() as grant:
                 return transfer(ends, commands, forward, grant, streams, show), 0
@@ -339,7 +342,8 @@ def one(ends, argv, forward, streams, show=show_progress, say=None):
 
 def several(args, pairs, argv, forward):
     """The same source to many places. Each copy ends alone, so one that fails stops nobody."""
-    lock, state = threading.Lock(), {name: {"bytes": 0, "total": 0} for name, _ in pairs}
+    lock, stop = threading.Lock(), threading.Event()
+    state = {name: {"bytes": 0, "total": 0} for name, _ in pairs}
 
     def tell(text):
         print(f"compute copy: {text}", file=sys.stderr, flush=True)
@@ -348,11 +352,13 @@ def several(args, pairs, argv, forward):
         name, ends = item
 
         def show(last):
+            if stop.is_set():  # Each copy ends at its next sign of life. What it has stays for a repeat.
+                raise RuntimeError(STOPPED)
             with lock:
                 state[name] = last
 
         try:
-            found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"))
+            found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop)
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
         except (ValueError, OSError, RuntimeError) as exc:
             result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
@@ -364,10 +370,14 @@ def several(args, pairs, argv, forward):
 
     with ThreadPoolExecutor(max_workers=SIDE_BY_SIDE) as pool:
         try:
-            results = list(pool.map(run, pairs))
+            futures = [pool.submit(run, pair) for pair in pairs]
+            while wait(futures, timeout=0.3).not_done:  # Without a limit Windows would not hear Ctrl-C here.
+                pass
         except KeyboardInterrupt:
+            stop.set()
             pool.shutdown(wait=False, cancel_futures=True)
             raise
+        results = [future.result() for future in futures]
     failed = [r for r in results if r["exit_code"]]
     if failed:
         first, *more = [r["destination"] for r in failed]
