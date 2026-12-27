@@ -40,7 +40,9 @@ def refused(answer):
 
 def ask(manager, lease, verb, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
-    out, code = compute_calls.run(manager, lease, remote_argv(verb, spec), timeout_ms=120_000)
+    out, code = compute_calls.run(
+        manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
+    )
     if "exit_code" not in out:
         return out, code or 1
     if out.get("transport_failure"):

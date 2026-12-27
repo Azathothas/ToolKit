@@ -556,3 +556,14 @@ def test_a_machine_in_other_hands_cannot_write_the_news():
     assert compute_machine.told_jobs(["a"]) == compute_machine.told_jobs(None) == {}
     many = {f"{n:08x}": ["a", 0] for n in range(50)}
     assert len(compute_machine.told_jobs(many)) == 20
+
+
+def test_pc_capture_fits_a_full_binary_page(lease, monkeypatch):
+    payload = json.dumps({"job": ENDED, "output": page(bytes(range(256)) * 256)})
+
+    def run(manager, name, argv, **options):
+        cap = options.get("output_bytes_cap", compute_calls.DEFAULT_OUTPUT_CAP)
+        return {"exit_code": 0, "stdout": payload[:cap]}, 0
+
+    monkeypatch.setattr(compute_calls, "run", run)
+    assert compute_job.ask(lease.manager, "dev", "log", name="build")[0]["output"]["end"] == 65536
