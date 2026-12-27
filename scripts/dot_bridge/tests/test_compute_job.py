@@ -1042,3 +1042,11 @@ def test_wait_timeout_keeps_the_run_seen_during_the_call(lease):
     lease.answers = [[{"watching": JOB["id"]}, {"again": True}]]
     result, _ = compute_job.tool(lease.manager, "dev", "wait", name="build")
     assert result["next"]["arguments"]["id"] == JOB["id"]
+
+
+@pytest.mark.parametrize("action", ["log", "stop"])
+def test_pinned_reply_belongs_to_the_requested_job(lease, action):
+    lease.answers = [{"job": ENDED, "output": page(b"done")} if action == "log" else ENDED]
+    with pytest.raises(BridgeError) as exc:
+        compute_job.tool(lease.manager, "dev", action, name="build", id="eeeeeeee")
+    assert exc.value.code == "job_failed"

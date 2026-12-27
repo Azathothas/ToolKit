@@ -125,6 +125,8 @@ def ask(manager, lease, verb, **spec):
         page_bytes(answer.get("output"))
     else:
         checked_job(answer)
+    if spec.get("id") and (answer["job"] if verb == "log" else answer).get("id") != spec["id"]:
+        invalid()
     return answer, 0
 
 
