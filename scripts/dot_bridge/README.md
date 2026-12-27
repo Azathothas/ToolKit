@@ -2954,12 +2954,12 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
-| `--dir DIR` | `optional` | `Folder on the lease (default: /workspace).` |
+| `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `ARG ...` | `required` | `Use -- before the command and its arguments.` |
 
 ### compute job list
 
-`Show the jobs of one lease, or of every lease of this profile.`
+`Show jobs on one lease or on the running, unreplaced leases of this profile.`
 
 ```sh
 dot_bridge compute job list
@@ -6546,8 +6546,9 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`--pool-slots N`) and
-one second of queuing.
+A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
+those rules break ties after the window estimate. A member with an unknown window comes before one at its
+estimated limit. The default is eight slots per member and one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
 
@@ -7010,11 +7011,11 @@ The keeper checks Linux boot and process identities before reporting a job as ru
 records can lose output and the ability to stop a job by name.
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
-the last 200 logs read. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
+the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
-`/workspace/.dot-bridge-setup/` under its filename. The job name is `setup`.
+`/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
-`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev check` ends
+`dot_bridge compute job list` shows jobs on the selected profile’s running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
@@ -8209,8 +8210,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
-| `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `Private markers suppress another race for matching input or conversation.` |
-| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.` |
+| `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `An exact marker replays the refusal for seven days. Conversation markers suppress another race. Overflow records can return conversation_conflict when the original decision cannot be verified.` |
+| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Byte offsets for the last 200 job logs read on this PC. Concurrent readers update them under D/job-cursors.lock.` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |

@@ -818,12 +818,12 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
-| `--dir DIR` | `optional` | `Folder on the lease (default: /workspace).` |
+| `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `ARG ...` | `required` | `Use -- before the command and its arguments.` |
 
 ### compute job list
 
-`Show the jobs of one lease, or of every lease of this profile.`
+`Show jobs on one lease or on the running, unreplaced leases of this profile.`
 
 ```sh
 dot_bridge compute job list

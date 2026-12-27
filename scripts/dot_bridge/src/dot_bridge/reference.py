@@ -1838,8 +1838,9 @@ Replace local with the exact unbound principal ID. Use a distinct signed-in home
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
 
-Selection prefers the least busy healthy compatible member then least recently used, with eight slots per member by default (`--pool-slots N`) and
-one second of queuing.
+A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
+those rules break ties after the window estimate. A member with an unknown window comes before one at its
+estimated limit. The default is eight slots per member and one second of queuing.
 
 MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
 
@@ -2306,11 +2307,11 @@ The keeper checks Linux boot and process identities before reporting a job as ru
 records can lose output and the ability to stop a job by name.
 
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
-the last 200 logs read. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
+the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
-`/workspace/.dot-bridge-setup/` under its filename. The job name is `setup`.
+`/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
-`dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev check` ends
+`dot_bridge compute job list` shows jobs on the selected profile’s running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that

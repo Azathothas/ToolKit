@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=0843aeae21dba4e6bf108303b06aee6d6bfd080b528874eaf0f63b0b5b12bd29 -->
+<!-- bridge-sha256: PinnedSha256=57a3efab53e6ad74cd75e44cfb61c8e262838b0a6d7eabb7dd3f9827bec5acfa -->
 
 # dot-bridge-operator
 
@@ -2818,8 +2818,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.lock` | `Managed gateway, remote plan and logs` | `gateway` | `Lifecycle serialization` |
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
-| `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `Private markers suppress another race for matching input or conversation.` |
-| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.` |
+| `D/hedge-refusals/{hash}` | `Gateway` | `hedge` | `An exact marker replays the refusal for seven days. Conversation markers suppress another race. Overflow records can return conversation_conflict when the original decision cannot be verified.` |
+| `D/job-cursors.json` | `Workers and cloud` | `compute_job` | `Byte offsets for the last 200 job logs read on this PC. Concurrent readers update them under D/job-cursors.lock.` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |

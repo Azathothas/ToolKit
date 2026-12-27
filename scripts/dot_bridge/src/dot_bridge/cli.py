@@ -811,7 +811,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     job_name = "Name of the job, as compute job list shows it."
     for verb, description in (
         ("start", "Start a command after -- and return at once."),
-        ("list", "Show the jobs of one lease, or of every lease of this profile."),
+        ("list", "Show jobs on one lease or on the running, unreplaced leases of this profile."),
         ("log", "Print the end of the output of a job."),
         ("wait", "Wait until a job ends, and exit with its exit code."),
         ("stop", "End a job and the processes it started."),
@@ -825,7 +825,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
             action.add_argument(
-                "--dir", dest="machine_folder", metavar="DIR", help="Folder on the lease (default: /workspace)."
+                "--dir",
+                dest="machine_folder",
+                metavar="DIR",
+                help="Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.",
             )
             action.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the command and its arguments.")
         elif verb != "list":

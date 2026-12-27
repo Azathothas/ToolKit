@@ -493,3 +493,12 @@ def test_multi_profile_guide_explains_replaying_a_lease_start():
     )[0]
     assert "`request_key` on a new lease" in section
     assert "original outcome" in section and "inspect the named profile" in section
+
+
+def test_job_guide_documents_the_persisted_cursor_and_setup_path():
+    from dot_bridge import registry
+
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf8")
+    assert "job-cursors.lock" in registry.FILES["D/job-cursors.json"].purpose
+    assert "/workspace/.dot-bridge-setup/{sha256}/{filename}" in manual
+    assert "running leases" in manual.split("`dot_bridge compute job list` shows", 1)[1].split(".", 1)[0]

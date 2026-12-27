@@ -308,13 +308,14 @@ FILES = {
         "D/hedge-refusals/{hash}",
         "Gateway",
         "hedge",
-        "Private markers suppress another race for matching input or conversation.",
+        "An exact marker replays the refusal for seven days. Conversation markers suppress another race. "
+        "Overflow records can return conversation_conflict when the original decision cannot be verified.",
     ),
     "D/job-cursors.json": FileFamily(
         "D/job-cursors.json",
         "Workers and cloud",
         "compute_job",
-        "Where the last compute job log of this PC stopped, for the newest 200 jobs. Holds job IDs and byte offsets.",
+        "Byte offsets for the last 200 job logs read on this PC. Concurrent readers update them under D/job-cursors.lock.",
     ),
     "~/.local/state/dot-bridge/jobs/{name}/ on the lease": FileFamily(
         "~/.local/state/dot-bridge/jobs/{name}/ on the lease",
