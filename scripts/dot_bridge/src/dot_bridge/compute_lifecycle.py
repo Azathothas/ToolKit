@@ -1018,14 +1018,14 @@ def projection(home, worker, row):
     from .slot_holders import lease_holds_slot
 
     out = result(home, worker)
+    if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
+        out["holder"] = slot_holder(home, worker, "draft")
     if other_build(row):
         out.update(
             name=alias_of(row["compute"]), condition="other build", reason="lease_from_other_build", next_argv=None
         )
         return out
     out.update(name=alias_of(row["compute"]), condition=compute_machine.condition(row))
-    if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
-        out["holder"] = slot_holder(home, worker, "draft")
     out.update(lease_class="draft", observed_at=utc(time.time()))
     prefix = out["next_argv"][:-1]
     member = row["compute"]

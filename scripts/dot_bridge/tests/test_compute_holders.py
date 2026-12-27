@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from test_fix_f import dots, server, tool  # noqa: F401
 
-from dot_bridge import compute_lifecycle, dot_limits, mcp_compute, owned_compute, status, worker_plane
+from dot_bridge import compute_draft, compute_lifecycle, dot_limits, mcp_compute, owned_compute, status, worker_plane
 from dot_bridge.agents import AgentTeam
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.env_access import Environments, executor_preflight
@@ -123,7 +123,8 @@ def test_worker_uses_public_prefix_only(tmp_path):
     assert key not in str(busy) and "private" not in str(busy)
 
 
-def test_release_pending_requires_same_receipt(tmp_path):
+@pytest.mark.parametrize("schema", [None, compute_draft.SCHEMA, compute_draft.SCHEMA + 1])
+def test_release_pending_requires_same_receipt(tmp_path, schema):
     root = compute_root(tmp_path, None)
     slot = ContainerLock.compute(root, "cfg")
     held = slot.acquire(client="env", worker=HANDLE, session=HANDLE)
@@ -135,13 +136,18 @@ def test_release_pending_requires_same_receipt(tmp_path):
         environment_config_id="cfg",
         compute=dict(reservation=held),
     )
+    if schema is not None:
+        row["compute"]["schema"] = schema
     manager = Environments(tmp_path, None, None)
     manager._save({HANDLE: row})
     for same in (True, False):
         if not same:
             slot._write(slot.path, dict(held, since=0))
         label = dict(handle=HANDLE, kind="draft", profile="current")
-        assert compute_lifecycle.projection(tmp_path, HANDLE, row).get("holder") == (label if same else None)
+        view = compute_lifecycle.projection(tmp_path, HANDLE, row)
+        assert view.get("holder") == (label if same else None)
+        if schema != compute_draft.SCHEMA:
+            assert view["next_argv"] is None
         assert dot_limits.quota(tmp_path).get("holders", []) == ([label] if same else [])
         assert status.status_screen(tmp_path)["managed_compute"].get("holders", []) == ([label] if same else [])
 

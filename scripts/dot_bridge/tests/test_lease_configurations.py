@@ -15,7 +15,7 @@ from filelock import FileLock, Timeout
 from test_cloud_worker_env import ready_config
 from test_fix34_h3b import services as services
 
-from dot_bridge import cli, compute_record, compute_repeat, container_lock
+from dot_bridge import cli, compute_draft, compute_record, compute_repeat, container_lock
 from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_configurations as configurations
@@ -49,7 +49,11 @@ def account(tmp_path, monkeypatch):
         ident = state.names[name]
         container_lock.ContainerLock.compute(root, ident).acquire(client="env", worker=handle, session=handle)
         grant += time.time()
-        state.rows[handle] = {"environment_config_id": ident, "state": "running", "compute": {"grant": grant}}
+        state.rows[handle] = {
+            "environment_config_id": ident,
+            "state": "running",
+            "compute": {"schema": compute_draft.SCHEMA, "grant": grant},
+        }
 
     def start(*, draft, compute_config, compute_request):
         state.starts.append(compute_config)
