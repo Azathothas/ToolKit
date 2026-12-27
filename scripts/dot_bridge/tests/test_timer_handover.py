@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import write_auth_json
 from filelock import FileLock
-from test_saved_ssh_config import Installation, builds  # noqa: F401
+from test_saved_ssh_config import UV_CACHE, Installation, builds  # noqa: F401
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_maintenance as maintenance
@@ -226,6 +226,8 @@ def pc(builds, tmp_path, monkeypatch):  # noqa: F811
     this.command = this.bins / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge")
     for name in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME"):  # So the timer starts its successor as in real use.
         monkeypatch.delenv(name, raising=False)
+    if os.name == "posix" and "UV_CACHE_DIR" not in os.environ:
+        monkeypatch.setenv("UV_CACHE_DIR", str(UV_CACHE))
     monkeypatch.setenv("UV_OFFLINE", "1")
 
     def start():
