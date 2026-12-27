@@ -274,6 +274,7 @@ Collection.artifact = corrupt_bundle
 """
     code, report = machine.save()
     assert code == 1 and report["state"] == "failed"
+    assert "git fsck" in report["detail"] and "Repeat the save" in report["recovery"]
     assert not (machine.dest / "manifest.json").exists()
 
 

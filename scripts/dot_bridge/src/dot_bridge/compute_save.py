@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 from httpx import TransportError
 
 from .owner_only import shared
@@ -262,7 +262,12 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 manifest["omissions"] = omissions
                 data = json.dumps(manifest, sort_keys=True).encode()
                 download(manifest, objects, fetch, deadline)
-                verify_repos(manifest, objects, deadline)
+                try:
+                    verify_repos(manifest, objects, deadline)
+                except subprocess.CalledProcessError as exc:
+                    raise ValueError(
+                        f"Local Git verification failed (exit {exc.returncode}). Check the source repository with git fsck and the Git version on this PC."
+                    ) from exc
                 check_machine(manager, worker, row)
                 seconds(deadline)
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
@@ -324,8 +329,22 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             snapshot_manifest=str(dest / "recipes" / snapshot / "manifest.json"),
             skipped=len(manifest["skipped"]),
         ), 2 if partial else 0
+    except Timeout as exc:
+        return dict(
+            state="failed",
+            detail=f"Could not acquire the save lock: {exc}",
+            handle=lease,
+            recovery="Wait for the operation holding the lock to finish, then repeat the save.",
+        ), 1
     except (BridgeError, OSError, TransportError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-        return dict(state="failed", detail=str(exc), handle=lease), 1
+        recovery = (
+            "Repeat the save after correcting the reported problem. Keep the lease until you have a verified save. "
+            "If verification fails again, copy the needed files with compute copy."
+        )
+        report = dict(state="failed", detail=str(exc), handle=lease, recovery=recovery)
+        if isinstance(exc, BridgeError):
+            report["reason"] = exc.code
+        return report, 1
 
 
 def check_before_discard(manager, worker, row):
@@ -369,7 +388,7 @@ def check_before_discard(manager, worker, row):
     except (BridgeError, TransportError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         if "discard_revision" in row:
             raise BridgeError(
-                "An earlier discard was dispatched. Its outcome is uncertain. No further discard was sent.",
+                f"An earlier discard was dispatched. Its outcome is uncertain. Check dot_bridge compute status {worker} before any further action.",
                 code="saved_discard_unconfirmed",
                 details={"changed_paths": paths},
             ) from exc

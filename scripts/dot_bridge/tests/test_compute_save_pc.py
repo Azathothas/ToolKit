@@ -144,6 +144,7 @@ def test_interrupted_transfer_resumes_from_verified_objects(pc):
     code, receipt = pc.command()
     assert code == 1 and receipt["state"] == "failed"
     assert not (pc.dest / "manifest.json").exists()
+    assert "Repeat the save" in receipt["recovery"] and receipt["reason"] == "environment_unverified"
     first, damaged = payloads
     assert (pc.dest / "objects" / first).is_file()
     assert not (pc.dest / "objects" / damaged).exists()
@@ -184,6 +185,7 @@ def test_two_saves_to_one_folder(pc):
             assert entered.wait(20)
             code, receipt = pc.command()
             assert code == 1 and receipt["state"] == "failed"
+            assert "lock" in receipt["detail"] and "Wait" in receipt["recovery"]
         finally:
             release.set()
         winner, code = first.result(timeout=20)
@@ -339,6 +341,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
     elif outcome == "prior_discard":
         assert events == ["recheck"] and code == 1, receipt
         assert receipt["reason"] == "saved_discard_unconfirmed" and receipt["changed_paths"] == changed
+        assert f"compute status {HANDLE}" in receipt["detail"]
         assert pc.manager.record(HANDLE)["compute"]["saved_source"] == guard
     else:
         assert events == ["recheck"] and code == 1, receipt
