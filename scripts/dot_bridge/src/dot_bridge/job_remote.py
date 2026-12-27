@@ -294,7 +294,7 @@ def start(spec):
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
         raise Refused("invalid_command", "Name the program and its arguments after --.")
     workspace = Path("/workspace")
-    place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser()
+    place = Path(spec.get("dir") or (workspace if workspace.is_dir() else Path.home())).expanduser().resolve()
     if not place.is_dir():
         raise Refused("no_such_folder", f"This machine has no folder {str(place)!r}.")
     with alone(root) as lock:

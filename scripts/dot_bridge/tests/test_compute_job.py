@@ -595,3 +595,9 @@ def test_starter_killed_between_forks_does_not_lose_job(machine):
     machine.change = ()
     assert machine.ended("keep").get("exit_code") == 9
     assert machine.sh("true")["id"]
+
+
+@LINUX
+def test_relative_working_directory_survives_detach(machine):
+    machine.sh("pwd", dir=".")
+    assert machine.text("job-1").strip() == os.getcwd()
