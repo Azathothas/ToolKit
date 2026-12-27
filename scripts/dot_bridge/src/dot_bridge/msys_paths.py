@@ -185,13 +185,17 @@ def convert_argv(
     return out
 
 
+def in_git_bash():
+    return bool(bridge_env.get("MSYSTEM"))
+
+
 def maybe_convert(argv: list[str], build_parser: Callable[[], argparse.ArgumentParser]) -> list[str]:
     """Convert when the launcher marked a Git Bash run on Windows; the markers never reach a child."""
     marked = bridge_env.pop(MARKER_ENV, None) == "1"
     cygpath_exe = bridge_env.pop(CYGPATH_ENV, None)
     if os.name != "nt":
         return argv
-    if not marked and bridge_env.get("MSYSTEM"):
+    if not marked and in_git_bash():
         cygpath_exe = shutil.which("cygpath")
         marked = bool(cygpath_exe)
     if not marked:

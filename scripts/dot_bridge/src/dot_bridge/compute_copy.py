@@ -20,8 +20,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import compute_keys, compute_session
-from .compute_session import command_text
 from .errors import ValidationError
+from .msys_paths import in_git_bash
 from .rendezvous import rdvlib
 
 # Anonymous zip on Linux. The fd closes on exit, including SIGKILL. SSH stdin
@@ -338,6 +338,14 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
                 return None, 75
             say("connection lost, reconnecting")
             time.sleep(1 + attempt)
+
+
+def command_text(words):
+    if os.name == "nt" and not in_git_bash():
+        from .remote_mcp import _ps_quote
+
+        return "& " + " ".join(map(_ps_quote, words))
+    return shlex.join(words)
 
 
 def several(args, pairs, argv, forward):

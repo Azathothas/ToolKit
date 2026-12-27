@@ -745,7 +745,9 @@ def test_one_that_fails_stops_nobody_and_the_command_for_the_rest_is_named(many)
     assert (report, code) == (None, 1) and many.ran.count("/cut") == 3 and many.ran.count("/ok") == 2
     assert "two:/full: FAILED: No space left" in err and "2 of 4 are complete" in err
     last = err.strip().splitlines()[-1]
-    assert last.endswith(copy.command_text(["compute", "copy", "lease:/a b", "two:/full", "--to", "three:/cut"]))
+    assert last.endswith(
+        copy.command_text(["dot_bridge", "compute", "copy", "lease:/a b", "two:/full", "--to", "three:/cut"])
+    )
     many.fate = {"/cut": "breaks"}
     assert many.run("lease:/a", "one:/ok", "--to", "three:/cut")[1] == 75  # Only broken connections: a repeat can help.
 
@@ -780,3 +782,20 @@ def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
     report, code, err = many.run("./src", "one:/0", *(w for n in range(1, 9) for w in ("--to", f"two:/{n}")))
     assert (report, code) == (None, 130) and time.monotonic() - start < 6
     assert sorted(began) == ["/0", "/1", "/2", "/3"]
+
+
+def test_copy_retry_quotes_shell_arguments(monkeypatch):
+    import shlex
+    import shutil
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("MSYSTEM", raising=False)
+    words = ["dot_bridge", "compute", "copy", "./file's $name", 'lease:/both "quotes"']
+    monkeypatch.setattr(copy, "os", SimpleNamespace(name="nt", environ={}))
+    assert copy.command_text(words) == """& 'dot_bridge' 'compute' 'copy' './file''s $name' 'lease:/both "quotes"'"""
+    if shell := shutil.which("pwsh"):
+        probe = [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))", *words]
+        output = subprocess.check_output([shell, "-NoProfile", "-NonInteractive", "-Command", copy.command_text(probe)])
+        assert json.loads(output) == words
+    monkeypatch.setattr(copy, "os", SimpleNamespace(name="posix", environ={}))
+    assert shlex.split(copy.command_text(words)) == words
