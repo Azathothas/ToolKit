@@ -176,8 +176,8 @@ def scope(session, principal="client"):
     return json.dumps([principal, session])
 
 
-def call(dispatcher, name, *, http=False, scope="", **arguments):
-    packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+def call(dispatcher, tool_name, *, http=False, scope="", **arguments):
+    packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}}
     if http:
         reply = dispatcher.handle_message(
             packet, profile_override=dispatcher.profile_ctx, http_client=("client", "1"), scope=scope

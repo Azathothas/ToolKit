@@ -373,7 +373,7 @@ def test_named_compute_creation_is_serialized_across_entries(tmp_path, monkeypat
         with ThreadPoolExecutor(1) as pool:
             creating = pool.submit(call, first, "compute_up", profile="p0", name="build")
             try:
-                assert entered.wait(5)
+                assert entered.wait(5), creating.result(timeout=1)
                 result, failed = call(second, "compute_up", profile="p1", name="build.dbr")
                 assert failed and result["code"] == "busy"
             finally:
