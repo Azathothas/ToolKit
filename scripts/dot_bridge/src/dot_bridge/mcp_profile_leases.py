@@ -7,7 +7,9 @@ from concurrent.futures import CancelledError
 from dataclasses import replace
 from pathlib import Path
 
-from . import compute_configurations, compute_session, dot_limits
+from filelock import Timeout
+
+from . import agent_spec, compute_configurations, compute_session, dot_limits
 from .auth import load_auth_file
 from .cloud_worker_env import _pending_record, compute_config_name, worker_config_name
 from .container_lock import ContainerLock, compute_root
@@ -64,9 +66,9 @@ def _find(profile, value, *, worker=False):
         if manager.record(name) is not None or (manager.path.parent / "released" / name).is_file():
             return name
     elif not worker:
-        return compute_session.guest_aliases(manager.records(errors={})).get(name)
+        return compute_session.guest_aliases(manager.records()).get(name)
     else:
-        for row in _records(home, "*.json"):
+        for row in _records(home, "*.json", strict=True):
             if row["name"] == value:
                 return value
             for helper in row.get("helpers") or ():
@@ -77,14 +79,16 @@ def _find(profile, value, *, worker=False):
 
 
 def _resolve(router, value, *, worker=False, required=True):
-    matches = {}
-    unreadable = []
-    for label, profile in router.profiles.items():
+    def inspect(label):
         try:
-            if handle := _find(profile, value, worker=worker):
-                matches[label] = handle
-        except (BridgeError, KeyError, ValueError, TypeError, OSError):
-            unreadable.append(label)
+            return _find(router.profiles[label], value, worker=worker)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise BridgeError("Invalid ownership record.", code="invalid_registry") from exc
+
+    found, unreadable = router._sample(
+        router.profiles, "lease owners", inspect, concurrency=agent_spec.MAX_RUNNING_WORKERS
+    )
+    matches = {label: found[label] for label in router.profiles if found.get(label)}
     if len(matches) > 1:
         raise ValidationError(f"{value!r} exists on {', '.join(matches)}. Supply profile.")
     if unreadable:
@@ -114,15 +118,17 @@ def _on_profile(router, label, args, ctx, handler):
 
 
 def _inventory(router, args, ctx, handler):
-    resources, summaries, errors = [], {}, {}
-    for label in router.profiles:
+    def inventory(label):
         if ctx.cancel_event.is_set():
             raise CancelledError
-        try:
-            part = _on_profile(router, label, args, replace(ctx), handler)
-        except (BridgeError, OSError) as exc:
-            errors[label] = getattr(exc, "code", "unavailable")
+        return _on_profile(router, label, args, replace(ctx), handler)
+
+    parts, errors = router._sample(router.profiles, "compute_list", inventory)
+    resources, summaries = [], {}
+    for label in router.profiles:
+        if label not in parts:
             continue
+        part = parts[label]
         resources.extend(part.pop("resources", []))
         summaries[label] = part
     complete = not errors and not any(p.get("exit_code") for p in summaries.values())
@@ -150,16 +156,39 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
 
     router = dispatcher.router
     last = None
-    remaining = {}
-    for label in labels or router.profiles:
+    labels = labels or router.profiles
+    kind = (tool, args.get("compute_configuration"), bool(args.get("draft")))
+
+    def inspect(label):
         home = router.profiles[label].codex_home
-        if not (home / "auth.json").is_file():
-            continue
         try:
-            remaining[label] = capacity(home, tool, args)
+            if not (home / "auth.json").is_file():
+                return "signed out"
+            load_auth_file(home)
+            if revoked_sign_in(home) or dot_limits.blocked(dot_limits.member_evidence(home)):
+                return "signed out"
+            lock = Environments(home, None, None).lock
+            if Path(lock.lock_file).is_file():
+                with lock.acquire(timeout=0):
+                    pass
+            return capacity(home, tool, args)
+        except Timeout:
+            return "busy"
         except (BridgeError, OSError, AttributeError, KeyError, ValueError, TypeError):
-            continue
-    if not remaining:
+            return "signed out"
+
+    def verify(label):
+        profile = router.profiles[label]
+        try:
+            manager = environments(dispatcher, replace(ctx, profile_ctx=profile))
+            return capacity(profile.codex_home, tool, args, manager=manager) != 0
+        except (BridgeError, OSError, AttributeError, KeyError, ValueError, TypeError):
+            return False
+
+    observed, incomplete = router.sample_capacity(labels, ("lease", kind), inspect)
+    incomplete |= "busy" in observed.values()
+    remaining = {label: value for label, value in observed.items() if value not in ("signed out", "busy")}
+    if not remaining and not incomplete:
         raise SignInMissing("No selected profile has a readable configuration and sign-in.")
 
     while remaining:
@@ -179,23 +208,38 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
                     router.last_used[label],
                 )
 
-            label = min(remaining, key=rank)
+            ordered = sorted(remaining, key=rank)
+            label = ordered[0]
+            if len(ordered) == 1:
+                reason = "only responding profile" if incomplete else "only candidate"
+            else:
+                reasons = (
+                    "available configuration",
+                    "published configuration",
+                    "fewer starts in progress",
+                    "more free configurations",
+                    "longest idle",
+                )
+                reason = next(
+                    (why for a, b, why in zip(rank(label), rank(ordered[1]), reasons) if a != b), "profile order"
+                )
             del remaining[label]
             router.starting[label] += 1
             router.last_used[label] = time.monotonic_ns()
         try:
-            profile = router.profiles[label]
-            home = profile.codex_home
             try:
-                load_auth_file(home)
-                if revoked_sign_in(home) or dot_limits.blocked(dot_limits.member_evidence(home)):
-                    continue
-                manager = environments(dispatcher, replace(ctx, profile_ctx=profile))
-                if capacity(home, tool, args, manager=manager) == 0:
-                    continue
-            except (BridgeError, OSError, AttributeError, KeyError, ValueError, TypeError):
+                checked, _ = router.sample_capacity([label], ("verify lease", kind), verify)
+            except BridgeError as exc:
+                if exc.code != "busy":
+                    raise
+                incomplete = True
                 continue
+            if not checked[label]:
+                continue
+            if ctx.cancel_event.is_set():
+                raise CancelledError
             result = _on_profile(router, label, args, ctx, handler)
+            result["profile_reason"] = reason
             safe = (
                 result.get("state") == "refused" and not result.get("handle") and result.pop("before_dispatch", False)
             )
@@ -209,6 +253,8 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
         finally:
             with router.lock:
                 router.starting[label] -= 1
+    if incomplete and last is None:
+        raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
     if last is not None:
         if isinstance(last, BridgeError):
             raise last

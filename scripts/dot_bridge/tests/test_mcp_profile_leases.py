@@ -385,3 +385,68 @@ def test_named_compute_creation_is_serialized_across_entries(tmp_path, monkeypat
     finally:
         first.close()
         second.close()
+
+
+def test_slow_home_allows_partial_inventory_but_blocks_ambiguous_mutations(tmp_path, monkeypatch):
+    from threading import Event
+    from dot_bridge import compute_calls, mcp_profile_leases, mcp_profiles
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    release = Event()
+    monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.1)
+
+    def inventory(manager, *, offline):
+        if manager.home.name == "p0":
+            release.wait(5)
+        return {"resources": [{"kind": "configuration", "name": "available"}]}, 0
+
+    def find(profile, value, **kwargs):
+        if profile.name == "p0":
+            release.wait(5)
+        return HANDLE
+
+    monkeypatch.setattr(compute_calls, "inventory", inventory)
+    monkeypatch.setattr(mcp_profile_leases, "_find", find)
+    try:
+        report, _ = call(server, "compute_list", offline=True)
+        assert report["profile_errors"] == {"p0": "busy"} and report["resources"][0]["profile"] == "p1"
+        result, failed = call(server, "env_stop", worker=HANDLE)
+        assert failed and "Cannot check the registry on p0" in result["error"]
+    finally:
+        release.set()
+        server.close()
+
+
+def test_slow_verified_capacity_cannot_block_a_lease_start(tmp_path, monkeypatch):
+    from threading import Event
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls, mcp_profile_leases, mcp_profiles
+    from test_mcp_compute import call
+
+    server, _ = multi(tmp_path, 2, tool_set="compute")
+    release = Event()
+    for profile in server.profiles.values():
+        write_auth_json(profile.codex_home, user_id=profile.name)
+
+    def capacity(home, tool, args, *, manager=None):
+        if home.name == "p0" and manager:
+            release.wait(5)
+        return 1
+
+    monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.15)
+    monkeypatch.setattr(mcp_profile_leases, "capacity", capacity)
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home.name)
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", start)
+    try:
+        report, failed = call(server, "compute_up")
+        assert not failed and report["profile"] == "p1" and attempts == ["p1"]
+        assert report["profile_reason"] == "only responding profile"
+    finally:
+        release.set()
+        server.close()

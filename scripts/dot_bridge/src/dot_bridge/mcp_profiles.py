@@ -291,11 +291,18 @@ class ProfileRouter:
 
     def _capacity(self, candidates, args, ctx):
         managed = args.get("environment") == "managed"
+        observed, incomplete = self.sample_capacity(
+            candidates, ("worker", managed), lambda label: self.observation(self.profiles[label], ctx, managed)
+        )
+        return list(observed.values()), incomplete
+
+    def sample_capacity(self, candidates, kind, inspect):
+        """Share identical in-flight observations. Limit outstanding reads per home."""
         reads = {}
 
-        def read(key, future):
+        def read(label, key, future):
             try:
-                future.set_result(self.observation(self.profiles[key[0]], ctx, managed))
+                future.set_result(inspect(label))
             except Exception as exc:
                 future.set_exception(exc)
             finally:
@@ -303,17 +310,19 @@ class ProfileRouter:
                     del self.capacity_reads[key]
 
         with self.read_lock:
-            for name in candidates:
-                key = (name, managed)
+            for label in candidates:
+                key = (label, kind)
                 future = self.capacity_reads.get(key)
                 if future is None:
+                    if sum(home == label for home, _ in self.capacity_reads) >= agent_spec.MAX_RUNNING_WORKERS:
+                        continue
                     self.capacity_reads[key] = future = Future()
-                    threading.Thread(target=copy_context().run, args=(read, key, future), daemon=True).start()
-                reads[name] = future
-        done, pending = wait(reads.values(), timeout=PROFILE_READ_SECONDS)
+                    threading.Thread(target=copy_context().run, args=(read, label, key, future), daemon=True).start()
+                reads[label] = future
+        done, _ = wait(reads.values(), timeout=PROFILE_READ_SECONDS)
         if not done:
             raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
-        return [future.result() for future in reads.values() if future in done], bool(pending)
+        return {label: f.result() for label, f in reads.items() if f in done}, len(done) < len(candidates)
 
     def _choose(self, candidates, args, ctx, capacity=None):
         managed = args.get("environment") == "managed"
