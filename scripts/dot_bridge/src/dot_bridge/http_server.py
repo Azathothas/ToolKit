@@ -3088,8 +3088,10 @@ def create_http_server(
             try:
                 row_sets = [state.catalog.rows(bundle.backend, pctx.codex_home, ver)[0] for ver in candidates]
             except PolicyRefusal as exc:
-                # Catalog validation runs before a worker attempt exists. Its profile owns this decision.
-                if not exc.replayed:
+                # Concurrent callers share the catalog decision. Each request retains its marker.
+                if exc.replayed:
+                    self._refusals.remember()
+                else:
                     self._record_ledger(
                         pctx,
                         bundle,

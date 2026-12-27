@@ -459,3 +459,55 @@ def test_keyed_retry_waiting_for_catalog_refusal(tmp_path, monkeypatch):
         assert not h.asb.added
     finally:
         h.stop()
+
+
+def test_concurrent_token_counts_share_one_refused_catalog_check(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from provider_harness import Harness
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
+    from dot_bridge.errors import PolicyRefusal
+
+    h = Harness(tmp_path)
+    h.bundle.ledger = AnalyticsLedger(h.home)
+    fetching, joined = Event(), Event()
+    catalog = h.bundle.backend.get_wham_models
+
+    def refuse(**kwargs):
+        fetching.set()
+        assert joined.wait(5)
+        raise PolicyRefusal("catalog reason")
+
+    def count(text):
+        return h.post(
+            "/v1/messages/count_tokens",
+            dict(model="gpt-6.3-astra", messages=[dict(role="user", content=text)]),
+            {"anthropic-version": "2023-06-01"},
+        )
+
+    catalog.side_effect = refuse
+    try:
+        with ThreadPoolExecutor(2) as clients:
+            first = clients.submit(count, "first")
+            assert fetching.wait(5)
+            flight = next(iter(h.server.state.catalog._inflight.values()))
+            wait = flight.wait
+
+            def wait_for_catalog(timeout):
+                joined.set()
+                return wait(timeout)
+
+            monkeypatch.setattr(flight, "wait", wait_for_catalog)
+            second = clients.submit(count, "second")
+            for pending in (first, second):
+                reply = pending.result(10)
+                assert reply.status_code == 400 and "catalog reason" in reply.json()["error"]["message"]
+        h.restart()
+        for text in ("first", "second"):
+            assert count(text).json()["error"]["code"] == "cyber_policy"
+        catalog.assert_called_once()
+        assert not h.asb.added
+        assert snapshot(h.home)["policy_refusals"]["count"] == 1
+    finally:
+        h.stop()

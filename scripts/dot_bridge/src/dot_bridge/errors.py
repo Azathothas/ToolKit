@@ -611,6 +611,7 @@ class PolicyRefusal(AsbRpcError):
 
     def __init__(self, reason="", *, replayed=False, **rpc):
         self.replayed = replayed
+        self.service_reason = reason
         message = self.message + (" Service reason: " + reason if reason else "")
         super().__init__(message, details={"outcome": "refused", "retry_safe": False, "retryable": False}, **rpc)
 

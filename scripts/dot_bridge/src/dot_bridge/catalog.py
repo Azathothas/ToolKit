@@ -231,6 +231,10 @@ def max_alias_row(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+class _CatalogFetch(threading.Event):
+    refusal_reason: str | None = None
+
+
 class ModelCatalog:
     """Per-profile cache of catalog rows. A failed live fetch falls back to the local cache file."""
 
@@ -249,7 +253,7 @@ class ModelCatalog:
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str], tuple[float, list[dict[str, Any]], str]] = {}
         # Single flight: one fetch per (home, client_version); concurrent callers wait for it.
-        self._inflight: dict[tuple[str, str], threading.Event] = {}
+        self._inflight: dict[tuple[str, str], _CatalogFetch] = {}
         self._started = {}
         self.fetches = 0
         # Called with the home after every live fetch, outside the lock (the gateway keeps the
@@ -310,7 +314,7 @@ class ModelCatalog:
                     owner = False
                 elif waiter is None:
                     self._started[key] = now
-                    waiter = threading.Event()
+                    waiter = _CatalogFetch()
                     self._inflight[key] = waiter
                     owner = True
                 else:
@@ -336,6 +340,8 @@ class ModelCatalog:
             if not waiter.wait(CATALOG_FETCH_WAIT_S):
                 # The other fetch hangs; fetching again would only pile onto the same slow backend.
                 raise BridgeError("The model catalog fetch is still running; retry shortly.", code="catalog_busy")
+            if waiter.refusal_reason is not None:
+                raise PolicyRefusal(waiter.refusal_reason, replayed=True)
 
     def _refresh(
         self,
@@ -343,13 +349,16 @@ class ModelCatalog:
         home: Path,
         client_version: str | None,
         key: tuple[str, str],
-        done: threading.Event,
+        done: _CatalogFetch,
     ) -> tuple[list[dict[str, Any]], str]:
         try:
             from .recovery import track
 
             with track(home, "catalog_refresh"):
                 return self._fetch(backend, home, client_version, key, done)
+        except PolicyRefusal as exc:
+            done.refusal_reason = exc.service_reason
+            raise
         finally:
             self._finish(key, done)
 
