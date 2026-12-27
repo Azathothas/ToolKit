@@ -2193,8 +2193,10 @@ The job starts in `/workspace` if that folder exists. Choose another one with `-
 `dot_bridge compute job list` shows the jobs of every lease of the profile. `dot_bridge compute job stop dev job-1` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
-A job ends with its first process. If the machine restarts, the job does not start again and is called lost. The
-machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that ended.
+A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
+stays with `systemctl`, `docker run -d` or `setsid program > server.log 2>&1 &`. If the machine restarts, the job does not
+start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
+ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
 ### Copy a file or directory
 

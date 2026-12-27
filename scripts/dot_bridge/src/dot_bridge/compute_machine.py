@@ -80,7 +80,7 @@ for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
     try:
         meta=json.loads(one.read_text()); end=one.with_name("end.json"); keeper=text("/proc/%d/stat"%meta["keeper"]).rpartition(")")[2].split()
         lives=meta["boot"]==boot and len(keeper)>19 and keeper[0]!="Z" and keeper[19]==meta["keeper_birth"]
-        done=json.loads(end.read_text()) if end.exists() else None
+        done=json.loads(text(end).strip() or "null")
         state="running" if lives and done is None else "lost" if done is None else "stopped" if done.get("stopped") else done["exit_code"]
         jobs[meta["id"]]=[meta["started"],meta["name"],state]
     except (OSError,ValueError,KeyError,TypeError): continue

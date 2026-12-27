@@ -26,6 +26,7 @@ READ_BYTES = 64 << 10
 KEPT_JOBS = 50
 STOP_S = 10
 BEAT_S = 15  # A quiet connection still says that it lives.
+END_BYTES = 512  # The end of a job has its place on the disk from the start: a full disk must not cost the exit code.
 SUBREAPER = 36  # PR_SET_CHILD_SUBREAPER of prctl.
 
 
@@ -71,6 +72,16 @@ def load(path):
         return {}
 
 
+def write_end(job, end):
+    data = json.dumps(end).encode().ljust(END_BYTES)
+    try:
+        with open(job / "end.json", "r+b", buffering=0) as stream:
+            stream.write(data)
+            os.fsync(stream.fileno())
+    except OSError:
+        put(job / "end.json", end)
+
+
 def boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
@@ -91,7 +102,10 @@ def runs(pid, born):
 def state(job):
     """What is known about a job. "running" needs a live keeper, and "ended" needs the exit code that it wrote."""
     meta = load(job / "job.json")
-    if not meta:
+    if (
+        not {"boot", "keeper", "keeper_birth", "pid", "pid_birth", "name", "id", "argv", "dir", "started"}
+        <= meta.keys()
+    ):
         return None
     alive = meta["boot"] == boot() and runs(meta["keeper"], meta["keeper_birth"])
     end = load(job / "end.json")  # After the look at the keeper: it writes this last.
@@ -106,12 +120,18 @@ def state(job):
     return {**out, "state": "lost", "reason": reason, **left}
 
 
-def find(root, name):
+def find(root, name, job_id=None):
+    """The folder and the state of a job. With `job_id` that run, also after a new one took over its name."""
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
         raise Refused("invalid_name", "A job name has letters, digits, - and _, at most 48.")
     job = root / name
     if not (found := state(job)):
         raise Refused("no_such_job", f"This machine has no job {name!r}.")
+    if job_id and found["id"] != job_id:
+        for older in root.glob(f"{name}.*"):
+            if (found := state(older)) and found["id"] == job_id:
+                return older, found
+        raise Refused("another_run", f"Another job runs under the name {name!r} now, and the older one is gone.")
     return job, found
 
 
@@ -125,7 +145,7 @@ def parts(job):
 
 class Log:
     def __init__(self, job):
-        self.job, self.at, self.size = job, 0, 0
+        self.job, self.at, self.size, self.lost = job, 0, 0, 0
         self.open()
 
     def open(self):
@@ -142,8 +162,9 @@ class Log:
             piece = data[: PART_BYTES - self.size]
             try:
                 done = os.write(self.fd, piece)
-            except OSError:
-                done = len(piece)  # A full disk costs output, never the job.
+            except OSError:  # A full disk costs output, never the job. What is not written gets no number either.
+                self.lost, data = self.lost + len(piece), data[len(piece) :]
+                continue
             self.at, self.size, data = self.at + done, self.size + done, data[done:]
 
 
@@ -216,6 +237,7 @@ def keep(job, meta, ready):
     os.close(sink)
     meta.update(pid=child.pid, pid_birth=birth(child.pid), keeper=os.getpid(), keeper_birth=birth(os.getpid()))
     try:
+        (job / "end.json").write_bytes(b" " * END_BYTES)
         put(job / "job.json", meta)
     except OSError as exc:  # A job without a record would run unseen.
         group(child.pid, signal.SIGKILL)
@@ -255,9 +277,11 @@ def keep(job, meta, ready):
     end = {"exit_code": code if code >= 0 else 128 - code, "ended": time.time(), "bytes": log.at}
     if code < 0:
         end["signal"] = -code
+    if log.lost:
+        end["output_lost"] = log.lost
     if (job / "stop").exists():
         end["stopped"] = True
-    put(job / "end.json", end)
+    write_end(job, end)
 
 
 def start(spec):
@@ -324,7 +348,8 @@ def stop(spec):
     meta = load(job / "job.json")
     if found["state"] != "running" and not found.get("still_runs"):
         return {**found, "already": True}
-    (job / "stop").touch(mode=0o600)
+    with suppress(OSError):  # A full disk must not keep a job alive. Then its end says exit 143 and not stopped.
+        (job / "stop").touch(mode=0o600)
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
         if runs(meta["pid"], meta["pid_birth"]):
             group(meta["pid"], number)
@@ -344,13 +369,15 @@ def say(value):
 
 def follow(spec):
     """One line for each new piece of output, a beat while nothing comes, and the state at the end."""
-    job, found = find(folder(), spec.get("name"))
-    if spec.get("id") and spec["id"] != found["id"]:
-        raise Refused("another_run", "Another job runs under this name now.")
+    root = folder()
+    job, found = find(root, spec.get("name"), spec.get("id"))
+    run = found["id"]
     at, quiet = spec.get("since"), time.monotonic()
     until = time.monotonic() + spec.get("for_s", 3000)
     while True:
         found = state(job)  # Before the read, so that nothing is missed when the job just ended.
+        if not found or found["id"] != run:  # It ended, and a new job took over its name in the same moment.
+            job, found = find(root, spec["name"], run)
         if spec.get("output", True):
             page = read(job, at)
             if page["data"] or page["dropped"]:
@@ -386,8 +413,10 @@ def main():
             say({"start": start, "list": listing, "log": page, "stop": stop}[verb](spec))
     except Refused as exc:
         say({"error": str(exc), "code": exc.code})
-    except BrokenPipeError:
-        os._exit(0)
+    except OSError as exc:
+        if isinstance(exc, BrokenPipeError):
+            os._exit(0)
+        say({"error": f"The machine could not do it: {exc.strerror or exc}.", "code": "machine_error"})
 
 
 if __name__ == "__main__":

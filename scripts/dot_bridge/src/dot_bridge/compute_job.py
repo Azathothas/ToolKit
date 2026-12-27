@@ -155,7 +155,8 @@ def verdict(job, now=None):
     if job["state"] == "stopped":
         return f"stopped after {after}"
     by = f" (signal {job['signal']})" if job.get("signal") else ""
-    return f"ended with exit {job['exit_code']}{by} after {after}"
+    lost = f", but {job['output_lost']} bytes of its output found no room on the disk" if job.get("output_lost") else ""
+    return f"ended with exit {job['exit_code']}{by} after {after}{lost}"
 
 
 def table(machines):

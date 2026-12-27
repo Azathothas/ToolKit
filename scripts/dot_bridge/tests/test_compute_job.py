@@ -121,8 +121,8 @@ def test_a_running_name_is_refused_and_an_ended_one_keeps_its_output(machine):
     machine.ended("build")
     assert machine.text("build") == "third\n" and machine.text("build.2") == "second\n"
     assert machine.state("build.2")["id"] == first["id"] and machine.state("build.1")["state"] == "stopped"
-    other = machine("follow", name="build", id=first["id"])
-    assert other[0]["code"] == "another_run"
+    older = machine("follow", name="build", id=first["id"])
+    assert older[-1]["job"]["id"] == first["id"] and older[-1]["job"]["name"] == "build"
 
 
 @LINUX
@@ -185,6 +185,44 @@ def test_follow_goes_on_at_the_byte_where_the_last_connection_stopped(machine):
     assert b"".join(base64.b64decode(p["data"]) for p in said) == b"".join(b"line %d\n" % n for n in range(1, 9))
     assert rest[-1]["job"]["exit_code"] == 3
     assert [set(line) for line in machine("follow", name="slow", output=False)] == [{"job"}]
+
+
+@LINUX
+def test_a_full_disk_costs_output_and_neither_the_exit_code_nor_the_rest_of_the_log(machine):
+    full = 'def full():\n    if (Path.home() / "full").exists():\n        raise OSError(28, "No space left")\n\n\n'
+    machine.change = [
+        ("class Log:", full + "class Log:"),
+        ("done = os.write(self.fd, piece)", "done = full() or os.write(self.fd, piece)"),
+        ("    stage = path.with_name(", "    full()\n    stage = path.with_name("),
+    ]
+    script = "echo one; sleep .4; touch $HOME/full; echo two; sleep .4; rm $HOME/full; echo three; sleep .4; "
+    machine.sh(script + "touch $HOME/full; exit 4", name="disk")
+    lines = machine("follow", name="disk", since=0)
+    assert b"".join(base64.b64decode(p["output"]["data"]) for p in lines if "output" in p) == b"one\nthree\n"
+    assert (lines[-1]["job"]["state"], lines[-1]["job"]["exit_code"], lines[-1]["job"]["output_lost"]) == (
+        "ended",
+        4,
+        4,
+    )
+    assert machine("start", argv=["true"], name="more")["code"] in ("not_started", "machine_error")
+    (machine.home / "full").unlink()
+    until(lambda: not machine.left())
+
+
+@LINUX
+def test_a_watcher_stays_with_its_run_when_the_name_is_used_again(machine):
+    first = machine.sh("sleep 1; echo old; exit 5", name="x")
+    machine.change = [("        time.sleep(0.25)\n", "        time.sleep(2)\n")]  # It misses the moment of the change.
+    argv = machine.argv("follow", {"name": "x", "since": 0, "id": first["id"]})
+    with subprocess.Popen(argv, env=machine.env, stdout=subprocess.PIPE) as watcher:
+        machine.ended("x")
+        second = machine.sh("echo new; sleep 30", name="x")
+        said = [json.loads(line) for line in watcher.stdout.read().splitlines()]
+    assert second["id"] != first["id"] == said[-1]["job"]["id"] and said[-1]["job"]["exit_code"] == 5
+    assert b"".join(base64.b64decode(p["output"]["data"]) for p in said if "output" in p) == b"old\n"
+    machine.change = ()
+    assert machine("follow", name="x", id=first["id"])[-1]["job"]["exit_code"] == 5
+    assert machine("follow", name="x", id="none")[0]["code"] == "another_run"
 
 
 @LINUX
