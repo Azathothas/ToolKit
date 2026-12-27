@@ -356,15 +356,17 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
                 stop.wait(1 + attempt)
 
 
-def command_text(words):
-    if os.name == "nt" and not in_git_bash():
+def command_text(words, *, powershell=None):
+    if powershell is None:
+        powershell = os.name == "nt" and not in_git_bash()
+    if powershell:
         from .remote_mcp import _ps_quote
 
         return "& " + " ".join(map(_ps_quote, words))
     return shlex.join(words)
 
 
-def retry_command(args, failed):
+def retry_words(args, failed):
     first, *more = [r["destination"] for r in failed]
     words = ["dot_bridge"]
     for flag, attr in (("--profile", "profile"), ("--config", "cg_config"), ("--codex-home", "codex_home")):
@@ -379,7 +381,7 @@ def retry_command(args, failed):
         words.extend(["--streams", str(args.streams)])
     if args.as_json:
         words.append("--json")
-    return command_text(words)
+    return words
 
 
 def several(args, pairs, argv, forward):
@@ -426,8 +428,13 @@ def several(args, pairs, argv, forward):
             results = [future.result() for future in futures]
     failed = [r for r in results if r["exit_code"]]
     if failed:
+        words = retry_words(args, failed)
+        powershell = os.name == "nt" and not in_git_bash()
+        if any(not re.fullmatch(r"[A-Za-z0-9_./:=+-]+", word) for word in words):
+            other = "sh" if powershell else "PowerShell"
+            tell(f"For {other}: {command_text(words, powershell=not powershell)}")
         tell(
-            f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {retry_command(args, failed)}"
+            f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words, powershell=powershell)}"
         )
     code = 0 if not failed else 75 if all(r["exit_code"] == 75 for r in failed) else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code

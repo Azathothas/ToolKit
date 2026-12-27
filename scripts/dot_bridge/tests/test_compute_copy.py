@@ -888,3 +888,13 @@ def test_refused_remote_route_keeps_other_copy_results(many, monkeypatch):
     assert err.rstrip().endswith(
         copy.command_text(["dot_bridge", "compute", "copy", "lease:/data", "second:/remote", "--json"])
     )
+
+
+def test_retry_for_a_quoted_name_also_names_the_other_shell(many):
+    many.fate = {"/bad": "full"}
+    _, code, err = many.run("./it's a file", "lease:/ok", "--to", "lease:/bad")
+    assert code == 1
+    if os.name == "nt" and not copy.in_git_bash():
+        assert "For sh: dot_bridge compute copy " in err
+    else:
+        assert "For PowerShell: & 'dot_bridge' 'compute' 'copy' './it''s a file' 'lease:/bad'" in err
