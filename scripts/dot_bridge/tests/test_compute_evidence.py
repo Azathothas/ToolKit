@@ -236,6 +236,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
     schedule = (path, restart, first, *others)
     expected = Expected()
     member = dict(
+        schema=draft.SCHEMA,
         admission="admitted",
         grant=now + 7000,
         ttl_seconds=9000,
@@ -652,6 +653,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
         monkeypatch.setattr(module, "local", lambda *a: None)
     monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
     member = dict(
+        schema=draft.SCHEMA,
         admission="admitted",
         grant=now + 7000,
         ttl_seconds=7000,
