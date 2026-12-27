@@ -763,3 +763,21 @@ def test_elapsed_time_survives_backward_clock_step(machine):
     machine.sh("sleep 1.1; exit 7")
     job = machine.ended("job-1")
     assert job["ended"] < job["started"] and "after 1 s" in compute_job.verdict(job)
+
+
+@LINUX
+def test_log_stays_in_its_directory_during_name_reuse(machine):
+    first = machine.sh("printf old", name="reuse")
+    machine.ended("reuse")
+    machine.change = [
+        (
+            "    limit = min(READ_BYTES",
+            '    (Path.home() / "reading").touch(); time.sleep(.6)\n    limit = min(READ_BYTES',
+        )
+    ]
+    proc = subprocess.Popen(machine.argv("log", {"name": "reuse"}), env=machine.env, stdout=subprocess.PIPE)
+    until(lambda: (machine.home / "reading").exists())
+    machine.change = ()
+    machine.sh("printf new", name="reuse")
+    result = json.loads(proc.communicate(timeout=3)[0])
+    assert result["job"]["id"] == first["id"] and base64.b64decode(result["output"]["data"]) == b"old"

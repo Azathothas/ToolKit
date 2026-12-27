@@ -383,8 +383,22 @@ def listing(spec):
     return {"jobs": sorted(jobs, key=lambda j: j["started"])}
 
 
-def stop(spec):
-    job, found = find(folder(), spec.get("name"))
+def selected(action):
+    def call(spec):
+        root = folder()
+        with alone(root):
+            job, found = find(root, spec.get("name"), spec.get("id"))
+            fd = os.open(job, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return action(spec, Path(f"/proc/self/fd/{fd}"), found)
+        finally:
+            os.close(fd)
+
+    return call
+
+
+@selected
+def stop(spec, job, found):
     meta = load(job / "job.json")
     if found["state"] != "running" and not found.get("still_runs"):
         return {**found, "already": True}
@@ -396,6 +410,8 @@ def stop(spec):
         until = time.monotonic() + wait
         while time.monotonic() < until:
             found = state(job)
+            if not found:
+                raise Refused("another_run", "The old job record was removed.")
             if found["state"] != "running" and not found.get("still_runs"):
                 return found
             time.sleep(0.1)
@@ -407,10 +423,9 @@ def say(value):
     sys.stdout.flush()
 
 
-def follow(spec):
+@selected
+def follow(spec, job, found):
     """One line for each new piece of output, a beat while nothing comes, and the state at the end."""
-    root = folder()
-    job, found = find(root, spec.get("name"), spec.get("id"))
     run = found["id"]
     if spec.get("identify"):
         say({"watching": run})
@@ -418,8 +433,8 @@ def follow(spec):
     until = time.monotonic() + spec.get("for_s", 3000)
     while True:
         found = state(job)  # Before the read, so that nothing is missed when the job just ended.
-        if not found or found["id"] != run:  # It ended, and a new job took over its name in the same moment.
-            job, found = find(root, spec["name"], run)
+        if not found:
+            raise Refused("another_run", "The old job record was removed.")
         if spec.get("output", True):
             page = read(job, at)
             if page["data"] or page["dropped"]:
@@ -439,8 +454,8 @@ def follow(spec):
         time.sleep(0.25)
 
 
-def page(spec):
-    job, found = find(folder(), spec.get("name"), spec.get("id"))
+@selected
+def page(spec, job, found):
     since = spec.get("since")
     limit = min(READ_BYTES, max(1, int(spec.get("limit") or READ_BYTES)))
     return {"job": found, "output": read(job, since, limit)}
