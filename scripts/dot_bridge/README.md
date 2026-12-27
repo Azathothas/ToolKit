@@ -4678,7 +4678,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Dot activity topics or items inside a specific topic.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"topic_id":{"type":"string"}},"type":"object"},"name":"dot_activity"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List Dot activity topics or items inside a specific topic.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"topic_id":{"type":"string"}},"type":"object"},"name":"dot_activity"}
 ```
 
 ### dot_analytics
@@ -4698,7 +4698,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Summarize zero-PII local token, cache, context, latency, and quota analytics.","inputSchema":{"additionalProperties":false,"properties":{"group_by":{"enum":["model","project","profile","plane","effort","day","host","account","pool","surface"],"type":"string"},"include_breakdown":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project":{"type":"string"},"since":{"type":"string"}},"type":"object"},"name":"dot_analytics"}
 ```
 
 ### dot_automation_action
@@ -4718,7 +4718,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Update status or remove a Dot automation.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["set_status","remove"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"payload":{"description":"For remove, pass id from dot_automations. For set_status, pass id and status. Check any field details in the error.","type":"object"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action","payload"],"type":"object"},"name":"dot_automation_action"}
+{"annotations":{},"description":"Update status or remove a Dot automation.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["set_status","remove"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"payload":{"description":"For remove, pass id from dot_automations. For set_status, pass id and status. Check any field details in the error.","type":"object"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action","payload"],"type":"object"},"name":"dot_automation_action"}
 ```
 
 ### dot_automations
@@ -4738,7 +4738,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List automations configured on a Dot.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_automations"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List automations configured on a Dot.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_automations"}
 ```
 
 ### dot_cloud_computer_action
@@ -4758,7 +4758,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Wake or recreate a Dot environment.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["wake","recreate"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action"],"type":"object"},"name":"dot_cloud_computer_action"}
+{"annotations":{},"description":"Wake or recreate a Dot environment.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["wake","recreate"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action"],"type":"object"},"name":"dot_cloud_computer_action"}
 ```
 
 ### dot_cloud_computer_status
@@ -4778,7 +4778,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read the cloud/local runtime environment status for a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_cloud_computer_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Read the cloud/local runtime environment status for a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_cloud_computer_status"}
 ```
 
 ### dot_computer_action
@@ -4800,7 +4800,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Connect, replace or disconnect one of a Dot's computers.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["connect","connect-and-replace","disconnect"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"environment_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["environment_id","action"],"type":"object"},"name":"dot_computer_action"}
+{"annotations":{},"description":"Connect, replace or disconnect one of a Dot's computers.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["connect","connect-and-replace","disconnect"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"environment_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["environment_id","action"],"type":"object"},"name":"dot_computer_action"}
 ```
 
 ### dot_computers
@@ -4820,7 +4820,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List local and shareable computers linked to a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_cloud":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"include_shareable_computers":{"type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_computers"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List local and shareable computers linked to a Dot.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_cloud":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"include_shareable_computers":{"type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_computers"}
 ```
 
 ### dot_delegate
@@ -4840,7 +4840,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).","inputSchema":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"mode":{"default":"room","enum":["room","subagent"],"type":"string"},"model":{"type":"string"},"name":{"minLength":1,"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"queue_timeout":{"maximum":120,"minimum":0,"type":"number"},"service_tier":{"type":"string"},"task":{"minLength":1,"type":"string"},"timeout":{"type":"number"},"wait":{"default":true,"type":"boolean"}},"required":["task"],"type":"object"},"name":"dot_delegate"}
+{"annotations":{"destructiveHint":false},"description":"Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).","inputSchema":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"mode":{"default":"room","enum":["room","subagent"],"type":"string"},"model":{"type":"string"},"name":{"minLength":1,"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"queue_timeout":{"maximum":120,"minimum":0,"type":"number"},"service_tier":{"type":"string"},"task":{"minLength":1,"type":"string"},"timeout":{"type":"number"},"wait":{"default":true,"type":"boolean"}},"required":["task"],"type":"object"},"name":"dot_delegate"}
 ```
 
 ### dot_delegate_cancel
@@ -4860,7 +4860,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Cancel an active delegation and interrupt its backend turn.","inputSchema":{"additionalProperties":false,"properties":{"id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["id"],"type":"object"},"name":"dot_delegate_cancel"}
+{"annotations":{},"description":"Cancel an active delegation and interrupt its backend turn.","inputSchema":{"additionalProperties":false,"properties":{"id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["id"],"type":"object"},"name":"dot_delegate_cancel"}
 ```
 
 ### dot_delegate_list
@@ -4940,7 +4940,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a file attachment from a Dot room into the server allowed root.","inputSchema":{"additionalProperties":false,"properties":{"dest_path":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"file_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_bytes":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["file_id","dest_path"],"type":"object"},"name":"dot_download_file"}
+{"annotations":{},"description":"Download a file attachment from a Dot room into the server allowed root.","inputSchema":{"additionalProperties":false,"properties":{"dest_path":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"file_id":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_bytes":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["file_id","dest_path"],"type":"object"},"name":"dot_download_file"}
 ```
 
 ### dot_elicitation_get
@@ -4960,7 +4960,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Inspect an interactive card or elicitation on a Dot message.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["message_id"],"type":"object"},"name":"dot_elicitation_get"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Inspect an interactive card or elicitation on a Dot message.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["message_id"],"type":"object"},"name":"dot_elicitation_get"}
 ```
 
 ### dot_elicitation_respond
@@ -4980,7 +4980,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Submit an approval or form response to a Dot elicitation.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"response":{"type":"object"}},"required":["message_id","response"],"type":"object"},"name":"dot_elicitation_respond"}
+{"annotations":{},"description":"Submit an approval or form response to a Dot elicitation.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"response":{"type":"object"}},"required":["message_id","response"],"type":"object"},"name":"dot_elicitation_respond"}
 ```
 
 ### dot_exec_activity
@@ -5060,7 +5060,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false},"description":"Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"thread_id":{"type":"string"},"tool_call_id":{"type":"string"}},"required":["thread_id"],"type":"object"},"name":"dot_exec_kill"}
+{"annotations":{"openWorldHint":false},"description":"Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"thread_id":{"type":"string"},"tool_call_id":{"type":"string"}},"required":["thread_id"],"type":"object"},"name":"dot_exec_kill"}
 ```
 
 ### dot_list
@@ -5080,7 +5080,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List ChatGPT Dots on the active account.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"refresh":{"type":"boolean"}},"type":"object"},"name":"dot_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List ChatGPT Dots on the active account.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"refresh":{"type":"boolean"}},"type":"object"},"name":"dot_list"}
 ```
 
 ### dot_mark_read
@@ -5100,7 +5100,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Mark a Dot room read up to an ISO-8601 UTC timestamp.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"last_read_at":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_mark_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true},"description":"Mark a Dot room read up to an ISO-8601 UTC timestamp.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"last_read_at":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_mark_read"}
 ```
 
 ### dot_models
@@ -5120,7 +5120,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Codex Cloud models merged with /wham/models context windows and supported efforts.","inputSchema":{"additionalProperties":false,"properties":{"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_models"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List Codex Cloud models merged with /wham/models context windows and supported efforts.","inputSchema":{"additionalProperties":false,"properties":{"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_models"}
 ```
 
 ### dot_plugins
@@ -5140,7 +5140,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List installed plugins visible to this profile's sign-in.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Validate this Dot without filtering the list.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_plugins"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List installed plugins visible to this profile's sign-in.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Validate this Dot without filtering the list.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_plugins"}
 ```
 
 ### dot_project_archive
@@ -5160,7 +5160,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a project session and its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"},"remove":{"type":"boolean"}},"required":["project_id"],"type":"object"},"name":"dot_project_archive"}
+{"annotations":{},"description":"Archive a project session and its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"},"remove":{"type":"boolean"}},"required":["project_id"],"type":"object"},"name":"dot_project_archive"}
 ```
 
 ### dot_project_fanout
@@ -5192,7 +5192,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Execute turns across multiple projects in parallel.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"effort":{"type":"string"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_workers":{"type":"integer"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"tasks":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"type":"string"},"effort":{"description":"A reasoning effort the catalog offers.","type":"string","x-catalog":"effort"},"ephemeral":{"default":false,"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"model":{"type":"string"},"model_context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"plane":{"enum":["room","subagent"],"type":"string"},"project_id":{"minLength":1,"type":"string"},"prompt":{"minLength":1,"type":"string"},"service_tier":{"type":"string"},"timeout":{"maximum":600,"minimum":1,"type":"number"}},"required":["project_id","prompt"],"type":"object"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["tasks"],"type":"object"},"name":"dot_project_fanout"}
+{"annotations":{"destructiveHint":false},"description":"Execute turns across multiple projects in parallel.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"effort":{"type":"string"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"max_workers":{"type":"integer"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"tasks":{"items":{"additionalProperties":false,"properties":{"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"type":"string"},"effort":{"description":"A reasoning effort the catalog offers.","type":"string","x-catalog":"effort"},"ephemeral":{"default":false,"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"model":{"type":"string"},"model_context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"plane":{"enum":["room","subagent"],"type":"string"},"project_id":{"minLength":1,"type":"string"},"prompt":{"minLength":1,"type":"string"},"service_tier":{"type":"string"},"timeout":{"maximum":600,"minimum":1,"type":"number"}},"required":["project_id","prompt"],"type":"object"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["tasks"],"type":"object"},"name":"dot_project_fanout"}
 ```
 
 ### dot_project_list
@@ -5232,7 +5232,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Reset a project session, optionally archiving its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"archive_remote":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"}},"required":["project_id"],"type":"object"},"name":"dot_project_reset"}
+{"annotations":{},"description":"Reset a project session, optionally archiving its remote cloud thread.","inputSchema":{"additionalProperties":false,"properties":{"archive_remote":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"}},"required":["project_id"],"type":"object"},"name":"dot_project_reset"}
 ```
 
 ### dot_project_run
@@ -5264,7 +5264,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run a project in a shared Dot room or a subagent session.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"},"prompt":{"type":"string"},"service_tier":{"type":"string"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["project_id","prompt"],"type":"object"},"name":"dot_project_run"}
+{"annotations":{"destructiveHint":false},"description":"Run a project in a shared Dot room or a subagent session.","inputSchema":{"additionalProperties":false,"properties":{"allow_cross_profile":{"type":"boolean"},"context_window":{"description":"Tokens; the upper bound is the catalog's largest window (see dot_models).","oneOf":[{"minimum":32000,"type":"integer","x-catalog":"context_window"},{"const":"default"}]},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"fallback_plane":{"enum":["none","room"],"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"model":{"type":"string"},"plane":{"default":"room","description":"room uses Dot credits by default. subagent requires Codex credit opt-in.","enum":["room","subagent"],"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"project_id":{"type":"string"},"prompt":{"type":"string"},"service_tier":{"type":"string"},"timeout":{"type":"number"},"workspace":{"default":"off","description":"Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true.","enum":["off","read","write"],"type":"string"}},"required":["project_id","prompt"],"type":"object"},"name":"dot_project_run"}
 ```
 
 ### dot_project_status
@@ -5304,7 +5304,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_flags":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_quota"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_flags":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_quota"}
 ```
 
 ### dot_react
@@ -5324,7 +5324,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Add or remove an emoji reaction on a Dot room message.","inputSchema":{"additionalProperties":false,"properties":{"attachment_id":{"type":"string"},"attachment_part_id":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reaction":{"type":"string"},"remove":{"type":"boolean"}},"required":["message_id","reaction"],"type":"object"},"name":"dot_react"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true},"description":"Add or remove an emoji reaction on a Dot room message.","inputSchema":{"additionalProperties":false,"properties":{"attachment_id":{"type":"string"},"attachment_part_id":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"message_id":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reaction":{"type":"string"},"remove":{"type":"boolean"}},"required":["message_id","reaction"],"type":"object"},"name":"dot_react"}
 ```
 
 ### dot_read
@@ -5344,7 +5344,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read messages from a Dot room, optionally waiting via WebSocket push.","inputSchema":{"additionalProperties":false,"properties":{"after":{"type":"string"},"around":{"type":"string"},"before":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reply_root_message_id":{"type":"string"},"wait_seconds":{"type":"number"}},"type":"object"},"name":"dot_read"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Read messages from a Dot room, optionally waiting via WebSocket push.","inputSchema":{"additionalProperties":false,"properties":{"after":{"type":"string"},"around":{"type":"string"},"before":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reply_root_message_id":{"type":"string"},"wait_seconds":{"type":"number"}},"type":"object"},"name":"dot_read"}
 ```
 
 ### dot_runtime_action
@@ -5364,7 +5364,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Pause or resume a Dot runtime.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["pause","resume"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action"],"type":"object"},"name":"dot_runtime_action"}
+{"annotations":{},"description":"Pause or resume a Dot runtime.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["pause","resume"],"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["action"],"type":"object"},"name":"dot_runtime_action"}
 ```
 
 ### dot_send
@@ -5384,7 +5384,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a message or attachments to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"attachments":{"items":{"type":"object"},"type":"array"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"idempotency_token":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reply_to":{"type":"string"},"text":{"type":"string"}},"type":"object"},"name":"dot_send"}
+{"annotations":{"destructiveHint":false},"description":"Send a message or attachments to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"attachments":{"items":{"type":"object"},"type":"array"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"idempotency_token":{"type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"reply_to":{"type":"string"},"text":{"type":"string"}},"type":"object"},"name":"dot_send"}
 ```
 
 ### dot_start_thread
@@ -5404,7 +5404,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start a new thread owned by a Dot.","inputSchema":{"additionalProperties":false,"properties":{"body":{"type":"object"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_start_thread"}
+{"annotations":{"destructiveHint":false},"description":"Start a new thread owned by a Dot.","inputSchema":{"additionalProperties":false,"properties":{"body":{"type":"object"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_start_thread"}
 ```
 
 ### dot_supervise
@@ -5415,16 +5415,28 @@ Available with `stdio-profiles/full` (any options).
 
 Required inputs are `action, job_id`.
 
-Available with `stdio-profiles/full +credits +root +podman, stdio-profiles/full +root +podman`, `stdio/full +credits +root +podman, stdio/full +root +podman`.
+Available with `stdio/full +credits +root +podman, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests available.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
 ```
 
-Available with `stdio-profiles/full +credits +root, stdio-profiles/full +root`, `stdio/full +credits +root, stdio/full +root`.
+Available with `stdio/full +credits +root, stdio/full +root`.
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests unavailable.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
+```
+
+Available with `stdio-profiles/full +credits +root +podman, stdio-profiles/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false},"description":"Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests available.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
+```
+
+Available with `stdio-profiles/full +credits +root, stdio-profiles/full +root`.
+
+```json
+{"annotations":{"destructiveHint":false},"description":"Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests unavailable.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["run","resume","status"],"type":"string"},"job_id":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"objective":{"type":"string"},"project_ids":{"items":{"pattern":"^(?!svlead-)[A-Za-z0-9][A-Za-z0-9_-]{0,47}$","type":"string"},"maxItems":4,"minItems":1,"type":"array","uniqueItems":true}},"required":["action","job_id"],"type":"object"},"name":"dot_supervise"}
 ```
 
 ### dot_threads
@@ -5444,7 +5456,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List Codex threads owned by a Dot, look up a Dot by thread_id, or fetch its root thread.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"},"root_only":{"type":"boolean"},"thread_id":{"type":"string"}},"type":"object"},"name":"dot_threads"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"List Codex threads owned by a Dot, look up a Dot by thread_id, or fetch its root thread.","inputSchema":{"additionalProperties":false,"properties":{"cursor":{"type":"string"},"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_hidden":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"limit":{"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"},"root_only":{"type":"boolean"},"thread_id":{"type":"string"}},"type":"object"},"name":"dot_threads"}
 ```
 
 ### dot_upload_file
@@ -5464,7 +5476,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
+{"annotations":{"destructiveHint":false},"description":"Upload a local file (within server allowed root) to a Dot room.","inputSchema":{"additionalProperties":false,"properties":{"dot":{"description":"Dot display name or id. Defaults to the primary Dot.","type":"string"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"path":{"type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"required":["path"],"type":"object"},"name":"dot_upload_file"}
 ```
 
 ### dot_usage
@@ -5484,7 +5496,7 @@ Available with `http/full` (any options), `http/legacy` (any options), `stdio/fu
 Available with `stdio-profiles/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_credits":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_usage"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"readOnlyHint":true},"description":"Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_credits":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"dot_usage"}
 ```
 
 ### env_exec
@@ -5673,16 +5685,16 @@ Check `isError` first. Then check each worker's status and outcome. A completed 
 
 Required inputs are `name`.
 
-Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"required":["name"],"type":"object"},"name":"worker_adopt"}
-```
-
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+```
+
+Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"required":["name"],"type":"object"},"name":"worker_adopt"}
 ```
 
 ### worker_close
@@ -5709,16 +5721,16 @@ Use a new generation for new work. You cannot reuse a closed worker's key for se
 
 Required inputs are `name`.
 
-Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a worker to free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
-```
-
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a worker to free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
+```
+
+Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"idempotentHint":true},"description":"Archive a worker to free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
 ```
 
 ### worker_list
@@ -5863,16 +5875,16 @@ Available with `http/full, http/full +credits, http/full +credits +root, http/fu
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
-Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"profile":{"enum":["a","b","c","d"]},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
-```
-
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+```
+
+Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"profile":{"enum":["a","b","c","d"]},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
 ### worker_send
@@ -5906,16 +5918,16 @@ Available with `http/full, http/full +credits, http/full +credits +root, http/fu
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
 ```
 
-Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
-```
-
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
+```
+
+Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
 ```
 
 ### worker_spawn
@@ -5985,12 +5997,6 @@ Available with `http/full +credits`, `http/workers +credits`.
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
-Available with `stdio-profiles/full +credits, stdio-profiles/full +credits +podman, stdio-profiles/full +credits +root, stdio-profiles/full +credits +root +podman`, `stdio-profiles/workers +credits, stdio-profiles/workers +credits +podman, stdio-profiles/workers +credits +root, stdio-profiles/workers +credits +root +podman`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
-```
-
 Available with `stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`, `stdio/workers +credits, stdio/workers +credits +podman, stdio/workers +credits +root, stdio/workers +credits +root +podman`.
 
 ```json
@@ -6021,12 +6027,6 @@ Available with `http/full`, `http/workers`.
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
-Available with `stdio-profiles/full, stdio-profiles/full +podman, stdio-profiles/full +root, stdio-profiles/full +root +podman`, `stdio-profiles/workers, stdio-profiles/workers +podman, stdio-profiles/workers +root, stdio-profiles/workers +root +podman`.
-
-```json
-{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
-```
-
 Available with `stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`, `stdio/workers, stdio/workers +podman, stdio/workers +root, stdio/workers +root +podman`.
 
 ```json
@@ -6043,6 +6043,18 @@ Available with `http/full +files`, `http/workers +files`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+```
+
+Available with `stdio-profiles/full +credits, stdio-profiles/full +credits +podman, stdio-profiles/full +credits +root, stdio-profiles/full +credits +root +podman`, `stdio-profiles/workers +credits, stdio-profiles/workers +credits +podman, stdio-profiles/workers +credits +root, stdio-profiles/workers +credits +root +podman`.
+
+```json
+{"annotations":{"idempotentHint":true},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+```
+
+Available with `stdio-profiles/full, stdio-profiles/full +podman, stdio-profiles/full +root, stdio-profiles/full +root +podman`, `stdio-profiles/workers, stdio-profiles/workers +podman, stdio-profiles/workers +root, stdio-profiles/workers +root +podman`.
+
+```json
+{"annotations":{"idempotentHint":true},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 ### worker_wait
@@ -6079,16 +6091,16 @@ With `timing: buffered`, output may arrive in a batch. Work under one millisecon
 
 Required inputs are `none`.
 
-Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
-
-```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
-```
-
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
+```
+
+Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
 ```
 <!-- bridge-docs:end mcp -->
 
