@@ -85,7 +85,11 @@ for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
         if json.loads(one.read_text())["id"]==meta["id"]:
             jobs[meta["id"]]=[meta["started"],one.parent.name,state]
     except (OSError,ValueError,KeyError,TypeError): continue
-jobs={k:v[1:] for k,v in sorted(jobs.items(),key=lambda j:j[1][0])[-20:]}
+ordered=sorted(jobs.items(),key=lambda j:j[1][0])
+# The keeper retains up to 50 older ends and the current run. A burst of starts must not displace their exits.
+ended=[item for item in ordered if item[1][2]!="running"][-51:]
+running=[item for item in ordered if item[1][2]=="running"][-20:]
+jobs={k:v[1:] for k,v in ended+running}
 print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
@@ -118,7 +122,7 @@ def told_jobs(said):
         return {}
     return {
         key: value
-        for key, value in list(said.items())[-20:]
+        for key, value in list(said.items())[-71:]
         if re.fullmatch("[0-9a-f]{8}", key)
         and isinstance(value, list)
         and len(value) == 2
@@ -128,7 +132,7 @@ def told_jobs(said):
     }
 
 
-def look(manager, row):
+def look(manager, row, *, read_only=False):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
     guest = "guest_options" in row["compute"]
@@ -136,7 +140,8 @@ def look(manager, row):
     if guest:
         from .compute_guest import direct
 
-        argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
+        if not read_only:
+            argv = ["sh", "-c", f'{OWN_WORKSPACE}; exec "$@"', "_", *argv]
         reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
     else:
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
@@ -192,7 +197,7 @@ def compare(facts, last):
     facts.update(earlier=before, **({"newer": newer} if newer else {}))
 
 
-def observe(manager, worker, row):
+def observe(manager, worker, row, *, read_only=False):
     """Part of a timer visit whose lease was proven. A machine that does not answer this keeps its last observation."""
     from .compute_draft import local
     from .compute_maintenance import time_for_repair
@@ -202,7 +207,15 @@ def observe(manager, worker, row):
     pause = CLOSE_S if last and findings(report(member, time.time())) else OBSERVE_S
     if member.get("guest_stopped") or 0 <= time.time() - last.get("at", 0) < pause or not time_for_repair():
         return
-    facts = answer(manager, row)
+    if read_only:
+        from .compute_admission import authority_check
+        from .compute_draft import proof
+
+        if row.get("state") != "running" or member.get("admission") != "admitted" or member.get("replaced"):
+            return
+        with authority_check(manager, worker, row, locked=False):
+            proof(manager, worker, row, running=True)
+    facts = answer(manager, row, read_only=read_only)
     if facts is None:
         local(manager, worker, row)
         if last:
@@ -213,7 +226,12 @@ def observe(manager, worker, row):
         manager._store(worker, row)
         return
     compare(facts, last)
-    if not facts.pop("portal") and "guest_options" not in member and (member.get("ssh") or {}).get("origin"):
+    if (
+        not facts.pop("portal")
+        and not read_only
+        and "guest_options" not in member
+        and (member.get("ssh") or {}).get("origin")
+    ):
         # The relay behind the owner portal ended by itself. A guest has a supervisor for it. A relay that does not
         # start costs the logins, never the copies of the outputs or the renewal: it is noted and tried again.
         from .compute_admission import FAILURES
@@ -232,12 +250,12 @@ def observe(manager, worker, row):
     manager._store(worker, row)
 
 
-def answer(manager, row):
+def answer(manager, row, *, read_only=False):
     """`look`, or None for a machine that did not answer it."""
     from .compute_admission import FAILURES
 
     try:
-        return look(manager, row)
+        return look(manager, row, read_only=read_only)
     except FAILURES:
         return None
 

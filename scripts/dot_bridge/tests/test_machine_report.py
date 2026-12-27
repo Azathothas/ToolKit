@@ -320,3 +320,49 @@ def test_the_program_runs_on_linux():
     seen = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", OBSERVE], text=True))
     assert all(isinstance(seen[name], int) and seen[name] > 0 for name in NUMBERS) and seen["kernel"]
     assert isinstance(seen["portal"], bool)
+
+
+def test_timer_reports_three_completed_runs_during_save(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_draft, compute_maintenance, events
+
+    manager = live.m
+    row = manager.record(HANDLE)
+    row["compute"]["guest_options"] = {}
+    manager._store(HANDLE, row)
+    jobs = {"00000001": ["setup.1", 3], "00000002": ["setup", 0], "00000003": ["build", 0]}
+    clock = Mock(return_value=time.time())
+    monkeypatch.setattr(compute_machine, "time", Mock(time=clock, monotonic=time.monotonic))
+
+    def read(manager, row, argv, **kw):
+        assert argv == ["/usr/bin/python3", "-IB", "-c", compute_machine.OBSERVE]
+        return {"exit_code": 0, "stdout": json.dumps(SEEN | {"jobs": jobs, "portal": False})}
+
+    direct = Mock(side_effect=read)
+    monkeypatch.setattr(compute_guest, "direct", direct)
+    monkeypatch.setattr(compute_draft, "proof", Mock())
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
+    monkeypatch.setattr(compute_maintenance, "LOCK_WAIT_S", 0)
+    visits = compute_maintenance.Visits(lambda: manager)
+    with compute_draft.operation(manager, HANDLE, action="saving work"):
+
+        def visit():
+            visits.visit(HANDLE, manager.record(HANDLE), None)
+
+        visit()
+        assert direct.call_count == 1
+        clock.return_value += compute_machine.OBSERVE_S - 1
+        visit()
+        assert direct.call_count == 1
+        clock.return_value += 1
+        previous = jobs.pop("00000001")
+        visit()
+        jobs["00000001"] = previous
+        clock.return_value += compute_machine.OBSERVE_S
+        visit()
+        assert direct.call_count == 3
+        news = [r for r in events.read(manager.home, None) if r["kind"] == "job.finished"]
+        assert sorted((r["subject"].split("/")[-1], r["value"]) for r in news) == [
+            ("build", 0),
+            ("setup", 0),
+            ("setup.1", 3),
+        ]

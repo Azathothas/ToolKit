@@ -618,7 +618,8 @@ def test_the_feed_tells_each_end_once_and_no_stop(monkeypatch):
         ("job.finished", "dev/quick", 0),
         ("job.lost", "dev/cut", None),
     ]
-    assert told(second, second) == told(second, second | {"at": 3}) == [] and told({}, second) == []
+    assert told(second, second) == told(second, second | {"at": 3}) == []
+    assert len(told({}, second)) == 4
 
 
 def test_a_machine_in_other_hands_cannot_write_the_news():
@@ -626,8 +627,8 @@ def test_a_machine_in_other_hands_cannot_write_the_news():
     bad = {"x": ["a", 0], "0000000c": ["a b", 0], "0000000d": ["a", 999], "0000000e": ["a", "gone"], "0000000f": "a"}
     assert compute_machine.told_jobs(bad | good) == good
     assert compute_machine.told_jobs(["a"]) == compute_machine.told_jobs(None) == {}
-    many = {f"{n:08x}": ["a", 0] for n in range(50)}
-    assert len(compute_machine.told_jobs(many)) == 20
+    many = {f"{n:08x}": ["a", 0] for n in range(100)}
+    assert len(compute_machine.told_jobs(many)) == 71
 
 
 def test_pc_capture_fits_a_full_binary_page(lease, monkeypatch):

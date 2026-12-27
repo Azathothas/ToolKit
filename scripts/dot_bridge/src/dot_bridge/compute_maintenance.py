@@ -340,7 +340,18 @@ class Visits:
                 put_off = renewal.unavailable and must_renew_first(manager, worker, VISIT_WORK_S)
             if not put_off:
                 with request_deadline(time.monotonic() + VISIT_BUDGET_S):
-                    manager._check_lease(worker, row, wait=LOCK_WAIT_S)
+                    try:
+                        manager._check_lease(worker, row, wait=LOCK_WAIT_S)
+                    except compute_record.LeaseBusy as exc:
+                        if (exc.work or {}).get("action") != "saving work":
+                            raise
+                        from .compute_machine import observe
+
+                        current = manager.record(worker)
+                        if current and current.get("compute"):
+                            observe(manager, worker, current, read_only=True)
+                        self.due[worker] = time.time() + PASS_S
+                        return
         except HandedOver:
             return
         except Timeout as exc:
