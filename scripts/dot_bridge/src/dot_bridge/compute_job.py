@@ -2,6 +2,7 @@
 """`compute job`: a long command on a leased machine that goes on without this PC. job_remote.py runs over there."""
 
 import base64
+import hashlib
 import json
 import re
 import sys
@@ -248,7 +249,7 @@ def setup(manager, lease, name, data, on_output=None):
     with tempfile.TemporaryDirectory() as folder:
         local = Path(folder) / "setup"
         local.write_bytes(data)
-        remote = f"/workspace/.dot-bridge-setup/{name}"
+        remote = f"/workspace/.dot-bridge-setup/{hashlib.sha256(data).hexdigest()}/{name}"
         sent, code = compute_calls.push(manager, lease, str(local), remote)
         if "sha256" not in sent:
             return {"state": "not_started", "detail": sent.get("detail") or sent.get("reason")}

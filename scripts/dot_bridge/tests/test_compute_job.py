@@ -473,7 +473,7 @@ def test_a_setup_script_is_sent_runs_and_is_waited_for(lease, monkeypatch, tmp_p
     lease.answers = [dict(JOB, name="setup", state="running"), [{"output": page(b"hi\n")}, {"job": ENDED}]]
     out = compute_job.setup(lease.manager, "dev", file.name, data, lambda text, dropped: shown.append(text))
     assert out == {"state": "ended", "exit_code": 3} and shown == [b"hi\n"]
-    assert sent == [(data, "/workspace/.dot-bridge-setup/my tools.sh")]
+    assert sent[0][0] == data and sent[0][1].endswith("/my tools.sh")
     verb, spec = lease.asked[0]
     assert verb == "start" and spec["name"] == "setup" and spec["argv"][-1] == sent[0][1]
     assert spec["argv"][0] == "sh" and (len(spec["argv"]) == 2) == (first == "set -e")
@@ -622,3 +622,17 @@ def test_list_names_address_the_run_listed(machine):
     machine.sh("exit 0", name="build")
     old = next(j for j in machine("list")["jobs"] if j["id"] == first["id"])
     assert machine.state(old["name"])["id"] == first["id"]
+
+
+def test_second_setup_cannot_replace_the_first_script(lease, monkeypatch):
+    sent = []
+
+    def push(manager, lease, local, remote):
+        sent.append(remote)
+        return {"sha256": "ok"}, 0
+
+    monkeypatch.setattr(compute_calls, "push", push)
+    lease.answers = [{"refuse": {"reason": "busy"}}] * 2
+    for data in (b"exit 2", b"exit 0"):
+        compute_job.setup(lease.manager, "dev", "same name", data)
+    assert sent[0] != sent[1]
