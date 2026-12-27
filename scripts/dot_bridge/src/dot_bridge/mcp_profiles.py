@@ -8,11 +8,11 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import CancelledError
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from . import agent_spec, dot_limits, machine_workers
 from .agents import ACTIVE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
@@ -228,6 +228,20 @@ class ProfileRouter:
 
     def spawn(self, args, ctx, handler, selected):
         names = [args.get("name") or batch_name(args), *(item["name"] for item in args.get("assignments", ()))]
+        # An owner lookup and the subsequent admission must agree across stdio processes.
+        # Lock only the affected names, including helpers, in one order for overlapping batches.
+        folder = Path.home() / ".dot_bridge" / "mcp-routes"
+        _ensure_private_dir(folder)
+        stripes = sorted({hashlib.sha256(name.encode()).hexdigest()[:3] for name in names})
+        with ExitStack() as locks:
+            for stripe in stripes:
+                try:
+                    locks.enter_context(FileLock(str(folder / f"name-{stripe}.lock"), timeout=5))
+                except Timeout:
+                    raise BridgeError("Worker admission is busy. Retry the same request.", code="busy") from None
+            return self._spawn_locked(args, ctx, handler, selected, names)
+
+    def _spawn_locked(self, args, ctx, handler, selected, names):
         owners = self.owners(names, ctx)
         occupied = set().union(*owners.values())
         if len(occupied) > 1 or (occupied and selected != "auto" and selected not in occupied):

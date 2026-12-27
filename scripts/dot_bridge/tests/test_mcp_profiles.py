@@ -462,3 +462,40 @@ def test_failed_account_releases_its_own_wait_reservation(tmp_path, monkeypatch)
         assert delivered == {"p0": False, "p1": True}
     finally:
         server.close()
+
+
+def test_two_servers_cannot_admit_the_same_worker_twice(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge import machine_workers
+
+    first, _ = multi(tmp_path, 2)
+    second, _ = multi(tmp_path, 2)
+    entered, release = Event(), Event()
+    original = machine_workers.call
+
+    def slow_admission(team, action, args, ctx, **kw):
+        if ctx.profile_ctx.name == "p0" and action == "spawn":
+            entered.set()
+            assert release.wait(5)
+        return original(team, action, args, ctx, **kw)
+
+    monkeypatch.setattr(machine_workers, "call", slow_admission)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            options = dict(name="job", prompt="task", backend="codex")
+            one = pool.submit(invoke, first, "spawn", profile="p0", **options)
+            assert entered.wait(3)
+            two = pool.submit(invoke, second, "spawn", profile="p1", **options)
+            try:
+                two.result(timeout=0.3)
+            except TimeoutError:
+                pass
+            finally:
+                release.set()
+            assert one.result().get("generation_id")
+            assert two.result().get("code") == "name_in_use"
+        settle(first)
+    finally:
+        first.close()
+        second.close()
