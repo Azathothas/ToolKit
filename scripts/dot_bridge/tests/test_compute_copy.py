@@ -701,7 +701,7 @@ def many(tmp_path, monkeypatch, capsys):
     def routes(manager):
         yield (lambda end: [end.kind, end.path]), ["forward"]
 
-    def transfer(ends, commands, forward, grant, streams, show):
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
         path = ends[1].path
         this.ran.append(path)
         this.now += 1
@@ -766,7 +766,7 @@ def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
 
     began = []
 
-    def transfer(ends, commands, forward, grant, streams, show):
+    def transfer(ends, commands, forward, grant, streams, show, stop=None):
         began.append(ends[1].path)
         if len(began) == 4:
             _thread.interrupt_main()
@@ -832,3 +832,19 @@ def test_retry_keeps_copy_settings_and_profile(many):
         "--json",
     ]
     assert err.rstrip().endswith(copy.command_text(retry))
+
+
+def test_interrupt_reaps_helpers_waiting_for_setup(folders):
+    import threading
+
+    ends = [copy.Endpoint(kind, str(path)) for kind, path in zip(("lease", "local"), folders)]
+    stop = threading.Event()
+    timer = threading.Timer(0.4, stop.set)
+    timer.start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match=copy.STOPPED):
+            copy.one(ends, lambda end: [sys.executable, "-c", "import time; time.sleep(5)"], None, 1, stop=stop)
+        assert time.monotonic() - start < 3
+    finally:
+        timer.join()

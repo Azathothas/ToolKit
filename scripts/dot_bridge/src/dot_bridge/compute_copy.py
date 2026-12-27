@@ -169,22 +169,27 @@ IDLE_TIMEOUT = 180
 
 
 @contextlib.contextmanager
-def progress_deadline(processes):
+def progress_deadline(processes, stop=None):
     stopped = threading.Event()
     deadline = time.monotonic() + IDLE_TIMEOUT
     expired = False
 
     def progress():
         nonlocal deadline
+        if stop is not None and stop.is_set():
+            raise RuntimeError(STOPPED)
         if expired:
             raise TimeoutError("Copy stopped making progress")
         deadline = time.monotonic() + IDLE_TIMEOUT
 
     def watch():
         nonlocal expired
-        while not stopped.wait(max(0, deadline - time.monotonic())):
-            if time.monotonic() >= deadline:
-                expired = True
+        while True:
+            delay = max(0, deadline - time.monotonic())
+            if stopped.wait(min(delay, 0.1) if stop is not None else delay):
+                return
+            expired = time.monotonic() >= deadline
+            if expired or (stop is not None and stop.is_set()):
                 for process in processes.copy():
                     with contextlib.suppress(OSError):
                         process.kill()
@@ -197,6 +202,8 @@ def progress_deadline(processes):
     finally:
         stopped.set()
         watcher.join()
+        if stop is not None and stop.is_set() and any(p.returncode for p in processes):
+            raise RuntimeError(STOPPED)
         if expired:
             raise TimeoutError("Copy stopped making progress. Repeat the command to resume.")
 
@@ -210,13 +217,13 @@ def show_progress(last):
     )
 
 
-def transfer(ends, commands, forward, grant, streams, show=show_progress):
+def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=None):
     server = next(i for i, e in enumerate(ends) if e.kind == "lease")
     secret = secrets.token_hex(32)
     payload = bundle(grant is not None)
     with contextlib.ExitStack() as stack:
         processes = []
-        progress = stack.enter_context(progress_deadline(processes))
+        progress = stack.enter_context(progress_deadline(processes, stop))
         for i, (end, argv) in enumerate(zip(ends, commands)):
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             stack.callback(shutdown, process)
@@ -329,7 +336,7 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
             raise RuntimeError(STOPPED)
         try:
             with pairing(streams) if remote_pair else contextlib.nullcontext() as grant:
-                return transfer(ends, commands, forward, grant, streams, show), 0
+                return transfer(ends, commands, forward, grant, streams, show, stop=stop), 0
         except TransferError as exc:
             if not exc.retryable:
                 raise
@@ -337,7 +344,10 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
                 say("connection lost; repeat the command to resume")
                 return None, 75
             say("connection lost, reconnecting")
-            time.sleep(1 + attempt)
+            if stop is None:
+                time.sleep(1 + attempt)
+            else:
+                stop.wait(1 + attempt)
 
 
 def command_text(words):
