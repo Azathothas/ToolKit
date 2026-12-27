@@ -14,7 +14,6 @@ import secrets
 import select
 import shutil
 import signal
-import subprocess
 import sys
 import time
 from contextlib import contextmanager, suppress
@@ -219,36 +218,52 @@ def keep(job, meta, ready, lock):
     source, sink = os.pipe()
     log = Log(job)
 
-    def fresh():
-        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
-            signal.signal(number, signal.SIG_DFL)
-
     with os.fdopen(os.open(job / "end.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
         stream.write(b" " * END_BYTES)
         stream.flush()
         os.fsync(stream.fileno())
 
-    try:
-        child = subprocess.Popen(
-            meta["argv"],
-            cwd=meta["dir"],
-            stdin=subprocess.DEVNULL,
-            stdout=sink,
-            stderr=sink,
-            start_new_session=True,
-            preexec_fn=fresh,
-            env={**os.environ, "DOT_BRIDGE_JOB": meta["name"]},
-        )
-    except OSError as exc:
-        os.write(ready, f"The program did not start: {exc.strerror or exc}: {meta['argv'][0]!r}.".encode())
-        return
+    # The child may exec only after its identity is on disk. EOF means the keeper died.
+    gate, release = os.pipe()
+    errors, report = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.close(release)
+            os.close(ready)
+            lock.close()
+            os.setsid()
+            for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):
+                signal.signal(number, signal.SIG_DFL)
+            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            os.dup2(sink, 1)
+            os.dup2(sink, 2)
+            if os.read(gate, 1) != b"1":
+                os._exit(125)
+            os.chdir(meta["dir"])
+            os.environ["DOT_BRIDGE_JOB"] = meta["name"]
+            os.execvp(meta["argv"][0], meta["argv"])
+        except OSError as exc:
+            os.write(report, f"The program did not start: {exc.strerror}: {meta['argv'][0]!r}.".encode()[:2048])
+        finally:
+            os._exit(127)
+    os.close(gate)
+    os.close(report)
     os.close(sink)
-    meta.update(pid=child.pid, pid_birth=birth(child.pid), keeper=os.getpid(), keeper_birth=birth(os.getpid()))
+    meta.update(pid=pid, pid_birth=birth(pid), keeper=os.getpid(), keeper_birth=birth(os.getpid()))
     try:
         put(job / "job.json", meta)
     except OSError as exc:  # A job without a record would run unseen.
-        group(child.pid, signal.SIGKILL)
+        os.close(release)
         os.write(ready, f"The record of the job was not written: {exc.strerror or exc}.".encode())
+        return
+    with suppress(BrokenPipeError):
+        os.write(release, b"1")
+    os.close(release)
+    with os.fdopen(errors, "rb") as stream:
+        error = stream.read()
+    if error:
+        os.write(ready, error)
         return
     lock.close()
     with suppress(BrokenPipeError):
@@ -269,7 +284,7 @@ def keep(job, meta, ready, lock):
             time.sleep(0.05)
         with suppress(ChildProcessError):
             while (gone := os.waitpid(-1, os.WNOHANG))[0]:
-                if gone[0] == child.pid:
+                if gone[0] == pid:
                     status = gone[1]
         if status is None:
             continue
@@ -277,10 +292,10 @@ def keep(job, meta, ready, lock):
         now = time.monotonic()
         if closing is None:
             closing = now
-            group(child.pid, signal.SIGTERM)
+            group(pid, signal.SIGTERM)
         elif now - closing > 2:
-            group(child.pid, signal.SIGKILL)
-        if (not opened and not group(child.pid, 0)) or now - closing > 3:
+            os.close(release)
+        if (not opened and not group(pid, 0)) or now - closing > 3:
             break
     code = os.waitstatus_to_exitcode(status)
     end = {"exit_code": code if code >= 0 else 128 - code, "ended": time.time(), "bytes": log.at}
@@ -341,10 +356,12 @@ def start(spec):
         os.waitpid(first, 0)
         with os.fdopen(told, "rb") as stream:
             said = stream.read().decode("utf-8", "replace")
+        if not said and (record := state(job)):
+            return record  # Published, but the keeper died before acknowledging the start.
         if said != "ok":
             shutil.rmtree(job, ignore_errors=True)
             raise Refused("not_started", said or "The keeper of the job ended before the job ran.")
-    return state(job)
+        return state(job)
 
 
 # --- the other verbs -------------------------------------------------------------------------------------------------

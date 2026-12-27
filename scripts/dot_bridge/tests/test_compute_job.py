@@ -738,3 +738,14 @@ def test_since_last_pins_the_run_between_requests(lease):
     lease.answers = [head, head]
     assert lease.job("log", "dev", "build", "--since-last", as_json=True)[1] == 0
     assert lease.asked[-1][1]["id"] == JOB["id"]
+
+
+@LINUX
+def test_keeper_death_during_publication_never_launches_untracked_work(machine):
+    machine.change = [
+        ('        put(job / "job.json", meta)', "        time.sleep(.2); os.kill(os.getpid(),signal.SIGKILL)")
+    ]
+    result = machine.sh("touch ran; exec sleep 3")
+    assert result["code"] == "not_started"
+    assert not (machine.home / "ran").exists()
+    until(lambda: not machine.left())
