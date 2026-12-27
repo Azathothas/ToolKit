@@ -202,9 +202,11 @@ WAIT_S = 25
 def _page(found):
     """The answer of `log` as text, with what is left behind this page."""
     page = found["output"]
-    text = base64.b64decode(page["data"]).decode("utf-8", "replace")
+    raw = base64.b64decode(page["data"])
+    text = raw.decode("utf-8", "replace")
     numbers = {"at": page["at"], "next_since": page["next"], "end": page["end"], "dropped": page["dropped"]}
-    return {"job": found["job"], "text": text, **numbers, "left": page["end"] - page["next"]}
+    binary = {"data_base64": page["data"]} if text.encode() != raw else {}
+    return {"job": found["job"], "text": text, **binary, **numbers, "left": page["end"] - page["next"]}
 
 
 def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S):

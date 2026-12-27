@@ -680,3 +680,9 @@ def test_follow_rejects_an_oversized_unterminated_frame(lease, monkeypatch):
     with pytest.raises(BridgeError) as err:
         lease.job("wait", "dev", "build")
     assert err.value.code == "job_failed"
+
+
+def test_binary_json_page_can_be_read_losslessly():
+    raw = b"a\xff\x00"
+    value = compute_job._page({"job": ENDED, "output": page(raw)})
+    assert base64.b64decode(value["data_base64"]) == raw and value["next_since"] == 3
