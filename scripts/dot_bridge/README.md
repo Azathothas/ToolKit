@@ -708,6 +708,7 @@ dot_bridge events --until machine.back=NAME
 | Wait for | Event kinds for `--until` |
 | --- | --- |
 | Machine | `machine.lost`, `machine.back`, `machine.restarted`, `machine.replaced` |
+| Quiet measurement window | `lease.quiet`, `lease.quiet_ended` |
 | Lease | `lease.renewed`, `lease.renewal_failed`, `lease.ended`, `lease.ending` |
 | Disk | `disk.high` |
 | Memory | `memory.high` |
