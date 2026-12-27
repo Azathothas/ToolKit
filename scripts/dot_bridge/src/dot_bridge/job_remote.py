@@ -155,10 +155,16 @@ class Log:
     def write(self, data):
         while data:
             if self.size >= PART_BYTES:
-                os.close(self.fd)
-                self.open()
+                previous = self.fd
+                try:
+                    self.open()
+                except OSError:
+                    self.lost += len(data)
+                    return
+                os.close(previous)
                 for _, old in parts(self.job)[:-2]:
-                    old.unlink(missing_ok=True)
+                    with suppress(OSError):
+                        old.unlink(missing_ok=True)
             piece = data[: PART_BYTES - self.size]
             try:
                 done = os.write(self.fd, piece)

@@ -567,3 +567,14 @@ def test_pc_capture_fits_a_full_binary_page(lease, monkeypatch):
 
     monkeypatch.setattr(compute_calls, "run", run)
     assert compute_job.ask(lease.manager, "dev", "log", name="build")[0]["output"]["end"] == 65536
+
+
+@LINUX
+def test_rotation_enospc_preserves_the_job_exit(machine):
+    machine.change = [
+        ("PART_BYTES = 100 << 20", "PART_BYTES = 4"),
+        ("        flags = os.O_CREAT", "        if self.at: raise OSError(28, 'full')\n        flags = os.O_CREAT"),
+    ]
+    machine.sh("printf abcdefghi; exit 6")
+    end = machine.ended("job-1")
+    assert (end["state"], end["exit_code"], end["bytes"], end["output_lost"]) == ("ended", 6, 4, 5)
