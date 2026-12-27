@@ -312,3 +312,20 @@ def test_the_report_keeps_its_keys(tmp_path):
         "autostart checkpoint worker retry_after_s ssh_argv attach_argv recovery_argv worker_action_argv next_argv"
     )
     assert set(keys.split()) <= set(lifecycle.result(tmp_path))
+
+
+def test_interrupted_setup_keeps_the_ready_report(run, monkeypatch, tmp_path):
+    from dot_bridge import compute_job
+
+    m = run.lease.m
+    monkeypatch.setattr(admission, "launch", lambda *args: (admission.derive(m, HANDLE, m.record(HANDLE)), 0))
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compute_job, "setup", interrupted)
+    file = tmp_path / "some tools"
+    file.write_text("sleep 300")
+    report, code = run("compute", "up", "--resume", HANDLE, "--plain", "--no-autostart", "--setup", str(file))
+    assert code == 130 and report["handle"] == HANDLE
+    assert report["setup"]["reason"] == "interrupted" and report["setup"]["next_argv"][-2:] == [HANDLE, "setup"]

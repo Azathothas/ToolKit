@@ -3933,6 +3933,14 @@ def main(argv: list[str] | None = None) -> int:
                             done = compute_job.setup(
                                 manager, report["handle"], args.setup_file.name, script, None if args.as_json else show
                             )
+                        except KeyboardInterrupt:
+                            done = {
+                                "state": "unknown",
+                                "reason": "interrupted",
+                                "detail": "Setup was interrupted on this PC. Check the job on the machine.",
+                                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
+                            }
+                            code = 130
                         except BridgeError as exc:  # The machine is there. Its report must not get lost.
                             done = {"state": "unknown", "detail": f"{exc.code}: {exc}"}
                         report["setup"] = done
