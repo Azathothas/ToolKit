@@ -215,6 +215,7 @@ def keep(job, meta, ready, lock):
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         signal.signal(number, signal.SIG_IGN)
     os.chdir(job)  # Not the folder of the login: it can go away.
+    began = time.monotonic()
     source, sink = os.pipe()
     log = Log(job)
 
@@ -298,7 +299,12 @@ def keep(job, meta, ready, lock):
         if (not opened and not group(pid, 0)) or now - closing > 3:
             break
     code = os.waitstatus_to_exitcode(status)
-    end = {"exit_code": code if code >= 0 else 128 - code, "ended": time.time(), "bytes": log.at}
+    end = {
+        "exit_code": code if code >= 0 else 128 - code,
+        "ended": time.time(),
+        "elapsed": time.monotonic() - began,
+        "bytes": log.at,
+    }
     if code < 0:
         end["signal"] = -code
     if log.lost:
@@ -327,7 +333,7 @@ def start(spec):
         if job.exists():
             before = state(job)
             if before and (before["state"] == "running" or before.get("still_runs")):
-                since = int(time.time() - before["started"])
+                since = max(0, int(time.time() - before["started"]))
                 raise Refused("job_runs", f"{name!r} already runs, since {since} s. Stop it, or take another name.")
             number = 1
             while (root / f"{name}.{number}").exists():

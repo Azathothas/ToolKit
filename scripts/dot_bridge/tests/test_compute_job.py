@@ -755,3 +755,11 @@ def test_start_reports_a_command_that_already_ended(lease, capsys):
     lease.answers = [ENDED]
     assert lease.job("start", "dev", "--", "true") == (None, 0)
     assert "ended with exit 3" in capsys.readouterr().out
+
+
+@LINUX
+def test_elapsed_time_survives_backward_clock_step(machine):
+    machine.change = [('"ended": time.time()', '"ended": time.time()-10800')]
+    machine.sh("sleep 1.1; exit 7")
+    job = machine.ended("job-1")
+    assert job["ended"] < job["started"] and "after 1 s" in compute_job.verdict(job)

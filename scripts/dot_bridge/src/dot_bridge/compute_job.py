@@ -172,7 +172,7 @@ def verdict(job, now=None):
     if job["state"] == "lost":
         more = " Its processes still run: end them with compute job stop." if job.get("still_runs") else ""
         return f"lost: {printable(job['reason'])}{more}"
-    after = span(job["ended"] - job["started"])
+    after = span(job.get("elapsed", job["ended"] - job["started"]))
     if job["state"] == "stopped":
         return f"stopped after {after}"
     by = f" (signal {printable(job['signal'])})" if job.get("signal") else ""
