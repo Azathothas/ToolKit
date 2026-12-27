@@ -6,6 +6,7 @@ import codecs
 import hashlib
 import json
 import re
+import secrets
 import sys
 import tempfile
 import time
@@ -85,6 +86,8 @@ def refused(answer):
 
 def ask(manager, lease, verb, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
+    if verb == "start":
+        spec["request_id"] = secrets.token_hex(16)
     out, code = compute_calls.run(
         manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
     )
@@ -93,6 +96,7 @@ def ask(manager, lease, verb, **spec):
         return {
             "state": "unknown",
             "reason": "start_unconfirmed",
+            "request_id": spec["request_id"],
             "detail": "The machine may have started the job. Inspect its jobs before retrying.",
             "next_argv": ["dot_bridge", "compute", "job", "list", lease, "--json"],
         }, 1

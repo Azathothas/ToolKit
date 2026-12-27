@@ -348,9 +348,11 @@ def lease(tmp_path, monkeypatch):
 def test_start_sends_the_command_and_says_what_comes_next(lease, capsys):
     lease.answers = [dict(JOB, state="running")] * 2
     assert lease.job("start", "dev", "--name", "build", "--dir", "/x", "--", "make", "-j", "4 5") == (None, 0)
+    assert len(lease.asked[0][1].pop("request_id")) == 32
     assert lease.asked[0] == ("start", {"argv": ["make", "-j", "4 5"], "name": "build", "dir": "/x"})
     assert "compute job log dev build" in capsys.readouterr().out
     assert lease.job("start", "dev", "--json", "--", "make")[0]["state"] == "running"
+    assert len(lease.asked[1][1].pop("request_id")) == 32
     assert lease.asked[1] == ("start", {"argv": ["make"]})
 
 
@@ -442,6 +444,7 @@ def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
         0,
         dict(action="wait", name="build", id=JOB["id"]),
     )
+    assert len(lease.asked[-1][1].pop("request_id")) == 32
     assert lease.asked[-1] == ("start", {"argv": ["make"], "dir": "/x"})
     found, code, step = tool("log", {"job": running, "output": page(b"abc", end=9)}, name="build")
     assert (found["text"], found["left"], code, step) == (
@@ -1050,3 +1053,18 @@ def test_pinned_reply_belongs_to_the_requested_job(lease, action):
     with pytest.raises(BridgeError) as exc:
         compute_job.tool(lease.manager, "dev", action, name="build", id="eeeeeeee")
     assert exc.value.code == "job_failed"
+
+
+@LINUX
+def test_unacknowledged_unnamed_start_can_be_found_by_request_id(machine, monkeypatch):
+    def disconnected(manager, lease, argv, **options):
+        spec = json.loads(base64.b64decode(argv[-1]))
+        machine("start", **spec)
+        return {"exit_code": 255, "stderr": "connection closed", "transport_failure": True}, 0
+
+    monkeypatch.setattr(compute_calls, "run", disconnected)
+    reports = [compute_job.tool(None, "dev", "start", argv=["true"])[0] for _ in range(2)]
+    jobs = machine("list")["jobs"]
+    assert len({r["request_id"] for r in reports}) == 2
+    for report in reports:
+        assert len([j for j in jobs if j["request_id"] == report["request_id"]]) == 1

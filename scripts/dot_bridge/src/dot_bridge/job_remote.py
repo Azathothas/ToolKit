@@ -115,6 +115,8 @@ def state(job):
     alive = meta["boot"] == boot() and runs(meta["keeper"], meta["keeper_birth"])
     end = load(job / "end.json")  # After the look at the keeper: it writes this last.
     out = {key: meta[key] for key in ("name", "id", "argv", "dir", "started")}
+    if "request_id" in meta:
+        out["request_id"] = meta["request_id"]
     if end:
         return {**out, "state": "stopped" if end.get("stopped") else "ended", **end}
     if alive:
@@ -366,6 +368,8 @@ def start(spec):
             shutil.rmtree(old, ignore_errors=True)
         job.mkdir(mode=0o700)
         meta = dict(name=name, id=secrets.token_hex(4), argv=argv, dir=str(place), started=time.time(), boot=boot())
+        if "request_id" in spec:
+            meta["request_id"] = spec["request_id"]
         told, ready = os.pipe()
         if not (first := os.fork()):
             os.close(told)
