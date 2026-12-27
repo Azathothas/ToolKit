@@ -633,3 +633,32 @@ def test_doctor_can_probe_installed_profile_entry(two_profiles_env, monkeypatch)
     extra = dict(entry, args=[*entry["args"], "--enable-destructive-tools"])
     assert "probe_skipped" in install_mcp.inspect_server(extra, home, probe=True)
     assert len(calls) == 1
+
+
+def test_load_counts_only_unfinished_batch_members(tmp_path):
+    import json
+    from filelock import FileLock
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        profile = server.profiles["p0"]
+        root = profile.codex_home / ".dot_bridge" / "agents"
+        root.mkdir(parents=True)
+        owner = "1" * 32
+        helpers = [f"work{i}" for i in range(8)]
+        row = dict(
+            name="batch",
+            owner=owner,
+            status="running",
+            helpers=helpers,
+            inflight={"1": helpers},
+            partial_batch=dict(turn=1, parts=dict.fromkeys(helpers[:-2], "done")),
+            assignment_status={helpers[-1]: {"stage": "queue"}},
+            pending_turns={"2": [helpers[0]]},
+        )
+        (root / "batch.json").write_text(json.dumps(row))
+        with FileLock(str(root / (owner + ".owner"))):
+            seen = server.router.observation(profile, None, False)
+            assert (seen["running"], seen["queued"]) == (1, 2)
+    finally:
+        server.close()

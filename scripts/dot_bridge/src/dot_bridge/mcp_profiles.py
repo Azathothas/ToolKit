@@ -16,7 +16,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from . import agent_spec, dot_limits, machine_workers
-from .agents import ACTIVE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
+from .agents import ACTIVE, MEMBER_DONE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
 from .auth import load_auth_file
 from .container_lock import ContainerLock
 from .errors import BridgeError, SignInMissing, ValidationError
@@ -225,8 +225,17 @@ class ProfileRouter:
                     continue
                 if not AgentTeam.owner_present(root, owner):
                     continue
-                count = len(worker.get("helpers") or [None])
-                row["queued" if worker["status"] == "queued" else "running"] += count
+                inflight = worker.get("inflight")
+                if inflight is None:  # Older rows only recorded the batch status.
+                    row["queued" if worker["status"] == "queued" else "running"] += len(worker.get("helpers") or [None])
+                else:
+                    for turn, targets in inflight.items():
+                        for target in AgentTeam._waiting(worker, turn, targets):
+                            state = AgentTeam._worker_state(worker, target)
+                            if state.get("status") in MEMBER_DONE:
+                                continue
+                            queued = state.get("stage") == "queue" or state.get("status", worker["status"]) == "queued"
+                            row["queued" if queued else "running"] += 1
                 row["queued"] += sum(len(members) for members in worker.get("pending_turns", {}).values())
                 if (worker.get("environment") or {}).get("mode") == "managed":
                     row["managed_free"] = False
