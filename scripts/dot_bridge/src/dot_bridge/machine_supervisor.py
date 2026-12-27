@@ -337,11 +337,17 @@ class Supervisor:
             try:
                 self.set_state(name, "connecting", reason=self.states.get(name, {}).get("reason"))
                 self.states[name]["attempts"] += 1
-                if await asyncio.to_thread(config_conflicts, self.machines[name]):
+                from .machines import quiet_notice
+
+                if self.machines[name].get("lease") and await asyncio.to_thread(
+                    quiet_notice, self.home, self.machines[name]
+                ):
+                    reason = "lease_quiet"
+                elif await asyncio.to_thread(config_conflicts, self.machines[name]):
                     reason = "ssh_config_conflict"
                 else:
                     begun, reason = await self.connection(name)
-            except OSError as exc:
+            except (OSError, BridgeError) as exc:
                 reason = type(exc).__name__
             if begun and time.monotonic() - begun > STEADY_S:
                 delay = 1

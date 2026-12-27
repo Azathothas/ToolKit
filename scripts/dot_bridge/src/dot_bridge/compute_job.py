@@ -91,6 +91,12 @@ def refused(answer):
 
 def ask(manager, lease, verb, **spec):
     """One short question. Returns (answer, 0), or the refusal report of the login and its exit code."""
+    if verb == "list":
+        from .compute_lifecycle import handle_name, quiet_notice
+
+        handle = handle_name(manager, lease)
+        if handle and (notice := quiet_notice(manager.record(handle))):
+            return dict(state="quiet", reason="lease_quiet", detail=notice), 1
     if verb == "start":
         spec["request_id"] = secrets.token_hex(16)
     out, code = compute_calls.run(

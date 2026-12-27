@@ -524,6 +524,8 @@ def silent_timer(lease):
         return f"The lease timer is {problem}"
     if lease.get("condition") not in ("running", "expired", "repairing") or time.time() - tick <= STALE_S:
         return None
+    if lease.get("quiet_until"):
+        return None
     since = f"for {span(time.time() - tick)}" if tick else "yet"
     starts = "" if HELD in (lease.get("warning") or "") else " Any compute up, keep or extend command starts the timer."
     return f"The lease timer has not looked at it {since}.{starts}"

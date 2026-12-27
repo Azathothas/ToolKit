@@ -211,6 +211,17 @@ def _ssh():
 # --- calls -------------------------------------------------------------------------------------------------------
 
 
+def quiet_notice(home, registration):
+    if registration.get("lease"):
+        from .compute_lifecycle import quiet_notice as lease_notice
+        from .compute_session import SUFFIX
+        from .env_access import Environments
+
+        handle = registration["host"].removesuffix(SUFFIX)
+        return lease_notice(Environments(home, None, None).record(handle))
+    return None
+
+
 def call(home, name, op, request=None, *, timeout=CALL_S, alone=False):
     """Run one operation on the machine and return its checked result.
 
@@ -218,6 +229,8 @@ def call(home, name, op, request=None, *, timeout=CALL_S, alone=False):
     operation can run twice without harm, and a start is known by the id of its turn.
     """
     row = machine(home, name)
+    if notice := quiet_notice(home, row):
+        raise BridgeError(notice, code="lease_quiet")
     request = dict(request or {}, op=op, dir=row["dir"], client=row.get("client"))
     answer = None if alone else _by_tunnel(home, name, request, timeout)
     if answer is None:

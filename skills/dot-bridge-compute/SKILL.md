@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4f75b6827858d8b23f7b105addb560c7e08bd2bbb017e260b1ff3beb76c57114 -->
+<!-- bridge-sha256: PinnedSha256=587d984fa79d94a24d611b3a479233ee25db2bf2ea36a706d730886258c54359 -->
 
 # dot-bridge-compute
 
@@ -1060,6 +1060,19 @@ dot_bridge compute autostart status --json
 | --- | --- | --- |
 | `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
+
+### compute quiet
+
+`Pause machine visits and keep renewing the lease until TIME.`
+
+```sh
+dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--until TIME` | `required` | `End of the quiet period, in local time or with a UTC offset.` |
 
 ### compute keep
 

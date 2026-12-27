@@ -261,6 +261,9 @@ def renewal_due(row, grant, now, ahead=0):
     if is_kept(row, now):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
+    if member.get("quiet_until", 0) > now:
+        requested = max(requested, member["quiet_until"])
+        lead = max(lead, KEEP_LEAD_S)
     lead += ahead
     if ahead and (previous.get("unanswered") or previous.get("reauth_required")):
         return grant < requested and 0 < left <= lead  # The timer puts its long work off until one try gets through.
@@ -548,6 +551,46 @@ def keep_request(duration=None, until=None, off=False, now=None):
         if end <= now:
             raise BridgeError("The --until time is in the past.", code="invalid_input")
     return {"until": end, "set_at": now}
+
+
+def quiet_notice(row):
+    until = ((row or {}).get("compute") or {}).get("quiet_until", 0)
+    if until > time.time():
+        return f"Quiet until {utc(until)}. Machine visits pause and lease renewal continues."
+    return None
+
+
+def quiet(manager, lease, until):
+    from .compute_admission import was_admitted
+    from .compute_draft import state
+    from .compute_maintenance import ensure
+    from .compute_session import resolve_handle
+
+    out = result(manager.home)
+    try:
+        worker = resolve_handle(manager, lease)
+        out["handle"] = worker
+        # Drain a visit already doing work. Later visits re-read the window under this same lock.
+        with operation(manager, worker, action="quiet"), state(manager, worker):
+            end = keep_request(until=until)["until"]
+            row = manager.record(worker)
+            require(row and row.get("state") == "running", "Choose a running compute lease.")
+            member = local(manager, worker, row)
+            require(
+                was_admitted(row)
+                and not member.get("replaced")
+                and not row.get("release_pending")
+                and member.get("grant", 0) > service_time()
+                and "ttl_seconds" in member,
+                "Choose an admitted lease with an active, renewable grant.",
+            )
+            member["quiet_until"] = end
+            manager._store(worker, row)
+        out = projection(manager.home, worker, row)
+        out.update(reason="lease_quiet", timer_process=ensure(manager.home))
+        return out, 0
+    except Exception as exc:
+        return _refused(out, exc), 1
 
 
 def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
@@ -1012,6 +1055,17 @@ def projection(home, worker, row):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
         if isinstance(since := compute_machine.platform_start(row), (int, float)):
             out["platform_up_seconds"] = max(0, int(now - since))
+    if member.get("quiet_until", 0) > now:
+        out["quiet_until"] = utc(member["quiet_until"])
+        out["warning"] = " ".join(
+            filter(
+                None,
+                (
+                    out.get("warning"),
+                    f"Quiet until {out['quiet_until']}. Machine visits pause and lease renewal continues.",
+                ),
+            )
+        )
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     if member.get("shares"):
         from .compute_share import views
@@ -1207,6 +1261,9 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             return out, int(action == "checkpoint")
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
+        if action == "status" and out.get("quiet_until"):
+            out["reason"] = "lease_quiet"
+            return out, 0
         if action in ("checkpoint", "down"):
             if action == "down":
                 # Said first: a repair or copy that runs now sees it at its next step and gives the lease free.

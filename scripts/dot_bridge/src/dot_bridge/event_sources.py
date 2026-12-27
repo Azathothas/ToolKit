@@ -16,6 +16,13 @@ def lease_changes(worker, old, new, now):
     def add(kind, value=None):
         changes.append((kind, subject, value))
 
+    if new.get("quiet_until", 0) > now:
+        if new["quiet_until"] != state.get("quiet_until"):
+            state["quiet_until"] = new["quiet_until"]
+            add("lease.quiet", int(new["quiet_until"]))
+    elif state.pop("quiet_until", None):
+        add("lease.quiet_ended")
+
     def sample(key, alarm, kind, value=None):
         # A single contrary sample only arms the transition. Another store of the same
         # observation never enters here. Two good looks rearm a resource warning.

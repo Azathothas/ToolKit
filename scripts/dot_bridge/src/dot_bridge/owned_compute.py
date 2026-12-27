@@ -423,7 +423,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             item["reason"] = cleanup_report(lease, handle)["recovery"]
         phase = lease.get("last_phase")
         current = False
-        if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:
+        if (
+            not offline
+            and not item.get("compute", {}).get("quiet_until")
+            and lease.get("environment_id")
+            and account
+            and lease.get("account") == account.name
+        ):
             status = read(
                 "lease " + handle, lambda handle=handle, lease=lease: _lease_status(manager, handle, lease), {}
             )

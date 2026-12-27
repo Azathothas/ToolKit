@@ -1023,6 +1023,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="stop ends this home's running timer. check starts it again when leases need it.",
     )
     autostart_parser.add_argument("--dry-run", action="store_true", help="Show what would change and change nothing.")
+    quiet = compute_actions.add_parser(
+        "quiet", parents=[sub_globals], help="Pause machine visits and keep renewing the lease until TIME."
+    )
+    quiet.add_argument("handle", help=lease_help)
+    quiet.add_argument(
+        "--until", required=True, metavar="TIME", help="End of the quiet period, in local time or with a UTC offset."
+    )
     keep = compute_actions.add_parser(
         "keep",
         parents=[sub_globals],
@@ -4003,6 +4010,10 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_lifecycle import compute_extend
 
                     report, code = compute_extend(manager, args.handle, args.ttl)
+                elif args.compute_action == "quiet":
+                    from .compute_lifecycle import quiet
+
+                    report, code = quiet(manager, args.handle, args.until)
                 elif args.compute_action == "keep":
                     from .compute_lifecycle import keep as keep_lease
 

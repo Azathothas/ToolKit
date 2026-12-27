@@ -323,7 +323,7 @@ def page(data, at=0, end=None, dropped=0):
 @pytest.fixture
 def lease(tmp_path, monkeypatch):
     """The login is a stand-in: `answers` has what each one brings, and `asked` what went out."""
-    this = SimpleNamespace(manager=SimpleNamespace(home=tmp_path), answers=[], asked=[], slept=[])
+    this = SimpleNamespace(manager=SimpleNamespace(home=tmp_path, records=lambda: {}), answers=[], asked=[], slept=[])
 
     def spec(argv):
         assert argv[:4] == ["/usr/bin/python3", "-IB", "-c", compute_job.LOADER]

@@ -165,7 +165,7 @@ def repair(manager, handle, *, apply=False, restart=False):
     """`compute repair LEASE [--apply]`: compare the bridge's own programs with the bake and put them back. A machine
     that lost its internet with its direct tailnet road gets it back only with `restart`, which ends its programs."""
     from .compute_admission import prefix
-    from .compute_lifecycle import LEASE_BUSY_RETRY_S, result
+    from .compute_lifecycle import LEASE_BUSY_RETRY_S, quiet_notice, result
     from .compute_session import resolve_handle
 
     out = result(manager.home, handle, state="refused", reason="environment_unverified")
@@ -176,6 +176,9 @@ def repair(manager, handle, *, apply=False, restart=False):
             row = manager.record(worker)
             if row is None:
                 raise BridgeError("No active compute lease.", code=NO_ACTIVE_RECORD)
+            if notice := quiet_notice(row):
+                out.update(reason="lease_quiet", detail=notice)
+                return out, 1
             require(row.get("state") == "running", "Repair needs a running lease.")
             # The same ownership and environment identity as every other operation. Only the files may differ.
             proof(manager, worker, row, running=True)

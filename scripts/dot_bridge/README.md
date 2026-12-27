@@ -3225,6 +3225,19 @@ dot_bridge compute autostart status --json
 | `{enable,disable,status,check,stop}` | `required` | `stop ends this home's running timer. check starts it again when leases need it.` |
 | `--dry-run` | `optional` | `Show what would change and change nothing.` |
 
+### compute quiet
+
+`Pause machine visits and keep renewing the lease until TIME.`
+
+```sh
+dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--until TIME` | `required` | `End of the quiet period, in local time or with a UTC offset.` |
+
 ### compute keep
 
 `Renew a lease until a time you name, or until you turn it off.`
@@ -7023,6 +7036,8 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
+
+Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
 Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. Placement compares running jobs and workers first, then load per CPU and memory use. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
 

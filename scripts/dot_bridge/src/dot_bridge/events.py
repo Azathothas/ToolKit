@@ -29,6 +29,8 @@ MESSAGES = {
     "machine.back": "machine answers again",
     "machine.restarted": "machine restarted (count {})",
     "machine.replaced": "machine was replaced",
+    "lease.quiet": "machine visits paused until Unix time {}. Lease renewal continues",
+    "lease.quiet_ended": "quiet period ended",
     "lease.renewed": "lease was renewed",
     "lease.renewal_failed": "lease could not be renewed",
     "lease.ended": "the service confirmed the lease ended",

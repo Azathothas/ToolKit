@@ -3206,7 +3206,11 @@ class Environments:
             row = self.record(worker)
             # A compute lease is checked as it is stored now: logins store proofs all the time. Its generation is
             # its handle. Other leases are probed only as they were sampled.
-            if not row or (row != expected and not compute):
+            if (
+                not row
+                or (row != expected and not compute)
+                or (row.get("compute") or {}).get("quiet_until", 0) > time.time()
+            ):
                 return False
             if self._leaving(worker, row):
                 self._stop(worker, row)

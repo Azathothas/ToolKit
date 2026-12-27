@@ -202,3 +202,50 @@ def test_renewal_refusal_redacts_private_address(running):
     out, code = lifecycle.compute_extend(running.m, HANDLE, "30m")
     assert code == 1 and out["error_class"] == "definitive_refusal"
     assert out["detail"] == "Renewal denied by [redacted]"
+
+
+def test_quiet_lease_skips_visit_and_renews_beyond_original_lifetime(running, monkeypatch):
+    from dot_bridge import compute_maintenance, events
+
+    m, row = running.m, running.row
+    row["compute"].update(admission="admitted", keep={"off": True})
+    m._store(HANDLE, row)
+    monkeypatch.setattr(compute_maintenance, "ensure", lambda home: True)
+    receipt, code = lifecycle.quiet(m, HANDLE, lifecycle.utc(5000))
+    assert code == 0, receipt
+    row = m.record(HANDLE)
+    assert row["compute"]["keep"] == {"off": True}
+    assert m._check_lease(HANDLE, row) is False
+    assert lifecycle.command(m, "status", HANDLE)[0]["quiet_until"] == lifecycle.utc(5000)
+    assert "lease.quiet" in [event["kind"] for event in events.read(m.home, None)]
+    m.asb.unary.assert_not_called()
+    m.asb.unary.side_effect = [{}, spec(row, 6000)]
+    assert lifecycle.renew(m, HANDLE, 1100, 1)
+    assert m.record(HANDLE)["compute"]["grant"] == 6000
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 5001)
+    assert "quiet_until" not in lifecycle.projection(m.home, HANDLE, m.record(HANDLE))
+
+
+def test_quiet_lease_refuses_job_queries_worker_polls_and_program_repair(running, monkeypatch):
+    from dot_bridge import compute_calls, compute_host, compute_job, machines
+    from dot_bridge.errors import BridgeError
+
+    manager, row = running.m, running.row
+    row["compute"].update(quiet_until=5000, admission="admitted")
+    manager._store(HANDLE, row)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("quiet machine received an inspection")
+
+    monkeypatch.setattr(compute_calls, "run", unexpected)
+    monkeypatch.setattr(compute_host, "proof", unexpected)
+    monkeypatch.setattr(
+        machines, "machine", lambda home, name: {"host": HANDLE + ".dbr", "lease": "dev", "dir": "/work"}
+    )
+    monkeypatch.setattr(machines, "_by_tunnel", unexpected)
+    report, code = compute_job.ask(manager, "dev", "list")
+    assert code and report["reason"] == "lease_quiet"
+    with pytest.raises(BridgeError, match="Quiet until"):
+        machines.call(manager.home, "registered", "poll")
+    report, code = compute_host.repair(manager, "dev", apply=True)
+    assert code and report["reason"] == "lease_quiet"
