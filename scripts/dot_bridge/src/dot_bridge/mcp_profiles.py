@@ -270,7 +270,7 @@ class ProfileRouter:
             "more estimated Dot window remaining",
             "longest idle",
         )
-        reason = "longest idle"
+        reason = "profile order" if len(ordered) > 1 else "only candidate"
         if len(ordered) > 1:
             reason = next((why for a, b, why in zip(score(ordered[0]), score(ordered[1]), reasons) if a != b), reason)
         if errors and len(ordered) == 1:

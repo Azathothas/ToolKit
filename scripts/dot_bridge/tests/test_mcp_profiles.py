@@ -573,3 +573,14 @@ def test_slow_profile_does_not_hold_up_healthy_profile(tmp_path, monkeypatch, ac
                 assert rolled_back.wait(2)
     finally:
         server.close()
+
+
+def test_auto_reports_ties_and_a_single_candidate(tmp_path):
+    server, _ = multi(tmp_path, 2)
+    try:
+        labels = list(server.profiles)
+        args = dict(backend="codex")
+        assert server.router._choose(labels, args, None) == ("p0", "profile order")
+        assert server.router._choose(["p1"], args, None) == ("p1", "only candidate")
+    finally:
+        server.close()
