@@ -420,7 +420,7 @@ def test_a_log_is_a_page_and_since_last_brings_the_next_one(lease, capsysbinary)
     lease.answers = [second, second]
     found, code = lease.job("log", "dev", "build", "--since-last", as_json=True)
     assert (found["text"], found["left"], found["next_since"], code) == ("more", 66, 104, 0)
-    assert lease.asked[-1] == ("log", {"name": "build", "since": 100})
+    assert lease.asked[-1] == ("log", {"name": "build", "since": 100, "id": JOB["id"]})
 
 
 def test_the_tool_of_an_agent_names_the_next_call_each_time(lease):
@@ -731,3 +731,10 @@ def test_long_line_ending_in_newline_has_a_readable_tail(machine):
     machine.ended("job-1")
     page = machine("log", name="job-1", limit=4)["output"]
     assert base64.b64decode(page["data"]) == b"nop\n"
+
+
+def test_since_last_pins_the_run_between_requests(lease):
+    head = {"job": ENDED, "output": page(b"first")}
+    lease.answers = [head, head]
+    assert lease.job("log", "dev", "build", "--since-last", as_json=True)[1] == 0
+    assert lease.asked[-1][1]["id"] == JOB["id"]

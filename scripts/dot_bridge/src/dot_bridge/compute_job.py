@@ -373,7 +373,9 @@ def _log(manager, args):
             return found, code
         sys.stderr.write(f"dot_bridge: {args.name} {verdict(found)}.\n")
         return None, 0
-    found, code = ask(manager, args.lease, "log", name=args.name, **({} if since is None else {"since": since}))
+    found, code = ask(
+        manager, args.lease, "log", name=args.name, **({} if since is None else {"since": since, "id": job["id"]})
+    )
     if "job" not in found:
         return found, code
     page = found["output"]
