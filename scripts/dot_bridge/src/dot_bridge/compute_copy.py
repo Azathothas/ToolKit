@@ -348,6 +348,24 @@ def command_text(words):
     return shlex.join(words)
 
 
+def retry_command(args, failed):
+    first, *more = [r["destination"] for r in failed]
+    words = ["dot_bridge"]
+    for flag, attr in (("--profile", "profile"), ("--config", "cg_config"), ("--codex-home", "codex_home")):
+        if value := getattr(args, attr, None):
+            words.extend([flag, str(value)])
+    if getattr(args, "allow_cross_profile", False):
+        words.append("--allow-cross-profile")
+    words.extend(["compute", "copy", args.source, first])
+    for name in more:
+        words.extend(["--to", name])
+    if args.streams != 8:
+        words.extend(["--streams", str(args.streams)])
+    if args.as_json:
+        words.append("--json")
+    return command_text(words)
+
+
 def several(args, pairs, argv, forward):
     """The same source to many places. Each copy ends alone, so one that fails stops nobody."""
     lock, stop = threading.Lock(), threading.Event()
@@ -388,9 +406,9 @@ def several(args, pairs, argv, forward):
         results = [future.result() for future in futures]
     failed = [r for r in results if r["exit_code"]]
     if failed:
-        first, *more = [r["destination"] for r in failed]
-        words = ["dot_bridge", "compute", "copy", args.source, first, *(w for name in more for w in ("--to", name))]
-        tell(f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words)}")
+        tell(
+            f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {retry_command(args, failed)}"
+        )
     code = 0 if not failed else 75 if all(r["exit_code"] == 75 for r in failed) else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), code
 

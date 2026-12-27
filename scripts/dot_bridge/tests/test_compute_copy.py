@@ -799,3 +799,36 @@ def test_copy_retry_quotes_shell_arguments(monkeypatch):
         assert json.loads(output) == words
     monkeypatch.setattr(copy, "os", SimpleNamespace(name="posix", environ={}))
     assert shlex.split(copy.command_text(words)) == words
+
+
+def test_retry_keeps_copy_settings_and_profile(many):
+    many.fate = {"/bad": "full"}
+    _, code, err = many.run(
+        "./source",
+        "lease:/ok",
+        "--to",
+        "lease:/bad",
+        "--profile",
+        "p",
+        "--config",
+        "./p list",
+        "--streams",
+        "2",
+        "--json",
+    )
+    assert code == 1
+    retry = [
+        "dot_bridge",
+        "--profile",
+        "p",
+        "--config",
+        "./p list",
+        "compute",
+        "copy",
+        "./source",
+        "lease:/bad",
+        "--streams",
+        "2",
+        "--json",
+    ]
+    assert err.rstrip().endswith(copy.command_text(retry))
