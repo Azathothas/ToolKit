@@ -1447,6 +1447,16 @@ def create_http_server(
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
     generation_slots = threading.BoundedSemaphore(max(1, config.max_concurrent) + 8)
 
+    def record_turn(pctx, bundle, *, request_id=None, **fields):
+        try:
+            bundle.ledger.record_turn(
+                profile=pctx.name, quota_log=state.quota_logger(pctx.codex_home, request_id), **fields
+            )
+        except Exception as exc:  # noqa: BLE001 - analytics never changes a turn's outcome
+            state.emit_access_log(
+                dict(event="ledger_error", req_id=request_id, error_code="ledger_" + type(exc).__name__)
+            )
+
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         _access_path: str | None = None
@@ -3057,20 +3067,9 @@ def create_http_server(
             state.emit_access_log(entry)
 
         def _record_ledger(self, pctx: ProfileContext, bundle: Any, **fields: Any) -> None:
-            try:
-                fields.setdefault("client", analytics.current_client())
-                fields.setdefault("client_home", self._client_home)
-                bundle.ledger.record_turn(
-                    profile=pctx.name, quota_log=state.quota_logger(pctx.codex_home, self._request_id()), **fields
-                )
-            except Exception as exc:  # noqa: BLE001 - analytics never changes a turn's outcome
-                state.emit_access_log(
-                    {
-                        "event": "ledger_error",
-                        "req_id": self._request_id(),
-                        "error_code": "ledger_" + type(exc).__name__,
-                    }
-                )
+            fields.setdefault("client", analytics.current_client())
+            fields.setdefault("client_home", self._client_home)
+            record_turn(pctx, bundle, request_id=self._request_id(), **fields)
 
         def _catalog_rows(
             self, principal: TokenPrincipal, pctx: ProfileContext, bundle: Any, model: str
@@ -5151,7 +5150,21 @@ def create_http_server(
             check_probe(settings)
             bundle = dispatcher._get_clients(member.profile)
             member.verify_account(_account_id(bundle, member))
-            bundle.backend.list_dots(use_cache=False)
+            try:
+                bundle.backend.list_dots(use_cache=False)
+            except PolicyRefusal as exc:
+                if not exc.replayed:
+                    record_turn(
+                        member.profile,
+                        bundle,
+                        plane="local",
+                        pool=pool_config.id,
+                        account=member.account,
+                        probe=True,
+                        status="refused",
+                        error_code=exc.code,
+                    )
+                raise
             check_probe(settings)
             identity = _account_id(bundle, member)
             member.verify_account(identity)

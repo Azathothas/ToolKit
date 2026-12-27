@@ -648,3 +648,24 @@ def test_catalog_refusal_counts_on_the_pool_member(gateway, config):
     assert not h.asb.added
     homes = (member.profile.codex_home, other.profile.codex_home, h.home)
     assert [snapshot(home)["policy_refusals"]["count"] for home in homes] == [1, 0, 0]
+
+
+def test_policy_during_pool_login_check_ends_request(gateway, config):
+    from dot_bridge.errors import PolicyRefusal
+    from dot_bridge.dot_limits import snapshot
+
+    h = gateway
+    router = h.server.state.dot_pool
+    for member in config.members:
+        router._store.note(member.account, code="auth_error")
+    first, second = config.members
+    check = h.bundles[first.profile.name].backend.list_dots
+    check.side_effect = PolicyRefusal("verification declined")
+    for _ in range(2):
+        response = h.post("/v1/responses", dict(model="gpt-6.3-astra", input="question"))
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "cyber_policy"
+    check.assert_called_once()
+    h.bundles[second.profile.name].backend.list_dots.assert_not_called()
+    assert not h.asb.added
+    assert snapshot(first.profile.codex_home)["policy_refusals"]["count"] == 1

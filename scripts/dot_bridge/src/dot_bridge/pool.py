@@ -436,6 +436,8 @@ class DotPool:
                     account_id = self._verify_login(member, settings)
                     check_budget()
                     self.reauthenticated(member, account_id)
+                except PolicyRefusal:
+                    raise
                 except (BridgeError, OSError):
                     self._login_retry[member.account] = time.monotonic() + 15
                     return False
