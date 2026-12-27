@@ -410,7 +410,7 @@ class Display:
                 "Refused",
                 "Tokens",
                 "Cache/input*",
-                "Room estimates",
+                "Usage estimates",
             ]
             columns = [Column(by.title(), shrinkable=True), *(Column(h, "right") for h in headers)]
             self.lines.append(render_table(columns, rows[:-1], total=rows[-1], style=self.style))
@@ -578,7 +578,7 @@ class Display:
         unit = "call" if calls == "1" else "calls"
         self.paragraph(
             f"Bridge   {ledger['http_exchanges']:,} recorded HTTP exchanges   {calls} model {unit}   "
-            f"{ledger['refused']:,} refused   {ledger['estimated_turns']:,} room estimates"
+            f"{ledger['refused']:,} refused   {ledger['estimated_turns']:,} usage estimates"
         )
         for scope in data["coverage"]:
             if scope["first"]:

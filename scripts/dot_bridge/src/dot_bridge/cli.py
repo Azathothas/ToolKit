@@ -2313,10 +2313,14 @@ def _worker_estimate_text(usage):
     empty = usage["estimated_empty_at"] or (
         "beyond this window" if usage["last_hour_tokens"] else "unknown (no measured use in the last hour)"
     )
+    estimated = usage.get("estimated_tokens", 0)
+    tokens = f"{usage['tokens'] - estimated:,} observed"
+    if estimated:
+        tokens += f" + {estimated:,} estimated"
     warnings = "".join(f"  WARNING ({n}%)" for n in usage.get("new_warnings", []))
     return (
         f"  Dot worker window estimate {usage['since'] or 'unknown'} to {usage['estimated_end_at'] or 'unknown'}. "
-        f"{usage['tokens']:,} observed tokens of about {usage['estimated_limit_tokens']:,} ({usage['limit_basis']}), "
+        f"{tokens} tokens of about {usage['estimated_limit_tokens']:,} ({usage['limit_basis']}), "
         f"{usage['requests']} requests, {usage['unmeasured']} unmeasured. Estimated level {percent}{warnings}. "
         f"Estimated empty at last-hour pace: {empty}."
     )

@@ -104,7 +104,7 @@ QUOTA_BAR_WIDTH = 20
 CONVENTIONS = {
     "input": "uncached input tokens (OpenAI input_tokens minus cached and cache-write tokens)",
     "cache_read": "Measured cache reads only. Null when unknown. Unclassified input stays in input.",
-    "estimated_tokens": "Room estimates round prompt and reply characters up separately after dividing by four.",
+    "estimated_tokens": "Room and unmetered worker tool-pause estimates divide input and output characters by four and round each count up.",
     "requests": "Usage records for selected attempts. Losing attempts add cost and tokens only. Probes are separate.",
     "cache_create": "cache-write tokens (Anthropic cache_creation_input_tokens, OpenAI cache_write_input_tokens)",
     "output": "output tokens, including reasoning",
@@ -1897,7 +1897,7 @@ def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, 
         notes.append("Unpriced models or incomplete token mix: " + ", ".join(unpriced) + ".")
     if total.estimated_tokens:
         flags.append("~ estimates")
-        notes.append(f"Room estimates cover {total.estimated_tokens:,} tokens. We estimate four characters per token.")
+        notes.append(f"Estimates cover {total.estimated_tokens:,} tokens. We estimate four characters per token.")
     if total.measured_input < total.input + total.cached_input + total.cache_write:
         flags.append("Cache measured only")
         notes.append("We price unclassified input as uncached. Cache percentages cover only measured input.")
@@ -2409,7 +2409,7 @@ def _activity(totals):
         f"HTTP counts instrumented exchanges only. Legacy rows {totals['legacy_rows']}."
     )
     if totals["estimated_turns"]:
-        parts.append(f"Room estimates {totals['estimated_tokens']:,} tokens (characters / 4, rounded up per message).")
+        parts.append(f"Estimated tokens {totals['estimated_tokens']:,} (four characters per token).")
     return "\n".join(parts)
 
 

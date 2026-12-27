@@ -455,3 +455,55 @@ def test_u03_403_classification_survives_partial_discovery():
     assert result["sources"]["asb"]["code"] == "edge_blocked"
     assert result["sources"]["asb"]["status_code"] == 403
     assert [m["id"] for m in result["models"]] == ["public"]
+
+
+def test_unfinished_tool_pause_contributes_a_labelled_estimate(tmp_path, monkeypatch):
+    from dot_bridge import dot_limits
+    from dot_bridge.cli import _worker_estimate_text
+    from dot_bridge.usage_report import render_analytics
+    from dot_bridge.usage_table import Style
+
+    h = Harness(tmp_path)
+    try:
+        ledger = h.bundle.ledger = AnalyticsLedger(h.home)
+        codex_turn_script(h.asb)
+        cap = fixture("codex_turn_request.json")
+        completed(h.post("/v1/responses", cap["body"], cap["headers"]))
+        h.log(1)
+        h.stop()
+        (row,) = ledger.read_records()
+        assert row["estimated_tokens"] and row["total_tokens"] > 0
+        usage = dot_limits.worker_estimate(h.home)
+        assert usage["tokens"] == usage["estimated_tokens"] == row["total_tokens"]
+        for threshold in (80, 95):
+            monkeypatch.setattr(dot_limits, "FALLBACK_TOKENS", row["total_tokens"] * 100 // threshold)
+            assert dot_limits.worker_estimate(h.home)["warning_threshold"] == threshold
+        assert f"Estimated tokens {row['total_tokens']:,}" in render_analytics([row], None, Style())
+        assert f"0 observed + {row['total_tokens']:,} estimated tokens" in _worker_estimate_text(usage)
+    finally:
+        h.stop()
+
+
+def test_chat_pause_estimate_counts_tool_arguments_without_a_receipt(tmp_path):
+    from test_worker_plane import tool_req
+
+    h = Harness(tmp_path)
+    try:
+        ledger = h.bundle.ledger = AnalyticsLedger(h.home)
+        arguments = {"text": "x" * 8000}
+        h.asb.script = lambda thread, turn, _: [tool_req(thread, turn, "r1", "lookup", arguments)]
+        reply = h.post(
+            "/v1/chat/completions",
+            {
+                "model": fixture("codex_turn_request.json")["body"]["model"],
+                "messages": [{"role": "user", "content": "call lookup"}],
+                "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}],
+            },
+        )
+        assert reply.status_code == 200 and reply.json()["choices"][0]["finish_reason"] == "tool_calls"
+        h.log(1)
+        h.stop()
+        (row,) = ledger.read_records()
+        assert row["estimated_tokens"] and row["output_tokens"] >= 2000
+    finally:
+        h.stop()

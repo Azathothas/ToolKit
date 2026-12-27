@@ -4460,8 +4460,10 @@ def create_http_server(
             if getattr(ex, "spare_timings", None) is not None:
                 log.setdefault("_attempts", []).append(("hedge", ex.spare_timings))
             usage = usage or ex.response_usage
-            if ex.final_status == "tool_pause" and not usage:
+            estimated = ex.final_status == "tool_pause" and not usage
+            if estimated:
                 fields["usage_pending"] = True
+                usage = ex.pause_estimate
             if status == 200 and not req.stream and ex.error_code:
                 status = _failure_status(_client_error_code(ex.error_code, ex.route))
             self._log_generation(
@@ -4488,6 +4490,7 @@ def create_http_server(
                 failover_from=fallback.get("fallback_from"),
                 wall_ms=int((time.monotonic() - started) * 1000),
                 usage=usage,
+                estimated_tokens=estimated,
             )
 
         def _outputs(self, ex, *, await_headers=False, show_reasoning=True):

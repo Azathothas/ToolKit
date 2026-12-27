@@ -1812,6 +1812,7 @@ class Exchange:
         self.error_code: str | None = None
         self._buffer: deque[TurnEvent] = deque()
         self.response_usage: dict[str, Any] = {}
+        self.pause_estimate: dict[str, int] = {}
         self.model_calls = 0
         self.model_ms: list[int] = []
         self._texts: dict[str, list[str]] = {}
@@ -2316,6 +2317,13 @@ class Exchange:
                     for item in items:
                         yield Out("tool_call", item=item)
                     self.final_status = "tool_pause"
+                    if not self.response_usage:
+                        self.pause_estimate = {
+                            "input_tokens": estimate_tokens(
+                                compact([self.req.instructions, self.req.items, self.req.tools])
+                            ),
+                            "output_tokens": estimate_tokens("".join(self._ordered) + compact(items)),
+                        }
                     # A paused handle can still contain counters from the previous tool call.
                     yield Out("end", status="completed", usage=self.response_usage)
                     return

@@ -1040,7 +1040,7 @@ def _worker_usage(rows, worker, now):
                 pass
         turns.append((opened, row, at))
     start = None
-    tokens = requests = unmeasured = recent = 0
+    tokens = estimated = requests = unmeasured = recent = 0
     refused = False
     samples = []
     for at, row, finished in sorted(turns, key=lambda turn: turn[0]):
@@ -1048,7 +1048,7 @@ def _worker_usage(rows, worker, now):
             break
         if row is None or (start is not None and at >= start + WINDOW_SECONDS):
             start = None
-            tokens = requests = unmeasured = recent = 0
+            tokens = estimated = requests = unmeasured = recent = 0
             refused = False
         if row is None:
             continue
@@ -1059,12 +1059,22 @@ def _worker_usage(rows, worker, now):
         if served or known and count:
             if refused and served:
                 start = None
-                tokens = requests = unmeasured = recent = 0
+                tokens = estimated = requests = unmeasured = recent = 0
                 refused = False
             if start is None:
                 start = at
             requests += 1
-            if known:
+            pause_estimate = (
+                served
+                and row.get("status") == "tool_pause"
+                and row.get("estimated_tokens")
+                and type(count) is int
+                and count > 0
+            )
+            if known or pause_estimate:
+                if pause_estimate:
+                    estimated += count
+                    unmeasured += 1
                 tokens += count
                 if finished > now - 3600:
                     recent += count
@@ -1076,7 +1086,7 @@ def _worker_usage(rows, worker, now):
             refused = True
     if start is not None and now >= start + WINDOW_SECONDS:
         start = None
-        tokens = requests = unmeasured = recent = 0
+        tokens = estimated = requests = unmeasured = recent = 0
     level = round(statistics.median(samples)) if samples else FALLBACK_TOKENS
     percent = 100 * tokens / level if start is not None else None
     end = start + WINDOW_SECONDS if start is not None else None
@@ -1090,6 +1100,7 @@ def _worker_usage(rows, worker, now):
     threshold = next((n for n in (95, 80) if percent is not None and percent >= n), None)
     return dict(
         tokens=tokens,
+        **({"estimated_tokens": estimated} if estimated else {}),
         requests=requests,
         unmeasured=unmeasured,
         since=_stamp(start),

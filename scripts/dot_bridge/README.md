@@ -8749,3 +8749,9 @@ The first stopped observation starts a 24-hour grace period. A live phase resets
 
 Unresolved approvals or identity conflicts keep their reservation. A released record shows `unverified_stopped`. Preview local removal with `env gc --forget HANDLE --dry-run`. Clearing requires a fresh stopped or deleted observation.
 <!-- bridge-docs:end state -->
+
+A worker may pause for a tool before the service sends token counts. The gateway records
+any counts already reported for this exchange. Otherwise it estimates the paused exchange
+from the request and output and marks the ledger row with `estimated_tokens: true`.
+In `dot_bridge quota --json`, `dot.worker_usage.estimated_tokens` gives the estimated
+portion of the window total when present. Both portions contribute to the 80% and 95% warnings.

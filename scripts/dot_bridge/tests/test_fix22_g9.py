@@ -428,7 +428,7 @@ Credit pool                               Tokens    Cost  Turns  Share
 Dot                 ###############       37.8K+  $0.05+      5  75.0%
 Codex               #####                  12.6K  <$0.01      1  25.0%
 More   --view activity   --view health   --by day   --by session   --by client
-Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 usage estimates
 Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -440,7 +440,7 @@ Model              Tokens  Share   Cost Turns Fail Fail % Tok/turn Cache/input* 
 gpt-6-sol          37.8K+  75.0% $0.05+     5    3  60.0%   12.6K+        66.7% 320ms 1.80s  9.0K
 gpt-6-luna          12.6K  25.0% <$0.01     1    0   0.0%    12.6K        66.7%   0ms   0ms  3.0K
 Total              50.4K+ 100.0% $0.05+     6    3  50.0%   12.6K+        66.7% 320ms 1.80s 12.0K
-Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 usage estimates
 Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -474,7 +474,7 @@ Local hour   /   Events
 09:00       2  #################################  21:00       0
 10:00       2  #################################  22:00       0
 11:00       1  ################                   23:00       0
-Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 usage estimates
 Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial (3 usage gaps)  18 data notes (--notes)
@@ -497,7 +497,7 @@ Slowest models by p95 first output
 Model          Samples     p50     p95
 gpt-6-sol            2   320ms   1.80s
 gpt-6-luna           1     0ms     0ms
-Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 usage estimates
 Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial (3 usage gaps)  18 data notes (--notes)
@@ -521,7 +521,7 @@ gpt-6-sol           ####################   12.6K  $0.02      1   3.0K    8.0K   
 Credit pool                               Tokens   Cost  Turns   Share
 Dot                 ####################   12.6K  $0.02      1  100.0%
 More   --view activity   --view health   --by day   --by session   --by client
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -534,7 +534,7 @@ Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit ref
 Model              Tokens  Share  Cost Turns Fail Fail % Tok/turn Cache/input*   p50   p95 Input
 gpt-6-sol           12.6K 100.0% $0.02     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
 Total               12.6K 100.0% $0.02     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -567,7 +567,7 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 17 data notes (--notes)
@@ -582,7 +582,7 @@ No errors recorded on selected attempts.
 Slowest models by p95 first output
 Model          Samples     p50     p95
 gpt-6-sol            1   320ms   320ms
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 17 data notes (--notes)
@@ -599,7 +599,7 @@ gpt-6-sol                    ?                1
 Credit pool                               Turns
 Dot                          ?                1
 More   --view activity   --view health   --by day   --by session   --by client
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -610,7 +610,7 @@ By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at AP
 Model               Turns  Fail  Fail %
 gpt-6-sol               1     1  100.0%
 Total                   1     1  100.0%
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  18 data notes (--notes)
@@ -643,7 +643,7 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial (1 usage gaps)  ? unknown  18 data notes (--notes)
@@ -663,7 +663,7 @@ Cancelled             0
 
 Slowest models by p95 first output
 First output unknown. No timing samples.
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial (1 usage gaps)  ? unknown  18 data notes (--notes)
@@ -674,7 +674,7 @@ Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API l
 API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 No usage recorded in this window.
 More   --view activity   --view health   --by day   --by session   --by client
-Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 usage estimates
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
 + partial  ? unknown  18 data notes (--notes)
@@ -682,7 +682,7 @@ Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit re
     ("empty", "--by model"): """Partial bridge report  /  Missing or incomplete bridge
 By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
 No usage recorded in this window.
-Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 usage estimates
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  18 data notes (--notes)
 """,
@@ -690,7 +690,7 @@ Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit re
 Activity   Nov 16 to Dec 16 (UTC+00:00)
 Tokens ?   Turns ?   Refused 0   API value ?
 No dated activity recorded in this window.
-Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 usage estimates
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  ? unknown  18 data notes (--notes)
 """,
@@ -699,7 +699,7 @@ Health   Nov 16 to Dec 16 (UTC+00:00)
 Tokens ?   Turns ?   Refused 0   API value ?
 Health includes recorded refusals. They do not count as completed or failed turns.
 No bridge attempts in this window. Run dot_bridge usage --source bridge --view health --since 90d.
-Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 usage estimates
 Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  ? unknown  18 data notes (--notes)
 """,
@@ -723,7 +723,7 @@ new-model           ####################   12.6K  Unpriced      1   3.0K    8.0K
 Credit pool                               Tokens      Cost  Turns   Share
 Dot                 ####################   12.6K  Unpriced      1  100.0%
 More   --view activity   --view health   --by day   --by session   --by client
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -734,7 +734,7 @@ By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at AP
 Model              Tokens  Share     Cost Turns Fail Fail % Tok/turn Cache/input*   p50   p95 Input
 new-model           12.6K 100.0% Unpriced     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
 Total               12.6K 100.0% Unpriced     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 * Cache share uses measured input only.
@@ -768,7 +768,7 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  18 data notes (--notes)
@@ -784,7 +784,7 @@ No errors recorded on selected attempts.
 Slowest models by p95 first output
 Model          Samples     p50     p95
 new-model            1   320ms   320ms
-Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 usage estimates
 Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
 Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
 + partial  18 data notes (--notes)
