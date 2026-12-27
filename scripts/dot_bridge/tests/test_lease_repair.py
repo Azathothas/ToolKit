@@ -2116,3 +2116,38 @@ def test_timer_retries_when_network_returns_on_last_tick(cut_off):
     cut_off.m.asb.unary.side_effect = lambda method, *a, **kw: spec(row, 31600) if "Read" in method else {}
     cut_off.visit()
     assert cut_off.m.record(HANDLE)["compute"]["grant"] == 31600
+
+
+@pytest.mark.parametrize("damaged", ["old", {"next_due": None}, {"next_due": "later"}])
+def test_invalid_timer_schedule_cannot_stop_other_leases(tmp_path, damaged):
+    rows = {"first": {"state": "running", "compute": {"timer": damaged}}, "next": {"state": "running", "compute": {}}}
+    visits = maintenance.Visits(lambda: SimpleNamespace(home=tmp_path))
+    visits.leases = lambda: rows
+    checked = []
+    visits.visit = lambda worker, *args: checked.append(worker)
+    assert visits.look()
+    for thread in visits.threads.values():
+        thread.join()
+    assert set(checked) == set(rows)
+
+
+def test_malformed_renewal_does_not_stop_other_leases(tmp_path, monkeypatch):
+    rows = {
+        "first": {
+            "state": "running",
+            "create_at": 0,
+            "compute": {"ttl_seconds": 86400, "grant": 3000, "admission": "admitted", "renewal": "old"},
+        },
+        "next": {"state": "running", "compute": {}},
+    }
+    manager = SimpleNamespace(home=tmp_path, record=rows.get)
+    visits = maintenance.Visits(lambda: manager)
+    visits.leases = lambda: rows
+    monkeypatch.setattr(maintenance, "note", lambda *a, **kw: None)
+    checked = []
+    visits.visit = lambda worker, *args: checked.append(worker)
+    assert visits.look()
+    for thread in [*visits.threads.values(), *visits.renewals.values()]:
+        thread.join()
+    assert set(checked) == set(rows)
+    assert visits.renewals["first"].failed["reason"] == "AttributeError"

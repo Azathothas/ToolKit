@@ -180,7 +180,8 @@ def note(manager, worker, **fields):
                 return
             if row.get("state") == "starting":
                 return  # Its creator owns the whole record until the allocation is confirmed.
-            row["compute"]["timer"] = {**(row["compute"].get("timer") or {}), **fields, "noted_at": time.time()}
+            timer = row["compute"].get("timer")
+            row["compute"]["timer"] = {**(timer if isinstance(timer, dict) else {}), **fields, "noted_at": time.time()}
             manager._store(worker, row)
     except (BridgeError, OSError, ValueError):
         pass
@@ -260,7 +261,7 @@ class Visits:
         # A malformed lease must fail inside its own attempt, never end this profile's timer.
         try:
             due = timer_renewal_due(row, now, VISIT_WORK_S)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             due = True
         if not due:
             self.renewals.pop(worker, None)
@@ -299,10 +300,14 @@ class Visits:
                 continue
             if available <= 0:
                 continue
-            planned = (row["compute"].get("timer") or {}).get("next_due", 0)
+            timer = row["compute"].get("timer")
+            planned = timer.get("next_due") if isinstance(timer, dict) else None
             # A visit that is planned later than any pause can be: the clock of this PC went back.
             if now < self.due.get(worker, 0) <= now + BACKOFF_S or (
-                row.get("state") == "running" and not self.failures.get(worker) and now < planned <= now + 30
+                row.get("state") == "running"
+                and not self.failures.get(worker)
+                and isinstance(planned, (int, float))
+                and now < planned <= now + 30
             ):
                 continue
             self.started[worker] = elapsed
