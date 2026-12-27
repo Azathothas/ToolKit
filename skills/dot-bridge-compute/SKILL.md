@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4638383eacf6c683502a858da34107d6f29fdf0b4f37ff6856dd20c67330f586 -->
+<!-- bridge-sha256: PinnedSha256=32a6f01c0b5a5dce7a26051d5028d756da832d5baff02a0b4869cd2d6be24369 -->
 
 # dot-bridge-compute
 
@@ -282,6 +282,8 @@ When `next` lists `missing`, supply those arguments.
 
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
+For a command that takes longer than one call, use `compute_job` with `action=start`. It goes on without this server.
+`action=wait` waits for the end and returns its `exit_code`, `action=log` reads the output. Follow `next`.
 `compute_push` and `compute_pull` move one file under the server's file root.
 
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
@@ -304,7 +306,7 @@ Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.
-HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_pull`, `compute_push`, `compute_reap`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_job`, `compute_pull`, `compute_push`, `compute_reap`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
 
@@ -1556,6 +1558,16 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 Required inputs are `lease`.
 
 Check availability for `disk, keep, lease, ttl, verbose`.
+
+### compute_job
+
+`Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.`
+
+`compute_job({"action": "start", "argv": ["make", "test"], "lease": "LEASE"})`
+
+Required inputs are `lease, action`.
+
+Check availability for `action, argv, cwd, lease, name, since, timeout_s`.
 
 ### compute_list
 
