@@ -181,9 +181,17 @@ def _finish_uninstall(path, record, legacy_original):
         _atomic_write_bytes(path, raw + b"\n" if newline else raw.rstrip(b"\r\n"))
 
 
-def claude_entry(home, tool_set, default_effort=None, *, default_model=None, command=None):
+def claude_entry(
+    home, tool_set, default_effort=None, *, default_model=None, command=None, profiles=None, profile_config=None
+):
     local = build_mcp_server_entry(
-        home, command=command, tool_set=tool_set, default_effort=default_effort, default_model=default_model
+        home,
+        command=command,
+        tool_set=tool_set,
+        default_effort=default_effort,
+        default_model=default_model,
+        profiles=profiles,
+        profile_config=profile_config,
     )
     args = local["args"]
     if command or not CHECKOUT:
@@ -274,12 +282,17 @@ def install_claude(
     uninstall,
     dry_run,
     *,
+    profiles=None,
     default_effort=None,
     default_model=None,
     claude_cli=None,
     existing_only=False,
     command=None,
 ):
+    if profiles is not None:
+        from .profiles import selected_profiles
+
+        profiles = ",".join(selected_profiles(ctx, profiles))
     path = claude_path(target, directory, scope)
     home = ctx.codex_home
     out = {
@@ -342,7 +355,15 @@ def install_claude(
         entry = (
             None
             if uninstall
-            else claude_entry(home, selected, default_effort, default_model=default_model, command=command)
+            else claude_entry(
+                home,
+                selected,
+                default_effort,
+                default_model=default_model,
+                command=command,
+                profiles=profiles,
+                profile_config=ctx.config_path if profiles and ctx.config_path and ctx.config_path.is_file() else None,
+            )
         )
         if existing_only and entry is not None:
             # Retain host settings and MCP arguments added to a managed entry.

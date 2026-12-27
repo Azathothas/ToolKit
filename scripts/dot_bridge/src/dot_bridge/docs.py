@@ -422,6 +422,15 @@ def cli_text(spec, owner=None):
                 "This option cannot override uncertain evidence. "
                 "The gateway retires unattended receipts after 24 hours. It blocks accidental resubmission."
             )
+        if key == "mcp":
+            out.append(
+                "Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. "
+                "Use names from the profile configuration. A worker keeps its account for life. "
+                "Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. "
+                "Automatic selection uses local limit and load observations. Each profile keeps its own "
+                "sign-in, worker history and artifacts. List and wait cover every selected profile. "
+                "If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases."
+            )
         if key == "install-mcp":
             out.append(
                 "Even a dry run checks the selected Claude CLI. "

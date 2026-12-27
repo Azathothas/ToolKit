@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=29071c1ba199463cfb58316ab8542f29cd070924a4740fe9c75e7ad81a1a500a -->
+<!-- bridge-sha256: PinnedSha256=cfbc690960343da5e41f7b22f7333d2c4f4b63e45361e7d776101d1d3e7724c7 -->
 
 # dot-bridge-remote
 
@@ -261,6 +261,7 @@ dot_bridge install-mcp --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--profiles NAME,...` | `optional` | `Serve the listed profiles together over local stdio.` |
 | `--target {codex,claude-code,claude-desktop}` | `optional, default codex` | `target` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop (claude-desktop).` |

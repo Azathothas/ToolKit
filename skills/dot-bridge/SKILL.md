@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=41336a9631e578c06c870c091ac37a9b1f7285d822bf75dc8db405f0b8110130 -->
+<!-- bridge-sha256: PinnedSha256=78ea5e1bf1fbccf53fcb50f73ffe3ddc49dd1ba07079b0df3a57e621733446c1 -->
 
 # dot-bridge
 
@@ -675,7 +675,7 @@ Check `isError` first. Then check each worker's status and outcome. A completed 
 
 Required inputs are `name`.
 
-Check availability for `expected_generation_id, name`.
+Check availability for `expected_generation_id, name, profile`.
 
 ### worker_close
 
@@ -701,7 +701,7 @@ Use a new generation for new work. You cannot reuse a closed worker's key for se
 
 Required inputs are `name`.
 
-Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_generation_id, name, release_rejected`.
+Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_generation_id, name, profile, release_rejected`.
 
 ### worker_list
 
@@ -733,7 +733,7 @@ Check `bridge_capabilities.limits` for `running_now`, `acquiring_now` and `queue
 
 Required inputs are `none`.
 
-Check availability for `compact, current, expected_generation_id, generation_id, mine, name`.
+Check availability for `compact, current, expected_generation_id, generation_id, mine, name, profile`.
 
 ### worker_result
 
@@ -829,7 +829,7 @@ List expected paths after `strip_prefix` and before `dest`. Include any assignme
 
 Required inputs are `name`.
 
-Check availability for `ack, all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, expected_sha256, export_artifacts, extract_files, inline_artifacts, last_completed, last_successful, limit, member_turn, name, offset, overwrite, require_fresh, root_index, save_to, snapshot, strip_prefix, turn, unpublished_only, verbose`.
+Check availability for `ack, all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, expected_sha256, export_artifacts, extract_files, inline_artifacts, last_completed, last_successful, limit, member_turn, name, offset, overwrite, profile, require_fresh, root_index, save_to, snapshot, strip_prefix, turn, unpublished_only, verbose`.
 
 ### worker_send
 
@@ -856,7 +856,7 @@ To restart one assignment, send it a message with `interrupt=true`. The interrup
 
 Required inputs are `name, message`.
 
-Check availability for `expected_generation_id, files, force, interrupt, message, name, outputs, queue_timeout_s, request_key, require_fresh, root_index, steer, timeout_s`.
+Check availability for `expected_generation_id, files, force, interrupt, message, name, outputs, profile, queue_timeout_s, request_key, require_fresh, root_index, steer, timeout_s`.
 
 ### worker_spawn
 
@@ -894,7 +894,7 @@ Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`.
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Machine assignments start independent workers by name. Other batches take the first assignment name. The bridge keeps its first 58 characters and adds `-batch`.
 
-Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, machine, model, name, network, outputs, prompt, queue_timeout_s, request_key, require_fresh, root_index, service_tier, tailnet, timeout_s, workdir, workspace, workspace_root`.
+Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, machine, model, name, network, outputs, profile, prompt, queue_timeout_s, request_key, require_fresh, root_index, service_tier, tailnet, timeout_s, workdir, workspace, workspace_root`.
 
 ### worker_wait
 
@@ -930,7 +930,7 @@ With `timing: buffered`, output may arrive in a batch. Work under one millisecon
 
 Required inputs are `none`.
 
-Check availability for `activity, all, cursor, expected_generation_id, include_text, mine, names, timeout, verbose`.
+Check availability for `activity, all, cursor, expected_generation_id, include_text, mine, names, profile, timeout, verbose`.
 
 ## Gateway commands
 
@@ -978,6 +978,7 @@ dot_bridge mcp
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--profiles NAME,...` | `optional` | `Serve the listed profiles together over local stdio.` |
 | `--tool-set {workers,full,compute}` | `optional, default workers` | `workers (worker_* and bridge_capabilities, default), full (workers plus dot_*, env_* and compute_*) or compute (env_* and compute_* only, for compute without a Dot worker).` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
@@ -991,3 +992,5 @@ dot_bridge mcp
 | `--disable-file-tools` | `optional` | `Disable file upload/download MCP tools.` |
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
+
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases.

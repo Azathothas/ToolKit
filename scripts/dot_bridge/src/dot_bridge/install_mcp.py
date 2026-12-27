@@ -40,7 +40,7 @@ from .distribution import CHECKOUT, installed_command
 from .errors import ValidationError
 from .fileio import atomic_write_bytes
 from .new_names import TOOL_SETS
-from .profiles import discover_profiles, resolve_profile
+from .profiles import cg_profiles_config_path, discover_profiles, resolve_profile, selected_profiles
 from .registry import process as bridge_env
 from .registry import registered_path
 
@@ -291,6 +291,8 @@ def build_mcp_server_entry(
     codex_home: Path,
     *,
     command: str | None = None,
+    profiles: str | None = None,
+    profile_config: Path | None = None,
     tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
@@ -310,6 +312,12 @@ def build_mcp_server_entry(
     if tool_set not in MCP_TOOL_SETS:
         raise ValidationError("Expected tool_set workers, full or compute.")
     args.extend(_tool_set_args(tool_set))
+    if profiles is not None:
+        if tool_set == "compute":
+            raise ValidationError("compute_* and env_* require a single-profile server.")
+        args.extend(["--profiles", profiles])
+        if profile_config:
+            args.extend(["--config", str(profile_config.resolve())])
     if default_effort is not None:
         args.extend(["--default-effort", validate_worker_effort(default_effort)])
     if default_model is not None:
@@ -752,6 +760,8 @@ def update_codex_config(
     codex_home: Path,
     *,
     command: str | None = None,
+    profiles: str | None = None,
+    profile_config: Path | None = None,
     tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
@@ -801,6 +811,8 @@ def update_codex_config(
         was_required = current.get("required", True) if isinstance(current, dict) else True
         desired = build_mcp_server_entry(
             resolved_home,
+            profiles=profiles,
+            profile_config=profile_config,
             required=was_required if required is None else required,
             command=command,
             tool_set=tool_set,
@@ -919,6 +931,7 @@ def install_mcp_for_targets(
     all_profiles: bool = False,
     config_path: Path | None = None,
     command: str | None = None,
+    profiles: str | None = None,
     tool_set: str = "workers",
     default_effort: str | None = None,
     default_model: str | None = None,
@@ -949,12 +962,21 @@ def install_mcp_for_targets(
         )
         targets.append((pctx.name, pctx.codex_home))
 
+    if profiles is not None:
+        profile_config = cg_profiles_config_path(config_path)
+        discovery = resolve_profile(config_path=config_path, require_existing_codex_home=False, env=env)
+        profiles = ",".join(selected_profiles(discovery, profiles))
+    else:
+        profile_config = None
+
     results: list[dict[str, Any]] = []
     for name, home in targets:
         with nullcontext() if dry_run else config_lock(home):
             res = update_codex_config(
                 home,
                 required=required,
+                profiles=profiles,
+                profile_config=profile_config if profile_config and profile_config.is_file() else None,
                 command=command,
                 tool_set=tool_set,
                 default_effort=default_effort,

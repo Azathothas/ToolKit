@@ -206,3 +206,44 @@ def test_a_missing_sign_in_leaves_other_profiles_usable(tmp_path):
         assert invoke(server, "wait", timeout=0)["ready"][0]["profile"] == "p1"
     finally:
         server.close()
+
+
+def test_installed_entry_runs_stdio_and_survives_repair(tmp_path, monkeypatch):
+    import io
+    import json
+    import sys
+    import tomllib
+    from dot_bridge.cli import main
+    from dot_bridge.install_mcp import update_codex_config
+    from dot_bridge.hosts import install_claude
+    from dot_bridge.profiles import resolve_profile
+
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps(
+            {"profiles": {"a": {"codexHomeDir": str(tmp_path / "one")}, "b": {"codexHomeDir": str(tmp_path / "two")}}}
+        )
+    )
+    home = tmp_path / "client"
+    home.mkdir()
+    assert main(["--config", str(config), "--codex-home", str(home), "install-mcp", "--profiles", "a,b"]) == 0
+
+    def entry():
+        return tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["dot_bridge"]["args"]
+
+    argv = entry()
+    assert argv[argv.index("--profiles") + 1] == "a,b"
+    update_codex_config(home, bootstrap=True)
+    assert entry() == argv
+
+    ctx = resolve_profile(codex_home=home, config_path=config)
+    preview = install_claude(ctx, "claude-desktop", tmp_path / "desktop", "user", None, False, True, profiles="a,b")
+    assert preview["entry"]["args"][-len(argv) :] == argv
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"id":1,"method":"tools/list"}\n'))
+    assert main(argv) == 0
+    listing = json.loads(output.getvalue())["result"]["tools"]
+    spawn = next(t for t in listing if t["name"] == "worker_spawn")
+    assert spawn["inputSchema"]["properties"]["profile"]["enum"] == ["auto", "a", "b"]
+    assert not (tmp_path / "one").exists() and not (tmp_path / "two").exists()

@@ -3956,6 +3956,7 @@ dot_bridge install-mcp --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--profiles NAME,...` | `optional` | `Serve the listed profiles together over local stdio.` |
 | `--target {codex,claude-code,claude-desktop}` | `optional, default codex` | `target` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop (claude-desktop).` |
@@ -4211,6 +4212,7 @@ dot_bridge mcp
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--profiles NAME,...` | `optional` | `Serve the listed profiles together over local stdio.` |
 | `--tool-set {workers,full,compute}` | `optional, default workers` | `workers (worker_* and bridge_capabilities, default), full (workers plus dot_*, env_* and compute_*) or compute (env_* and compute_* only, for compute without a Dot worker).` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
 | `--default-model DEFAULT_MODEL` | `optional, environment, then built-in default` | `Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in).` |
@@ -4224,6 +4226,8 @@ dot_bridge mcp
 | `--disable-file-tools` | `optional` | `Disable file upload/download MCP tools.` |
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
+
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases.
 
 ### acp
 
@@ -4490,6 +4494,12 @@ Use a relative directory for `worker_result.dest`. Read `confirmed` on compact r
 `bridge_capabilities({})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data Profiles report local capacity. compute_* and env_* require a single-profile server.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
@@ -5429,6 +5439,12 @@ Check `isError` first. Then check each worker's status and outcome. A completed 
 
 Required inputs are `name`.
 
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Take over a worker whose session ended, or a finished worker on your HTTP bearer","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"required":["name"],"type":"object"},"name":"worker_adopt"}
+```
+
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
@@ -5458,6 +5474,12 @@ Use a new generation for new work. You cannot reuse a closed worker's key for se
 `worker_close({"name": "review"})`
 
 Required inputs are `name`.
+
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Archive a worker to free its name","inputSchema":{"additionalProperties":false,"properties":{"abandon":{"items":{"type":"string"},"type":"array"},"clear_fork_cleanup":{"type":"boolean"},"discard_unread":{"description":"Close with unread answers.","type":"boolean"},"expected_generation_id":{"type":"string"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]},"release_rejected":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_close"}
+```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
@@ -5494,6 +5516,12 @@ Check `bridge_capabilities.limits` for `running_now`, `acquiring_now` and `queue
 `worker_list({})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List workers and unread answers","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"},"current":{"type":"boolean"},"expected_generation_id":{"type":"string"},"generation_id":{"type":"string"},"mine":{"type":"boolean"},"name":{"type":"string"},"profile":{"enum":["a","b","c","d"]}},"type":"object"},"name":"worker_list"}
+```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 
@@ -5601,6 +5629,12 @@ Available with `http/full, http/full +credits, http/full +credits +root, http/fu
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files. file_output_disabled? Use extract_files for content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
 ```
 
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read turn, batch or member pages to eof. Save files.","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"profile":{"enum":["a","b","c","d"]},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"worker_result"}
+```
+
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
 
 ```json
@@ -5636,6 +5670,12 @@ Available with `http/full, http/full +credits, http/full +credits +root, http/fu
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
+```
+
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a worker or batch its next turn","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"type":"boolean"},"interrupt":{"description":"Stop the running turn first.","type":"boolean"},"message":{"type":"string"},"name":{"type":"string"},"outputs":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"steer":{"description":"Add to the running turn.","type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"}},"required":["name","message"],"type":"object"},"name":"worker_send"}
 ```
 
 Available with `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `http/workers +credits +files, http/workers +credits +root +files, http/workers +files, http/workers +root +files`, `stdio/full` (any options), `stdio/workers` (any options).
@@ -5711,6 +5751,12 @@ Available with `http/full +credits`, `http/workers +credits`.
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
 ```
 
+Available with `stdio-profiles/workers +credits, stdio-profiles/workers +credits +podman, stdio-profiles/workers +credits +root, stdio-profiles/workers +credits +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"$ref":"#/properties/context_window"},"effort":{"type":"string"},"ephemeral":{"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":32000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"description":"Default true unless Codex worker","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
+```
+
 Available with `stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman`, `stdio/workers +credits, stdio/workers +credits +podman, stdio/workers +credits +root, stdio/workers +credits +root +podman`.
 
 ```json
@@ -5739,6 +5785,12 @@ Available with `http/full`, `http/workers`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"description":"Workspace off. Inline files OK.","enum":["off"]}},"type":"object"},"name":"worker_spawn"}
+```
+
+Available with `stdio-profiles/workers, stdio-profiles/workers +podman, stdio-profiles/workers +root, stdio-profiles/workers +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":false},"description":"Start with name+prompt or assignments. Machine workers run independently. Default: <first assignment>-batch. Dot credits. 4 per spawn, 8 running per session, 2 starting per profile","inputSchema":{"additionalProperties":false,"properties":{"allow_writes":{"type":"boolean"},"assignments":{"items":{"additionalProperties":false,"properties":{"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"ephemeral":{"default":true,"type":"boolean"},"expect_input":{"type":"boolean"},"files":{"$ref":"#/properties/files"},"model":{"type":"string"},"name":{"$ref":"#/properties/name"},"prompt":{"type":"string"}},"required":["name","prompt"],"type":"object"},"maxItems":4,"type":"array"},"backend":{"default":"dots","enum":["dots","codex"]},"context_window":{"oneOf":[{"minimum":56000,"type":"integer"},{"const":"default"}]},"effort":{"type":"string"},"environment":{"default":"none","enum":["none","managed","machine"]},"ephemeral":{"default":true,"description":"Omit for Dot workers.","type":"boolean"},"expect_input":{"type":"boolean"},"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"type":"string"},{"properties":{"content":{},"data":{},"data_base64":{},"detail":{},"mimeType":{},"path":{},"resource":{"type":"object"},"type":{}},"type":"object"}]},"type":"array"},"force":{"description":"Try once despite a known limit.","type":"boolean"},"machine":{"type":"string"},"model":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][\\w.-]{0,63}$","type":"string"},"network":{"type":"boolean"},"outputs":{"description":"Files it must return.","items":{"type":"string"},"type":"array"},"profile":{"default":"auto","enum":["auto","a","b","c","d"]},"prompt":{"type":"string"},"queue_timeout_s":{"maximum":1800,"type":"number"},"request_key":{"description":"Repeat it after a lost reply.","type":"string"},"require_fresh":{"description":"Refuse unchanged outputs.","type":"boolean"},"root_index":{"type":"integer"},"service_tier":{"type":"string"},"tailnet":{"type":"boolean"},"timeout_s":{"description":"Model seconds from admission","maximum":1800,"type":"number"},"workdir":{"type":"string"},"workspace":{"default":"off","enum":["off","read","write"]},"workspace_root":{"type":"string"}},"type":"object"},"name":"worker_spawn"}
 ```
 
 Available with `stdio/full, stdio/full +podman, stdio/full +root, stdio/full +root +podman`, `stdio/workers, stdio/workers +podman, stdio/workers +root, stdio/workers +root +podman`.
@@ -5792,6 +5844,12 @@ With `timing: buffered`, output may arrive in a batch. Work under one millisecon
 `worker_wait({"names": ["review"], "timeout": 25})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/workers` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Wait for answers and read them","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"description":"false: only UTF-8 total_bytes.","type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"type":"string"},"type":"array"},"profile":{"enum":["a","b","c","d"]},"timeout":{"default":30,"maximum":30,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"worker_wait"}
+```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
 

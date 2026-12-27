@@ -2052,6 +2052,7 @@
       "--log-file",
       "--base-url",
       "--asb-url",
+      "--profiles",
       "--target",
       "--claude-config-dir",
       "--claude-desktop-dir",
@@ -2404,6 +2405,7 @@
       "--log-file",
       "--base-url",
       "--asb-url",
+      "--profiles",
       "--tool-set",
       "--default-effort",
       "--default-model",
@@ -3460,7 +3462,7 @@
     "scripts/dot_bridge/src/dot_bridge/claude.py environment": "pmhBp+bmjBopTMyyNUQKUKkfn/DspIoX5wTJSF1QCiE=",
     "scripts/dot_bridge/src/dot_bridge/claude.py names": "2IFccNCZz99fFNSQAuSddq2Re2/d5OBHueD7/BIQlxU=",
     "scripts/dot_bridge/src/dot_bridge/claude.py state": "R9pGXN4t5hVmndikB+IltV2LGUHwK2qV/WqJLVi6oBw=",
-    "scripts/dot_bridge/src/dot_bridge/cli.py environment": "vZeGRYCnerZWGCerPixHDfXDJuzEBHX8MbaxiqcPwy4=",
+    "scripts/dot_bridge/src/dot_bridge/cli.py environment": "HwLM6RXY04WwIXs8uBi1vMR91fu0aLwqVrQT5omoSbM=",
     "scripts/dot_bridge/src/dot_bridge/cli.py errors": "Sr2tUVUC2MA6xBnwmCdeOQbC+KL7Pwndlh+u2oa7KTQ=",
     "scripts/dot_bridge/src/dot_bridge/cli.py names": "pmsFU/UsCtef/890KkpIgGtRT3kFvqrd1qNkkTckO1I=",
     "scripts/dot_bridge/src/dot_bridge/cli.py state": "bPP09GtdBIL5RAP3B/DQnRGa1YtvCBgdVBvAfrl7kpw=",
@@ -3810,13 +3812,16 @@
     "scripts/dot_bridge/src/dot_bridge/workspace.py state": "P6Oj6KeeolZzdS6eXsdzuGgJZYQ+51GGRA/3BBpydic=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "G7zF/bQZmJHYzpPxHbQ0jbZbBcgPUQBIWyLCEpn2xZ0=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
-    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0="
+    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py errors": "EE0f3zoM89/i9tYZWhfMcQ+ddfh3ES7FnenBf9GnEvA=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py state": "02c2eJnFWuNuB07+VlmylJkW/85aqx4fra+Yxuo651I="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
     "http/compute": 15840,
     "http/workers": 8040,
     "stdio/compute": 15840,
-    "stdio/workers": 8022
+    "stdio/workers": 8022,
+    "stdio-profiles/workers": 8385
   }
 }

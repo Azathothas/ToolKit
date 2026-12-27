@@ -290,6 +290,7 @@ def listings():
     ctx = ProfileContext("docs", HERE, "docs")
     for transport, tool_set in (
         ("stdio", "workers"),
+        ("stdio-profiles", "workers"),
         ("stdio", "full"),
         ("http", "workers"),
         ("http", "full"),
@@ -308,6 +309,9 @@ def listings():
                 server = McpDispatcher(
                     ctx,
                     tool_set=tool_set,
+                    profiles={name: ProfileContext(name, HERE / name, "docs") for name in ("a", "b", "c", "d")}
+                    if transport == "stdio-profiles"
+                    else None,
                     stdio_supervise=not http,
                     allowed_file_root=HERE if root else None,
                     allow_codex_credits=credits,

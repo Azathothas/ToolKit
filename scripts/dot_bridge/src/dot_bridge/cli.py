@@ -67,7 +67,7 @@ from .install_mcp import (
     validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
-from .profiles import ProfileContext, discover_profiles, resolve_profile
+from .profiles import ProfileContext, discover_profiles, resolve_profile, selected_profiles
 from .provider_bridge import DEFAULT_TRANSCRIPT_WINDOW_SHARE
 from .registry import process as bridge_env
 from .runtime_env import (
@@ -1558,6 +1558,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
 
     p_imcp = _add("install-mcp", "Wire [mcp_servers.dot_bridge] into Codex config.toml.")
+    p_imcp.add_argument("--profiles", metavar="NAME,...", help="Serve the listed profiles together over local stdio.")
     p_imcp.add_argument("--target", choices=("codex", "claude-code", "claude-desktop"), default="codex")
     p_imcp.add_argument("--claude-config-dir", type=Path, help="Claude Code folder (CLAUDE_CONFIG_DIR).")
     p_imcp.add_argument(
@@ -1774,6 +1775,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     create.add_argument("--share-history", action="store_true", help=POOL_CONSENT)
 
     p_mcp = _add("mcp", "Run the stdio MCP server.")
+    p_mcp.add_argument("--profiles", metavar="NAME,...", help="Serve the listed profiles together over local stdio.")
     p_mcp.add_argument(
         "--tool-set",
         choices=("workers", "full", "compute"),
@@ -3223,6 +3225,7 @@ def main(argv: list[str] | None = None) -> int:
                     default_effort=args.default_effort,
                     default_model=args.default_model,
                     claude_cli=args.claude_cli,
+                    profiles=args.profiles,
                 )
                 if args.target == "claude-code" and not args.uninstall:
                     from .documentation import refresh
@@ -3241,6 +3244,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.claude_config_dir or args.claude_desktop_dir or args.claude_cli or args.scope != "user":
                 raise ValidationError("Select a Claude target for Claude settings.")
             results = install_mcp_for_targets(
+                profiles=args.profiles,
                 required=args.required,
                 tool_set=args.tool_set or "workers",
                 default_effort=args.default_effort,
@@ -3350,12 +3354,17 @@ def main(argv: list[str] | None = None) -> int:
             codex_home=args.codex_home,
             profile=args.profile,
             allow_cross_profile=args.allow_cross_profile,
-            require_existing_codex_home=require_exists,
+            require_existing_codex_home=require_exists and not (args.command == "mcp" and args.profiles is not None),
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
         if args.command in ("serve", "mcp", "gateway"):
-            restore_log = rpc_log.configure(args.log_level, rpc_log.log_path(pctx.codex_home))
+            path = (
+                bridge_env.get("DOT_BRIDGE_LOG_FILE")
+                if args.command == "mcp" and args.profiles is not None
+                else rpc_log.log_path(pctx.codex_home)
+            )
+            restore_log = rpc_log.configure(args.log_level, path)
         if args.command == "models" and args.model_action == "defaults":
             from .install_mcp import set_profile_defaults
 
@@ -3629,6 +3638,7 @@ def main(argv: list[str] | None = None) -> int:
                 file_root = Path.cwd()
             dispatcher = McpDispatcher(
                 pctx,
+                profiles=selected_profiles(pctx, args.profiles) if args.profiles is not None else None,
                 allow_direct_refresh=args.allow_direct_refresh,
                 base_url=args.base_url,
                 asb_url=args.asb_url,
