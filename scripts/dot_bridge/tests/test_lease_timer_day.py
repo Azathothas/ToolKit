@@ -24,7 +24,7 @@ from dot_bridge.errors import BridgeError
 
 
 @pytest.mark.parametrize("jump", [-3600, 3600], ids=["clock-back", "clock-forward"])
-def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
+def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump, record_property):
     hour = 3600
     start = 1800000000
     now = start
@@ -49,6 +49,7 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
     monkeypatch.setattr(compute_maintenance, "threading", SimpleNamespace(Thread=VisitTask))
     monkeypatch.setattr(compute_maintenance.Renewal, "start", compute_maintenance.Renewal.run)
     monkeypatch.setattr(compute_maintenance.Renewal, "join", lambda self: None)
+    monkeypatch.setattr(compute_maintenance, "_in_timer", True)
     write_auth_json(tmp_path)
     credentials = auth.load_auth_file(tmp_path)
     login = auth.AuthManager(tmp_path, codex_bin="")
@@ -71,6 +72,7 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
         )
         for n, (w, grant) in enumerate(grants.items())
     }
+    premature = []
     successful = defaultdict(list)
     refusals = defaultdict(list)
     offline_until = start + 40 * 60
@@ -85,11 +87,13 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
         if now < offline_until:
             refusals[worker].append(("offline", now))
             raise httpx.ConnectError("offline")
+        runtime_env.note_clock_offset(now - pc.time(), "date_header")
         if revoked_at <= now < signed_in:
             refusals[worker].append(("signed out", now))
             raise BridgeError("sign in again", code="reauth_required")
         # A second successful dispatch for the same grant would renew far too early.
-        assert grants[worker] - now <= 3 * hour
+        if grants[worker] - now > 3 * hour:
+            premature.append((worker, now, grants[worker]))
         grants[worker] = now + 6 * hour
         successful[worker].append(now)
         return {}
@@ -111,12 +115,20 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
     for module in (compute_lifecycle, compute_admission):
         monkeypatch.setattr(module, "local", lambda *args: None)
     monkeypatch.setattr(compute_admission, "authority_check", lambda *args: nullcontext())
-    monkeypatch.setattr(compute_lifecycle, "proof", lambda *args, **kwargs: None)
+
+    def ownership_proof(*args, **kwargs):
+        if now >= offline_until:
+            runtime_env.note_clock_offset(now - pc.time(), "date_header")
+
+    monkeypatch.setattr(compute_lifecycle, "proof", ownership_proof)
     monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda m, row: grants[row["environment_id"]])
 
     def check(worker, snapshot, **options):
         if now < offline_until:
             raise httpx.ConnectError("offline")
+        runtime_env.note_clock_offset(now - pc.time(), "date_header")
+        if revoked_at <= now < signed_in:
+            raise BridgeError("sign in again", code="reauth_required")
         row = manager.record(worker)
         member = row["compute"]
         if worker == first and now >= reboot_at and not member.get("restarted"):
@@ -142,11 +154,9 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
             write_auth_json(tmp_path, refresh_token="renewed")
         if elapsed == 16 * hour:
             skew = jump
-        # Model the Date header learned on contact, independently of grant deadlines.
-        if now >= offline_until:
-            runtime_env.note_clock_offset(-skew, "date_header")
         assert visits.look()
 
+    assert not premature, premature
     observed = events.read(tmp_path, None)
     assert [r["seq"] for r in observed] == list(range(1, len(observed) + 1))
     expected = Counter({("signin.ended", "sign-in"): 1, ("machine.restarted", rows[first]["compute"]["alias"]): 1})
@@ -169,4 +179,10 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump):
         assert [r["at"] for r in observed if (r["kind"], r["subject"]) == ("lease.renewed", label)] == [
             stamp + (jump if stamp >= start + 16 * hour else 0) for stamp in successful[worker]
         ]
+        assert [
+            r["kind"] for r in observed if r["subject"] == label and r["kind"] in ("machine.lost", "machine.back")
+        ] == ["machine.lost", "machine.back"]
     assert Counter((r["kind"], r["subject"]) for r in observed) == expected
+    assert events.read(tmp_path, observed[-1]["seq"]) == []
+    record_property("renewed_grants", sum(map(len, successful.values())))
+    record_property("journal_entries", len(observed))

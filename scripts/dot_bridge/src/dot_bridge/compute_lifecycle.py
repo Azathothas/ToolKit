@@ -288,7 +288,7 @@ def renew_if_due(manager, worker, row, grant, now, ahead=0):
             observed = grant_deadline(manager, row)
         if observed != grant:
             return observed
-    return resume_grant(manager, worker, row, grant, now)
+    return resume_grant(manager, worker, row, grant, now, automatic_ahead=ahead)
 
 
 def timer_renewal_due(row, now, ahead):
@@ -330,15 +330,19 @@ def must_renew_first(manager, worker, work_s):
     return max(LAST_COPY_S, checkpoint_margin(row)) < row["compute"]["grant"] - service_time() <= work_s
 
 
-def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
+def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, automatic_ahead=None):
     from .compute_admission import FAILURES, authority_check, unavailable
 
     member = row["compute"]
+    wall = time.time()
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
     try:
         with authority_check(manager, worker, row):
             proof(manager, worker, row, running=True)
         local(manager, worker, row)
+        # Ownership requests can supply the first corrected service date after a PC clock change.
+        if automatic_ahead is not None and not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead):
+            return grant
         if before_dispatch is not None:
             before_dispatch()
         attempt["dispatched"] = True
