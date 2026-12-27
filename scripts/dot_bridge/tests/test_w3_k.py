@@ -218,3 +218,17 @@ def test_startup_retries_only_local_hedge_cleanup(server, monkeypatch):
     h.start()
     assert calls == [(h.pools[-1], http_server.hash_token("one"))]
     h.stop()
+
+
+def test_token_count_shares_verified_picture_across_credential_headers(server, monkeypatch):
+    from dot_bridge import documents
+    from test_w3_e import image
+
+    monkeypatch.setattr(documents, "_KNOWN_IMAGES", type(documents._KNOWN_IMAGES)())
+    body = {"model": MODEL, "messages": [{"role": "user", "content": [image()]}]}
+    with httpx.Client(base_url=server.base, trust_env=False) as client:
+        for auth in (KEY, {"anthropic-version": KEY["anthropic-version"], "Authorization": "Bearer " + TOKEN}):
+            reply = client.post("/v1/messages/count_tokens", json=body, headers=auth)
+            assert reply.status_code == 200 and reply.json()["input_tokens"] >= 1600
+    assert len(documents._KNOWN_IMAGES) == 1
+    assert not server.asb.forks and not server.asb.added

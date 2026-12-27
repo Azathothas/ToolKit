@@ -143,7 +143,6 @@ from .provider_bridge import (
     chat_to_responses,
     parse_request,
     parse_turn_metadata,
-    picture_scope,
     room_idempotency_key,
     worker_timeout_message,
 )
@@ -1924,6 +1923,7 @@ def create_http_server(
             return self._route in (_Route.MESSAGES, _Route.COUNT)
 
         def _authenticate(self, *, defer_rate: bool = False) -> TokenPrincipal | None:
+            self._picture_scope = None
             protected = self._route != _Route.OTHER
             if not protected and not state.config.principals and state.config.allow_unauthenticated_loopback:
                 principal = TokenPrincipal(principal_id="loopback-anon", token_sha256="", profile=None)
@@ -1975,6 +1975,7 @@ def create_http_server(
                     extra_headers={"WWW-Authenticate": "Bearer"},
                 )
                 return None
+            self._picture_scope = candidate_digest
             return matched if defer_rate or self._rate_allowed(matched) else None
 
         def _rate_allowed(self, principal: TokenPrincipal) -> bool:
@@ -2494,7 +2495,7 @@ def create_http_server(
                     principal_id=principal.principal_id,
                     count_only=count,
                     files=files,
-                    cache_scope=picture_scope(self.headers, files),
+                    cache_scope=self._picture_scope,
                 )
             except BridgeError as exc:
                 self._send_bridge_error(exc)
@@ -3292,7 +3293,7 @@ def create_http_server(
                     defaults=state.defaults,
                     files=files,
                     # The headers of a converted Messages request have no credential any more.
-                    cache_scope=picture_scope(self.headers, files),
+                    cache_scope=self._picture_scope,
                 )
                 # Resolve developer-supplied additional tools before considering local generation.
                 title = None
