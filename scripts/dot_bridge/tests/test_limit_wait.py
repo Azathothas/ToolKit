@@ -320,10 +320,9 @@ def test_time_over_is_one_final_error(tmp_path, monkeypatch, clock):
         assert response.status_code == 200
         [failed] = [e for e in sse_events(response.text) if e["type"] == "response.failed"]
         error = failed["response"]["error"]
-        # The coding client repeats dot_worker_limit five times. It takes invalid_prompt as final and shows the text.
-        assert error["code"] == "invalid_prompt" and error["reason"] == dot_limits.WORKER
+        assert error["code"] == error["reason"] == dot_limits.WORKER
         assert error["retry_after"] == "2026-12-25T12:34:59+00:00"
-        assert "15 min" in error["message"] and error["retry_after"] in error["message"]
+        assert "recheck" in error["message"] and error["retry_after"] in error["message"]
         [row] = h.log(1)
         assert (row["status"], row["reason"], row["error_code"]) == (400, "worker_limit_wait_over", dot_limits.WORKER)
         assert not waits(h)
@@ -892,3 +891,36 @@ def test_refused_limit_probe_is_counted_once(h, monkeypatch, admission):
     h.server.state.limit_waits._probe(h.dispatcher.profile_ctx)
     assert calls == [1]
     assert dot_limits.snapshot(h.home, now=time.time())["policy_refusals"]["count"] == 1
+
+
+def test_open_chat_stream_uses_public_quota_code_for_pool_refusal(h):
+    from types import SimpleNamespace
+    from dot_bridge.affinity import PoolError
+    from dot_bridge.http_server import _Route, _status_for
+
+    handler = object.__new__(h.server.RequestHandlerClass)
+    handler._route = _Route.OTHER
+    handler._limit = SimpleNamespace(homes=[])
+    handler._write_sse = Mock()
+    exc = PoolError("pool_limited", status_code=429)
+    handler._write_held_error(exc)
+    error = json.loads(handler._write_sse.call_args.args[0])["error"]
+    assert error["code"] == dot_limits.WORKER and "no reset time" in error["message"]
+    assert _status_for(exc) == 400
+
+
+@pytest.mark.parametrize("route", ["responses", "chat/completions", "messages"])
+def test_empty_quota_names_the_reset_on_every_wire(h, route):
+    limit(h, "You've hit your limit. Try again at 2:00 PM.")
+    body = {"model": SIMPLE["model"]}
+    if route == "responses":
+        body["input"] = "check"
+    else:
+        body.update(messages=[{"role": "user", "content": "check"}], max_tokens=64)
+    reply = h.post("/v1/" + route, body, {"anthropic-version": "2023-06-01"})
+    error = reply.json()["error"]
+    assert error["code"] == "dot_worker_limit"
+    assert error["message"] == (
+        "Worker quota exhausted. Service reset at 2026-12-25 14:00 UTC. "
+        "For a Dot worker, force one try with x-dot-bridge-force: 1 or use dot_bridge serve --dot-pool <pool-id>."
+    )

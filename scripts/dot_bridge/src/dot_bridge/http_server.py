@@ -266,11 +266,30 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
     raise exc
 
 
-# Codex reads these `response.failed` codes; anything else is retried as a transient failure.
-_CLIENT_ERROR_CODES = {
-    "usage_limit_exceeded": "insufficient_quota",
-    "out_of_workspace_credits": "insufficient_quota",
+# Keep provider-specific evidence in the ledger and one public worker quota code.
+_WORKER_QUOTA_CODES = {
+    dot_limits.WORKER,
+    "pool_limited",
+    "usage_limit_exceeded",
+    "insufficient_quota",
+    "out_of_workspace_credits",
 }
+
+
+def _quota_message(fields):
+    if reset := fields.get("reset_at"):
+        when = dt.datetime.fromisoformat(reset).astimezone(dt.UTC)
+        clock = f"Service reset at {when:%Y-%m-%d %H:%M} UTC."
+    else:
+        clock = "The service gave no reset time."
+        if retry := fields.get("retry_after"):
+            clock += f" Bridge recheck at {retry}."
+    return (
+        f"Worker quota exhausted. {clock} "
+        "For a Dot worker, force one try with x-dot-bridge-force: 1 or use dot_bridge serve --dot-pool <pool-id>."
+    )
+
+
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
     PolicyRefusal.code: 400,
@@ -295,10 +314,8 @@ _ENVIRONMENT_FAILURE_STATUS = {
 }
 
 
-def _client_error_code(code: str | None, route: str) -> str:
-    if route != "subagent" and code in ("usage_limit_exceeded", "insufficient_quota"):
-        return "dot_worker_limit"
-    return _CLIENT_ERROR_CODES.get(code or "", code or "worker_failed")
+def _client_error_code(code: str | None) -> str:
+    return dot_limits.WORKER if code in _WORKER_QUOTA_CODES else code or "worker_failed"
 
 
 def _limit_fields(cause, headers):
@@ -379,7 +396,7 @@ def _worker_failure(ex, code, message, headers, *, pooled=False):
         return dot_limits.DAILY_MESSAGE + suffix, {"source": "server_notice"}
     if code == dot_limits.WORKER:
         fields = _limit_fields(cause, headers)
-        return dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=pooled) + suffix, fields
+        return _quota_message(fields), fields
     if rpc:
         return _rpc_message(rpc), {}
     return redact_text(message or "The worker turn failed."), {}
@@ -401,13 +418,15 @@ def _failure_status(code: str) -> int:
         return 504
     if code in ("cancelled", "interrupted", "client_disconnected"):
         return 499
-    if code == "insufficient_quota":
-        return 429
+    if code in _WORKER_QUOTA_CODES:
+        return 400
     return _ENVIRONMENT_FAILURE_STATUS.get(code, 502)
 
 
 def _status_for(exc: BaseException) -> int:
     """One HTTP status per typed error; `_send_bridge_error` and the access log both read it."""
+    if getattr(exc, "code", None) in _WORKER_QUOTA_CODES:
+        return 400
     if isinstance(exc, (MediaError, pool.PoolError)):
         return exc.status_code
     if isinstance(exc, _GenerationCancelled):
@@ -427,8 +446,6 @@ def _status_for(exc: BaseException) -> int:
         return 403
     if isinstance(exc, ThreadNotFoundError):
         return 404
-    if getattr(exc, "code", None) == dot_limits.WORKER:
-        return 400
     if getattr(exc, "code", None) == "rate_limit_exceeded":
         return 503
     if isinstance(exc, UsageLimitExceededError):
@@ -1607,9 +1624,16 @@ def create_http_server(
             retryable: bool | None = None,
             limit_fields: dict[str, Any] | None = None,
         ) -> None:
+            if err_code in _WORKER_QUOTA_CODES:
+                err_code, status = dot_limits.WORKER, 400
+                message = _quota_message(limit_fields or {})
             if self._local_wire:
                 self._log_local(self._wire_status(status, self._pool_error), err_code or err_type)
-            if self._rpc and self._pool_error and err_code not in ("model_unavailable", PolicyRefusal.code):
+            if (
+                self._rpc
+                and self._pool_error
+                and err_code not in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code)
+            ):
                 if (
                     err_code in (dot_limits.WORKER, dot_limits.DAILY)
                     or self._pool_error.reason
@@ -1712,12 +1736,12 @@ def create_http_server(
                 self._send_error(
                     400, str(exc), err_code=exc.code, limit_fields={"retryable": False}, extra_headers=extra
                 )
-            elif exc.code == dot_limits.WORKER:
+            elif exc.code in _WORKER_QUOTA_CODES:
                 fields = _limit_fields(exc, extra)
                 self._send_error(
                     400,
-                    dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=bool(state.dot_pool)),
-                    err_code=exc.code,
+                    _quota_message(fields),
+                    err_code=dot_limits.WORKER,
                     limit_fields=fields,
                     extra_headers=extra,
                     retryable=False,
@@ -3273,13 +3297,12 @@ def create_http_server(
         def _write_held_error(self, exc):
             """The error of a request whose stream the wait already opened."""
             status, fields, message = _status_for(exc), {}, redact_text(str(exc))
-            code = exc.code
+            code = _client_error_code(exc.code)
             if code == dot_limits.WORKER:
                 homes = list(self._limit.homes)
                 fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
                 fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
-                message = dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=bool(state.dot_pool))
-                message = limit_wait.over_text(self._limit, message)
+                message = _quota_message(fields)
             if code == PolicyRefusal.code:
                 fields.update(reason=code, retryable=False)
             wire_code = "invalid_prompt" if code == PolicyRefusal.code else code
@@ -3288,10 +3311,11 @@ def create_http_server(
                 body["error"].update(fields, code=wire_code)
                 self._write_sse(json.dumps(body), event="error")
             elif self._held_writer:
-                # The coding client repeats every code of a failed response, except a few. This one is final
-                # and shows the message. `reason` keeps the code of the bridge.
+                # Preserve the quota code for a reconnect. Other permanent failures stop the client.
                 final = permanent_client_status(status)
-                events, result = self._held_encoder.failed("invalid_prompt" if final else code, message)
+                events, result = self._held_encoder.failed(
+                    "invalid_prompt" if final and code != dot_limits.WORKER else code, message
+                )
                 result["error"].update(fields, reason=code)
                 for kind, data in events:
                     self._held_writer.emit(kind, data)
@@ -4465,7 +4489,7 @@ def create_http_server(
                 fields["usage_pending"] = True
                 usage = ex.pause_estimate
             if status == 200 and not req.stream and ex.error_code:
-                status = _failure_status(_client_error_code(ex.error_code, ex.route))
+                status = _failure_status(_client_error_code(ex.error_code))
             self._log_generation(
                 log, started, status=status, outcome=ex.final_status or "unknown", error_code=ex.error_code, **fields
             )
@@ -4529,7 +4553,8 @@ def create_http_server(
                 if (
                     out.kind == "end"
                     and out.status == "failed"
-                    and _client_error_code(out.code, ex.route) == dot_limits.WORKER
+                    and ex.route != "subagent"
+                    and _client_error_code(out.code) == dot_limits.WORKER
                     and not ex._output_seen
                 ):
                     refusal = BridgeError(out.message or "Dot usage limit reached.", code=dot_limits.WORKER)
@@ -4605,7 +4630,7 @@ def create_http_server(
                             # The completion event and the buffered response share this object.
                             result["usage"] = None
                     else:
-                        code = _client_error_code(out.code, ex.route)
+                        code = _client_error_code(out.code)
                         if code in ("dot_worker_limit", "upstream_unavailable"):
                             hdrs.setdefault("Retry-After", "2")
                         message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
@@ -4651,6 +4676,7 @@ def create_http_server(
                 for event in enc.events(outputs):
                     if event["type"] == "error":
                         ex.error_code = enc.error_code
+                        enc.error_code = _client_error_code(enc.error_code)
                         ex.final_status = "failed"
                         if enc.error_code == "turn_timeout":
                             event["error"]["message"] = worker_timeout_message(config.worker_turn_timeout_s)
@@ -4749,7 +4775,7 @@ def create_http_server(
                         if include_usage and not usage:
                             chunks[-1]["usage"] = None
                     else:
-                        code = _client_error_code(out.code, ex.route)
+                        code = _client_error_code(out.code)
                         if code in ("dot_worker_limit", "upstream_unavailable", "rate_limit_exceeded"):
                             hdrs.setdefault("Retry-After", "2")
                         message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
@@ -5111,8 +5137,11 @@ def create_http_server(
                 message = (
                     _rpc_message(self._rpc) if self._rpc and exc.code != PolicyRefusal.code else redact_text(str(exc))
                 )
-                code = _client_error_code(exc.code, log["plane"])
+                code = _client_error_code(exc.code)
                 fields = {}
+                if code == dot_limits.WORKER:
+                    fields = _limit_fields(exc, hdrs)
+                    message = _quota_message(fields)
                 if exc.code == PolicyRefusal.code:
                     self._refusals.remember()
                     code, fields = "invalid_prompt", {"reason": exc.code, "retryable": False}
@@ -5124,7 +5153,7 @@ def create_http_server(
                             writer.emit(kind, data)
                     elif req.wire == "messages":
                         event = anthropic.error_response(_status_for(exc), message)
-                        if fields:
+                        if fields or code == dot_limits.WORKER:
                             event["error"].update(code=code, **fields)
                         self._write_sse(json.dumps(event), event="error")
                     else:

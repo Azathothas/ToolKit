@@ -177,7 +177,7 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
-During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
 
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.

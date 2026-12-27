@@ -8755,3 +8755,8 @@ any counts already reported for this exchange. Otherwise it estimates the paused
 from the request and output and marks the ledger row with `estimated_tokens: true`.
 In `dot_bridge quota --json`, `dot.worker_usage.estimated_tokens` gives the estimated
 portion of the window total when present. Both portions contribute to the 80% and 95% warnings.
+
+Clients of Responses, Chat Completions and Messages receive `dot_worker_limit` for an
+exhausted worker quota. The message gives the service reset when known. A bridge
+recheck time is labelled separately. Use `dot_bridge quota --all-profiles` for the
+account evidence. A streaming request can wait under the existing `--limit-wait` setting.
