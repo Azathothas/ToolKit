@@ -218,7 +218,14 @@ def audit(spec):
     tool_list_budgets(expected)
 
 
-TOOL_LIST_MODES = ("stdio-profiles/workers", "stdio/workers", "http/workers", "stdio/compute", "http/compute")
+TOOL_LIST_MODES = (
+    "stdio-profiles/full",
+    "stdio-profiles/workers",
+    "stdio/workers",
+    "http/workers",
+    "stdio/compute",
+    "http/compute",
+)
 
 
 def tool_list_sizes():

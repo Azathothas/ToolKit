@@ -427,7 +427,9 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. "
                 "Use names from the profile configuration. A worker keeps its account for life. "
                 "Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. "
-                "Automatic selection uses local limit and load observations. Each profile keeps its own "
+                "Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. "
+                "A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. "
+                "Each profile keeps its own "
                 "sign-in, worker history and artifacts. List and wait cover every selected profile. "
                 "If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases."
             )

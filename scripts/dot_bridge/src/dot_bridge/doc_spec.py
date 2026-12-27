@@ -291,6 +291,7 @@ def listings():
     for transport, tool_set in (
         ("stdio", "workers"),
         ("stdio-profiles", "workers"),
+        ("stdio-profiles", "full"),
         ("stdio", "full"),
         ("http", "workers"),
         ("http", "full"),

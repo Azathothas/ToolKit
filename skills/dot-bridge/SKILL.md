@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=78ea5e1bf1fbccf53fcb50f73ffe3ddc49dd1ba07079b0df3a57e621733446c1 -->
+<!-- bridge-sha256: PinnedSha256=5efd20a1dbdcb4648326e5737b67c4b28e0376de5b4a5d128a959e813e24a9e1 -->
 
 # dot-bridge
 
@@ -993,4 +993,4 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases.

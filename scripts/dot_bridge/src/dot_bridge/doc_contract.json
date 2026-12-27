@@ -3822,6 +3822,7 @@
     "http/workers": 8040,
     "stdio/compute": 15840,
     "stdio/workers": 8022,
-    "stdio-profiles/workers": 8385
+    "stdio-profiles/workers": 8385,
+    "stdio-profiles/full": 39435
   }
 }
