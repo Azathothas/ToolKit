@@ -35,6 +35,44 @@ def remote_argv(verb, spec):
     return ["/usr/bin/python3", "-IB", "-c", LOADER, *packed]
 
 
+def invalid():
+    raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
+
+
+def checked_job(job):
+    if not isinstance(job, dict) or not isinstance(job.get("id"), str) or not re.fullmatch("[0-9a-f]{8}", job["id"]):
+        invalid()
+    if not isinstance(job.get("name"), str) or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", job["name"]):
+        invalid()
+    times = ["started"]
+    if job.get("state") in ("ended", "stopped"):
+        times.append("ended")
+    if "elapsed" in job:
+        times.append("elapsed")
+    for key in times:
+        if type(job.get(key)) not in (int, float) or not abs(job[key]) <= 2**63:
+            invalid()
+    if job.get("state") != "running":
+        code_of(job)
+    if job.get("state") == "lost" and not isinstance(job.get("reason"), str):
+        invalid()
+    return job
+
+
+def page_bytes(page):
+    if not isinstance(page, dict) or any(
+        type(page.get(k)) is not int or not 0 <= page[k] < 2**63 for k in ("at", "next", "end", "dropped")
+    ):
+        invalid()
+    try:
+        data = base64.b64decode(page["data"], validate=True)
+    except (KeyError, ValueError, TypeError):
+        invalid()
+    if page["next"] != page["at"] + len(data) or page["end"] < page["next"] or len(data) > 65536:
+        invalid()
+    return data
+
+
 def refused(answer):
     if not isinstance(answer, dict):
         raise BridgeError("The machine sent an invalid job reply.", code="job_failed")
@@ -56,12 +94,23 @@ def ask(manager, lease, verb, **spec):
         )
     try:
         answer = json.loads(out["stdout"])
-    except ValueError:
+    except (ValueError, RecursionError):
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
         raise BridgeError(
             f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}", code="job_failed"
         )
-    return refused(answer), 0
+    refused(answer)
+    if verb == "list":
+        if not isinstance(answer.get("jobs"), list):
+            invalid()
+        for job in answer["jobs"]:
+            checked_job(job)
+    elif verb == "log":
+        checked_job(answer.get("job"))
+        page_bytes(answer.get("output"))
+    else:
+        checked_job(answer)
+    return answer, 0
 
 
 # --- where the last reader stopped ------------------------------------------------------------------------------------
@@ -121,9 +170,12 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
                 last.clear()
                 last.update(line)
                 if "watching" in line:
-                    spec["id"] = line["watching"]
+                    run = line["watching"]
+                    if not isinstance(run, str) or not re.fullmatch("[0-9a-f]{8}", run) or spec.get("id", run) != run:
+                        invalid()
+                    spec["id"] = run
                 if on_output and (page := line.get("output")):
-                    on_output(base64.b64decode(page["data"]), page["dropped"])
+                    on_output(page_bytes(page), page["dropped"])
                     spec["since"] = page["next"]
 
         if until is not None:
@@ -135,6 +187,9 @@ def follow(manager, lease, name, on_output=None, *, since=0, job_id=None, until=
         if proc is not None and proc.sink_error is not None:
             raise proc.sink_error
         if "job" in last:
+            checked_job(last["job"])
+            if spec.get("id", last["job"]["id"]) != last["job"]["id"]:
+                invalid()
             code_of(last["job"])
             return last["job"], 0
         refused(last)
@@ -203,7 +258,7 @@ def table(machines):
             )
         for job in machine.get("jobs", ()):
             # The text comes from the machine. Nothing in it may steer the terminal of the reader.
-            row = (machine["name"], job["name"], verdict(job), job["last_line"])
+            row = (machine["name"], job["name"], verdict(job), job.get("last_line", ""))
             rows.append(tuple("".join(c for c in str(cell) if c.isprintable()) for cell in row))
     if len(rows) == 1:
         return "No jobs. Start one with: dot_bridge compute job start LEASE -- COMMAND\n"
@@ -328,14 +383,14 @@ def _list(manager, args):
         found, code = ask(manager, args.lease, "list")
         if "jobs" not in found:
             return found, code
-        return {"machines": [{"name": args.lease, **found}]}, 0
+        return {"machines": [{**found, "name": args.lease}]}, 0
 
     def one(item):
         name, handle = item
         try:
             found, _ = ask(manager, handle, "list")
             if "jobs" in found:
-                return {"name": name, "handle": handle, **found}
+                return {**found, "name": name, "handle": handle}
             return {"name": name, "handle": handle, "reason": found.get("reason"), "detail": found.get("detail")}
         except BridgeError as exc:  # One machine that does not answer hides nothing of the others.
             return {"name": name, "handle": handle, "reason": exc.code, "detail": compute_calls.scrub(exc)}

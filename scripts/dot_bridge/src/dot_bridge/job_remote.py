@@ -196,7 +196,7 @@ def read(job, since, limit=READ_BYTES):
             size = os.fstat(stream.fileno()).st_size
             if start <= spot < start + size and len(data) < limit:
                 stream.seek(spot - start)
-                piece = stream.read(limit - len(data))
+                piece = stream.read(min(end - spot, limit - len(data)))
                 data, spot = data + piece, spot + len(piece)
     if tail and at > first and b"\n" in data[:-1]:  # Begin with a whole line.
         cut = data.index(b"\n") + 1

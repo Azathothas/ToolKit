@@ -838,3 +838,11 @@ def test_git_bash_preserves_remote_operands_matching_local_paths():
     argv = ["--codex-home", "/c/work", "compute", "job", "start", "dev", "--", "echo", "/c/work"]
     out = convert_argv(argv, cli._build_parser())
     assert out[1] == r"C:\work" and out[-1] == "/c/work"
+
+
+def test_log_rejects_an_invalid_remote_cursor_before_saving(lease):
+    bad = {"job": ENDED, "output": page(b"ok") | {"next": -1}}
+    lease.answers = [bad]
+    with pytest.raises(BridgeError) as err:
+        lease.job("log", "dev", "build", as_json=True)
+    assert err.value.code == "job_failed" and not (lease.manager.home / ".dot_bridge/job-cursors.json").exists()
