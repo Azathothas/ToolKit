@@ -256,7 +256,7 @@ def renewal_due(row, grant, now, ahead=0):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
     lead += ahead
-    if ahead and previous.get("unanswered"):
+    if ahead and (previous.get("unanswered") or previous.get("reauth_required")):
         return grant < requested and 0 < left <= lead  # The timer puts its long work off until one try gets through.
     if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
         return False  # There is time: ask a service that did not extend it again later.
@@ -346,6 +346,8 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
+        if getattr(exc, "code", None) == "reauth_required":
+            member["renewal"]["reauth_required"] = True
         manager._store(worker, row)
         raise
     local(manager, worker, row)
