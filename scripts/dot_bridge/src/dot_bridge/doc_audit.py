@@ -220,6 +220,7 @@ def audit(spec):
 
 TOOL_LIST_MODES = (
     "stdio-profiles/full",
+    "stdio-profiles/compute",
     "stdio-profiles/workers",
     "stdio/workers",
     "http/workers",

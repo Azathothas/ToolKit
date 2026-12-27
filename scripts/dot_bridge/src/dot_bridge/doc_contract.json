@@ -3682,6 +3682,10 @@
     "scripts/dot_bridge/src/dot_bridge/machines.py state": "1ETmsP0f7t9JueO4OT8JX9BDVkZe8ITHhjnccXRUVCo=",
     "scripts/dot_bridge/src/dot_bridge/mcp_compute.py errors": "fbvLddWylh6TOMGt3SWKZoZYnR0gb45Ab9W8gk07iRM=",
     "scripts/dot_bridge/src/dot_bridge/mcp_probe.py state": "H/LMWmmu0mIbx4oFEFDc+mqdTw34fWrX2J+0+Sbjjqk=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profile_leases.py errors": "z8rqyWtxAnLWsZqfNTVNxyDA6W6JgnnlNp6UMdma5hI=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profile_leases.py state": "NzfVHsNTLPXV5PeXxEVGrgRtIZOe/F7ceaK+jH9kjMQ=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py errors": "EE0f3zoM89/i9tYZWhfMcQ+ddfh3ES7FnenBf9GnEvA=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py state": "+O7F20zx1XfE3lLrKGi9xRs5RLmqZ/bp1WOKs8npJgI=",
     "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py environment": "g67Q18xKqBa7zLh11gO4UA6aDh07swp0gMm+07S1lkc=",
     "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py errors": "gkyoZmNXd6XUWhrvhNwMakkNJpNkWcEwHQJTZkSAgEU=",
     "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py names": "y+Y1BOjlNokmCS3a61a+GC0h0jkkBPea2VOn299/rAY=",
@@ -3814,9 +3818,6 @@
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "G7zF/bQZmJHYzpPxHbQ0jbZbBcgPUQBIWyLCEpn2xZ0=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
     "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0=",
-    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py errors": "EE0f3zoM89/i9tYZWhfMcQ+ddfh3ES7FnenBf9GnEvA=",
-    "scripts/dot_bridge/src/dot_bridge/mcp_profiles.py state": "+O7F20zx1XfE3lLrKGi9xRs5RLmqZ/bp1WOKs8npJgI=",
-    "scripts/dot_bridge/src/dot_bridge/copy_peer.py errors": "KZ46tEWaTvOhiy5RB6+llB1jmw/df4loHNK/gy3heKQ=",
     "scripts/dot_bridge/src/dot_bridge/refusal_markers.py errors": "XhpYfCosrU+QGsDr/hu2+hRrZzkZUZLahKWQnkHppAY=",
     "scripts/dot_bridge/src/dot_bridge/refusal_markers.py state": "uQNShJ/SQRuA8Gwa2ctpgSG1fChCCGfSByMudYyJyQI="
   },
@@ -3827,6 +3828,7 @@
     "stdio/compute": 15840,
     "stdio/workers": 8022,
     "stdio-profiles/workers": 8385,
-    "stdio-profiles/full": 39435
+    "stdio-profiles/full": 57296,
+    "stdio-profiles/compute": 15840
   }
 }

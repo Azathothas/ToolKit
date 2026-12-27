@@ -4227,7 +4227,7 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile. A lease stays in that account for its lifetime. Use its name or handle for later calls, including resume and adoption. If two profiles have the same name or handle, supply `profile`. `compute_list` labels each row with its profile. For account-wide operations such as `compute_reap` without a lease, `env_history`, or an explicit environment target, supply `profile`.
 
 ### acp
 
@@ -4498,7 +4498,7 @@ Required inputs are `none`.
 Available with `stdio-profiles/full` (any options), `stdio-profiles/workers` (any options).
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data Profiles report local capacity. compute_* and env_* require a single-profile server.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List models, limits and file roots. Set refresh=true for live data Profiles report local capacity.","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"bridge_capabilities"}
 ```
 
 Available with `http/full` (any options), `http/workers` (any options), `stdio/full` (any options), `stdio/workers` (any options).
@@ -4515,6 +4515,12 @@ Available with `http/full` (any options), `http/workers` (any options), `stdio/f
 
 Required inputs are `lease`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs to the profile as a verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4528,6 +4534,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `compute_down({"lease": "LEASE"})`
 
 Required inputs are `lease`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs and end the lease. Unsaved work needs yes.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"},"yes":{"description":"Stop anyway.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -4543,6 +4555,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `lease, argv`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"profile":{"enum":["a","b","c","d"],"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4556,6 +4574,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `compute_extend({"lease": "LEASE", "ttl": "90m"})`
 
 Required inputs are `lease`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend to ttl from now, keep renewed, or grow the guest disk.","inputSchema":{"additionalProperties":false,"properties":{"disk":{"description":"New size in GB.","type":"string"},"keep":{"description":"48h, ISO time, on or off.","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"ttl":{"description":"Like 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_extend"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -4571,6 +4595,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `lease, action`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Long commands in a lease that outlive the call and this server: start, list, log (pages of output), wait (for the end and its exit_code), stop. Follow next.","inputSchema":{"additionalProperties":false,"properties":{"action":{"enum":["start","list","log","wait","stop"],"type":"string"},"argv":{"description":"For start.","items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"For start. Default /workspace.","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"name":{"description":"Job. start picks one.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"since":{"description":"For log: next_since of the last page. Default: the end.","minimum":0,"type":"integer"},"timeout_s":{"default":25,"maximum":120,"minimum":1,"type":"integer"}},"required":["lease","action"],"type":"object"},"name":"compute_job"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4584,6 +4614,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `compute_list({"offline": true})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List profile leases, cloud resources and bridge records.","inputSchema":{"additionalProperties":false,"properties":{"offline":{"description":"Local records only.","type":"boolean"},"profile":{"enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_list"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -4599,6 +4635,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `lease, remote, local`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download from the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4612,6 +4654,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `compute_push({"lease": "LEASE", "local": "input.txt", "remote": "work/in.txt"})`
 
 Required inputs are `lease, local, remote`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload to the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -4627,6 +4675,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `none`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Finish pending cleanup of one lease (stdio, no lease: of all).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"profile":{"description":"Required for profile-wide reap.","enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4641,6 +4695,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `lease`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of a lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"profile":{"enum":["a","b","c","d"],"type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -4654,6 +4714,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `compute_up({"ttl": "2h"})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.","inputSchema":{"additionalProperties":false,"properties":{"compute_configuration":{"description":"Name.","type":"string"},"group":{"description":"ssh NAME among its leases.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"profile":{"default":"auto","enum":["auto","a","b","c","d"],"type":"string"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"Like 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -5507,6 +5573,12 @@ Available with `stdio-profiles/full` (any options).
 
 Required inputs are `argv`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5520,6 +5592,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `env_history({"limit": 20})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Recent direct calls from the local audit log.","inputSchema":{"additionalProperties":false,"properties":{"limit":{"default":50,"maximum":1000,"minimum":1,"type":"integer"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"}},"type":"object"},"name":"env_history"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -5535,6 +5613,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `none`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell and working directory (docker=true adds daemon and disk use).","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5548,6 +5632,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `env_ls({"path": "/workspace", "worker": "review"})`
 
 Required inputs are `path`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -5563,6 +5653,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `remote, local`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5576,6 +5672,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `env_push({"local": "input.txt", "remote": "/workspace/in", "worker": "review"})`
 
 Required inputs are `local, remote`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Below --allowed-file-root. Use /.","type":"string"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -5591,6 +5693,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `path`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5604,6 +5712,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `env_start({"draft": false})`
 
 Required inputs are `none`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start a lease without a model turn (fork, or draft=true). Container quota usage is unmeasured. Pass its handle as worker to env_* calls and env_stop. Stdio drafts end at session close.","inputSchema":{"additionalProperties":false,"properties":{"adopt_worker":{"description":"Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits.","pattern":"^env-[a-f0-9]{32}$","type":"string"},"draft":{"description":"Use a separate draft slot on a configuration you own. Stop it with env_stop.","type":"boolean"},"profile":{"default":"auto","enum":["auto","a","b","c","d"],"type":"string"}},"type":"object"},"name":"env_start"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
@@ -5619,6 +5733,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `none`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5633,6 +5753,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 
 Required inputs are `worker`.
 
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Archive or discard a standalone environment and verify termination.","inputSchema":{"additionalProperties":false,"properties":{"profile":{"enum":["a","b","c","d"],"type":"string"},"worker":{"description":"Lease handle from env_start.","pattern":"^env-[a-f0-9]{32}$","type":"string"}},"required":["worker"],"type":"object"},"name":"env_stop"}
+```
+
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 
 ```json
@@ -5646,6 +5772,12 @@ Available with `http/compute` (any options), `http/full` (any options), `stdio/c
 `env_write({"path": "/workspace/in", "text": "data", "worker": "review"})`
 
 Required inputs are `path`.
+
+Available with `stdio-profiles/compute` (any options), `stdio-profiles/full` (any options).
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"profile":{"description":"Required without a worker in a multi-account server.","enum":["a","b","c","d"],"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
+```
 
 Available with `http/compute` (any options), `http/full` (any options), `stdio/compute` (any options), `stdio/full` (any options).
 

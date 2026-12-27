@@ -431,7 +431,12 @@ def cli_text(spec, owner=None):
                 "A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. "
                 "Each profile keeps its own "
                 "sign-in, worker history and artifacts. List and wait cover every selected profile. "
-                "If two earlier workers share a name, supply their profile. Use a single-profile server for compute and environment leases."
+                "With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` "
+                "(default `auto`). Auto uses local configuration and refusal records. The receipt names the profile. "
+                "A lease stays in that account for its lifetime. Use its name or handle for later calls, including "
+                "resume and adoption. If two profiles have the same name or handle, supply `profile`. "
+                "`compute_list` labels each row with its profile. For account-wide operations such as `compute_reap` "
+                "without a lease, `env_history`, or an explicit environment target, supply `profile`."
             )
         if key == "install-mcp":
             out.append(

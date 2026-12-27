@@ -1592,7 +1592,7 @@ Personal fields require an explicit request where offered. Keep the default reda
 
 Required inputs are `lease`.
 
-Check availability for `lease, verbose`.
+Check availability for `lease, profile, verbose`.
 
 ### compute_down
 
@@ -1602,7 +1602,7 @@ Check availability for `lease, verbose`.
 
 Required inputs are `lease`.
 
-Check availability for `lease, verbose, yes`.
+Check availability for `lease, profile, verbose, yes`.
 
 ### compute_exec
 
@@ -1612,7 +1612,7 @@ Check availability for `lease, verbose, yes`.
 
 Required inputs are `lease, argv`.
 
-Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
+Check availability for `argv, lease, output_bytes_cap, profile, route, timeout_ms`.
 
 ### compute_extend
 
@@ -1622,7 +1622,7 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 Required inputs are `lease`.
 
-Check availability for `disk, keep, lease, ttl, verbose`.
+Check availability for `disk, keep, lease, profile, ttl, verbose`.
 
 ### compute_job
 
@@ -1632,7 +1632,7 @@ Check availability for `disk, keep, lease, ttl, verbose`.
 
 Required inputs are `lease, action`.
 
-Check availability for `action, argv, cwd, id, lease, name, since, timeout_s`.
+Check availability for `action, argv, cwd, id, lease, name, profile, since, timeout_s`.
 
 ### compute_list
 
@@ -1642,7 +1642,7 @@ Check availability for `action, argv, cwd, id, lease, name, since, timeout_s`.
 
 Required inputs are `none`.
 
-Check availability for `offline, verbose`.
+Check availability for `offline, profile, verbose`.
 
 ### compute_pull
 
@@ -1652,7 +1652,7 @@ Check availability for `offline, verbose`.
 
 Required inputs are `lease, remote, local`.
 
-Check availability for `force, lease, local, remote, route, timeout_ms`.
+Check availability for `force, lease, local, profile, remote, route, timeout_ms`.
 
 ### compute_push
 
@@ -1662,7 +1662,7 @@ Check availability for `force, lease, local, remote, route, timeout_ms`.
 
 Required inputs are `lease, local, remote`.
 
-Check availability for `lease, local, remote, route, timeout_ms`.
+Check availability for `lease, local, profile, remote, route, timeout_ms`.
 
 ### compute_reap
 
@@ -1672,7 +1672,7 @@ Check availability for `lease, local, remote, route, timeout_ms`.
 
 Required inputs are `none`.
 
-Check availability for `dry_run, lease, verbose`.
+Check availability for `dry_run, lease, profile, verbose`.
 
 ### compute_status
 
@@ -1682,7 +1682,7 @@ Check availability for `dry_run, lease, verbose`.
 
 Required inputs are `lease`.
 
-Check availability for `lease, verbose`.
+Check availability for `lease, profile, verbose`.
 
 ### compute_up
 
@@ -1692,7 +1692,7 @@ Check availability for `lease, verbose`.
 
 Required inputs are `none`.
 
-Check availability for `compute_configuration, group, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `compute_configuration, group, keep, name, net, outputs, plain, profile, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 
@@ -1702,7 +1702,7 @@ Check availability for `compute_configuration, group, keep, name, net, outputs, 
 
 Required inputs are `argv`.
 
-Check availability for `argv, cwd, output_bytes_cap, target, timeout_ms, worker`.
+Check availability for `argv, cwd, output_bytes_cap, profile, target, timeout_ms, worker`.
 
 ### env_history
 
@@ -1712,7 +1712,7 @@ Check availability for `argv, cwd, output_bytes_cap, target, timeout_ms, worker`
 
 Required inputs are `none`.
 
-Check availability for `limit`.
+Check availability for `limit, profile`.
 
 ### env_info
 
@@ -1722,7 +1722,7 @@ Check availability for `limit`.
 
 Required inputs are `none`.
 
-Check availability for `docker, target, worker`.
+Check availability for `docker, profile, target, worker`.
 
 ### env_ls
 
@@ -1732,7 +1732,7 @@ Check availability for `docker, target, worker`.
 
 Required inputs are `path`.
 
-Check availability for `path, target, worker`.
+Check availability for `path, profile, target, worker`.
 
 ### env_pull
 
@@ -1742,7 +1742,7 @@ Check availability for `path, target, worker`.
 
 Required inputs are `remote, local`.
 
-Check availability for `force, local, remote, target, worker`.
+Check availability for `force, local, profile, remote, target, worker`.
 
 ### env_push
 
@@ -1752,7 +1752,7 @@ Check availability for `force, local, remote, target, worker`.
 
 Required inputs are `local, remote`.
 
-Check availability for `local, remote, target, worker`.
+Check availability for `local, profile, remote, target, worker`.
 
 ### env_read
 
@@ -1762,7 +1762,7 @@ Check availability for `local, remote, target, worker`.
 
 Required inputs are `path`.
 
-Check availability for `output_bytes_cap, path, target, worker`.
+Check availability for `output_bytes_cap, path, profile, target, worker`.
 
 ### env_start
 
@@ -1772,7 +1772,7 @@ Check availability for `output_bytes_cap, path, target, worker`.
 
 Required inputs are `none`.
 
-Check availability for `adopt_worker, draft`.
+Check availability for `adopt_worker, draft, profile`.
 
 ### env_status
 
@@ -1782,7 +1782,7 @@ Check availability for `adopt_worker, draft`.
 
 Required inputs are `none`.
 
-Check availability for `target, worker`.
+Check availability for `profile, target, worker`.
 
 ### env_stop
 
@@ -1792,7 +1792,7 @@ Check availability for `target, worker`.
 
 Required inputs are `worker`.
 
-Check availability for `worker`.
+Check availability for `profile, worker`.
 
 ### env_write
 
@@ -1802,7 +1802,7 @@ Check availability for `worker`.
 
 Required inputs are `path`.
 
-Check availability for `data_base64, path, target, text, worker`.
+Check availability for `data_base64, path, profile, target, text, worker`.
 
 | Worker dependency | Pinned version |
 | --- | --- |

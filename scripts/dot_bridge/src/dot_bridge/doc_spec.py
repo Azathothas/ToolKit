@@ -292,6 +292,7 @@ def listings():
         ("stdio", "workers"),
         ("stdio-profiles", "workers"),
         ("stdio-profiles", "full"),
+        ("stdio-profiles", "compute"),
         ("stdio", "full"),
         ("http", "workers"),
         ("http", "full"),
