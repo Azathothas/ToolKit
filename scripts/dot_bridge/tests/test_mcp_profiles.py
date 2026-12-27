@@ -527,3 +527,49 @@ def test_key_remembers_explicit_home_and_worker_across_client_entries(tmp_path, 
     finally:
         first.close()
         second.close()
+
+
+@pytest.mark.parametrize("action", ["spawn", "list", "wait"])
+def test_slow_profile_does_not_hold_up_healthy_profile(tmp_path, monkeypatch, action):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from dot_bridge import machine_workers
+    from dot_bridge.agents import on_delivery
+
+    server, _ = multi(tmp_path, 2)
+    entered, release, rolled_back = Event(), Event(), Event()
+    observation = server.router.observation
+
+    def slow(profile, *args):
+        if profile.name == "p0":
+            entered.set()
+            release.wait(4)
+        return observation(profile, *args)
+
+    def respond(team, method, args, ctx, **kw):
+        if method != "spawn" and ctx.profile_ctx.name == "p0":
+            entered.set()
+            release.wait(4)
+            on_delivery(lambda success: None if success else rolled_back.set())
+        return {"ready": [{"name": "job", "status": "completed"}], "agents": [{"name": "job"}]}
+
+    monkeypatch.setattr(server.router, "observation", slow)
+    monkeypatch.setattr(machine_workers, "call", respond)
+    args = dict(name="job", prompt="work", backend="codex") if action == "spawn" else {}
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(invoke, server, action, **args)
+            try:
+                assert entered.wait(1)
+                reply = result.result(timeout=1.5)
+                if action == "spawn":
+                    assert reply["profile"] == "p1"
+                else:
+                    assert [r["profile"] for r in reply["agents"]] == ["p1"]
+                    assert reply["profile_errors"]["p0"] == "busy"
+            finally:
+                release.set()
+            if action != "spawn":
+                assert rolled_back.wait(2)
+    finally:
+        server.close()

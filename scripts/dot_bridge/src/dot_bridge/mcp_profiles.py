@@ -9,6 +9,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 
@@ -68,6 +69,51 @@ class ProfileRouter:
         self.starting = dict.fromkeys(profiles, 0)
         self.inspected = set()
         self.creating_leases = set()
+        self.reading = set()
+        self.read_lock = threading.Lock()
+
+    def _sample(self, labels, operation, read):
+        """Bound aggregate reads. A late wait rolls back only its own reservations."""
+        changed = threading.Condition()
+        values, errors = {}, {}
+        accepting = True
+
+        def run(label):
+            try:
+                with ExitStack() as stack:
+                    include = stack.enter_context(wait_delivery(partial=True))
+                    value = read(label)
+                    with changed:
+                        if accepting:
+                            include()
+                            stack.close()  # Transfer to the caller's flush before publishing.
+                            values[label] = value
+            except Exception as exc:
+                with changed:
+                    errors[label] = exc
+            finally:
+                with self.read_lock:
+                    self.reading.discard((operation, label))
+                with changed:
+                    changed.notify_all()
+
+        with changed:
+            for label in labels:
+                with self.read_lock:
+                    if (operation, label) in self.reading:
+                        errors[label] = BridgeError("Profile is busy.", code="busy")
+                        continue
+                    self.reading.add((operation, label))
+                threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
+            changed.wait_for(lambda: len(values) + len(errors) == len(labels), timeout=0.35)
+            accepting = False
+            for label in labels:
+                if label not in values:
+                    exc = errors.get(label)
+                    if exc and not isinstance(exc, (BridgeError, OSError)):
+                        raise exc
+                    errors[label] = getattr(exc, "code", "unavailable" if exc else "busy")
+            return values, errors.copy()
 
     def tools(self, specs):
         listing = {}
@@ -188,10 +234,21 @@ class ProfileRouter:
             row.update(ready=False, error=getattr(exc, "code", "unavailable"))
         return row
 
-    def _choose(self, candidates, args, ctx):
+    def _capacity(self, candidates, args, ctx):
+        managed = args.get("environment") == "managed"
+        samples, errors = self._sample(
+            candidates, "capacity", lambda name: self.observation(self.profiles[name], ctx, managed)
+        )
+        observed = [samples[name] for name in candidates if name in samples]
+        if not observed:
+            raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
+
+        return observed, errors
+
+    def _choose(self, candidates, args, ctx, capacity=None):
         managed = args.get("environment") == "managed"
         dots = args.get("backend", "dots") == "dots"
-        observed = [self.observation(self.profiles[name], ctx, managed) for name in candidates]
+        observed, errors = capacity or self._capacity(candidates, args, ctx)
 
         def score(row):
             name = row["profile"]
@@ -216,6 +273,8 @@ class ProfileRouter:
         reason = "longest idle"
         if len(ordered) > 1:
             reason = next((why for a, b, why in zip(score(ordered[0]), score(ordered[1]), reasons) if a != b), reason)
+        if errors and len(ordered) == 1:
+            reason = "only responding profile"
         return ordered[0]["profile"], reason
 
     @contextmanager
@@ -290,12 +349,14 @@ class ProfileRouter:
             while candidates:
                 if ctx.cancel_event.is_set():
                     raise CancelledError
+                choose = not replay and not occupied and selected == "auto"
+                capacity = self._capacity(candidates, args, ctx) if choose else None
                 with self.lock:
                     if replay or occupied or selected != "auto":
                         label = candidates[0]
                         reason = "request_key" if replay else "existing worker" if occupied else "explicit profile"
                     else:
-                        label, reason = self._choose(candidates, args, ctx)
+                        label, reason = self._choose(candidates, args, ctx, capacity)
                     self.starting[label] += 1
                     self.last_used[label] = time.monotonic_ns()
                 if refused:
@@ -377,20 +438,23 @@ class ProfileRouter:
                 out["worker_profiles"] = {name: label for label, names in groups.items() for name in names}
             if waiting:
                 out.update(ready=ready, pending=[], unknown=[], closed=[])
-            for label, names in groups.items():
+
+            def poll(label):
                 profile = self.profiles[label]
+                if not profile.codex_home.is_dir():
+                    raise SignInMissing("Profile home is missing.")
                 call = dict(args, timeout=0) if waiting else args.copy()
-                if names:
-                    call["names"] = names
-                try:
-                    if not profile.codex_home.is_dir():
-                        raise SignInMissing("Profile home is missing.")
-                    with wait_delivery(partial=True) as include:
-                        part = _tag(handler(call, replace(ctx, profile_ctx=profile)), label)
-                        include()
-                except (BridgeError, OSError) as exc:
-                    out.setdefault("profile_errors", {})[label] = getattr(exc, "code", "unavailable")
+                if groups[label]:
+                    call["names"] = groups[label]
+                return _tag(handler(call, replace(ctx, profile_ctx=profile)), label)
+
+            parts, errors = self._sample(groups, tool, poll)
+            if errors:
+                out["profile_errors"] = errors
+            for label in groups:
+                if label not in parts:
                     continue
+                part = parts[label]
                 if "next_cursor" in part:
                     out.setdefault("profile_cursors", {})[label] = part["next_cursor"]
                 if part.get("registry_incomplete") or part.get("registry_busy"):
