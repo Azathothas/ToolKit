@@ -88,6 +88,17 @@ def ask(manager, lease, verb, **spec):
     out, code = compute_calls.run(
         manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
     )
+
+    def unconfirmed():
+        return {
+            "state": "unknown",
+            "reason": "start_unconfirmed",
+            "detail": "The machine may have started the job. Inspect its jobs before retrying.",
+            "next_argv": ["dot_bridge", "compute", "job", "list", lease, "--json"],
+        }, 1
+
+    if verb == "start" and (out.get("transport_failure") or out.get("reason") == "timeout"):
+        return unconfirmed()
     if "exit_code" not in out:
         return out, code or 1
     if out.get("transport_failure"):
@@ -97,6 +108,8 @@ def ask(manager, lease, verb, **spec):
     try:
         answer = json.loads(out["stdout"])
     except (ValueError, RecursionError):
+        if verb == "start":
+            return unconfirmed()
         said = compute_calls.scrub((out.get("stderr") or out["stdout"] or "no output")[-300:])
         raise BridgeError(
             f"{lease} did not answer as expected (exit {out['exit_code']}): {printable(said)}", code="job_failed"
@@ -309,6 +322,8 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
             raise ValidationError("compute_job start needs argv.")
         spec = {k: v for k, v in (("name", name), ("dir", directory)) if v is not None}
         found, code = ask(manager, lease, "start", argv=argv, **spec)
+        if found.get("reason") == "start_unconfirmed":
+            return {**found, "next": {"tool": "compute_job", "arguments": {"action": "list", "lease": lease}}}, code
         return ({**found, "next": then("wait", found["name"], id=found["id"])} if "started" in found else found), code
     if action == "list":
         return ask(manager, lease, "list")
@@ -372,6 +387,8 @@ def setup(manager, lease, name, data, on_output=None):
             }
     run = ["sh", "-c", 'chmod u+x "$1" && exec "$1"', "_", remote] if data[:2] == b"#!" else ["sh", remote]
     job, code = ask(manager, lease, "start", argv=run, name="setup")
+    if job.get("reason") == "start_unconfirmed":
+        return job
     if "started" not in job:
         return {
             "state": "not_started",

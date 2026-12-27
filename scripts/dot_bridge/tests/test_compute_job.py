@@ -943,3 +943,22 @@ def test_parallel_log_readers_preserve_each_jobs_offset(tmp_path, monkeypatch):
     assert read(tmp_path)[1] == dict.fromkeys(keys, 7)
     compute_job.note_seen(tmp_path, keys[0], 3)
     assert read(tmp_path)[1][keys[0]] == 7
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"raw": {"transport_failure": True, "exit_code": 255, "stderr": "disconnected"}},
+        {"refuse": {"reason": "timeout"}},
+        {"raw": {"exit_code": 0, "stdout": "{", "stderr": ""}},
+    ],
+)
+def test_missing_start_acknowledgement_offers_inspection(lease, monkeypatch, reply):
+    lease.answers = [reply, reply, reply]
+    out, code = lease.job("start", "dev", "--json", "--", "make")
+    assert code and out["state"] == "unknown" and out["reason"] == "start_unconfirmed"
+    assert out["next_argv"] == ["dot_bridge", "compute", "job", "list", "dev", "--json"]
+    out, code = compute_job.tool(lease.manager, "dev", "start", argv=["make"])
+    assert code and out["next"] == {"tool": "compute_job", "arguments": {"action": "list", "lease": "dev"}}
+    monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
+    assert compute_job.setup(lease.manager, "dev", "setup.sh", b"true")["state"] == "unknown"
