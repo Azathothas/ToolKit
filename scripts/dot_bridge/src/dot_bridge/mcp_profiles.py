@@ -310,6 +310,8 @@ class ProfileRouter:
         reason = "profile order" if len(ordered) > 1 else "only candidate"
         if len(ordered) > 1:
             reason = next((why for a, b, why in zip(score(ordered[0]), score(ordered[1]), reasons) if a != b), reason)
+        if reason == "more estimated Dot window remaining" and ordered[0]["estimate"] is None:
+            reason = "no current usage estimate"
         if errors and len(ordered) == 1:
             reason = "only responding profile"
         return ordered[0]["profile"], reason

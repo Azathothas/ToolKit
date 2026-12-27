@@ -800,3 +800,23 @@ def test_concurrent_auto_spawns_share_pending_capacity_reads(tmp_path, monkeypat
         settle(server)
     finally:
         server.close()
+
+
+def test_unmeasured_window_is_reported_as_unmeasured(tmp_path, monkeypatch):
+    server, _ = multi(tmp_path, 2)
+    try:
+
+        def observe(profile, *args):
+            return dict(
+                profile=profile.name,
+                ready=True,
+                managed_free=True,
+                estimate=None if profile.name == "p0" else 20,
+                running=0,
+                queued=0,
+            )
+
+        monkeypatch.setattr(server.router, "observation", observe)
+        assert server.router._choose(list(server.profiles), {}, None) == ("p0", "no current usage estimate")
+    finally:
+        server.close()
