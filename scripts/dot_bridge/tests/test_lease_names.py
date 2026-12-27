@@ -176,3 +176,54 @@ def test_a_session_does_not_learn_whose_lease_holds_the_name(live):  # noqa: F81
 
 def test_plain_lease_reports_an_explicit_null_guest_name(lease):  # noqa: F811
     assert lifecycle.projection(lease.m.home, HANDLE, lease.row)["guest_name"] is None
+
+
+@pytest.mark.parametrize(
+    ("has_drive", "has_lease", "other", "kind"),
+    [
+        (False, True, "./src", "lease"),
+        (True, True, "./src", None),
+        (True, False, "./src", None),
+        (True, False, "C:/src", None),
+        (False, False, "./src", None),
+        (True, False, "other:/src", "local"),
+    ],
+)
+def test_windows_copy_one_letter_destination(tmp_path, monkeypatch, has_drive, has_lease, other, kind):
+    from dot_bridge import compute_copy as copy
+    from dot_bridge.errors import ValidationError
+
+    manager = recorder(tmp_path, {HANDLE: {"compute": {"alias": "a"}}} if has_lease else {})
+    args = cli._build_parser().parse_args(["compute", "copy", other, "a:/workspace/x"])
+    monkeypatch.setattr(copy, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(copy, "windows_drive_present", lambda letter: has_drive)
+    monkeypatch.setattr(copy, "routes", lambda manager: nullcontext((None, None)))
+    run = Mock(return_value=({}, 0))
+    monkeypatch.setattr(copy, "one", run)
+    if kind is None:
+        with pytest.raises(ValidationError, match=r"a\.dbr:/workspace/x"):
+            copy.command(manager, args)
+    else:
+        assert copy.command(manager, args)[1] == 0
+        dest = run.call_args.args[0][1]
+        assert dest == (
+            copy.Endpoint("lease", "/workspace/x", "a.dbr")
+            if kind == "lease"
+            else copy.Endpoint("local", "a:/workspace/x")
+        )
+
+
+def test_windows_up_announces_copy_spelling_before_allocation(tmp_path, monkeypatch):
+    args = cli._build_parser().parse_args(["compute", "up", "a", "--plain"])
+    notes = []
+    args.progress = notes.append
+    manager = recorder(tmp_path)
+
+    def start(**options):
+        notes.append("allocation")
+        raise Started
+
+    manager.start = start
+    monkeypatch.setattr(admission.sys, "platform", "win32")
+    admission.launch(manager, args)
+    assert any("a.dbr:/path" in note for note in notes[: notes.index("allocation")])

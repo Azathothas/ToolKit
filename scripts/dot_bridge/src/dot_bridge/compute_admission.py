@@ -1931,6 +1931,8 @@ def new_name(manager, args):
     if not given:
         return None
     name = compute_session.lease_name(*given)
+    if sys.platform == "win32" and len(name) == 1 and (say := getattr(args, "progress", None)):
+        say(f"Use {name}.dbr:/path with compute copy to distinguish the lease from a Windows drive.")
     if args.resume is None and (refusal := taken_name(manager.home, name, manager.records(errors={}))):
         # The name of yesterday's lease is free as soon as that lease has ended, not when the timer notices.
         free_ended(manager, only=refusal.details["holder"])

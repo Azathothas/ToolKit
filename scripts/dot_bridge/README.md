@@ -7123,7 +7123,9 @@ mode 0600 and new directories are private. Copy uses destination timestamps. Res
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
 name that starts with a dash with `./`, and use `%0A` for a newline in an SSH URL.
 
-A drive path such as `C:\Work` is local in Windows PowerShell. On the lease use Linux paths. The default is one stream with multiple pieces in flight. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
+A drive path such as `C:\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
+Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
+On the lease use Linux paths. The default is one stream with multiple pieces in flight. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
 and the payload rate. A stream interruption can reconnect twice automatically.
 
 Repeat the same command to resume

@@ -48,7 +48,17 @@ class Endpoint:
     port: int | None = None
 
 
-def endpoint(value):
+def windows_drive_present(letter):
+    # The drive mask includes removable drives even when no media is mounted.
+    import ctypes
+
+    drives = ctypes.windll.kernel32.GetLogicalDrives()
+    if not drives:
+        raise ctypes.WinError()
+    return bool(drives & (1 << (ord(letter.upper()) - ord("A"))))
+
+
+def endpoint(value, manager=None):
     if value.startswith("ssh://"):
         authority, slash, raw_path = value[6:].partition("/")
         form = "Use ssh://[user@]host[:port]/path."
@@ -75,9 +85,19 @@ def endpoint(value):
         if port == 0:
             raise ValidationError("Specify an SSH port between 1 and 65535.")
         return Endpoint("ssh", "/" + unquote(raw_path, errors="surrogateescape"), host, port)
-    if not (os.name == "nt" and re.match(r"^[A-Za-z]:", value)) and (
-        m := re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S)
-    ):
+    if os.name == "nt" and re.match(r"^[A-Za-z]:", value):
+        if manager is not None and value[2:].startswith("/"):
+            letter, path = value[0].lower(), value[2:]
+            drive = windows_drive_present(letter)
+            lease = letter in compute_session.guest_aliases(manager.records())
+            if lease and not drive:
+                return Endpoint("lease", path, letter + ".dbr")
+            if lease or not drive:
+                raise ValidationError(
+                    f"Use {letter}.dbr:{path} for the lease. Use a drive path with backslashes for a local file."
+                )
+        return Endpoint("local", value)
+    if m := re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S):
         return Endpoint("lease", m[2], m[1].removesuffix(".dbr") + ".dbr")
     return Endpoint("local", value)
 
@@ -466,13 +486,22 @@ def command(manager, args):
         places = [args.destination, *(getattr(args, "copy_to", None) or ())]
         if len(set(places)) != len(places):
             raise ValidationError("Name each destination once.")
-        source = endpoint(args.source)
-        pairs = [(place, [source, endpoint(place)]) for place in places]
+        source = endpoint(args.source, manager)
+        pairs = [(place, [source, endpoint(place, manager)]) for place in places]
         for _, ends in pairs:
             if any(not e.path or "\x00" in e.path for e in ends):
                 raise ValidationError("Specify a nonempty path without NUL at each endpoint. Remove %00 from SSH URLs.")
             if not any(e.kind == "lease" for e in ends):
-                raise ValidationError("Specify a lease as at least one endpoint.")
+                hint = ""
+                if os.name == "nt":
+                    spellings = [
+                        f"{end.path[0].lower()}.dbr:{end.path[2:]}"
+                        for end in ends
+                        if end.kind == "local" and re.match(r"^[A-Za-z]:/", end.path)
+                    ]
+                    if spellings:
+                        hint = " To name the lease, use " + " or ".join(spellings) + "."
+                raise ValidationError("Specify a lease as at least one endpoint." + hint)
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward)
