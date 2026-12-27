@@ -630,3 +630,21 @@ def test_p01_concurrent_keyed_requests_share_one_receipt(config):
         recovered = run(restarted, req, submit=unexpected, reattach=lambda a: a)
         assert recovered.attempt.completed
         assert pending.result().attempt.receipt_key == recovered.attempt.receipt_key
+
+
+def test_catalog_refusal_counts_on_the_pool_member(gateway, config):
+    from dot_bridge.dot_limits import snapshot
+    from dot_bridge.errors import PolicyRefusal
+
+    h = gateway
+    member, other = config.members
+    catalog = h.bundles[member.profile.name].backend.get_wham_models
+    catalog.side_effect = PolicyRefusal("catalog reason")
+    for _ in range(2):
+        response = h.post("/v1/responses", dict(model="gpt-6.3-astra", input="question"))
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "cyber_policy"
+    catalog.assert_called_once()
+    assert not h.asb.added
+    homes = (member.profile.codex_home, other.profile.codex_home, h.home)
+    assert [snapshot(home)["policy_refusals"]["count"] for home in homes] == [1, 0, 0]

@@ -401,9 +401,12 @@ def test_legacy_refusal_marker_stops_a_new_thread(tmp_path):
 
 def test_cold_catalog_refusal_stops_generation_and_replay(tmp_path):
     from provider_harness import Harness
+    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge.dot_limits import snapshot
     from dot_bridge.errors import PolicyRefusal
 
     h = Harness(tmp_path)
+    h.bundle.ledger = AnalyticsLedger(h.home)
     catalog = h.bundle.backend.get_wham_models
     catalog.side_effect = PolicyRefusal("catalog reason")
     try:
@@ -414,5 +417,6 @@ def test_cold_catalog_refusal_stops_generation_and_replay(tmp_path):
             assert response.json()["error"]["code"] == "cyber_policy"
         catalog.assert_called_once()
         assert not h.asb.added
+        assert snapshot(h.home)["policy_refusals"]["count"] == 1
     finally:
         h.stop()

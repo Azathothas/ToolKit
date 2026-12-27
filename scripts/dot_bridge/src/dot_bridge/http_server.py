@@ -3086,7 +3086,22 @@ def create_http_server(
             ):
                 if ver and ver not in candidates:
                     candidates.append(ver)
-            row_sets = [state.catalog.rows(bundle.backend, pctx.codex_home, ver)[0] for ver in candidates]
+            try:
+                row_sets = [state.catalog.rows(bundle.backend, pctx.codex_home, ver)[0] for ver in candidates]
+            except PolicyRefusal as exc:
+                # Catalog validation runs before a worker attempt exists. Its profile owns this decision.
+                if not exc.replayed:
+                    self._record_ledger(
+                        pctx,
+                        bundle,
+                        plane="local",
+                        model=model,
+                        status="refused",
+                        error_code=exc.code,
+                        surface=self._limit_request[0].wire,
+                        pool=state.dot_pool.config.id if state.dot_pool else None,
+                    )
+                raise
             if not any(row_sets) or not any(any(r.get("slug") == model for r in rows) for rows in row_sets):
                 # Codex's own cache file, only when no live catalog offers the model (it is large).
                 row_sets.append(cached_models(pctx.codex_home))
