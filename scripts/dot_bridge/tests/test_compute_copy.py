@@ -784,6 +784,15 @@ def test_a_place_is_named_once_and_one_end_is_a_lease(many):
     assert not many.ran
 
 
+def test_nul_in_copy_url_reports_the_path_problem(many):
+    from dot_bridge.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="NUL"):
+        many.run("dev:/src", "ssh://host/a%00b")
+    assert not many.ran
+    assert many.run("dev:/src", "ssh://host/ab")[1] == 0
+
+
 def test_ctrl_c_ends_all_copies_and_starts_none_again(many, monkeypatch):
     import _thread
 

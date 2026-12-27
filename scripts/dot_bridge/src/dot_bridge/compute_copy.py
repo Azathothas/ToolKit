@@ -469,7 +469,7 @@ def command(manager, args):
         pairs = [(place, [source, endpoint(place)]) for place in places]
         for _, ends in pairs:
             if any(not e.path or "\x00" in e.path for e in ends):
-                raise ValidationError("Specify a nonempty path at each endpoint.")
+                raise ValidationError("Specify a nonempty path without NUL at each endpoint. Remove %00 from SSH URLs.")
             if not any(e.kind == "lease" for e in ends):
                 raise ValidationError("Specify a lease as at least one endpoint.")
         with routes(manager) as (argv, forward):
