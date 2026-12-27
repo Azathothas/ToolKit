@@ -2194,7 +2194,8 @@ The job starts in `/workspace` if that folder exists. Choose another one with `-
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
-stays with `systemctl`, `docker run -d` or `setsid program > server.log 2>&1 &`. If the machine restarts, the job does not
+stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
+for the service to confirm startup before the script exits. If the machine restarts, the job does not
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
