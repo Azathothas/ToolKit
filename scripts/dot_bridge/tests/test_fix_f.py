@@ -314,6 +314,12 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
     }
     d = server(tmp_path, dots, allow_codex=False)
     cap = tool(d, "capabilities")["structuredContent"]
+    if "codex_quota" in cap.get("unknown", ()):
+        # Local models can be ready while the first background quota probe is still publishing.
+        cache = dots._capability_caches[tmp_path / "home"]
+        with cache.lock:
+            assert cache.lock.wait_for(lambda: not cache.running, timeout=5)
+        cap = tool(d, "capabilities")["structuredContent"]
     dots.quota.preflight.assert_called_with(use_cache=True)
     assert cap["backends"]["dots"]["default"] is True
     codex = cap["backends"]["codex"]
