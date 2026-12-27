@@ -68,3 +68,37 @@ def test_wait_for_job_returns_while_another_machine_is_blocked(monkeypatch):
         assert "saved" in machine_work.table([found])
     finally:
         release.set()
+
+
+def test_batch_up_runs_setup_in_parallel_and_keeps_partial_results(tmp_path, monkeypatch, capsys):
+    import json
+    import threading
+    from dot_bridge import cli, compute_admission, compute_job
+    from dot_bridge.errors import ValidationError
+
+    script = tmp_path / "setup.sh"
+    script.write_bytes(b"echo ready\r\n")
+    both = threading.Barrier(2)
+    calls = []
+
+    def launch(manager, args):
+        both.wait(timeout=3)
+        if args.lease_name == "second":
+            raise ValidationError("fixture refusal")
+        return {"state": "ready", "handle": args.lease_name}, 0
+
+    def setup(manager, handle, filename, data, show):
+        calls.append((handle, filename, data))
+        return {"state": "ended", "exit_code": 0}
+
+    monkeypatch.setattr(compute_admission, "launch", launch)
+    monkeypatch.setattr(compute_job, "setup", setup)
+    code = cli.main(
+        ["--codex-home", str(tmp_path), "compute", "up", "first", "second", "--setup", str(script), "--json"]
+    )
+    assert code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert [m["name"] for m in result["machines"]] == ["first", "second"]
+    assert result["machines"][0]["setup"]["exit_code"] == 0
+    assert "fixture refusal" in result["machines"][1]["detail"]
+    assert calls == [("first", "setup.sh", b"echo ready\n")]

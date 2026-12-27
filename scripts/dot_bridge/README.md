@@ -2799,6 +2799,7 @@ dot_bridge compute up dev --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
+| `[NAME ...]` | `optional` | `Additional leases to start in parallel with the same settings and setup script.` |
 | `--compute-configuration NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge configuration delete.` |
@@ -7038,6 +7039,8 @@ Create nightly.sh on the PC first. In PowerShell, use
 Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
 
 After 48 hours of platform uptime, `dot_bridge compute list` and `dot_bridge doctor` flag a possible increase in outages. One user saw three outages in about 100 machine-hours above 52 hours and one in about 2,000 below. The sample is small. A platform restart resets the clock.
+
+Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 

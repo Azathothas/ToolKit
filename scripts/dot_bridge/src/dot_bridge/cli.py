@@ -645,6 +645,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.",
     )
     up.add_argument(
+        "more_names",
+        nargs="*",
+        metavar="NAME",
+        help="Additional leases to start in parallel with the same settings and setup script.",
+    )
+    up.add_argument(
         "--compute-configuration",
         dest="config_name",
         metavar="NAME",
@@ -3959,54 +3965,9 @@ def main(argv: list[str] | None = None) -> int:
 
                     ensure_for_leases(manager)
                 if args.compute_action == "up":
-                    from .compute_admission import launch
-                    from .compute_autostart import register
+                    from .compute_up import command as up_command
 
-                    args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
-                    args.on_lease = lambda: register(manager.home, args.progress, off=args.no_autostart)
-                    script = None
-                    if args.setup_file:
-                        from . import compute_job
-
-                        script = compute_job.setup_script(args.setup_file)
-                    report, code = launch(manager, args)
-                    if script and report.get("state") == "ready":
-                        args.progress(f"ready, now {args.setup_file.name} runs as the job setup")
-
-                        show = None if args.as_json else compute_job._printer(sys.stderr.buffer)
-
-                        try:
-                            done = compute_job.setup(manager, report["handle"], args.setup_file.name, script, show)
-                        except KeyboardInterrupt:
-                            done = {
-                                "state": "unknown",
-                                "reason": "interrupted",
-                                "detail": "Setup was interrupted on this PC. Check the job on the machine.",
-                                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
-                            }
-                            code = 130
-                        except BridgeError as exc:  # The machine is there. Its report must not get lost.
-                            done = {
-                                "state": "not_started" if exc.code == "job_runs" else "unknown",
-                                "reason": exc.code,
-                                "detail": f"{exc.code}: {exc}",
-                                "next_argv": ["dot_bridge", "compute", "job", "wait", report["handle"], "setup"],
-                            }
-                        if show:
-                            show(b"", 0)
-                        report["setup"] = done
-                        if done.get("exit_code") != 0:
-                            code = code or 1
-                            what = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail")
-                            from .compute_errors import printable
-
-                            args.progress(f"the machine is ready, but its setup did not end well: {printable(what)}")
-                    if not args.as_json and report.get("state") == "ready":
-                        from .compute_admission import ready_line
-
-                        sys.stdout.write(ready_line(report) + "\n")
-                        sys.stdout.flush()
-                        report = None
+                    report, code = up_command(manager, args)
                 elif args.compute_action == "extend":
                     from .compute_lifecycle import compute_extend
 

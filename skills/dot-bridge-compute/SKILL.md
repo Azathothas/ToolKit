@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=587d984fa79d94a24d611b3a479233ee25db2bf2ea36a706d730886258c54359 -->
+<!-- bridge-sha256: PinnedSha256=3afa909730075e9f2c4d13ba1868ff9ebb156b4b714a953e13f23bd1c4d1b5f4 -->
 
 # dot-bridge-compute
 
@@ -635,6 +635,7 @@ dot_bridge compute up dev --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
+| `[NAME ...]` | `optional` | `Additional leases to start in parallel with the same settings and setup script.` |
 | `--compute-configuration NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
 | `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge configuration delete.` |
