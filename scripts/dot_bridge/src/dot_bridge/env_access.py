@@ -748,10 +748,17 @@ docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}
 
     def _check(self, argv: list[str], what: str) -> str:
         res = self.service.execute(self.target.env_id, argv, timeout_ms=120_000, output_bytes_cap=DEFAULT_OUTPUT_CAP)
-        if res["exit_code"] is None:
-            raise BridgeError(f"{what}: the environment reported no exit code.", code="exit_code_missing")
         if res["exit_code"] != 0:
-            raise BridgeError(f"{what} failed in the environment (exit {res['exit_code']}).", code="env_command_failed")
+            hint = {
+                "stat": "Check that the remote source is a readable regular file.",
+                "stage upload": "Check permissions and free space in the destination's parent directory.",
+                "split": "Check that the source is readable and /tmp has room for its parts.",
+            }[what]
+            if res["exit_code"] is None:
+                raise BridgeError(f"{what}: the environment reported no exit code. {hint}", code="exit_code_missing")
+            raise BridgeError(
+                f"{what} failed in the environment (exit {res['exit_code']}). {hint}", code="env_command_failed"
+            )
         return res["stdout"]
 
     def read(self, path: str, *, output_bytes_cap: int | None = None) -> dict[str, Any]:
@@ -3915,7 +3922,9 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
     def result(code=None, delay=0):
         out = {"target": kind, "ready": code is None}
         if worker and code in ("unknown_id", "environment_not_found", "cloud_env_expired"):
-            out["next_command"] = "dot_bridge compute list"
+            out["next_command"] = (
+                "dot_bridge compute list" if _HANDLE.fullmatch(worker) else "dot_bridge dot-worker list"
+            )
         if code:
             out["error_code"] = code
         if isinstance(delay, (int, float)) and math.isfinite(delay) and delay > 0:
@@ -3985,19 +3994,16 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
             status.get("retry_after_s"),
         )
     except (BridgeError, Timeout, OSError, AttributeError, TypeError, ValueError) as exc:
-        code = getattr(exc, "code", None)
-        if code not in {
-            "cloud_env_busy",
-            "cloud_env_expired",
-            "environment_not_found",
-            "cloud_env_offline",
-            "pc_ambiguous",
-            "unknown_id",
-            "environment_not_ready",
-            "cloud_env_connecting",
-        }:
-            code = "environment_unverified"
-        return result(code, getattr(exc, "retry_after", None))
+        if isinstance(exc, BridgeError):
+            out = result(exc.code, getattr(exc, "retry_after", None))
+            out["detail"] = str(exc)
+            if reason := exc.details.get("reason"):
+                out["reason"] = reason
+            return out
+        return {
+            **result("environment_unverified"),
+            "detail": "Could not verify executor readiness. Retry preflight in the same profile.",
+        }
 
 
 def add_env_commands(envsub, sub_globals):

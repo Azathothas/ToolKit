@@ -353,3 +353,23 @@ def test_remote_upload_scripts_publish_and_clean_in_one_call(tmp_path):
     )
     assert target.read_bytes() == b"abcd" and target.stat().st_mode & 0o777 == 0o640
     assert not stage.exists()
+
+
+@pytest.mark.parametrize("exit_code,code", [(None, "exit_code_missing"), (2, "env_command_failed")])
+def test_failed_file_probe_gives_the_next_check(tmp_path, monkeypatch, exit_code, code):
+    access, _ = make(tmp_path)
+    monkeypatch.setattr(access.service, "execute", lambda *args, **kwargs: {"exit_code": exit_code})
+    with pytest.raises(BridgeError) as failure:
+        access.read("/workspace/file")
+    assert failure.value.code == code
+    assert "readable" in str(failure.value)
+
+
+def test_preflight_preserves_a_typed_refusal(tmp_path, monkeypatch):
+    def refused(*args, **kwargs):
+        raise ValidationError("Choose a worker started with environment=managed.")
+
+    monkeypatch.setattr(ea, "resolve_target", refused)
+    result = ea.executor_preflight(tmp_path, None, None, worker="task")
+    assert result["error_code"] == "validation_error"
+    assert "environment=managed" in result["detail"]

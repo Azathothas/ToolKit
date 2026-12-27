@@ -156,10 +156,10 @@ def test_owner_recovery(tmp_path, transferable):
     first = env.Environments(tmp_path, FakeBackend(), asb)
     other = env.Environments(tmp_path, FakeBackend(), asb)
     worker = first.start(draft=True, owner="first", transferable=transferable)["worker"]
-    with pytest.raises(BridgeError, match="alive"):
+    with pytest.raises(BridgeError, match="owner lock is held.*env_stop in the original session"):
         other.stop(worker, recover=True)
     if transferable:
-        with pytest.raises(BridgeError, match="alive"):
+        with pytest.raises(BridgeError, match="owner lock is held.*env_stop in the original session"):
             other.adopt(worker, "second")
     first.release_owner()
     asb.stopped.add("draft-live")

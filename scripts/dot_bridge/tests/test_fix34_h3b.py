@@ -229,6 +229,10 @@ def test_quota_and_lookup_hint(tmp_path, capsys, services, monkeypatch):
     assert code == 0 and view["cost"]["balance"]["remaining"] is None
     assert view["cost"]["quote"]["status"] == "unpriced" and view["cost"]["first_turn_input_tokens"]["min"] >= 15000
     code, view = invoke(tmp_path, capsys, "env", "preflight", "--worker", "unknown")
+    assert code and view["next_command"] == "dot_bridge dot-worker list"
+    assert view["error_code"] == "unknown_id" and "Unknown worker" in view["detail"]
+    assert invoke(tmp_path, capsys, "dot-worker", "list")[0] == 0
+    code, view = invoke(tmp_path, capsys, "env", "preflight", "--worker", "env-" + "a" * 32)
     assert code and view["next_command"] == "dot_bridge compute list"
     with pytest.raises(SystemExit):
         cli.main(["delegate", "--help"])

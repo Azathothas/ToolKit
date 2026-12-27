@@ -318,6 +318,7 @@ def test_m11_offline_pc_preflight(leases):
     result = env.env_command(
         SimpleNamespace(env_verb="preflight", target="pc", worker=None), leases.home, leases.backend, leases.asb
     )
+    assert "env preflight --target pc" in result.pop("detail")
     assert result == {"target": "pc", "ready": False, "error_code": "cloud_env_offline"}
     assert not leases.asb.execs and not leases.asb.forks and not leases.asb.unary_calls
 
