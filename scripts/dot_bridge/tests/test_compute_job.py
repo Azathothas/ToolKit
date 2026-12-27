@@ -896,3 +896,33 @@ def test_equal_remote_ids_on_two_leases_have_independent_offsets(lease):
     lease.job("log", "first", "build", as_json=True)
     lease.job("log", "second", "build", "--since-last", as_json=True)
     assert lease.asked[-1][1]["since"] == 0
+
+
+@LINUX
+def test_final_record_retry_stays_with_the_archived_run(machine):
+    from dot_bridge.job_remote import birth
+
+    sync = "            os.fsync(stream.fileno())\n    except OSError:"
+    machine.change = [
+        (
+            sync,
+            """            (Path.home() / 'retrying').touch()
+            while (Path.home() / 'delay').exists():
+                time.sleep(0.01)
+            raise OSError('final sync failed')
+    except OSError:""",
+        )
+    ]
+    marker = machine.home / "delay"
+    marker.touch()
+    try:
+        machine.sh("exit 0", name="build")
+        until(lambda: (machine.home / "retrying").exists())
+        keeper = json.loads((machine.folder("build") / "job.json").read_text())["keeper"]
+        machine.change = []
+        machine.sh("exec sleep 60", name="build")
+    finally:
+        marker.unlink()
+    until(lambda: birth(keeper) is None)
+    assert machine.state("build")["state"] == "running"
+    assert machine.state("build.1")["exit_code"] == 0

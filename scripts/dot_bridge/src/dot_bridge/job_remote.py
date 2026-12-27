@@ -228,6 +228,7 @@ def keep(job, meta, ready, lock):
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
         signal.signal(number, signal.SIG_IGN)
     os.chdir(job)  # Not the folder of the login: it can go away.
+    job = Path(".")  # Keep final writes in this directory if a new run takes the original name.
     began = time.monotonic()
     source, sink = os.pipe()
     log = Log(job)
