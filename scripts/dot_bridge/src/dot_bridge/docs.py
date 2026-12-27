@@ -1251,12 +1251,12 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
-| Connect to MCP on a Windows SSH host | `dot_bridge remote-mcp HOST --windows-host` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
 | Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev -- make test` |
 | See lease health and assignments | `dot_bridge compute top` |
+| Note who uses a lease | `dot_bridge compute assign dev "build team"` |
 | Save unfinished work to this PC | `dot_bridge compute save dev` |
 | Save my work and end the lease | `dot_bridge compute down dev --save` |
 | Register a Linux SSH host and install the worker client | `dot_bridge machine add HOST --install-client` |
