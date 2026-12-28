@@ -133,3 +133,16 @@ def test_unknown_project_points_to_cli(tmp_path, capsys, action):
 
     assert cli.main(["--codex-home", str(tmp_path), "project", action, "missing"]) == 1
     assert "dot_bridge project list" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [[], ["modles"]])
+def test_first_command_offers_help(argv, capsys):
+    from dot_bridge import cli
+
+    with pytest.raises(SystemExit) as exit:
+        cli.main(argv)
+    assert exit.value.code == 2
+    error = capsys.readouterr().err.splitlines()[-1]
+    assert "dot_bridge --help" in error
+    if argv:
+        assert argv[0] in error

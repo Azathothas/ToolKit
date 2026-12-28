@@ -289,6 +289,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 text += f". Run {self.prog} list to inspect saved entries"
             if hint := command_hint(self.prog, self._tokens, issue):
                 text = hint
+            elif issue["argument"] == "command" and isinstance(expected, dict) and "choices" in expected:
+                rejected = issue["rejected_value"]
+                what = "No command given" if rejected is None else f"Unknown command {rejected!r}"
+                text = f"{what}. Run `dot_bridge --help` to list commands"
             elif issue["rejected_value"] is not None:
                 text += f". Rejected value {issue['rejected_value']!r}"
             text = text.rstrip(".") + ". No work was admitted."
