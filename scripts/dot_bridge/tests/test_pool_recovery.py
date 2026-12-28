@@ -59,6 +59,7 @@ class Service:
         self.turns, self.owner = {}, {}
         self.taken = []  # each result that a tool call got here, also if the reply to it gets lost
         self.down = self.silent = self.unlisted = False
+        self.unlisted_submissions = set()
         self.pace = 0  # seconds that the model needs for each step
         self.limited = set()  # members whose turns end at the usage limit
         self.window = 1 << 40  # characters that one message may have
@@ -81,6 +82,8 @@ class Service:
         with self.lock:
             if self.lose[name] > 0:
                 self.lose[name] -= 1
+                if name == "ADD_USER_MESSAGE" and self.unlisted == "lost":
+                    self.unlisted_submissions.add(value["turn"]["id"])
                 raise AsbRpcError("no reply", method=RPC_METHODS[name], status_code=504)
         return value
 
@@ -196,7 +199,9 @@ class Service:
         if thread not in self.owner:
             return self.history(thread, limit=limit, cursor=cursor, sort_direction=sort_direction)
         rows = [t["row"] for t in reversed(self.turns.values()) if t["thread"] == thread]
-        return {"data": {"values": [] if self.unlisted else rows[:limit]}}
+        if self.unlisted == "lost":
+            rows = [row for row in rows if row["id"] not in self.unlisted_submissions]
+        return {"data": {"values": [] if self.unlisted is True else rows[:limit]}}
 
     def attach(self, thread, *, cancel_event=None, on_connected=None, **kw):
         """A new reader first sees the call that waits now, or the end of the last turn. Then it follows the thread."""
@@ -475,6 +480,8 @@ def test_lost_answer_ends_by_itself(h, fault, later, known, restart, monkeypatch
     if first is None or client.take(first):
         assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not h.service.running() and not intents(h)
+    # Recovery is complete. A subsequent task needs a visible prior turn on its worker.
+    h.service.unlisted = False
     assert client.say().work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1
 
@@ -1041,7 +1048,8 @@ def test_member_without_a_login_is_not_free(h, clock):
 
 def lost(h, client, **state):
     """The reply of the submission is lost, and the service does not list the turn."""
-    h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, True
+    # Hide the lost submission only once it exists. Its pre-dispatch read must see prior turns.
+    h.service.lose["ADD_USER_MESSAGE"], h.service.unlisted = 1, "lost"
     vars(h.service).update(state)
     assert client.post() is None
     return client
@@ -1144,6 +1152,11 @@ def test_client_without_a_turn_id(h, fault):
     h.service.unlisted = True
     client.post()
     client.body["input"] = [*client.body["input"], user("go on task-1-2")]
+    if fault == "delivery":
+        # No new turn on a worker whose previous turn disappeared from the listing.
+        before = len(h.asb.added)
+        assert client.post() is None and len(h.asb.added) == before
+        h.service.unlisted = False
     assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 

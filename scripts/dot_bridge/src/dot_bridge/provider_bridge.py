@@ -4115,6 +4115,8 @@ class WorkerBridge:
                 previous = replay.recent_turns(
                     session, new_thread=session.origin == "prewarm" and binding.thread_tag != tag
                 )
+                if binding.thread_tag == tag and not previous:
+                    raise replay._frontier_error()
             except BridgeError as exc:
                 if isinstance(exc, ThreadNotFoundError) and state == "matched":
                     raise TurnLost() from exc

@@ -183,6 +183,9 @@ class FakeAsb:
             n = self.turns.get(tid, 0)
             # Newest first whatever was asked, as a server ignoring sort_direction would; the pool must sort.
             values = [{"id": f"{tid}-t{i}", "startedAt": f"2026-12-0{i + 1}T00:00:00Z"} for i in reversed(range(n))]
+            if not values:
+                # Explicit listed_turns fixtures still override the turns admitted by this fake.
+                values = [{"id": row["turn"]} for row in reversed(self.added) if row["thread"] == tid]
         start = int(cursor or 0)
         page = values[start : start + limit]
         nxt = start + limit
@@ -261,8 +264,6 @@ class FakeAsb:
         self.turn_seq += 1
         turn = f"turn-{self.turn_seq}"
         self.added.append({"thread": tid, "text": text, "turn": turn, **kw})
-        if self.meta.get(tid, {}).get("originator") == "Codex Desktop":
-            self.listed_turns.setdefault(tid, []).insert(0, {"id": turn})
         for ev in self.script(tid, turn, text):
             self.feed(tid).put(ev)
         return {"turn": {"id": turn}, "admissionOutcome": asb_mod.ADMISSION_STARTED}

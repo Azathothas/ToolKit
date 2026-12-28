@@ -37,13 +37,18 @@ def test_move_refuses_an_indivisible_history(h, kind):
     assert "does not fit" in client.message, client.failures
 
 
-def test_used_thread_needs_a_readable_frontier(h):
+@pytest.mark.parametrize("data", [{}, {"values": []}])
+def test_used_thread_needs_a_readable_frontier(h, data):
     client = Client(h).say()
     assert client.work() == "finished after 1"
     h.restart()
-    h.asb.list_turns = lambda *args, **kwargs: {"data": {}}
+    listing = h.asb.list_turns
+    h.asb.list_turns = lambda *args, **kwargs: {"data": data}
     client.say().post()
     assert len(h.asb.added) == 1
+    h.asb.list_turns = listing
+    assert client.work() == "finished after 1"
+    assert len(h.asb.added) == 2
 
 
 def test_later_page_must_not_omit_the_list():
