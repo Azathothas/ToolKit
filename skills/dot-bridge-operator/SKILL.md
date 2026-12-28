@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=4d898944dd5aecdd0fe317fa01b5ddae94f674c436606bc06da5897388919aa3 -->
+<!-- bridge-sha256: PinnedSha256=810f2369c9b0debceba6dcbd83c89eb80c4e5bc55bf744db0da5300277310a70 -->
 
 # dot-bridge-operator
 
@@ -433,6 +433,8 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
+In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
+A member with a maximum of zero gets no request and no test turn before its `--until` time.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
