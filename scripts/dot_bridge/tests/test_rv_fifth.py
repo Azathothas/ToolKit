@@ -32,7 +32,7 @@ def told(name, saved, rows):
 # --- (1) the walk and the check ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["new\nline", " -rf", "\udcff\udcfe", "a*b?[c]", "ünï", "HEAD\n"])
+@pytest.mark.parametrize("name", ["new\nline", " -rf", "\udcff\udcfe", "a*b?[c]", "\u00fcn\u00ef", "HEAD\n"])
 @pytest.mark.parametrize("where", ["plain", "untracked", "ignored", "tracked", "bare"])
 def test_strange_names(machine, end, tmp_path, name, where):
     folder = machine.work / "app"
