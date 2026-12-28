@@ -124,3 +124,21 @@ def test_subject_iterator_applies_to_every_conversation(tmp_path):
     limits.set(*client, 1, None)
     with pytest.raises(ShareLimit):
         limits.admit_many(iter([client]), ["one", "two"], now=100)
+
+
+def test_oldest_waiter_keeps_rank_across_client_and_account_admission(tmp_path):
+    from time import monotonic
+
+    from dot_bridge.gateway_share import Shares
+
+    shares = Shares(tmp_path)
+    account = ("account", "member")
+    client = ("client", "first")
+    shares.set(*account, 1, None)
+    since = monotonic()
+    shares.wait([account], "first", since - 2)
+    shares.wait([account], "second", since - 1)
+
+    shares.admit([client, account], "first")
+    with shares.transaction() as db:
+        assert db.execute("SELECT conversation FROM queue").fetchall() == [("second",)]
