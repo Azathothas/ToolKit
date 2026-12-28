@@ -2990,11 +2990,17 @@ says what is missing and gives the command that goes on. A failed save exits wit
 
 Tools and settings that came with the machine are not saved, and they do not make a save partial. They are files in the
 folders of the installation (`~/.local`, `~/.cargo`, `~/.config` and the like) that nobody changed since the lease
-began. A tool that you install or change there is saved or named. Caches, sockets and the bridge's own state do not make a
-save partial either. Credential-like files, `node_modules`, build folders and files that Git ignores do.
+began. A tool that you install or change there is saved or named. Sockets and the bridge's own state do not make a save
+partial either. Credential-like files do.
+
+Folders that a tool makes again from saved files are never saved, not even with changes that you made in them by hand:
+`node_modules`, `.venv` and `venv` with a `pyvenv.cfg`, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`,
+`.ruff_cache`, `.mypy_cache`, `~/.cache` and the caches of npm, Cargo and Go. The receipt names each with its size, and they do not
+make a save partial. Other files that Git ignores, and folders such as `build`, `dist`, `out` and `bin`, are saved like your own work.
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
-/workspace and Git repositories go first, then the home directory, then tools, and in each of them the small files first.
+/workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, and in each of
+them the small files first. What a limit drops makes the save partial.
 Of a repository's own settings, the user, remotes and branches are saved. Remote addresses that contain a login and all
 other settings are only named.
 
