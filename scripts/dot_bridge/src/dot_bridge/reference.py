@@ -2371,7 +2371,7 @@ in a plain container ended, the timer or `compute up --resume` starts it again o
 
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
 gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
-with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. 
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself.
 
 The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
@@ -2380,7 +2380,7 @@ for example with `compute save`.
 The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
 minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
 within 1 to 2 minutes, repairs a machine as often as it comes back while the grant lasts, and renews the grant also
-while the machine is away. 
+while the machine is away.
 
 It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
@@ -2445,7 +2445,7 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. 
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
 
 Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
@@ -2461,7 +2461,7 @@ The timer spreads the renewals of many leases over the hours before their ends. 
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. 
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text.
 
 Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
 
@@ -2497,7 +2497,7 @@ a job and the processes in its group. A program that makes a session of its own,
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
-for the service to confirm startup before the script exits. 
+for the service to confirm startup before the script exits.
 
 If the machine restarts, the job does not
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
@@ -2571,7 +2571,6 @@ while ($true) {
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
-
 
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
 leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
@@ -3030,7 +3029,6 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
-
 
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
