@@ -127,3 +127,27 @@ def test_tool_result_can_omit_the_initial_window(tmp_path, monkeypatch):
         assert gateway.asb.forks[0]["config"]["model_context_window"] == 128000
     finally:
         gateway.stop()
+
+
+@pytest.mark.parametrize("reason", ["model", "revision"])
+def test_rerouting_a_conversation_never_trims_it(h, monkeypatch, reason):
+    from dataclasses import replace
+    from test_pool_recovery import long_conversation, whole
+    from dot_bridge import model_health
+
+    client = long_conversation(h)
+    first = h.where()[0]
+    home = next(m.profile.codex_home for m in h.members if m.profile.name == first)
+    if reason == "model":
+        monkeypatch.setattr(
+            model_health, "refused_models", lambda directory: {client.body["model"]} if directory == home else set()
+        )
+    else:
+        h.stop()
+        h.pool_config = replace(
+            h.pool_config, revision="next", members=tuple(m for m in h.members if m.profile.name != first)
+        )
+        h.start()
+    assert client.say().work() == "finished after 4"
+    assert h.where()[-1] != first
+    assert whole(h)

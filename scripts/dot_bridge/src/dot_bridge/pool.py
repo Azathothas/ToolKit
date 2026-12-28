@@ -741,7 +741,8 @@ class DotPool:
             if not previous and not matched and not whole and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
             complete = full_history is True and not previous and (not conv.prefix or (matched and route.replayable))
-            if route.revision != self.config.revision:
+            revision_changed = route.revision != self.config.revision
+            if revision_changed:
                 old_tips = _prefixes(digest(scope, route.revision), req.items)
                 if (
                     full_history is not True
@@ -915,7 +916,8 @@ class DotPool:
                         fingerprint,
                         digest(seed, member.account, explicit, fingerprint) if identity else secrets.token_hex(32),
                         fresh,
-                        failover,
+                        # A changed pool or a different owner also leaves the new worker without history.
+                        failover or revision_changed or (fresh and bool(route.account)),
                         bool(identity),
                         anew=advancing or dropped,
                         substitute=choices[member.account].model if member.account in choices else "",
