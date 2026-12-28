@@ -281,7 +281,7 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
         ("remote.origin.url", "https://example.invalid/a.git", True),
         ("remote.origin.url", "git@example.invalid:a.git", True),
         ("remote.origin.url", "https://private-fixture@example.invalid/a.git", False),
-        ("remote.origin.url", "ssh://me:private-fixture@example.invalid/a.git", False),
+        ("remote.origin.url", "ssh://me:" + "private-fixture" + "@example.invalid/a.git", False),
         ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", False),
         ("remote.origin.url", "me:private-fixture@example.invalid:a.git", False),
         ("remote.origin.url", "ext::private-fixture", False),
@@ -715,23 +715,108 @@ def test_places_beside_the_saved_folders_are_named(machine):
         (srv / name).write_text("of the image")
     begin_lease(machine)
     assert machine.save()[0] == 0
-    tmp.mkdir()
-    (tmp / "uv-0123456789abcdef.lock").touch()
-    (tmp / "tmpab12cd34").mkdir()
-    (tmp / "tmpab12cd34/x").write_text("of a tool")
     root.mkdir()
     (root / "empty").touch()
     code, receipt = machine.save()
     assert code == 0, receipt
     reasons = {row["path"]: row["reason"] for row in receipt["excluded"]}
-    assert reasons[str(tmp)] == "temporary files of tools" and str(root / "empty") in reasons
+    assert str(root / "empty") in reasons and not tmp.exists()
     (srv / "www/deep/page").write_text("new words")
-    (tmp / "results.csv").write_text("of the user")
     code, receipt = machine.save()
     assert code == 2, receipt
     lost = {row["path"]: row["bytes"] for row in receipt["excluded"] if row["partial"]}
-    assert lost == {str(srv / "www"): 9, str(tmp / "results.csv"): 11}
+    assert lost == {str(srv / "www"): 9}
     assert "outside the saved folders" in receipt["detail"]
+
+
+def test_new_files_for_a_while_are_saved_too(machine, tmp_path):
+    """Agents put real work into /tmp. Files of the platform there are no reason to keep a machine."""
+    import socket
+
+    tmp = Path(machine.places[2])
+    tmp.mkdir()
+    (tmp / "of the image").write_text("old")
+    begin_lease(machine)
+    (tmp / "run").mkdir()
+    (tmp / "run/results.csv").write_text("work")
+    (machine.shm / "notes").write_text("work")
+    for name in ("codex-daemon-1000/state", "hsperfdata_root/1", "node_modules/x"):
+        (tmp / name).parent.mkdir()
+        (tmp / name).write_text("of the platform")
+    (tmp / "package.json").write_text("{}")
+    (tmp / "uv-0123456789abcdef.lock").touch()
+    (tmp / "server.lock").touch()
+    (tmp / "link").symlink_to("/etc/hostname")
+    clone, edited = (repository(tmp / name) for name in ("clone", "edited"))
+    for repo in (clone, edited):
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (edited / "a").write_text("the fix that nobody pushed")
+    with socket.socket(socket.AF_UNIX) as sock:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.chdir(tmp)
+            sock.bind("control")
+        code, receipt = machine.save()
+    assert code == 0, receipt
+    where = "external" + str(tmp)
+    assert saved_paths(machine) == {f"{where}/run/results.csv", f"{where}/package.json", "shm/notes"}
+    reasons = {row["path"]: row["reason"] for row in receipt["excluded"]}
+    assert reasons[str(tmp)].startswith("files of the platform") and reasons[str(clone)] == "can be made again"
+    assert str(tmp / "of the image") not in reasons
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / where / "run/results.csv").read_text() == "work"
+    assert (restored / where / "edited/a").read_text() == "the fix that nobody pushed"
+
+
+def test_files_for_a_while_come_after_everything_else(machine):
+    small_limits(machine, 1000, 1500)
+    begin_lease(machine)
+    tmp = Path(machine.places[2])
+    tmp.mkdir()
+    (tmp / "early").write_bytes(b"t" * 10)
+    (tmp / "dump").write_bytes(b"d" * 900)
+    (machine.shm / "scratch").write_bytes(b"s" * 800)
+    (machine.home / "notes").write_bytes(b"n" * 950)
+    code, receipt = machine.save()
+    assert code == 2 and "home/notes" in saved_paths(machine)
+    lost = {row["path"]: row["reason"] for row in receipt["excluded"] if row["partial"]}
+    assert lost == {str(tmp / "dump"): "total size limit", str(machine.shm / "scratch"): "total size limit"}
+
+
+def test_a_credential_in_a_folder_for_a_while_is_named(machine):
+    tmp = Path(machine.places[2])
+    tmp.mkdir()
+    (tmp / "old.pem").write_text("of the image")
+    begin_lease(machine)
+    (tmp / "new.pem").write_text("private fixture")
+    code, receipt = machine.save()
+    assert code == 2 and [row["path"] for row in receipt["excluded"] if row["partial"]] == [str(tmp / "new.pem")]
+
+
+def test_stopped_containers_are_counted(machine, tmp_path):
+    tool = tmp_path / "bin/docker"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho aaa\necho bbb\n")
+    tool.chmod(0o755)
+    machine.instrument.program = (
+        f"DOCKER = {str(tool)!r}\nos.environ['PATH'] = {str(tool.parent)!r} + ':' + os.environ['PATH']"
+    )
+    code, receipt = machine.save()
+    assert code == 0 and "2 stopped docker containers" in {row["path"] for row in receipt["excluded"]}
+
+
+def test_the_search_for_repositories_runs_without_its_module(tmp_path):
+    """The look of `compute down` is a program of its own. It can take the same rule as a text."""
+    from dot_bridge.guest_kit import save_collect
+
+    program = {}
+    exec(save_collect.search_source(), program)
+    make_again(tmp_path / "app", ".venv/lib/x.py")
+    (tmp_path / "app/build").mkdir()
+    for name, inside in ((".venv", True), (".venv/lib", True), ("build", False)):
+        assert program["searched"](tmp_path / "app" / name, [tmp_path], tmp_path / "home") is inside
+    assert program["own_work"]({"unpushed": 1}) and not program["own_work"]({"unpushed": 0})
 
 
 @pytest.mark.parametrize(

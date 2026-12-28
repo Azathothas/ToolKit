@@ -170,6 +170,8 @@ def program_of(module):
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
             if len(node.body) > 1:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+        elif isinstance(node, ast.FunctionDef) and node.name == "search_source":
+            drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             keep.update(range(node.lineno, node.end_lineno + 1))
     lines = enumerate(text.splitlines(), 1)
@@ -190,7 +192,7 @@ def beside(held, why, manifest):
         rows.append({**row, **({"files": 1, "bytes": size} if size else {})})
     rows += [dict(path=f"container {text}", reason="it runs", partial=True) for text in held["containers"]]
     rows += [dict(path=f"job {name}", reason="it runs", partial=False) for name, runs in held.get("jobs", []) if runs]
-    roots = [*manifest["roots"], *(item["path"] for item in manifest["skipped"])]
+    roots = [*manifest["roots"], *manifest.get("temporary", []), *(item["path"] for item in manifest["skipped"])]
     rows += [
         dict(path=path, reason=save_collect.OUTSIDE, partial=True, files=1, bytes=size)
         for path, size in held["files"]
