@@ -39,6 +39,30 @@ def test_rotation_and_expired_cursor(tmp_path, monkeypatch):
         events.read(tmp_path, 0)
 
 
+def test_a_look_back_says_that_older_events_of_its_time_are_gone(tmp_path, monkeypatch, capsys):
+    from dot_bridge.cli import main
+
+    args = ["events", "--codex-home", str(tmp_path), "--json", "--since"]
+    for i in range(3):
+        events.publish(tmp_path, "worker.finished", str(i))
+    assert main([*args, "1h"]) == 0
+    whole = capsys.readouterr()
+    assert len(whole.out.splitlines()) == 3 and not whole.err  # All of the hour is there.
+    monkeypatch.setattr(events, "LIMIT", 300)
+    for i in range(15):
+        events.publish(tmp_path, "worker.finished", str(i))
+    assert main([*args, "1h"]) == 0
+    said = capsys.readouterr()
+    rows = [json.loads(line) for line in said.out.splitlines()]  # The words are beside the lines, never between them.
+    assert rows[0]["seq"] > 1 and rows[-1]["seq"] == 18
+    assert "older events of this time are gone already" in said.err
+    oldest = events.datetime.fromtimestamp(rows[0]["at"], events.UTC).isoformat(timespec="seconds")
+    assert oldest in said.err
+    monkeypatch.setattr(events.time, "time", lambda: rows[0]["at"] + 7200)
+    assert main([*args, "1h"]) == 0
+    assert not capsys.readouterr().err  # What is gone is older than this hour.
+
+
 def test_cli_resume(tmp_path, capsys):
     from dot_bridge.cli import main
 

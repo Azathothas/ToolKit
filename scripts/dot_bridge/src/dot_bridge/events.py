@@ -427,6 +427,14 @@ def _run(args):
                     if rows:
                         positions[key] = rows[-1]["seq"]
                     continue
+                if first and cutoff is not None and rows and rows[0]["seq"] > 1 and rows[0]["at"] > cutoff:
+                    print(
+                        f"dot_bridge events: {homes[key][0]}: older events of this time are gone already. The journal "
+                        f"keeps the newest {2 * LIMIT >> 20} MB. The oldest one that is left is of "
+                        f"{datetime.fromtimestamp(rows[0]['at'], UTC).isoformat(timespec='seconds')}.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 batches.append([(r["at"], key, r["seq"], r) for r in rows])
             for _, key, seq, row in heapq.merge(*batches):
                 positions[key] = seq
