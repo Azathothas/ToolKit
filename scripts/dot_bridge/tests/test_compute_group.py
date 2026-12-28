@@ -434,7 +434,7 @@ def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
     report = owner.run("group")[0]
     assert report["members"][0]["state"] == "new disk"
     text = compute_group.table(report)
-    assert "In the group team. NEW DISK: everything that was on it is gone" in text and "tries it again" not in text
+    assert "It is out of the group team. NEW DISK: everything that was on it is gone" in text and "tries it again" not in text
 
 
 def test_a_guest_reads_the_list_from_a_private_file_of_its_container(monkeypatch):
