@@ -1685,6 +1685,17 @@ def test_the_maintenance_of_git_during_a_save(machine, tmp_path, monkeypatch):
     assert code == 0, receipt
 
 
+def test_the_restore_makes_its_folder(machine, tmp_path):
+    (machine.work / "note").write_text("work")
+    assert machine.save()[0] == 0
+    target = tmp_path / "not there/after it"
+    done = subprocess.run([machine.dest / "restore.sh", target], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert (target / "workspace/note").read_text() == "work" and target.stat().st_mode & 0o777 == 0o700
+    again = subprocess.run([machine.dest / "restore.sh", target], capture_output=True, text=True)
+    assert again.returncode == 1 and "needs an empty destination directory" in again.stderr
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)

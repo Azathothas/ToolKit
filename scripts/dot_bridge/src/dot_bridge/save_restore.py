@@ -20,7 +20,8 @@ umask 077
 [ "$#" = 1 ] || [ "$#" = 2 ] || { echo 'Usage: restore.sh EMPTY_DIRECTORY [SNAPSHOT]' >&2; exit 2; }
 case "$0" in */*) source_dir=${0%/*} ;; *) source_dir=. ;; esac
 backup=$(CDPATH= cd -P "$source_dir" && pwd -P)
-CDPATH= cd -P "$1"
+mkdir -p -- "$1"
+CDPATH= cd -P -- "$1"
 for entry in ./* ./.[!.]* ./..?*; do
     if [ -e "$entry" ] || [ -L "$entry" ]; then
         echo 'Restore needs an empty destination directory.' >&2; exit 1
