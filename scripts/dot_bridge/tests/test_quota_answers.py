@@ -127,12 +127,23 @@ def test_a_dot_worker_limit_keeps_400_and_one_code(gateway, wire, stream):
     assert reply.status_code == (200 if stream and reply.headers["content-type"].startswith("text/event") else 400)
 
 
-NOW = time.time()
-# The measured case: the service named the workspace credits, and only the short window was full.
-MEASURED = {
-    "primary_window": {"used_percent": 100, "limit_window_seconds": 18000, "reset_at": NOW + 7200},
-    "secondary_window": {"used_percent": 16, "limit_window_seconds": 604800, "reset_at": NOW + 300000},
-}
+def window(used, length, reset):
+    return {"used_percent": used, "limit_window_seconds": length, "reset_at": reset}
+
+
+@pytest.fixture
+def now():
+    """The time of this test. A whole run comes here many minutes after it loaded this file."""
+    return time.time()
+
+
+@pytest.fixture
+def measured(now):
+    """The measured case: the service named the workspace credits, and only the short window was full."""
+    return {
+        "primary_window": window(100, 18000, now + 7200),
+        "secondary_window": window(16, 604800, now + 300000),
+    }
 
 
 def windows(h, limits):
@@ -155,13 +166,13 @@ def stamp(seconds):
 @pytest.mark.parametrize("wire", WIRES)
 @pytest.mark.parametrize("when", ["submission", "turn"])
 @pytest.mark.parametrize("code", CODES)
-def test_a_full_window_has_one_form_whatever_the_service_calls_it(gateway, code, when, wire, stream):
+def test_a_full_window_has_one_form_whatever_the_service_calls_it(gateway, now, measured, code, when, wire, stream):
     h = gateway("subagent")
-    windows(h, MEASURED)
+    windows(h, measured)
     refuse(h, code, when)
     reply = ask(h, wire, stream=stream)
     error = error_of(reply)
-    reset = stamp(NOW + 7200)
+    reset = stamp(now + 7200)
     assert code_of(error) == "usage_limit_exceeded" and error["service_code"] == code, reply.text
     assert error["full_windows"] == ["five_hour"]
     assert error["windows"]["weekly"]["used_percent"] == 16
@@ -214,13 +225,13 @@ def test_two_full_windows_end_with_the_later_reset_and_an_old_reset_is_not_full(
     assert codex_limit(snapshot, "usage_limit_exceeded", now=now)[2]["full_windows"] == []
 
 
-def test_a_reading_from_before_the_refusal_is_read_again(tmp_path):
-    open_window = {"primary_window": {"used_percent": 97, "limit_window_seconds": 18000, "reset_at": NOW + 7200}}
+def test_a_reading_from_before_the_refusal_is_read_again(tmp_path, now, measured):
+    open_window = {"primary_window": window(97, 18000, now + 7200)}
     h = Mock(home=tmp_path)
     backend = windows(h, open_window)
     quota = h.bundle.quota
     quota.preflight()
-    backend.get_usage.return_value = {"rate_limit": MEASURED}
+    backend.get_usage.return_value = {"rate_limit": measured}
     assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2
     # A reading that shows the full window serves the next refusals.
     assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2
@@ -254,14 +265,14 @@ def test_the_daily_limit_is_shown_and_ends_the_client(gateway, plane, wire, stre
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("limit", ["daily", "codex"])
-def test_a_worker_on_a_machine_keeps_the_code_of_its_limit(gateway, limit, stream):
+def test_a_worker_on_a_machine_keeps_the_code_of_its_limit(gateway, measured, limit, stream):
     """The supervisor of the machines reads the answers on their way to the coding client."""
     if limit == "daily":
         h, code = gateway("room", force_plane="room"), dot_limits.DAILY
         h.bundle.delegates.delegate.return_value = {"status": "completed", "server_notice": code, "text": "x"}
     else:
         h, code = gateway("subagent"), "usage_limit_exceeded"
-        windows(h, MEASURED)
+        windows(h, measured)
         refuse(h, code, "turn")
     reply = ask(h, "responses", stream=stream)
     if reply.status_code == 200:
