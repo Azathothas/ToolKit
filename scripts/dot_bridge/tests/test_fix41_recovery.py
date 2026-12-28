@@ -3,6 +3,7 @@
 
 import json
 import logging
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -221,23 +222,34 @@ def test_quiet_stream_still_delivers_after_a_failed_items_read(tmp_path, fast, l
     service.turns_error, service.items_error = unknown(), unknown("LIST_ITEMS")
     service.ended()
     attach = service.attach
+    answer = rest(THREAD, TURN)
+    forwarded = threading.Event()
 
     def replaying(tid, **kw):
         if service.attach_count:
-            for event in rest(THREAD, TURN):
+            for event in answer:
                 service.feed(tid).put(event)
-        yield from attach(tid, **kw)
+        for event in attach(tid, **kw):
+            yield event
+            if event is answer[-1]:
+                forwarded.set()
 
     service.attach = replaying
+    list_items = service.list_items
+
+    def failed_read(*args, **kw):
+        try:
+            return list_items(*args, **kw)
+        finally:
+            if live:
+                for event in answer:
+                    service.feed(THREAD).put(event)
+                assert forwarded.wait(5)
+
+    service.list_items = failed_read
     driver = started(service, tmp_path, idle_timeout_s=0.1)
-    limit = time.monotonic() + 5
-    while "ListItems" not in service.reads and time.monotonic() < limit:
-        time.sleep(0.01)
-    if live:
-        # The stream that is still open delivers the answer first.
-        for event in rest(THREAD, TURN):
-            service.feed(THREAD).put(event)
     assert driver.wait(5) == "completed" and driver.text == ANSWER
+    assert "ListItems" in service.reads
     assert service.attach_count == (1 if live else 2)
     assert len(service.added) == 1 and not service.interrupts
 
