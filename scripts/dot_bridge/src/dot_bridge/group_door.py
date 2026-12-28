@@ -15,12 +15,14 @@ relay's program brings each connection to a socket in a folder of this user."""
 import base64
 import contextlib
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -244,28 +246,85 @@ def key(name):
 def ssh_config(text):
     """At the start of the user's own file, so that no `Host *` there takes the user or the pinned host key from a
     machine of the group. A name that leads somewhere in the user's file stays the user's. None: out with it."""
-    folder = Path.home() / ".ssh"
-    folder.mkdir(mode=0o700, exist_ok=True)
+    folder = (Path.home() / ".ssh").resolve()
     config, own = folder / "config", folder / "dot-bridge-group.conf"
-    old = config.read_bytes() if config.exists() else b""
-    users = old.replace(CONFIG_LINE, b"")
+    record = stored("ssh-files")
+    if record and text is not None and (str(config.resolve()), str(folder)) != (record["place"], record["folder"]):
+        # A user may redirect config between syncs. Finish with the old target
+        # before recording the initial state of the new one.
+        ssh_config(None)
+        (TOP / "ssh-files").unlink()
+        record = {}
+    if not record:
+        legacy = (
+            (TOP / "sshd_config").exists()
+            and own.is_file()
+            and not own.is_symlink()
+            and own.read_bytes().startswith(b"# Written by dot_bridge: the other machines of this group.")
+        )
+        if text is None and not legacy:
+            return
+        if os.path.lexists(own) and not legacy:
+            raise OSError(f"{own} already exists. Move it aside before joining the group.")
+        line = CONFIG_LINE
+        old_lines = config.read_bytes().splitlines() if config.exists() else []
+        while not legacy and line.rstrip() in old_lines:
+            line = b" " + line
+        # Publish ownership before creating anything in the user's directory. An old
+        # installation did not record absence, so preserve an empty file in that case.
+        record = dict(
+            folder=str(folder),
+            place=str(config.resolve()),
+            had_folder=folder.exists(),
+            had_config=config.exists(),
+            line=line.decode(),
+            stage=".dot-bridge-" + secrets.token_hex(16),
+        )
+        door.write(TOP / "ssh-files", json.dumps(record))
+
+    folder, place = Path(record["folder"]), Path(record["place"])
+    own = folder / "dot-bridge-group.conf"
+    line = record["line"].encode()
+
+    def publish(target, data):
+        stage = target.with_name(record["stage"])
+        stage.unlink(missing_ok=True)
+        with stage.open("xb") as output:
+            os.fchmod(output.fileno(), 0o600)
+            output.write(data)
+        if target.exists():
+            info = target.stat()
+            os.chown(stage, info.st_uid, info.st_gid)
+            shutil.copystat(target, stage)
+        os.replace(stage, target)
+
+    old = place.read_bytes() if place.is_file() and not place.is_symlink() else b""
+    users = re.sub(rb"^" + re.escape(line[:-1]) + rb"(?:\r?\n|\Z)", b"", old, count=1, flags=re.M)
     if text is None:
-        door.clear(own)
+        own.unlink(missing_ok=True)
     else:
+        folder.mkdir(mode=0o700, exist_ok=True)
         blocks = re.split(r"^\s*(?=(?:Host|Match)[\s=])", users.decode(errors="replace"), flags=re.M | re.I)
         ways = [one for one in blocks if re.search(r"^\s*(HostName|ProxyCommand|ProxyJump)[\s=]", one, re.M | re.I)]
         lines = [found[1] for one in ways if (found := re.match(r"Host[\s=]+(.*)", one, re.I))]
         taken = {name.strip('"') for line in lines for name in line.split()}
         parts = re.split(r"^(?=# machine )", text, flags=re.M)
-        door.write(own, "".join(part for part in parts if taken.isdisjoint(part.split()[2:3])))
-    new = users if text is None else CONFIG_LINE + users
-    if new != old:  # In one step, also through a link: a full disk must not cost the user this file.
-        place = config.resolve()
-        stage = place.with_name(".dot-bridge-config")
-        stage.write_bytes(new)
-        if config.exists():
-            shutil.copymode(place, stage)
-        os.replace(stage, place)
+        publish(own, "".join(part for part in parts if taken.isdisjoint(part.split()[2:3])).encode())
+    new = users if text is None else line + users
+    if new != old:
+        if not new and not record["had_config"]:
+            place.unlink()
+        else:
+            publish(place, new)
+    if text is None:
+        for parent in {folder, place.parent}:
+            (parent / record["stage"]).unlink(missing_ok=True)
+        if not record["had_folder"] and folder.exists():
+            try:
+                folder.rmdir()
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY:
+                    raise
 
 
 def apply(spec):
