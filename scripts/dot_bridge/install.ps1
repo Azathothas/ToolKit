@@ -95,9 +95,22 @@ if ($DryRun) {
         if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage) }
     }
 }
-$bin = & $uv tool dir --bin
+# uv writes UTF-8. PowerShell reads a command with the code page of the console, which damages a path with an umlaut.
+function Read-Uv([string]$Arguments) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo $uv, $Arguments
+    $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $process = [Diagnostics.Process]::Start($start)
+    $text = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    $global:LASTEXITCODE = $process.ExitCode
+    return $text.Trim()
+}
+$bin = Read-Uv 'tool dir --bin'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$toolDir = & $uv tool dir
+$toolDir = Read-Uv 'tool dir'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $bridge = Join-Path $bin 'dot_bridge.exe'
 $script:Receipt = $null
@@ -120,9 +133,9 @@ function Get-BridgeRoot {
     return Join-Path $toolDir 'dot-bridge'
 }
 function Assert-BridgeTool {
-    $selected = & $uv tool dir
+    $selected = Read-Uv 'tool dir'
     if ($LASTEXITCODE -ne 0 -or $selected -ne $toolDir) { throw 'The uv tool directory changed.' }
-    $selectedBin = & $uv tool dir --bin
+    $selectedBin = Read-Uv 'tool dir --bin'
     if ($LASTEXITCODE -ne 0 -or $selectedBin -ne $bin) { throw 'The uv bin directory changed.' }
     $root = Get-BridgeRoot
     if (!(Test-Path -LiteralPath (Join-Path $root 'Lib/site-packages/dot_bridge/__init__.py'))) {
@@ -170,7 +183,7 @@ function Test-BridgeRollback {
     return $false
 }
 function Invoke-BridgeReplacement([string]$InstallSource) {
-    $externalPython = & $uv python find --system 3.13
+    $externalPython = Read-Uv 'python find --system 3.13'
     if ($LASTEXITCODE -ne 0) {
         throw 'Run install.ps1 from the release checkout with a managed Python 3.13.'
     }
