@@ -366,6 +366,19 @@ def test_the_reason_of_the_relay_comes_first(hub, monkeypatch):
     assert hub.clean()
 
 
+def test_a_copy_needs_nothing_newer_than_python_3_10(hub):
+    """What came with 3.11 is taken away, and the files are read with the rules of 3.10."""
+    import ast
+
+    for name in ("copy_peer", "copy_files", "relay_copy"):
+        source = Path(copy.__file__).with_name(f"{name}.py").read_text(encoding="utf8")
+        ast.parse(source, feature_version=(3, 10))
+    fill(hub.src / "file", 3 * PIECE)
+    older = "import hashlib,contextlib\ndel hashlib.file_digest, contextlib.chdir\n" + copy.BOOT
+    assert between(hub, [sys.executable, "-IB", "-c", older])[1] == 0
+    assert snapshot(hub.dst) == snapshot(hub.src)
+
+
 def test_a_program_with_another_digest_is_never_started(hub):
     fill(hub.src / "file", 10)
     hub.program.write_text("#!/bin/sh\ntouch started\n")

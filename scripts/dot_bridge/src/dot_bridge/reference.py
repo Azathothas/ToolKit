@@ -2611,7 +2611,7 @@ You can also stage a copy on the PC. For example, run
 `dot_bridge compute copy dev:/workspace/data ./staged-data`, then
 `dot_bridge compute copy ./staged-data other:/workspace/data`.
 An outside host needs a known host key and noninteractive login. Use its alias or `ssh://user@host:port/path`.
-SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper.
+SSH starts a temporary helper with Python 3.10 or later on Linux. The command supplies the helper.
 
 With `--to`, all endpoint arguments must pass validation before any copy starts.
 Once transfers start, each copy is complete in itself, and up to four run at once. One that fails

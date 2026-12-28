@@ -71,7 +71,7 @@ def podnet(sha256, sources, busy):
 
     def right(path):
         with contextlib.suppress(OSError), path.open("rb") as file:
-            return hashlib.file_digest(file, "sha256").hexdigest() == sha256
+            return digest_of(file) == sha256
 
     path = cache() / f"podnet-{sha256}"
     if right(path):
@@ -103,6 +103,14 @@ def podnet(sha256, sources, busy):
     finally:
         new.unlink(missing_ok=True)
     raise Unreached(f"podnet could not be downloaded: {why}")
+
+
+def digest_of(file):
+    """hashlib.file_digest came with Python 3.11, and a machine can have 3.10."""
+    whole = hashlib.sha256()
+    while part := file.read(1 << 20):
+        whole.update(part)
+    return whole.hexdigest()
 
 
 def environment(folder):

@@ -314,7 +314,7 @@ def no_start(end):
         text += f"{end.host} is not a lease of this profile, so SSH looked for it with your own configuration. "
     return (
         f"{end.host}: {text}Read the line of SSH above. The copy needs a login without a question, a known "
-        "host key and Python 3.11 or later there."
+        "host key and Python 3.10 or later there."
     )
 
 
