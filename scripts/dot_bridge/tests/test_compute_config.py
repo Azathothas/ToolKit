@@ -431,7 +431,7 @@ def test_guide_explains_what_a_configuration_costs():
 
     guide = (Path(__file__).parents[1] / "README.md").read_text()
     page = guide.split("### How compute configurations are built\n", 1)[1].split("\n### ", 1)[0]
-    for term in ("cloud-config.lock", "configuration pool add", "snapshot", "draft slot", "proxy CA", "guest kit"):
+    for term in ("cloud-config.lock", "configuration pool add", "--add-configuration", "an image of its own"):
         assert term in page
     assert "configuration create --count 6" in page and f"takes {cwe.COMPUTE_IMAGE_MINUTES} minutes" in page
     assert f"takes {admission.start_time(guest=True)} minutes" in page

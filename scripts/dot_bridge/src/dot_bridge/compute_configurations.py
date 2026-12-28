@@ -38,7 +38,8 @@ from .errors import BridgeError, CloudEnvBusyError, ValidationError, redact_text
 
 ADD_WAIT_S = 2700
 BAKE_S = 1800
-# The service has no known way to give the image of one configuration to another one, so each gets its own, side by side.
+# The service refuses to give the image of one configuration to another one (tried once, 2026-12-28), so each gets its
+# own, side by side.
 # How many it allows at a time is not measured. One that it refuses for lack of room is tried again (BUSY_TRIES).
 BUILDS_AT_ONCE = 8
 BUSY_TRIES = 5

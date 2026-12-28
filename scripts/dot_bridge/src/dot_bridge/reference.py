@@ -2380,11 +2380,8 @@ that finishes the rest. If the service has no room for a build, the bridge tries
 starts it says how many configurations are free, by the records of this PC. A start with a guest takes 5 to 9 minutes
 after that.
 
-Each configuration gets an image of its own. A snapshot is approved from an onboarding machine against the draft slot
-and the base version of exactly one configuration, and the bridge knows no way to give it to another one. The receipt of
-a publication binds the account, ID, name, version, revision, recipe digest and manifest digest. The start of a guest
-also checks the guest kit and the proxy CA. A copied receipt would prove none of this. `configuration pool add` is quick
-because it makes worker configurations without an image.
+Each configuration gets an image of its own, because the service does not take the image of another one.
+`configuration pool add` is quick because it makes worker configurations without an image.
 
 Builds of different compute configurations do not wait for each other. Two builds of one name do, and so do all builds
 of worker configurations, under `cloud-config.lock`. Who waits stands in a line in the order of arrival and reads its
