@@ -5388,7 +5388,7 @@ The earlier refusal does not prove a platform ceiling.
 
 1. Repeat visible Desktop acceptance. Check Send, picker changes, chat, title, summary, tool calls and sub-agents against gateway records.
 2. Repeat local, remote and Code trials after rollout. Check installed skills, discovery, wait timing, first-turn outliers and cleanup.
-3. Run the fresh-clone test below. `TOOL-81` tracks clean public installs from 0.1.2 onward.
+3. Run the fresh-clone test below. `TOOL-81` tracks the clean public install of the newest release.
 4. Verify live `pc_readonly` enforcement. Recheck credit admission after the reported reset and rule out stale cache entries.
 5. Check worker routing in `delegate` and `project`. The CLI still offers only `room` and `subagent` there.
 6. Measure `WorkerPool._key_locks` and `SlidingWindowLimiter._hits` under many distinct keys.
@@ -6605,7 +6605,8 @@ A local wheel cannot prove that the public Git source contains all install resou
 ## Premise
 
 The public install passed for 0.1.0. The VPS became unreachable.
-No clean-container proof covers 0.1.2 through 0.1.7. A checkout or warm cache cannot supply it.
+A checkout or warm cache cannot supply the proof. The operator dropped the check of the tags 0.1.2
+through 0.1.7 on 2026-12-28: later releases replaced them.
 On 2026-12-17 the earlier host did not answer on port 22. The operator named a new test host, recorded
 only in local ignored files on the operator PC.
 
@@ -6649,8 +6650,7 @@ PASS dot-bridge-v0.1.0
 MEASURED 2026-12-27 from the public tag in a new container with no host mount. The container was
 disconnected from all networks before the MCP check. A Windows install of the same tag passed too.
 This covers the install, the version and tag, the setup preview and the tool list. It does not cover
-a repeated setup, doctor or removal, which is what is left. The tags 0.1.2 through 0.1.7 were never
-checked this way.
+a repeated setup, doctor or removal, which is what is left.
 
 ```text
 0.2.0 (tool, dot-bridge-v0.2.0)
@@ -6861,7 +6861,7 @@ parses a command line that holds the word `update` with the first installed prog
 ## TOOL-86. Package the managed VM keeper and verify recovery
 
 **Source** the operator and the managed VM recovery experiment, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
@@ -6905,8 +6905,22 @@ Stop and verify the lease and joined device are gone.
 READ on the 0.2.0 release, `74439f05`. Compute leases now have their own timer, renewal until a named
 time (`compute keep`), output checkpoints (`compute checkpoint`), `compute repair` for the bridge's own
 programs, and they tell a platform restart from a replacement. They do not start a replacement or restore
-the checkpoint into it, and `tests/test_vm_keeper.py` does not exist. What is left is that replacement
-and restore with its suite.
+the checkpoint into it, and `tests/test_vm_keeper.py` does not exist. That replacement and restore
+with its suite was never built.
+
+### Result, 2026-12-28: superseded by compute leases
+
+The operator closed this entry as superseded on 2026-12-28. Leased machines of 0.2.0 do the work that the keeper
+was planned for: the lease timer renews, copies outputs, repairs and notes a restart. The keeper is not packaged.
+NOT delivered: a replacement that starts by itself with the checkpoint restored into it. The command under Prove
+cannot run, because its suite does not exist. In its place these seven files ran on `dot-bridge-v0.2.0`, on Linux:
+
+```text
+test_lease_repair test_steady_start test_lease_autostart test_lease_locks
+test_checkpoint_guest test_compute_guest_recovery test_leases_beside_gateway
+TOTAL first pass: tests=412 passed=411 failed=0 errors=0 skipped=1
+RESULT GREEN 74439f05
+```
 
 ## TOOL-87. Repeat the blind MCP client trial on the reviewed build (round 3)
 
@@ -7187,7 +7201,7 @@ MEASURED 2026-12-17, the focused command above on the Windows checkout exited ze
 ```
 
 The manual Linux executor check and fake CLI cases do not certify the installed `computer` path.
-`TOOL-58` carries live Linux and Desktop acceptance. `TOOL-55` and `TOOL-86` carry D9 recovery.
+`TOOL-58` carries live Linux and Desktop acceptance. `TOOL-55` carries D9 recovery. Compute leases replaced `TOOL-86`.
 
 ## TOOL-92. Integrate worker recovery, gateway, client and usage fixes for 0.1.6
 

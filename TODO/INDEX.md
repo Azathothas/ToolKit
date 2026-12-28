@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 357  open 23  blocked 0  done 334
+total 357  open 22  blocked 0  done 335
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
 | P1 | 5 | 0 | 130 | 135 |
-| P2 | 11 | 0 | 153 | 164 |
+| P2 | 10 | 0 | 154 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **334** | **357** |
+| **all** | **22** | **0** | **335** | **357** |
 
 ---
 
@@ -157,7 +157,7 @@ total 357  open 23  blocked 0  done 334
 | TOOL-83 | P2 | L | done | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
 | TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |
 | TOOL-85 | P1 | S | open | Refresh and verify the named cloud worker configuration | [`tooling.md`](tooling.md) |
-| TOOL-86 | P2 | L | open | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |
+| TOOL-86 | P2 | L | done | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |
 | TOOL-87 | P2 | M | open | Repeat the blind MCP client trial on the reviewed build (round 3) | [`tooling.md`](tooling.md) |
 | TOOL-88 | P1 | L | done | Fix the first external user's reports and the round 3 to 5 findings | [`tooling.md`](tooling.md) |
 | TOOL-89 | P1 | L | done | Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69 | [`tooling.md`](tooling.md) |

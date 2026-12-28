@@ -6,7 +6,7 @@
 
 | Area | Result | Evidence |
 | --- | --- | --- |
-| Entries | 13 open bridge entries checked against 0.2.0, none closed, 2 cut down | tooling.md |
+| Entries | 13 open bridge entries checked against 0.2.0, TOOL-86 closed as superseded, 2 cut down | tooling.md |
 | Records | total 357  open 23  blocked 0  done 334 | INDEX.md |
 | Documents | Tool set defaults, a deletion claim and a version claim corrected in the manual. 0.2.0 renames noted in the register | `scripts/dot_bridge/README.md`, `docs/consumers.md` |
 | Found | `configuration update` is refused on a Windows install upgraded from 0.1.15 | TOOL-85 |

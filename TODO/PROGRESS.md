@@ -10,7 +10,7 @@ On the operator's PC, read `.tmp/t58/HANDOFF.md` for rollout, gateway and branch
 session started 2026-12-28 UTC
 baseline        dot-bridge-v0.2.0 (released)
 head            74439f05 plus the record commits
-entries         total 357  open 23  blocked 0  done 334
+entries         total 357  open 22  blocked 0  done 335
 this session    bridge records and documents brought to 0.2.0
 ```
 
@@ -25,8 +25,9 @@ this session    bridge records and documents brought to 0.2.0
 
 ## This session
 
-Checked every open bridge entry against the 0.2.0 code. None could be closed. `TOOL-50` and `TOOL-81`
-were cut to what is left. The others carry a dated note of what 0.2.0 has and what remains.
+Checked every open bridge entry against the 0.2.0 code. `TOOL-86` is closed as superseded by
+compute leases, on the word of the operator. `TOOL-50` and `TOOL-81` were cut to what is left; the operator dropped
+the check of the tags 0.1.2 to 0.1.7. The others carry a dated note of what 0.2.0 has and what remains.
 Corrected the hand-written parts of the bridge manual and the consumer register.
 
 ## In progress
@@ -43,5 +44,4 @@ Corrected the hand-written parts of the bridge manual and the consumer register.
 
 ## Open questions for the operator
 
-1. Drop the clean-container check of the tags 0.1.2 to 0.1.7 in `TOOL-81`? They are superseded.
-2. Keep `TOOL-86`? Compute leases cover renewal and checkpoints. Only replacement and restore are left.
+None.
