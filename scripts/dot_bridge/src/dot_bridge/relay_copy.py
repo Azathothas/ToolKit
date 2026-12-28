@@ -226,7 +226,7 @@ def guarded(program, work):
     sweep(program)
     folder = Path(tempfile.mkdtemp(prefix=FOLDER, dir=places()[0]))
     (folder / "state").mkdir()
-    libc, keeper = ctypes.CDLL(None), os.getpid()
+    libc = ctypes.CDLL(None)
     with held(folder):
         libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
         ours, theirs = os.pipe()
@@ -238,7 +238,9 @@ def guarded(program, work):
             def leave(code):
                 """Each end of this process comes here. The keeper tidies up, and without it this one does."""
                 leaving.acquire()
-                if os.getppid() != keeper:
+                # The keeper's exit closes its pipe before the kernel necessarily
+                # updates our parent PID. EOF stays readable for every exit path.
+                if select.select([ours], [], [], 0)[0]:
                     tidy(program, folder)
                 os._exit(code)
 

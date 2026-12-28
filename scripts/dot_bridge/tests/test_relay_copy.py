@@ -22,7 +22,6 @@ from dot_bridge.errors import ValidationError
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="both ends of the relay way are Linux")
 STAND_IN = Path(__file__).parent / "fixtures/relay_podnet.py"
-SHM = Path("/dev/shm")
 
 
 def snapshot(root):
@@ -35,7 +34,7 @@ def snapshot(root):
 def hub(tmp_path, monkeypatch, folders):  # noqa: F811
     """The relay. `this.podnet` is what the bridge gives to the machines, and the program is in their cache already."""
     monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
-    place, cache = Path(tempfile.mkdtemp(prefix="hub-", dir="/tmp")), tmp_path / ".cache"  # Sockets need a short path.
+    place, cache = Path(tempfile.mkdtemp(prefix="hub-")), tmp_path / ".cache"  # Sockets need a short path.
     (cache / "dot-bridge").mkdir(parents=True)
     digest = hashlib.sha256(STAND_IN.read_bytes()).hexdigest()
     program = cache / "dot-bridge" / f"podnet-{digest}"
@@ -44,6 +43,12 @@ def hub(tmp_path, monkeypatch, folders):  # noqa: F811
     monkeypatch.setenv("RELAY_HUB", str(place))
     monkeypatch.setenv("HOME", str(tmp_path))
     this = SimpleNamespace(place=place, program=program, podnet={"sha256": digest, "sources": []})
+    # The two local peers share a private stand-in for their RAM directories.
+    # Keep it near the hub so the peer's Unix socket address also fits.
+    this.scratch = place / "ram"
+    this.scratch.mkdir()
+    peer = "import relay_copy\nrelay_copy.places = lambda: [relay_copy.Path(os.environ['RELAY_HUB']) / 'ram']\n"
+    monkeypatch.setattr(copy, "BOOT", copy.BOOT.replace("import copy_peer", peer + "import copy_peer"))
     grant = {"via": copy.RELAY, "podnet": this.podnet}
     monkeypatch.setattr(copy, "over_relay", lambda: copy.contextlib.nullcontext(grant))
     this.src, this.dst = folders
@@ -63,15 +68,12 @@ def hub(tmp_path, monkeypatch, folders):  # noqa: F811
         while time.monotonic() < until:
             left = [
                 *place.glob("p-*"),
-                *(f for f in SHM.glob("dot-bridge-copy-*") if (f / "state").exists() and ours(f)),
+                *this.scratch.glob("dot-bridge-copy-*"),
             ]
             if not left and not processes("node", "connect"):
                 return True
             time.sleep(0.05)
         return False
-
-    def ours(folder):
-        return folder.stat().st_ctime > this.began
 
     def run(source=None, target=None, streams=4, via=None, stop=None, say=None):
         ends = [copy.Endpoint("ssh", str(source or this.src)), copy.Endpoint("ssh", str(target or this.dst))]
@@ -79,7 +81,6 @@ def hub(tmp_path, monkeypatch, folders):  # noqa: F811
         this.said = []
         return copy.one(ends, lambda end: argv, None, streams, lambda last: None, say or this.said.append, stop, via)
 
-    this.began = time.time() - 0.1
     this.processes, this.clean, this.run = processes, clean, run
     yield this
     for pid in processes("node", "connect"):
@@ -389,8 +390,17 @@ def test_a_program_with_another_digest_is_never_started(hub):
 
 
 @pytest.mark.parametrize("which", ["source", "target", "keeper of the source", "keeper of the target", "connection"])
-def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which):
+def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which, monkeypatch):
     """The keeper is the first process of an end: SSH started it, and it waits for the working one."""
+    if which == "keeper of the source":
+        # Linux can close the keeper's pipe before reparenting its worker. Keep
+        # the old parent visible to relay_copy while delivering the real EOF.
+        delayed_reparent = (
+            "import relay_copy, types\n"
+            "relay_copy.os = types.SimpleNamespace(**vars(os))\n"
+            "relay_copy.os.getppid = lambda parent=os.getpid(): parent\n"
+        )
+        monkeypatch.setattr(copy, "BOOT", copy.BOOT.replace("import copy_peer", delayed_reparent + "import copy_peer"))
     fill(hub.src / "large", 40 * PIECE)
     (hub.place / "slow").touch()
     seen = {}
@@ -403,7 +413,10 @@ def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which):
             time.sleep(0.01)
         nodes, connections = hub.processes("node"), hub.processes("connect")
         seen["tokens"] = [f.read_text() for f in hub.place.glob("p-*.token")]
-        seen["lines"] = [p.read_bytes() for p in Path("/proc").glob("[0-9]*/cmdline") if os.access(p, os.R_OK)]
+        seen["lines"] = []
+        for command in Path("/proc").glob("[0-9]*/cmdline"):
+            with copy.contextlib.suppress(FileNotFoundError, PermissionError, ProcessLookupError):
+                seen["lines"].append(command.read_bytes())
         worker = {"source": parent(nodes[0]), "target": parent(connections[0]), "connection": connections[0]}
         victim = worker.get(which.split()[-1])
         os.kill(parent(victim) if which.startswith("keeper") else victim, signal.SIGKILL)
@@ -470,7 +483,7 @@ def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
     from dot_bridge import relay_copy as relay
 
     fill(hub.src / "file", 10)
-    left = SHM / f"dot-bridge-copy-{os.getuid()}-left"
+    left = hub.scratch / f"dot-bridge-copy-{os.getuid()}-left"
     (left / "state/relay").mkdir(parents=True)
     (left / "state/relay/pair-p-left.json").write_text("{}")
     (hub.place / "p-left.token").write_text("x")
