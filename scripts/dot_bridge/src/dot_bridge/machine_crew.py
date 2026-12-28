@@ -174,12 +174,46 @@ def ask(name, op, /, wait=0, **request):
     source = (TOOLS / "machine_agent.py").read_bytes()
     request.update(op=op, owner=ROOT.name.partition("-")[0], wait=wait)
     data = b"%d\n" % len(source) + source + json.dumps(request).encode() + b"\n"
-    options = ("BatchMode=yes", "ConnectTimeout=30", "ServerAliveInterval=15", "ServerAliveCountMax=4")
-    argv = [shutil.which("ssh") or "ssh", "-T", *(word for option in options for word in ("-o", option)), name, BOOT]
+    if not NAME.fullmatch(name):
+        raise Problem("Invalid machine name. Check machine list.", "machine_unknown")
+    top = Path.home() / agent.GROUP
+    # Group operations use the group's door even when a personal SSH alias has the same name.
+    options = (
+        "BatchMode=yes",
+        "ConnectTimeout=30",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+        f'ProxyCommand=/usr/bin/python3 -IB "$HOME/{agent.GROUP}/group_door.py" dial %n',
+        "PreferredAuthentications=publickey",
+        "IdentitiesOnly=yes",
+        "IdentityAgent=none",
+        "StrictHostKeyChecking=yes",
+        "GlobalKnownHostsFile=none",
+        "UpdateHostKeys=no",
+        f"IdentityFile={json.dumps(str(top / 'client').replace('%', '%%'), ensure_ascii=False)}",
+        f"UserKnownHostsFile={json.dumps(str(top / 'known_hosts').replace('%', '%%'), ensure_ascii=False)}",
+    )
+    argv = [
+        shutil.which("ssh") or "ssh",
+        "-F/dev/null",
+        "-T",
+        *(word for option in options for word in ("-o", option)),
+        "--",
+        name,
+        BOOT,
+    ]
     said = ""
     for again in range(3):
         if again:
             time.sleep(2)
+        try:
+            one(name)
+        except Problem as exc:
+            if again:
+                raise Problem(
+                    f"{exc} An earlier attempt got no reply. Check machine status on the PC.", exc.code, away=True
+                ) from None
+            raise
         try:
             done = subprocess.run(argv, input=data, capture_output=True, timeout=wait + 90)
         except subprocess.TimeoutExpired:

@@ -52,3 +52,21 @@ def test_unreadable_crew_notes_survive_a_new_reservation(tmp_path, monkeypatch):
         with lead.memory() as rows:
             rows["m2/new"] = {}
     assert path.read_text() == '{"m2/earlier":'
+
+
+def test_lead_uses_the_group_route_for_a_member(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(lead.agent, "group", lambda: ("m1", ["m1", "m2"]))
+    sent = []
+
+    def capture(argv, **options):
+        sent.append(argv)
+        return SimpleNamespace(stdout=b'DOT-BRIDGE-MACHINE {"result": {}}\n', returncode=0)
+
+    monkeypatch.setattr(lead.subprocess, "run", capture)
+    assert lead.ask("m2", "list") == {}
+    (argv,) = sent
+    assert any("group_door.py" in word and "dial" in word for word in argv)
+    assert "StrictHostKeyChecking=yes" in argv and "IdentitiesOnly=yes" in argv
