@@ -3003,6 +3003,13 @@ def create_http_server(
                     with state.usage_lock:
                         state.seen_client_versions[principal.principal_id] = raw_cv
                 rows, source = catalog_rows(pctx, bundle, client_ver, surface="unknown")
+                for member in state.dot_pool.config.members if state.dot_pool and not rows else ():
+                    # The home of a pool can have no sign-in of its own. Its members serve the requests.
+                    with suppress(BridgeError):
+                        own = dispatcher._get_clients(member.profile)
+                        rows, source = catalog_rows(member.profile, own, client_ver, surface="unknown")
+                    if rows:
+                        break
                 patterns = {}
                 models_out = state.advertise(
                     rows,

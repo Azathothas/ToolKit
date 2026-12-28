@@ -6,6 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from test_limit_wait import CAP, PATH, clients, clock, completed, h, held, person, pooled, until, waits  # noqa: F401
@@ -15,7 +16,7 @@ from dot_bridge.gateway_share import Shares
 from dot_bridge.profiles import ProfileContext, ProfileInfo, foreground_pool, load_dot_pool
 
 
-def tests(served, name):
+def tested(served, name):
     return [s for s in served if s[:2] == (name, "test")]
 
 
@@ -31,12 +32,12 @@ def test_a_closed_account_gets_no_test_turn_before_its_time(h, clock, monkeypatc
         Shares(h.home).set("account", "b", 0, end)
         limited["b"] = False
         clock.return_value = now + 620  # The next check of both accounts is due.
-        until(lambda: tests(served, "a"))
+        until(lambda: tested(served, "a"))
         while time.time() < end - 0.3:
-            assert not tests(served, "b") and not reply.done()
+            assert not tested(served, "b") and not reply.done()
             time.sleep(0.05)
         assert completed(reply.result(15))["output_text"] == "DONE"
-    assert len(tests(served, "b")) == 1 and served[-1] == ("b", "turn", False)
+    assert len(tested(served, "b")) == 1 and served[-1] == ("b", "turn", False)
 
 
 def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp_path):  # noqa: F811
@@ -48,7 +49,7 @@ def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp
     Shares(h.home).set("account", "a", 0, None)
     clock.return_value = now + 620
     assert completed(h.post(PATH, CAP["body"], person(2)))["output_text"] == "DONE"
-    assert not tests(served, "a") and served[-1][0] == "b"
+    assert not tested(served, "a") and served[-1][0] == "b"
 
 
 def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: F811
@@ -92,6 +93,18 @@ def test_the_gateway_has_a_place_for_each_slot(h, clock, monkeypatch, tmp_path):
     h.config["pool_slots"] = 20
     pooled(h, monkeypatch, tmp_path)
     assert h.server.state.concurrency_sem._value == 40
+
+
+def test_a_pool_lists_the_models_of_its_members(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    """The home of the gateway has no sign-in. Without a list, no machine and no client can start work."""
+    models = h.bundle.backend.get_wham_models.return_value
+    h.bundle.backend.get_wham_models.return_value = {"models": []}
+    pooled(h, monkeypatch, tmp_path)
+    for name in ("a", "b"):
+        bundle = h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name))
+        bundle.backend.get_wham_models = Mock(return_value=models)
+    found = h.get("/v1/codex/models").json()["models"]
+    assert [row["slug"] for row in found][:2] == [row["slug"] for row in models["models"]]
 
 
 @pytest.fixture
