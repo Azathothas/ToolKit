@@ -139,6 +139,7 @@ def test_a_break_in_the_middle_goes_on_with_what_is_there(hub):
     result, code = hub.run()
     assert code == 0 and "connection lost, reconnecting" in hub.said
     assert 0 < result["sent"] < 23 * PIECE and snapshot(hub.dst) == snapshot(hub.src)
+    assert result["interruptions"] == 1 and "had to be sent" not in copy.told_end(result)
     assert hub.clean()
 
 
@@ -343,6 +344,24 @@ def two_hosts(ssh_config, monkeypatch, tmp_path):  # noqa: F811
         return copy.command(manager, _build_parser().parse_args(["compute", "copy", *words, "--json"]))
 
     return run
+
+
+def test_lines_that_a_login_prints_do_not_stop_a_copy(folders):  # noqa: F811
+    src, dst = folders
+    fill(src / "file", 100)
+    ends = [copy.Endpoint("ssh", str(src)), copy.Endpoint("local", str(dst))]
+    noisy = [sys.executable, "-IBc", "print('Welcome to box1!\\n42', flush=True)\n" + copy.BOOT]
+    word = copy.heard
+    seen = []
+
+    def heard(process, progress):
+        seen.append(word(process, progress))
+        raise copy.TransferError("far enough", [1])
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(copy.TransferError, match="far enough"):
+        patch.setattr(copy, "heard", heard)
+        copy.transfer(ends, [noisy, noisy], ["unused"], None, 1)
+    assert seen[0]["manifest"]["entries"][1] == [["file"], 100]
 
 
 def test_through_this_pc_between_two_hosts(folders, two_hosts, capsys):  # noqa: F811

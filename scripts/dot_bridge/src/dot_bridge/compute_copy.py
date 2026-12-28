@@ -283,11 +283,14 @@ def way_of(grant):
 
 
 def heard(process, progress):
-    """The next word of an end while it gets ready."""
+    """The next word of an end while it gets ready. The login of a machine can print lines of its own before it."""
     while line := process.stdout.readline():
         progress()
-        word = json.loads(line)
-        if "busy" not in word:
+        try:
+            word = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(word, dict) and "busy" not in word:
             return word
     return None
 
@@ -530,17 +533,21 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
     if way == PC and streams > PC_STREAMS:
         say(f"{PC_STREAMS} streams instead of {streams}: more would hold up the sessions of this PC.")
         streams = PC_STREAMS
-    breaks = 0
+    breaks = interruptions = 0
     while True:
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)
         opening = {RELAY: over_relay, PC: over_pc, RENDEZVOUS: lambda: pairing(streams), None: contextlib.nullcontext}
         try:
             with opening[way]() as grant:
-                return transfer(ends, commands, forward, grant, streams, show, stop=stop), 0
+                result = transfer(ends, commands, forward, grant, streams, show, stop=stop)
+                if interruptions:
+                    result["interruptions"] = interruptions
+                return result, 0
         except TransferError as exc:
             if not exc.retryable:
                 raise
+            interruptions += 1
             breaks = 1 if exc.moved else breaks + 1
             if breaks == 3:
                 say("connection lost; repeat the command to resume")
@@ -561,7 +568,9 @@ def told_end(result):
     text += {RELAY: " over the relay", RENDEZVOUS: " over rendezvous", PC: " through this PC"}.get(result["via"], "")
     if result.get("pairs"):
         text += f" with {result['streams']} connections in {result['pairs']} pairs"
-    if result.get("sent", result["bytes"]) < result["bytes"]:
+    if count := result.get("interruptions"):
+        text += f". It went on after {count} interruption{'s' * (count > 1)}"
+    elif result.get("sent", result["bytes"]) < result["bytes"]:
         text += f". {result['sent'] / 1e6:.1f} MB had to be sent"
     return text + ". SHA-256 is equal at both ends."
 
