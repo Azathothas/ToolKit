@@ -17,7 +17,7 @@ from filelock import FileLock, Timeout
 
 from . import agent_spec, dot_limits, lock_holder, machine_workers
 from .agents import ACTIVE, MEMBER_DONE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
-from .auth import load_auth_file
+from .auth import load_auth_file, revoked_sign_in
 from .container_lock import ContainerLock
 from .errors import BridgeError, SignInMissing, ValidationError
 from .fileio import _ensure_private_dir, atomic_write_text, read_shared
@@ -253,6 +253,9 @@ class ProfileRouter:
             if not home.is_dir():
                 return dict(row, error="missing_home")
             signed_in = (home / "auth.json").is_file()
+            if signed_in and revoked_sign_in(home):
+                signed_in = False
+                row["error"] = "auth_error"
             if verify_login:
                 self.inspected.add(profile.name)
             known_login = profile.name in self.inspected or bool(self.last_used[profile.name])

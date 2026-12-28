@@ -1087,3 +1087,25 @@ def test_a_slow_computer_is_no_busy_account(tmp_path):
             assert time.monotonic() - began < 2
     finally:
         server.close()
+
+
+def test_revoked_profile_is_unavailable_before_and_after_inspection(tmp_path):
+    import json
+    from conftest import write_auth_json
+    from dot_bridge.diagnostic_state import REFRESH_REPORT_NAME, auth_stamp
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        for profile in server.profiles.values():
+            write_auth_json(profile.codex_home)
+        home = server.profiles["p0"].codex_home
+        report = home / ".dot_bridge" / REFRESH_REPORT_NAME
+        report.parent.mkdir(exist_ok=True)
+        report.write_text(json.dumps({"revoked": {"code": "token_revoked", "auth_stamp": auth_stamp(home)}}))
+        labels = list(server.profiles)
+        assert server.router._choose(labels, {}, None)[0] == "p1"
+        rows = invoke(server, "capabilities", slot_only=True)["profiles"]
+        assert [row["ready"] for row in rows] == [False, True]
+        assert server.router._choose(labels, {}, None)[0] == "p1"
+    finally:
+        server.close()
