@@ -3475,15 +3475,15 @@ def create_http_server(
                 while outcome is None:
                     if self.server.closing.is_set() or self._disconnected():
                         outcome = "client_disconnected"
+                    elif wait.over():
+                        outcome = "over"
                     elif wait.go.wait(0.2):
                         # The limit is over. Only the usual capacity is missing.
                         if not self._slot and generation_slots.acquire(timeout=0.2):
                             self._slot = generation_slots
                         if self._slot and state.concurrency_sem.acquire(timeout=0.2):
                             self._producer = True
-                            outcome = "go"
-                    elif wait.over():
-                        outcome = "over"
+                            outcome = "over" if wait.over() else "go"
                     if time.monotonic() - self._last_frame >= interval:
                         beat()
             except OSError:

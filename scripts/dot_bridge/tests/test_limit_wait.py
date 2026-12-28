@@ -1073,3 +1073,27 @@ def test_same_pool_request_after_partial_answer_can_finish_on_next_member(h, clo
     retried = h.post(PATH, SIMPLE, headers)
     assert retried.status_code == 200 and completed(retried)["output_text"] == "DONE", retried.text
     assert served == [("a", "turn", True), ("b", "turn", False)]
+
+
+def test_released_request_expires_while_the_producer_slot_is_busy(tmp_path, monkeypatch, clock):
+    h = make(tmp_path, monkeypatch, clock, max_concurrent=1)
+    try:
+        limit(h)
+        with clients(h) as pool:
+            reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+            held(h, reply)
+            state = h.server.state
+            assert state.concurrency_sem.acquire(timeout=1)
+            try:
+                [wait] = state.limit_waits._waiting
+                h.service.limited = False
+                clock.return_value = START + 601
+                assert wait.go.wait(5)
+                wait.end = time.monotonic()
+                response = reply.result(2)
+            finally:
+                state.concurrency_sem.release()
+        assert [e["type"] for e in sse_events(response.text)][-1] == "response.failed"
+        assert h.service.count("turn", limited=False) == 0
+    finally:
+        h.stop()
