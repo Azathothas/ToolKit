@@ -177,13 +177,13 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home’s timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation’s executable. Match its final argument to the full profile directory.
+A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
-Enter that row’s process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
+Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`. An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. `dot_bridge update --dry-run` and `dot_bridge doctor` then name the one command that replaces it.
 
@@ -205,9 +205,9 @@ Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the 
 `dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. It leaves the cloud worker configuration alone. To decide separately, run `dot_bridge post-install` interactively.
 <!-- bridge-docs:end requirements -->
 
-Run `dot_bridge update --dry-run` first. Read each gateway’s `preview` before applying. An owned, pinned gateway on an older version restarts automatically when it has been idle for five seconds. The updater checks again before stopping it.
+Run `dot_bridge update --dry-run` first. Read each gateway's `preview` before applying. An owned, pinned gateway on an older version restarts automatically when it has been idle for five seconds. The updater checks again before stopping it.
 
-When two releases share a PC, update skips Codex and Claude Code entries pinned to another existing bridge launcher. To switch a client deliberately, run the desired launcher’s `install-mcp`. `status` shows the running gateway’s recorded version and launcher. For a lease marked “other build” in `compute list`, run `compute status HANDLE` with the installation that created it.
+When two releases share a PC, update skips Codex and Claude Code entries pinned to another existing bridge launcher. To switch a client deliberately, run the desired launcher's `install-mcp`. `status` shows the running gateway's recorded version and launcher. For a lease marked "other build" in `compute list`, run `compute status HANDLE` with the installation that created it.
 
 ```sh
 dot_bridge post-install --dry-run
@@ -1140,7 +1140,7 @@ Choose where to run your commands.
 1. Use one signed-in profile throughout. The machine uses its worker gateway and the local client can keep its selected provider. The PC needs OpenSSH. For the first lease, prepare the private image as described in [Standalone compute and checkpoints](#standalone-compute-and-checkpoints).
 2. Run `dot_bridge compute up dev --ephemeral-tailnet --json`. This makes guest tailnet enrollment optional. For persistent enrollment, supply the profile's tailnet credential instead. Save the handle. Wait for `state=ready`. If admission is incomplete, follow `next_argv` on the same lease.
 3. Run `dot_bridge machine add dev --lease dev --install-client --json` to install the pinned client and companion and check the tunnel. Omit `--install-client` when both programs are already installed. If the reply has `registered=true` and `ready=false`, follow its repair and repeat `dot_bridge machine check dev --json`. Continue when `ready=true`.
-4. From PowerShell in the local project directory, stage the input first with `dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. Give each assignment the absolute input path /workspace/project and its own output directory under /workspace/outputs. Enter the following call in the MCP client with the workers or full tool set. One call starts up to four independently named workers in their own default folders on the registered machine.
+4. From PowerShell in the local project directory, stage the input first with `dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. Give each assignment /workspace/project as its absolute input path. Under /workspace/outputs, give each one its own output directory. Enter the following call in the MCP client with the workers or full tool set. One call starts up to four independently named workers in their own default folders on the registered machine.
 
    `worker_spawn(environment="machine", machine="dev", request_key="run-1", assignments=[{"name":"build","prompt":"Build the project in /workspace/project. Save results under /workspace/outputs/build."},{"name":"review","prompt":"Review the design in /workspace/project. Save results under /workspace/outputs/review."},{"name":"test","prompt":"Run the tests in /workspace/project. Save results under /workspace/outputs/test."},{"name":"docs","prompt":"Check the documentation in /workspace/project. Save results under /workspace/outputs/docs."}])`
 
@@ -1601,7 +1601,7 @@ overrides to keep its saved settings. If startup exhausts its network routes, ru
 `dot_bridge compute guest status LEASE` to inspect the last guest exit. For a plain container lease, use
 `dot_bridge compute ssh LEASE`. When SSH or attach offers a recovery command, the terminal prints it on stderr.
 
-Doctor checks the configured MCP executable at its saved path. A different installation can serve that profile. To probe its protocol, run that installation’s `doctor --probe-mcp`.
+Doctor checks the configured MCP executable at its saved path. A different installation can serve that profile. To probe its protocol, run that installation's `doctor --probe-mcp`.
 
 Doctor keeps released reservations under `unverified_stopped`. No cleanup is due for those records. To preview removing a retained record, run its `dot_bridge env gc --forget HANDLE --dry-run` command.
 
@@ -2935,7 +2935,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[NAME]` | `optional` | `Print only this lease’s SSH stanza.` |
+| `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
@@ -4339,16 +4339,36 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile. Set `request_key` on a new lease to recover its original start receipt through another entry serving the same homes. A replay reports the original outcome. Check current status before using the handle. If the receipt is missing, inspect the named profile before starting again. A lease stays in that account for its lifetime. Use its name or handle for later calls, including resume and adoption. If two profiles have the same name or handle, supply `profile`. `compute_list` labels each row with its profile. For account-wide operations such as `compute_reap` without a lease, `env_history`, or an explicit environment target, supply `profile`.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
-At startup the combined server checks that the selected homes have matching wire overrides. Keep separate entries when homes need different overrides, or set `DOT_BRIDGE_WIRE_FILE` in the combined entry to select one file for all workers. Restart the entry after editing the settings.
+Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home.
+
+Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile.
+
+Set `request_key` on a new lease. With that key, another entry can recover its original start receipt. That entry must serve the same homes. A replay reports the original outcome. Check current status before using the handle.
+
+A receipt can be missing. Then inspect the named profile before starting again.
+
+A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
+
+`compute_list` labels each row with its profile. Supply `profile` for account-wide operations. Examples are `compute_reap` without a lease and `env_history`. An explicit environment target needs `profile` too.
+
+The combined server checks the selected homes at startup. Their wire overrides must match. Keep separate entries for homes with different overrides. Or set `DOT_BRIDGE_WIRE_FILE` in the combined entry. It selects one file for all workers. Restart the entry after editing the settings.
 
 ### Move existing worker entries
 
-1. Finish outstanding turns and collect their results. Run `dot_bridge profiles` and identify the four names. Save the four complete client entries, including arguments, environment settings and scope. Codex stores them in the client home's `config.toml` under `mcp_servers`. Claude Code uses `mcpServers` in its user settings or the project's `.mcp.json`. Keep the profile homes in place.
-2. In the client home receiving the combined entry, run `dot_bridge install-mcp --profiles a,b,c,d`. For Claude Code run `dot_bridge install-mcp --target claude-code --profiles a,b,c,d` in the intended scope. Use `--scope project` for a project entry. Put `--config PATH` and `--codex-home DIR` before `install-mcp` when using a custom profile file or client home. The installer manages the entry named `dot_bridge`. Remove or disable the saved worker entries under other names in that client. Keep any separately needed compute entries.
-3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels. A client using this entry can see results across all four homes. Use distinct sign-ins for distinct upstream identities. Two homes using the same sign-in share the remote account and its member limit. Use an explicit profile for work that belongs to a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, run `dot_bridge install-mcp --uninstall` for Codex or `dot_bridge install-mcp --target claude-code --uninstall` with the same home and scope. Then restore or re-enable the saved entries, including any original entry named `dot_bridge`, and reconnect. Restore individual entries to preserve intervening unrelated settings.
+1. Finish outstanding turns and collect their results. Run `dot_bridge profiles` and identify the four names. Save the four complete client entries. Include arguments, environment settings and scope.
+
+   Codex stores them in the client home's `config.toml` under `mcp_servers`. Claude Code uses `mcpServers` in its user settings or the project's `.mcp.json`. Keep the profile homes in place.
+2. In the client home receiving the combined entry, run `dot_bridge install-mcp --profiles a,b,c,d`. For Claude Code run `dot_bridge install-mcp --target claude-code --profiles a,b,c,d` in the intended scope. Use `--scope project` for a project entry. With a custom profile file or client home, add `--config PATH` and `--codex-home DIR`. Put them before `install-mcp`.
+
+   The installer manages the entry named `dot_bridge`. Remove or disable saved worker entries with other names there. Keep any separately needed compute entries.
+3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
+
+   A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`.
+
+   Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.
 
 ### acp
 
@@ -6605,6 +6625,7 @@ A background tool can report progress and later report completion with the same 
 Send the later output in the conversation as usual. The first result answers the tool call.
 The worker sees each later output, also an error or an attachment, as a message in the conversation.
 The Messages API accepts a later `tool_result` in the same way.
+
 While the call is still open, a success and an error for it in one request are refused. Send one result.
 
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
@@ -6804,41 +6825,49 @@ rotations.
 
 ### Restart a gateway without a pause
 
-Run `dot_bridge gateway restart --graceful` to load new code, tokens or files into a running gateway.
+A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
-With several listeners, choose one with `--port PORT`. The new process starts with the original arguments
-on the same listening socket, so no connection is refused.
+
+With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
+It uses the same listening socket, so no connection is refused.
 It has two seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended, after 4 hours at the latest.
+The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
 Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
-It gives each conversation to the new process as soon as no request uses it. The worker stays the same.
+
+It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
 
 An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
-Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
+Initialize a new session, as the MCP rules say.
+
+Before you send a pending tool call again, check its outcome.
 After the old process ends, take its unfinished workers with `worker_adopt`.
-A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+Some gateways were started by releases up to 0.2.0. Such a gateway needs one ordinary restart first.
+
 The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
 
 ### Limit the conversations of one client
 
-Give each client a bearer of its own, alone in a token file with its own name.
+Give each client a bearer of its own. Put it alone in a token file with its own name.
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
+
 The bearer of a managed gateway has the name `managed-token`.
-Raw tokens, files with several entries and entries for a profile work as before, without a name.
+Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
 Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes after its last turn began.
-It can return within fifteen minutes, even if the limit is zero by then. So `--max 0` lets open work finish.
-A new conversation over the limit gets HTTP 429 with the name, the maximum, the end and the time to retry.
-With an open end and a maximum of zero, that time is one minute.
+A conversation takes a place for three minutes. The time starts when its last turn began.
+It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+
+A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
+Take an open end and a maximum of zero. That time is then one minute.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -6847,13 +6876,14 @@ A gateway takes its port before it opens any record. A second one that does not 
 It names the process, version and start of the living gateway. A supervisor can leave that one running.
 `/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
 
-Two gateways can use one profile on two ports, also this release beside 0.1.20 or 0.2.0.
-Send each conversation to one of them. After its gateway ends, the other one goes on with the same worker.
-A request whose worker is idle in the other gateway waits three seconds.
+Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
+Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
+
+A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-An older release refuses to start on a profile that a newer one served last, with the code `older_release`.
+Take a profile that a newer release served last. An older one refuses to start with code `older_release`.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ## Compute only with native subagents
@@ -6885,7 +6915,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
 2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
-   immediately, including on partial setup. In commands below replace LEASE with that handle, or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
+   immediately, including on partial setup. Replace LEASE in the commands below with that handle. Or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
    the current
@@ -6901,6 +6931,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
+
      On Windows the user SSH configuration is `$HOME/.ssh/config`. Check the effective configuration with
      `ssh -G dev.dbr`, then connect with `ssh dev.dbr`. Type `exit` to return to PowerShell.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
@@ -6923,9 +6954,11 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 
 ### Try a lease from PowerShell
 
-Use this as a separate walkthrough in an empty local working directory. It uses a new plain Linux lease,
-the currently selected signed-in profile and Windows OpenSSH. Use the configuration creation step above once
-if the profile lacks its private compute configuration. Choose an unused lease name and use it throughout.
+Treat this as a separate walkthrough. Work in an empty local directory. It uses a new plain Linux lease
+and Windows OpenSSH. It uses the currently selected signed-in profile. The profile may lack its private
+compute configuration. Then use the creation step above once.
+
+Choose an unused lease name and use it throughout.
 Run one command at a time. Keep the handle if any step fails.
 
 ```powershell
@@ -6934,8 +6967,10 @@ $receipt = $reply | ConvertFrom-Json
 $receipt | Select-Object state,handle,reason,detail,next_argv
 ```
 
-Continue when the receipt says `ready`. The following commands create an input on the PC, upload it,
-read it in a job, and copy it back. Both copies should contain the same line. All commands run from
+Continue when the receipt says `ready`. The following commands create an input on the PC.
+They upload it and read it in a job. Then they copy it back.
+
+Both copies should contain the same line. All commands run from
 PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
@@ -6950,9 +6985,11 @@ Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
 
-Wait should return 0. In the last response, inspect `machines` for the lease and its exit code, and
-`errors` for unreadable registries. Without `--this-profile`, each includes leases of other profiles.
-To pass a Linux shell expression, quote it on the PC, for example
+Wait should return 0. In the last response, inspect `machines` and `errors`.
+`machines` shows the lease and its exit code. `errors` shows unreadable registries.
+Without `--this-profile`, each includes leases of other profiles.
+
+Quote a Linux shell expression on the PC. An example is
 `dot_bridge compute each --this-profile -- sh -c 'echo $PWD'`.
 
 ```powershell
@@ -6962,13 +6999,13 @@ $save = $reply | ConvertFrom-Json
 $save | Select-Object state,path,excluded,detail,recovery
 ```
 
-Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2 inspect the
-partial receipt and copy anything else you need while the lease is running. With exit 1 correct the
+Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2, inspect the
+partial receipt. While the lease runs, copy anything else you need. With exit 1 correct the
 reported cause before trying again.
 
-To test the offline snapshot on Windows, use a WSL Linux distribution with Git, tar, sh and sha256sum.
-Keep the entire save directory together. The following commands convert its Windows script path and
-restore into a newly created directory in your Linux home. The last command should print the original line.
+You can test the offline snapshot on Windows. Use a WSL Linux distribution with Git, tar, sh and sha256sum.
+Keep the entire save directory together. The following commands convert its Windows script path.
+They restore into a new directory in your Linux home. The last command should print the original line.
 
 ```powershell
 $scriptPath = wsl.exe --exec wslpath -a ($save.restore_argv[0])
@@ -6977,9 +7014,11 @@ wsl.exe --cd '~' --exec sh $scriptPath $target ($save.restore_argv[2])
 wsl.exe --cd '~' --exec cat "$target/workspace/lease-note.txt"
 ```
 
-After verifying the files, run `dot_bridge compute down dev --json`. If it lists unsaved files,
-answer no while anything you need is missing. Once you have verified every needed file, confirm at the prompt or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile
-and check that the successful, complete inventory no longer contains the handle.
+After verifying the files, run `dot_bridge compute down dev --json`. It may list unsaved files.
+Answer no while anything you need is missing.
+
+Verify every needed file first. Then confirm at the prompt, or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile.
+Check that the successful, complete inventory lacks the handle.
 
 ### MCP from a native subagent
 
@@ -6987,8 +7026,8 @@ Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Us
 
 1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
 2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
-3. In the MCP server's configured file root, create input.txt first (in PowerShell, run
-   `Set-Content -LiteralPath ./input.txt -Value hello`). Use paths relative to that root. Try
+3. Create input.txt first. Put it in the configured file root of the MCP server. In PowerShell, run
+   `Set-Content -LiteralPath ./input.txt -Value hello`. Use paths relative to that root. Try
    `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
    and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
@@ -7142,21 +7181,27 @@ request for a container is sent again only if it never reached the service, so o
 
 A restart keeps the SSH key and the lease, and in almost all cases the disk. It ends running programs, background jobs
 and /dev/shm, and a guest starts again from its disk. Status and ls say so with the time and the number of restarts.
-Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a plain
+Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
+
+On a plain
 machine, run `sync` at build checkpoints without root. For a newly created or renamed file, programs should fsync the
 file and its parent directory. New guest kits begin writeback after about five seconds. If only the bridge's SSH server
 in a plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
 gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
-with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself.
+
+The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
 for example with `compute save`.
 
 The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
 minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
 within 1 to 2 minutes, repairs a machine as often as it comes back while the grant lasts, and renews the grant also
-while the machine is away. It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
+while the machine is away.
+
+It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
 renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
 
@@ -7218,7 +7263,10 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
+
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
+
+Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
 From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. A younger machine is not safe: others were restarted at an age of 13 hours. For long work, use `compute save` and start a fresh machine.
 
@@ -7232,9 +7280,13 @@ The timer spreads the renewals of many leases over the hours before their ends. 
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing. `compute job start --cpu 9V74 -- COMMAND` chooses only among machines whose processor has this text. `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. `compute top` also counts the jobs and workers that run on each machine, such as `2j 1w`.
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text.
 
-At most 8 uploads of files to machines run at once from this PC, over all programs of the user. `DOT_BRIDGE_UPLOADS_AT_ONCE` changes the number (1 to 64). A broken upload goes again after a pause.
+Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+
+Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`.
+
+At most 8 uploads of files to machines run at once from this PC, over all programs of the user. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to change the number (1 to 64). A broken upload goes again after a pause.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
@@ -7259,12 +7311,14 @@ the last 200 logs read. Concurrent readers update offsets under `job-cursors.loc
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
-`dot_bridge compute job list` shows jobs on the selected profile’s running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
+`dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
-for the service to confirm startup before the script exits. If the machine restarts, the job does not
+for the service to confirm startup before the script exits.
+
+If the machine restarts, the job does not
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
@@ -7316,7 +7370,7 @@ foreach ($name in $names) {
 }
 ```
 
-6. **Bring results off the machines every 10 minutes.** The service can restart a machine or give it an empty disk at
+6. **Bring results off the machines every 10 minutes**. The service can restart a machine or give it an empty disk at
    any time. Let the job write finished files to `/workspace/results`:
 
 ```powershell
@@ -7336,6 +7390,7 @@ while ($true) {
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
+
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
 leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
 name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
@@ -7791,6 +7846,7 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
+
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
 Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.
@@ -9056,7 +9112,9 @@ portion of the window total when present. Both portions contribute to the 80% an
 
 Clients of Responses, Chat Completions and Messages receive `dot_worker_limit` for an
 exhausted worker quota. The message gives the service reset when known. A bridge
-recheck time is labelled separately. Use `dot_bridge quota --all-profiles` for the
+recheck time is labelled separately.
+
+Use `dot_bridge quota --all-profiles` for the
 account evidence. A fresh worker observation can move a named reset earlier, including
 a correction for the same refused turn. Run `dot_bridge quota` to refresh the Codex
 five-hour and weekly windows. Admission and local `dot_bridge status` use that reading.
@@ -9085,7 +9143,10 @@ Replace the model and member names below with entries from your pool and worker 
 Start the listener with `dot_bridge serve --dot-pool POOL --token-file FILE`.
 The pool prefers the requested model on its first-choice member, then other eligible
 members. The substitute uses its own configured effort. Responses identify the model
-that ran. Run `dot_bridge --profile PROFILE models --workers` for account observations.
+that ran.
+
+Run `dot_bridge --profile PROFILE models --workers` for account observations.
+
 A catalog listing can coexist with a worker refusal. An omitted model cannot start a
 new gateway worker turn on a default the account currently records as refused.
 A worker spawn that inherits a configured Dot model also checks the account's recorded

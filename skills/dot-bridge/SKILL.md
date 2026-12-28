@@ -19,13 +19,13 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home’s timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation’s executable. Match its final argument to the full profile directory.
+A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
-Enter that row’s process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
+Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -995,13 +995,33 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason. Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice to the next home. A lost admission reply pins retries to the same home. Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile. Set `request_key` on a new lease to recover its original start receipt through another entry serving the same homes. A replay reports the original outcome. Check current status before using the handle. If the receipt is missing, inspect the named profile before starting again. A lease stays in that account for its lifetime. Use its name or handle for later calls, including resume and adoption. If two profiles have the same name or handle, supply `profile`. `compute_list` labels each row with its profile. For account-wide operations such as `compute_reap` without a lease, `env_history`, or an explicit environment target, supply `profile`.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
-At startup the combined server checks that the selected homes have matching wire overrides. Keep separate entries when homes need different overrides, or set `DOT_BRIDGE_WIRE_FILE` in the combined entry to select one file for all workers. Restart the entry after editing the settings.
+Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home.
+
+Each profile keeps its own sign-in, worker history and artifacts. List and wait cover every selected profile. With `--tool-set compute` or `--tool-set full`, `compute_up` and `env_start` also accept `profile` (default `auto`). Auto uses local configuration and refusal records. The receipt names the profile.
+
+Set `request_key` on a new lease. With that key, another entry can recover its original start receipt. That entry must serve the same homes. A replay reports the original outcome. Check current status before using the handle.
+
+A receipt can be missing. Then inspect the named profile before starting again.
+
+A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
+
+`compute_list` labels each row with its profile. Supply `profile` for account-wide operations. Examples are `compute_reap` without a lease and `env_history`. An explicit environment target needs `profile` too.
+
+The combined server checks the selected homes at startup. Their wire overrides must match. Keep separate entries for homes with different overrides. Or set `DOT_BRIDGE_WIRE_FILE` in the combined entry. It selects one file for all workers. Restart the entry after editing the settings.
 
 ### Move existing worker entries
 
-1. Finish outstanding turns and collect their results. Run `dot_bridge profiles` and identify the four names. Save the four complete client entries, including arguments, environment settings and scope. Codex stores them in the client home's `config.toml` under `mcp_servers`. Claude Code uses `mcpServers` in its user settings or the project's `.mcp.json`. Keep the profile homes in place.
-2. In the client home receiving the combined entry, run `dot_bridge install-mcp --profiles a,b,c,d`. For Claude Code run `dot_bridge install-mcp --target claude-code --profiles a,b,c,d` in the intended scope. Use `--scope project` for a project entry. Put `--config PATH` and `--codex-home DIR` before `install-mcp` when using a custom profile file or client home. The installer manages the entry named `dot_bridge`. Remove or disable the saved worker entries under other names in that client. Keep any separately needed compute entries.
-3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels. A client using this entry can see results across all four homes. Use distinct sign-ins for distinct upstream identities. Two homes using the same sign-in share the remote account and its member limit. Use an explicit profile for work that belongs to a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
-4. To go back, run `dot_bridge install-mcp --uninstall` for Codex or `dot_bridge install-mcp --target claude-code --uninstall` with the same home and scope. Then restore or re-enable the saved entries, including any original entry named `dot_bridge`, and reconnect. Restore individual entries to preserve intervening unrelated settings.
+1. Finish outstanding turns and collect their results. Run `dot_bridge profiles` and identify the four names. Save the four complete client entries. Include arguments, environment settings and scope.
+
+   Codex stores them in the client home's `config.toml` under `mcp_servers`. Claude Code uses `mcpServers` in its user settings or the project's `.mcp.json`. Keep the profile homes in place.
+2. In the client home receiving the combined entry, run `dot_bridge install-mcp --profiles a,b,c,d`. For Claude Code run `dot_bridge install-mcp --target claude-code --profiles a,b,c,d` in the intended scope. Use `--scope project` for a project entry. With a custom profile file or client home, add `--config PATH` and `--codex-home DIR`. Put them before `install-mcp`.
+
+   The installer manages the entry named `dot_bridge`. Remove or disable saved worker entries with other names there. Keep any separately needed compute entries.
+3. Restart or reconnect the client. Call `bridge_capabilities` and check the four profile labels.
+
+   A client with this entry sees results from all four homes. Use distinct sign-ins for distinct upstream identities. Two homes can use the same sign-in. They share the remote account and its member limit. Use an explicit profile for work of a particular account. For an aggregate read, inspect `profile_errors` and retry an omitted home with `profile`.
+4. To go back, uninstall with the same home and scope. For Codex run `dot_bridge install-mcp --uninstall`. For Claude Code run `dot_bridge install-mcp --target claude-code --uninstall`.
+
+   Then restore or re-enable the saved entries. Include any original entry named `dot_bridge`. Reconnect the client. Restore individual entries to preserve intervening unrelated settings.

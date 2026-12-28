@@ -19,13 +19,13 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home’s timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation’s executable. Match its final argument to the full profile directory.
+A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
-Enter that row’s process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
+Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -196,7 +196,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
 2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
-   immediately, including on partial setup. In commands below replace LEASE with that handle, or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
+   immediately, including on partial setup. Replace LEASE in the commands below with that handle. Or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
    the current
@@ -212,6 +212,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
+
      On Windows the user SSH configuration is `$HOME/.ssh/config`. Check the effective configuration with
      `ssh -G dev.dbr`, then connect with `ssh dev.dbr`. Type `exit` to return to PowerShell.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
@@ -234,9 +235,11 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 
 ### Try a lease from PowerShell
 
-Use this as a separate walkthrough in an empty local working directory. It uses a new plain Linux lease,
-the currently selected signed-in profile and Windows OpenSSH. Use the configuration creation step above once
-if the profile lacks its private compute configuration. Choose an unused lease name and use it throughout.
+Treat this as a separate walkthrough. Work in an empty local directory. It uses a new plain Linux lease
+and Windows OpenSSH. It uses the currently selected signed-in profile. The profile may lack its private
+compute configuration. Then use the creation step above once.
+
+Choose an unused lease name and use it throughout.
 Run one command at a time. Keep the handle if any step fails.
 
 ```powershell
@@ -245,8 +248,10 @@ $receipt = $reply | ConvertFrom-Json
 $receipt | Select-Object state,handle,reason,detail,next_argv
 ```
 
-Continue when the receipt says `ready`. The following commands create an input on the PC, upload it,
-read it in a job, and copy it back. Both copies should contain the same line. All commands run from
+Continue when the receipt says `ready`. The following commands create an input on the PC.
+They upload it and read it in a job. Then they copy it back.
+
+Both copies should contain the same line. All commands run from
 PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
@@ -261,9 +266,11 @@ Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
 
-Wait should return 0. In the last response, inspect `machines` for the lease and its exit code, and
-`errors` for unreadable registries. Without `--this-profile`, each includes leases of other profiles.
-To pass a Linux shell expression, quote it on the PC, for example
+Wait should return 0. In the last response, inspect `machines` and `errors`.
+`machines` shows the lease and its exit code. `errors` shows unreadable registries.
+Without `--this-profile`, each includes leases of other profiles.
+
+Quote a Linux shell expression on the PC. An example is
 `dot_bridge compute each --this-profile -- sh -c 'echo $PWD'`.
 
 ```powershell
@@ -273,13 +280,13 @@ $save = $reply | ConvertFrom-Json
 $save | Select-Object state,path,excluded,detail,recovery
 ```
 
-Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2 inspect the
-partial receipt and copy anything else you need while the lease is running. With exit 1 correct the
+Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2, inspect the
+partial receipt. While the lease runs, copy anything else you need. With exit 1 correct the
 reported cause before trying again.
 
-To test the offline snapshot on Windows, use a WSL Linux distribution with Git, tar, sh and sha256sum.
-Keep the entire save directory together. The following commands convert its Windows script path and
-restore into a newly created directory in your Linux home. The last command should print the original line.
+You can test the offline snapshot on Windows. Use a WSL Linux distribution with Git, tar, sh and sha256sum.
+Keep the entire save directory together. The following commands convert its Windows script path.
+They restore into a new directory in your Linux home. The last command should print the original line.
 
 ```powershell
 $scriptPath = wsl.exe --exec wslpath -a ($save.restore_argv[0])
@@ -288,9 +295,11 @@ wsl.exe --cd '~' --exec sh $scriptPath $target ($save.restore_argv[2])
 wsl.exe --cd '~' --exec cat "$target/workspace/lease-note.txt"
 ```
 
-After verifying the files, run `dot_bridge compute down dev --json`. If it lists unsaved files,
-answer no while anything you need is missing. Once you have verified every needed file, confirm at the prompt or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile
-and check that the successful, complete inventory no longer contains the handle.
+After verifying the files, run `dot_bridge compute down dev --json`. It may list unsaved files.
+Answer no while anything you need is missing.
+
+Verify every needed file first. Then confirm at the prompt, or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile.
+Check that the successful, complete inventory lacks the handle.
 
 ### MCP from a native subagent
 
@@ -298,8 +307,8 @@ Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Us
 
 1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
 2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
-3. In the MCP server's configured file root, create input.txt first (in PowerShell, run
-   `Set-Content -LiteralPath ./input.txt -Value hello`). Use paths relative to that root. Try
+3. Create input.txt first. Put it in the configured file root of the MCP server. In PowerShell, run
+   `Set-Content -LiteralPath ./input.txt -Value hello`. Use paths relative to that root. Try
    `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
    and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
@@ -762,7 +771,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[NAME]` | `optional` | `Print only this lease’s SSH stanza.` |
+| `[NAME]` | `optional` | `Print only this lease's SSH stanza.` |
 | `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 

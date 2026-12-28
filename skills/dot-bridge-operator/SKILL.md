@@ -19,13 +19,13 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home’s timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
+For running Windows leases, prefer `dot_bridge update` or `install.ps1`. Before a forced uv reinstall, close clients. Stop each home's timer for this installation. Replace PATH_TO_HOME with its full profile directory. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. On `lease_busy`, inspect the timer before retrying.
 
-A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation’s executable. Match its final argument to the full profile directory.
+A broken launcher may report `ModuleNotFoundError` or `Connection closed`. List the timers in PowerShell. `Get-CimInstance Win32_Process | Where-Object CommandLine -Match 'dot_bridge[.]compute_maintenance' | Format-List ProcessId, CommandLine`. Find the damaged installation's executable. Match its final argument to the full profile directory.
 
-Enter that row’s process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
+Enter that row's process ID. `$timerProcessId = [int](Read-Host 'Timer process ID')`. Run `Stop-Process -Id $timerProcessId -Confirm`. Repeat for each affected home.
 
-Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home’s timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
+Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Restart each affected home's timer. `dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -99,6 +99,7 @@ It has all rights of the machine's user. Say in the prompt what it must not touc
 
 The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
 A turn has no time limit unless you set `timeout_s`.
+
 After a restart of the machine it reports `interrupted`. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. Use `worker_send` to continue.
 `worker_close` stops a running job and keeps its files.
 
@@ -121,6 +122,7 @@ Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, 
 `dot_bridge machine add NAME --lease NAME`. Then run `dot_bridge machine run NAME boss order.md --lead`.
 Inside its turn the lead has the same machine commands (run, status, wait, answer, send, kill and list) for the
 machines of the group. Its first order shows them. This PC shows the same workers in `machine status`.
+
 Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
 After a start without an answer the state is unknown, because the worker can be running. `dot_bridge machine status`
 settles it, and the same command again starts nothing twice. The workers of one handover never run in one folder together.
@@ -244,8 +246,9 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
+
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
-If the limit comes after the first words, the stream ends without a last event, so that the client asks again and a pool answers from its next account. The access log names `dot_worker_limit`.
+If the limit comes after the first words, the stream ends without a last event. The client then asks again, and a pool answers from its next account. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|
@@ -382,41 +385,49 @@ These intervals overlap. Missing timings remain unknown.
 
 ### Restart a gateway without a pause
 
-Run `dot_bridge gateway restart --graceful` to load new code, tokens or files into a running gateway.
+A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
-With several listeners, choose one with `--port PORT`. The new process starts with the original arguments
-on the same listening socket, so no connection is refused.
+
+With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
+It uses the same listening socket, so no connection is refused.
 It has two seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended, after 4 hours at the latest.
+The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
 Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
-It gives each conversation to the new process as soon as no request uses it. The worker stays the same.
+
+It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
 
 An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
-Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
+Initialize a new session, as the MCP rules say.
+
+Before you send a pending tool call again, check its outcome.
 After the old process ends, take its unfinished workers with `worker_adopt`.
-A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+Some gateways were started by releases up to 0.2.0. Such a gateway needs one ordinary restart first.
+
 The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
 
 ### Limit the conversations of one client
 
-Give each client a bearer of its own, alone in a token file with its own name.
+Give each client a bearer of its own. Put it alone in a token file with its own name.
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
+
 The bearer of a managed gateway has the name `managed-token`.
-Raw tokens, files with several entries and entries for a profile work as before, without a name.
+Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
 Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes after its last turn began.
-It can return within fifteen minutes, even if the limit is zero by then. So `--max 0` lets open work finish.
-A new conversation over the limit gets HTTP 429 with the name, the maximum, the end and the time to retry.
-With an open end and a maximum of zero, that time is one minute.
+A conversation takes a place for three minutes. The time starts when its last turn began.
+It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+
+A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
+Take an open end and a maximum of zero. That time is then one minute.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -425,13 +436,14 @@ A gateway takes its port before it opens any record. A second one that does not 
 It names the process, version and start of the living gateway. A supervisor can leave that one running.
 `/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
 
-Two gateways can use one profile on two ports, also this release beside 0.1.20 or 0.2.0.
-Send each conversation to one of them. After its gateway ends, the other one goes on with the same worker.
-A request whose worker is idle in the other gateway waits three seconds.
+Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
+Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
+
+A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-An older release refuses to start on a profile that a newer one served last, with the code `older_release`.
+Take a profile that a newer release served last. An older one refuses to start with code `older_release`.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ### Reading the usage report
