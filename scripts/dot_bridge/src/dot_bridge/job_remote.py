@@ -16,7 +16,7 @@ import shutil
 import signal
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
@@ -202,14 +202,24 @@ class Log:
 
 def read(job, since, limit=READ_BYTES):
     """Up to `limit` bytes from `since`, or the last ones. `dropped`: bytes that the machine no longer has."""
-    files = parts(job)
-    end = files[-1][0] + files[-1][1].stat().st_size if files else 0
-    first = files[0][0] if files else 0
-    tail = since is None
-    at = max(first, end - limit) if tail else min(max(since, first), end)
-    data, spot = b"", at
-    for start, path in files:
-        with suppress(FileNotFoundError), path.open("rb") as stream:
+    with ExitStack() as stack:
+        streams = []
+        while files := parts(job):
+            # Pin the newest part first. Rotation removes a prefix of the list.
+            for start, path in reversed(files):
+                try:
+                    stream = stack.enter_context(path.open("rb"))
+                except FileNotFoundError:
+                    break
+                streams.append((start, stream))
+            if streams:
+                break
+        end = streams[0][0] + os.fstat(streams[0][1].fileno()).st_size if streams else 0
+        first = streams[-1][0] if streams else 0
+        tail = since is None
+        at = max(first, end - limit) if tail else min(max(since, first), end)
+        data, spot = b"", at
+        for start, stream in reversed(streams):
             size = os.fstat(stream.fileno()).st_size
             if start <= spot < start + size and len(data) < limit:
                 stream.seek(spot - start)

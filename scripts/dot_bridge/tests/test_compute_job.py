@@ -1273,3 +1273,27 @@ def main():""",
     ]
     assert machine("stop", name="space")["state"] == "stopped"
     assert not Path(f"/proc/{child}").exists()
+
+
+@LINUX
+def test_log_page_survives_rotation_between_listing_and_open(tmp_path, monkeypatch):
+    from dot_bridge import job_remote
+
+    monkeypatch.setattr(job_remote, "PART_BYTES", 4)
+    log = job_remote.Log(tmp_path)
+    try:
+        log.write(b"abcd")
+        parts = job_remote.parts
+
+        def rotate(job):
+            files = parts(job)
+            monkeypatch.setattr(job_remote, "parts", parts)
+            log.write(b"efghijkl")
+            return files
+
+        monkeypatch.setattr(job_remote, "parts", rotate)
+        page = job_remote.read(tmp_path, 0)
+        assert (page["dropped"], page["at"], page["next"], page["end"]) == (4, 4, 12, 12)
+        assert base64.b64decode(page["data"]) == b"efghijkl"
+    finally:
+        os.close(log.fd)
