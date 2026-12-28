@@ -118,7 +118,7 @@ def check(path,bare=False):
             queue.extend((Path(line),False) for line in found)
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
-def inside(path,entry): return entry in ("node_modules","__pycache__") or path==home/"go/pkg"
+def inside(path,entry): return not saving and (entry in ("node_modules","__pycache__") or path==home/"go/pkg")
 def walk(root,omit):
     try: device=root.stat().st_dev
     except FileNotFoundError: return

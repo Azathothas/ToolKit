@@ -87,7 +87,7 @@ def test_fault_what_is_outside_the_three_folders_is_not_named(machine, live, mon
 def test_fault_a_user_file_in_shm_with_the_prefix_of_podman(machine, live, monkeypatch, capsys, name):  # noqa: F811
     (machine.shm / name).write_text("work")
     ended, out = down_save(machine, live, monkeypatch, capsys)
-    assert not ended or name in out, out
+    assert not ended or name in out or "shm/" + name in saved(machine), out  # Saved is better than named.
 
 
 @pytest.mark.parametrize("files", [("data/a.txt", "data/x.log"), ("data/x.log",), ("data/a.txt", "x.log")])

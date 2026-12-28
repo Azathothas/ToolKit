@@ -141,14 +141,15 @@ def machine_start(scan):
     A later one, for example of a new key, would make work of the user look older than the lease. 0: not known."""
     if not scan["since"]:
         return 0
-    marks = [int(scan["since"] * 1e9)]
+    marks = []
     leases = scan["home"] / ".local/state/dot-bridge-cloud-worker/leases"
-    for path in [*leases.glob("*/host"), *leases.glob("*/authorized_keys"), scan["work"] / ".dot-bridge-lease"]:
+    hosts = list(leases.glob("*/host")) or [Path("/etc/ssh/ssh_host_ed25519_key")]
+    for path in [*hosts, *leases.glob("*/authorized_keys"), scan["work"] / ".dot-bridge-lease"]:
         try:
             marks.append(path.lstat().st_mtime_ns)
         except OSError:
             pass
-    return min(marks)
+    return min(marks, default=0)
 
 
 def user_keys(folder):
