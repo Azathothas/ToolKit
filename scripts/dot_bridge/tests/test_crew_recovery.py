@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: 0BSD
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("The machine side runs on Linux.", allow_module_level=True)
+
+from machine_harness import Crew, until
+from machine_harness import farm as farm
+from test_machine_crew import model_of
+
+from dot_bridge import machine_crew as lead
+
+
+def test_retried_lead_stop_preserves_next_turn(farm, monkeypatch):
+    crew = Crew(farm, "m1", "m2")
+    first = crew.order("m1", f"UNTIL {farm.folder / 'first'}")
+    crew("m1", "run", "m2", "part", first, *model_of(crew))
+    home = crew.home("m1")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{home / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setattr(lead, "ROOT", Path(crew.program("m1")).parent.parent)
+    real_ask = lead.ask
+    finish = farm.folder / "second"
+
+    def after_delivery(machine, op, **request):
+        reply = real_ask(machine, op, **request)
+        if op == "stop":
+            crew("m1", "send", "m2", "part", crew.order("m1", f"UNTIL {finish}"))
+            return real_ask(machine, op, **request)
+        return reply
+
+    monkeypatch.setattr(lead, "ask", after_delivery)
+    text, _, code, acknowledge, _ = lead.execute(["kill", "m2", "part", "--json"], lambda: "")
+    assert code == 0, text
+    acknowledge()
+    finish.touch()
+    until(lambda: crew.row("m2", "part")["state"] != "running")
+    assert crew.row("m2", "part")["state"] == "completed"
+    assert crew("m1", "wait", "--timeout", "5s")["ended"][0]["name"] == "part"
+    assert json.loads(text)["stopped"]

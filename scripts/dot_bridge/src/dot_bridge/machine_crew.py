@@ -641,9 +641,17 @@ def aside(args, text):
 
 
 def kill(args):
-    reply = ask(one(args.name), "stop", called=args.worker)
-    key = f"{args.name}/{args.worker}"
+    machine = one(args.name)
+    key = f"{machine}/{args.worker}"
     turn = notes_of().get(key, {}).get("turn")
+    workers = ask(machine, "list", names=[args.worker])["workers"]
+    if not workers:
+        raise Problem(f"No worker {args.worker} is on {machine}. See machine status.", "unknown_id")
+    worker = workers[-1]
+    turns = [row["id"] for row in worker["turns"]]
+    reply = ask(machine, "stop", worker=worker["id"], through=turns[-1])
+    if turn not in turns:
+        turn = None
     left = f" {reply['processes_left']} programs that it left behind still run." if reply.get("processes_left") else ""
     said = "Stopped. machine send goes on with the same conversation." if reply["stopped"] else "Nothing ran."
     out = dict(kind="worker", machine=args.name, name=args.worker, stopped=reply["stopped"], detail=said + left)
