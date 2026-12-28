@@ -311,6 +311,18 @@ def _restart_once(dispatch):
     return route
 
 
+@contextmanager
+def _entered(place, value):
+    """The rest of a context whose entrance had its own handling."""
+    try:
+        yield value
+    except BaseException as exc:
+        if not place.__exit__(type(exc), exc, exc.__traceback__):
+            raise
+    else:
+        place.__exit__(None, None, None)
+
+
 @dataclass
 class _Load:
     running: int = 0
@@ -325,6 +337,7 @@ class DotPool:
         probe: Callable[[Member, dict], ProbeResult] | None = None,
         verify_login: Callable[[Member, dict], str] | None = None,
         test_limit: Callable[[Member, float], bool] | None = None,
+        closed: Callable[[Member], ShareLimit | None] | None = None,
         capacity: int = 8,
         prefer_expiring_windows: bool = False,
         queue_s: float = 1.0,
@@ -344,6 +357,7 @@ class DotPool:
         self._sequence = 0
         self._verify_login = verify_login
         self._test_limit = test_limit
+        self._closed_member = closed or (lambda member: None)
         self._closed = False
         self._checks: set[threading.Event] = set()
         self._login_retry: dict[str, float] = {}
@@ -749,6 +763,7 @@ class DotPool:
             skipped = {owner} if route.refused and not route.intent else set()
             rule = self.config.model_routes.get(req.model)
             limited = []
+            shut = []
             rejected_models = set()
             while True:
                 if owner and owner not in skipped and not route.intent:
@@ -761,11 +776,18 @@ class DotPool:
                         owner = ""
                     evidence = dot_limits.health(current.profile.codex_home)
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
-                    if testable and self._test_limit:
+                    if testable and (refusal := self._closed_member(current)):
+                        # The operator closed this account. A test turn would open its window too.
+                        if not can_move or not _portable(req):
+                            raise refusal
+                        shut.append(refusal)
+                        skipped.add(owner)
+                        failover = True
+                    elif testable and self._test_limit:
                         # The small test turn of the gateway decides about this member, not the request.
                         self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
                         evidence = dot_limits.health(current.profile.codex_home)
-                    if dot_limits.blocked(evidence):
+                    if owner not in skipped and dot_limits.blocked(evidence):
                         if not can_move or not _portable(req):
                             raise dot_limits.refusal(evidence)
                         limited.append(evidence)
@@ -786,6 +808,9 @@ class DotPool:
                     ready = []
                     due = []
                     for m in candidates:
+                        if m.account != route.account and (refusal := self._closed_member(m)):
+                            shut.append(refusal)
+                            continue
                         evidence = dot_limits.health(m.profile.codex_home)
                         if dot_limits.blocked(evidence):
                             limited.append(evidence)
@@ -821,6 +846,8 @@ class DotPool:
                                 ready.remove(m)
                     if not ready and limited:
                         raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
+                    if not ready and shut:
+                        raise min(shut, key=lambda exc: exc.retry_after)
                     if limited:
                         failover = True
                     if not ready and (
@@ -835,9 +862,20 @@ class DotPool:
                 admit = (
                     functools.partial(admit_member, conversation=digest(conv.scope, conv.key)) if admit_member else None
                 )
-                with self._reserve(
-                    candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit
-                ) as member:
+                try:
+                    place = self._reserve(
+                        candidates, deadline, resume=bool(route.intent), preference=preference, admit=admit
+                    )
+                    member = place.__enter__()
+                except ShareLimit as exc:
+                    if exc.kind != "account" or owner in ("", *skipped) or not can_move or not _portable(req):
+                        raise
+                    # Its place went to another conversation, or the operator closed the account.
+                    shut.append(exc)
+                    skipped.add(owner)
+                    failover = True
+                    continue
+                with _entered(place, member):
                     fresh = member.account != route.account
                     intent = route.intent or Intent(
                         member.account,

@@ -46,6 +46,7 @@ class Wait:
         self.tried = set()
         self.released = 0.0
         self.attempts = 0
+        self.not_before = 0.0
 
     def over(self):
         return time.monotonic() >= self.end
@@ -79,9 +80,11 @@ def member_limit(contexts):
 class LimitWaits:
     """All requests of one gateway that wait for a Dot usage limit."""
 
-    def __init__(self, seconds, probe):
+    def __init__(self, seconds, probe, closed=lambda home: None):
         self.seconds = seconds
         self._probe = probe
+        # The refusal of an account that the operator closed. It serves nobody, and it gets no test turn.
+        self._closed_home = closed
         self._changed = threading.Lock()
         self._waiting = []
         self._order = itertools.count()
@@ -92,10 +95,20 @@ class LimitWaits:
         self._tested = {}
         self._testing = {}
 
+    def _state(self, home):
+        """The evidence of an account, as limited until its time if the operator closed it. Empty: it serves nobody."""
+        state = dot_limits.member_evidence(home)
+        if state and (refusal := self._closed_home(home)):
+            if not refusal.fields["until"]:
+                return {}
+            until = refusal.fields["until"]
+            return state | dict(state="refused", probe_due=False, retry_after=until, reset_at=until)
+        return state
+
     def accepts(self, wait):
         """False if waiting cannot help: no verified login, too many, or a named reset after the wait."""
         # A member of the pool without a login serves nobody, and it must not end the wait for the others.
-        states = [state for home in wait.homes if (state := dot_limits.member_evidence(home))]
+        states = [state for home in wait.homes if (state := self._state(home))]
         if self._closed or not states or wait.over():
             return False
         if len(self._waiting) >= MAX_WAITING:
@@ -175,11 +188,11 @@ class LimitWaits:
     def _step(self, homes: dict[Path, Any]) -> bool:
         """Test one due account, then let the first request go that an account can take."""
         # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
-        states = {home: state for home in homes if (state := dot_limits.member_evidence(home))}
+        states = {home: state for home in homes if (state := self._state(home))}
         for home, state in states.items():
             if state.get("probe_due") and self._tested.get(home) != state["retry_after"]:
                 self.test(homes[home], 2 * PROBE_TIMEOUT_S)
-                states[home] = dot_limits.member_evidence(home)
+                states[home] = self._state(home)
         # A test that ended without evidence leaves the account due. The first request then decides.
         # An account without a login has an empty state. It takes no request.
         ready = {
@@ -192,6 +205,8 @@ class LimitWaits:
         with self._changed:
             self._next = min(due, default=None)
             for wait in self._waiting:
+                if now < wait.not_before:
+                    continue
                 able = ready.intersection(wait.homes)
                 wait.tried &= able
                 if able - wait.tried or able and now - wait.released >= AGAIN_S:

@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: 0BSD
+"""Accounts of a pool that the operator closes, fills or combines from several workspaces while workers run."""
+
+import json
+import sqlite3
+import time
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+from test_limit_wait import CAP, PATH, clients, clock, completed, h, held, person, pooled, until, waits  # noqa: F401
+
+from dot_bridge import auth, dot_limits
+from dot_bridge.gateway_share import Shares
+from dot_bridge.profiles import ProfileContext, ProfileInfo, foreground_pool, load_dot_pool
+
+
+def tests(served, name):
+    return [s for s in served if s[:2] == (name, "test")]
+
+
+def test_a_closed_account_gets_no_test_turn_before_its_time(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    """A test turn would open the 24 hours of the account early."""
+    clock.return_value = now = time.time()
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited.update(a=True, b=True)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        end = time.time() + 3
+        Shares(h.home).set("account", "b", 0, end)
+        limited["b"] = False
+        clock.return_value = now + 620  # The next check of both accounts is due.
+        until(lambda: tests(served, "a"))
+        while time.time() < end - 0.3:
+            assert not tests(served, "b") and not reply.done()
+            time.sleep(0.05)
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert len(tests(served, "b")) == 1 and served[-1] == ("b", "turn", False)
+
+
+def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    clock.return_value = now = time.time()
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["a"] = True
+    assert completed(h.post(PATH, CAP["body"], person(1)))["output_text"] == "DONE"
+    assert dot_limits.member_evidence(tmp_path / "a")["count"]
+    Shares(h.home).set("account", "a", 0, None)
+    clock.return_value = now + 620
+    assert completed(h.post(PATH, CAP["body"], person(2)))["output_text"] == "DONE"
+    assert not tests(served, "a") and served[-1][0] == "b"
+
+
+def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    clock.return_value = time.time()
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.1, raising=False)
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares = Shares(h.home)
+    shares.set("account", "a", 1, None)
+    shares.set("account", "b", 1, None)
+    for number in (1, 2):
+        assert completed(h.post(PATH, CAP["body"], person(number)))["output_text"] == "DONE"
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(3))
+        held(h, reply)
+        time.sleep(0.5)
+        assert not reply.done() and len(served) == 2
+        shares.set("account", "b", 2, None)
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert [s[0] for s in served].count("b") == 2
+
+
+def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    """A worker can be busy with one long command while the operator closes its account."""
+    clock.return_value = time.time()
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares = Shares(h.home)
+    shares.set("account", "b", 0, None)
+    first = completed(h.post(PATH, CAP["body"], person(1)))
+    shares.remove("account", "b")
+    shares.set("account", "a", 0, None)
+    with closing(sqlite3.connect(shares.path)) as db, db:
+        db.execute("UPDATE visits SET seen=seen-1000")
+    message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go on"}]}
+    body = CAP["body"] | {"input": [*CAP["body"]["input"], *first["output"], message]}
+    headers = json.loads(json.dumps(person(1)).replace('"turn_id": "', '"turn_id": "next-'))
+    assert completed(h.post(PATH, body, headers))["output_text"] == "DONE"
+    assert [s[0] for s in served] == ["a", "b"]
+
+
+def test_the_gateway_has_a_place_for_each_slot(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    h.config["pool_slots"] = 20
+    pooled(h, monkeypatch, tmp_path)
+    assert h.server.state.concurrency_sem._value == 40
+
+
+@pytest.fixture
+def seats(tmp_path, monkeypatch):
+    """Three accounts: two seats of one workspace, and one with a workspace of its own."""
+    places = {"one": "team", "two": "team", "three": "alone"}
+
+    def creds(home, **_):
+        claims = SimpleNamespace(chatgpt_account_id=places[home.name], chatgpt_user_id="user-" + home.name)
+        return SimpleNamespace(account_id=places[home.name], claims=claims)
+
+    monkeypatch.setattr(auth, "load_auth_file", creds)
+    monkeypatch.setattr(auth.AuthManager, "read", lambda self, **_: creds(self.codex_home))
+    profiles = tuple(ProfileInfo(name, tmp_path / name) for name in places)
+    for profile in profiles:
+        profile.codex_home.mkdir()
+    return ProfileContext("gateway", tmp_path, "test", allow_cross_profile=True, discovered=profiles)
+
+
+def test_a_pool_takes_accounts_of_several_workspaces(seats):
+    config = foreground_pool(seats, ["one", "two", "three"], "bearer")
+    assert len({member.account for member in config.members}) == 3
+    assert load_dot_pool(seats, config.id) == config
+    entry = json.loads((seats.codex_home / ".dot_bridge" / "dot-pools.json").read_text())[0]
+    assert entry["member_key"] == "user" and entry["share_history"] is True

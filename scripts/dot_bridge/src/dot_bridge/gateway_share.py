@@ -103,6 +103,18 @@ class Shares:
             rows = db.execute("SELECT * FROM limits WHERE until IS NULL OR until>? ORDER BY kind,name", (time.time(),))
             return [{kind: name, "max": n, "until": timestamp(end) if end else None} for kind, name, n, end in rows]
 
+    def closed(self, kind, name):
+        """The refusal of a place count of zero, None if this one takes new conversations. A read only."""
+        if not self.path.exists():
+            return None
+        with self.transaction() as db:
+            now = time.time()
+            row = db.execute(
+                "SELECT until FROM limits WHERE kind=? AND name=? AND maximum=0 AND (until IS NULL OR until>?)",
+                (kind, name, now),
+            ).fetchone()
+        return ShareLimit(kind, name, 0, row[0], row[0] or now + 60, now) if row else None
+
     def admit(self, subjects, conversation, *, now=None):
         self.admit_many(subjects, [conversation], now=now)
 

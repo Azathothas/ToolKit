@@ -467,10 +467,10 @@ def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]
     if any(name.casefold() in ids for name in names):
         raise ProfileIsolationError("Nested Dot pools are not allowed.")
     mode = selected.get("member_key", "account")
-    if mode not in ("account", "workspace_user"):
-        raise ValidationError("Expected member_key account or workspace_user.")
-    members = tuple(_pool_member(base, name, by_user=mode == "workspace_user") for name in names)
-    if len({m.workspace for m in members}) != 1:
+    if mode not in ("account", "workspace_user", "user"):
+        raise ValidationError("Expected member_key account, workspace_user or user.")
+    members = tuple(_pool_member(base, name, by_user=mode != "account") for name in names)
+    if mode == "workspace_user" and len({m.workspace for m in members}) != 1:
         raise ProfileIsolationError("Workspace-user pools require a single workspace.")
     homes = [m.profile.codex_home for m in members]
     if len(set(homes)) != len(homes) or len({m.account for m in members}) != len(members):
@@ -526,7 +526,8 @@ def foreground_pool(base, members, principal):
     if len(_labels(members)) < 2:
         raise ValidationError("Specify at least two Dot pool profiles.")
     accounts = {_pool_member(base, name).account for name in members}
-    mode = "workspace_user" if len(accounts) == 1 else "account"
+    # Some members can share a workspace while others have their own. Then only workspace and user name a seat.
+    mode = "workspace_user" if len(accounts) == 1 else "account" if len(accounts) == len(members) else "user"
     name = "serve-" + sha256(json.dumps([members, principal]).encode()).hexdigest()[:24]
     entry = dict(id=name, members=members, member_key=mode, principals=[principal], share_history=True)
     folder = base.codex_home / ".dot_bridge"

@@ -182,6 +182,7 @@ WORKER_TOOL_DEADLINE_S = 7200.0
 WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 # Bounds for both operator settings: a minute to a week.
 DEFAULT_MAX_CONCURRENT = 32
+SHARE_WAIT_S = 10
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
 # A server that stops waits this long for the last events of its open answers. They look every replay.POLL_S.
@@ -555,7 +556,8 @@ class HttpGatewayConfig:
     allowed_hosts: tuple[str, ...] = ()
     max_body_bytes: int = MAX_BODY_BYTES
     rate_limit_per_min: int = DEFAULT_RATE_LIMIT_PER_MIN
-    max_concurrent: int = DEFAULT_MAX_CONCURRENT
+    # None: enough for every slot of a pool, at least DEFAULT_MAX_CONCURRENT.
+    max_concurrent: int | None = None
     socket_timeout: float = DEFAULT_SOCKET_TIMEOUT
     sse_keepalive_seconds: float = DEFAULT_SSE_KEEPALIVE_SECONDS
     default_plane: str = "worker"  # worker | room | subagent (subagent needs allow_codex_credits)
@@ -1526,7 +1528,7 @@ def create_http_server(
         config=config,
         limiter=SlidingWindowLimiter(limit=config.rate_limit_per_min),
         preauth_limiter=SlidingWindowLimiter(limit=max(config.rate_limit_per_min * 2, 60)),
-        concurrency_sem=threading.BoundedSemaphore(max(1, config.max_concurrent)),
+        concurrency_sem=threading.BoundedSemaphore(1),  # Replaced below, when the pool is known.
         allowed_host_set=frozenset(allowed_hosts),
         bridge=WorkerBridge(
             config.worker_pool_factory or default_pool_factory(config),
@@ -1567,8 +1569,14 @@ def create_http_server(
             raise ProfileIsolationError("This Dot pool does not authorize the managed gateway token.")
         pool_config = replace(pool_config, principals=pool_config.principals | {config.principals[0].principal_id})
 
+    # --pool-slots allows this many requests at once for each member. The gateway needs places for all of them.
+    places = config.max_concurrent
+    if places is None:
+        places = max(DEFAULT_MAX_CONCURRENT, config.pool_slots * len(pool_config.members) if pool_config else 0)
+    places = max(1, places)
+    state.concurrency_sem = threading.BoundedSemaphore(places)
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
-    generation_slots = threading.BoundedSemaphore(max(1, config.max_concurrent) + 8)
+    generation_slots = threading.BoundedSemaphore(places + 8)
 
     def record_turn(pctx, bundle, *, request_id=None, **fields):
         try:
@@ -3406,7 +3414,10 @@ def create_http_server(
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
-            if exc.code != dot_limits.WORKER and not (crossed and self._limit):
+            full = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "account" and state.dot_pool
+            if full and not (exc.fields["max"] or exc.fields["until"]):
+                return  # Closed without an end. Nobody knows how long to wait.
+            if exc.code != dot_limits.WORKER and not (crossed and self._limit) and not full:
                 return
             if not self._wait_enabled(req) or self.server.closing.is_set():
                 return
@@ -3422,7 +3433,10 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
-            if crossed:
+            if full:
+                # Every place is taken. Ask again soon, for places end at any time.
+                self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
+            if crossed or full:
                 # No member refused this request. The next free one may take it at once.
                 self._limit.tried.clear()
             self._holding = True
@@ -5676,6 +5690,7 @@ def create_http_server(
             probe=probe,
             verify_login=verify_login,
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
+            closed=lambda member: shares.closed("account", member.profile.name),
         )
 
     def test_limit(ctx):
@@ -5692,7 +5707,12 @@ def create_http_server(
             row["error_code"] = code
         state.emit_access_log(row | {"wall_ms": int((time.monotonic() - started) * 1000)})
 
-    state.limit_waits = limit_wait.LimitWaits(config.limit_wait_seconds, test_limit)
+    members = {m.profile.codex_home: m.profile.name for m in pool_config.members} if pool_config else {}
+    state.limit_waits = limit_wait.LimitWaits(
+        config.limit_wait_seconds,
+        test_limit,
+        closed=lambda home: shares.closed("account", members[home]) if home in members else None,
+    )
     server = listener or GatewayServer((config.host, config.port), GatewayHandler)
     server.RequestHandlerClass = GatewayHandler
     state.bound_port = server.server_port
