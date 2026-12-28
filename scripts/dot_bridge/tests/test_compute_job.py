@@ -1304,3 +1304,22 @@ def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
     lease.answers = [dict(JOB, state="running"), [{"job": dict(ENDED, exit_code=143, signal=15)}]]
     outcome = compute_job.setup(lease.manager, "dev", "setup.sh", b"exec sleep 90")
     assert outcome == {"state": "ended", "exit_code": 143, "signal": 15}
+
+
+@LINUX
+def test_stop_after_keeper_loss_does_not_confirm_descendants_ended(machine, lease, monkeypatch, capsys):
+    from dot_bridge.job_remote import birth
+
+    machine.sh("sleep 90 & echo $! > child; while test ! -e finish; do sleep .05; done", name="tree")
+    until(lambda: (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    meta = json.loads((machine.folder("tree") / "job.json").read_text())
+    os.kill(meta["keeper"], signal.SIGKILL)
+    (machine.home / "finish").touch()
+    until(lambda: birth(meta["pid"]) is None)
+    lost = machine("stop", name="tree")
+    assert birth(child) and not lost.get("already")
+    lease.answers = [lost, lost]
+    assert lease.job("stop", "dev", "tree")[1] == compute_job.LOST
+    assert "descendants" in capsys.readouterr().out
+    assert compute_job.tool(lease.manager, "dev", "stop", name="tree")[1] == compute_job.LOST

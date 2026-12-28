@@ -2633,7 +2633,8 @@ returns `request_used`; inspect `compute job list LEASE --json` for that ID. A r
 and can also identify an attempt interrupted before launch.
 Each run directory contains `job.json` (command, directory, process identities and start time),
 `end.json` (reserved at startup for the exit result), `log-*` (combined output, named by starting byte
-offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files stage record updates.
+offset), and a reserved `stop.pending` entry. An explicit stop removes that entry. Older jobs use a `stop`
+marker created on request. Temporary dot-prefixed files stage record updates.
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
@@ -2647,7 +2648,8 @@ For `compute up --setup FILE`, the PC stages a temporary copy and uploads the sc
 
 `dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a running job and its descendants, including processes that create a new session. When the job ends on its own,
-a detached server in a separate session stays.
+a detached server in a separate session stays. If the keeper dies, stop can report `stop_unconfirmed`
+with exit 70. Inspect the process list on the lease for surviving descendants.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait

@@ -524,8 +524,18 @@ def selected(action):
 @selected
 def stop(spec, job, found):
     meta = load(job / "job.json")
+
+    def result(found, *, already=False):
+        if found["state"] == "lost" and meta["boot"] == boot():
+            return {
+                **found,
+                "stop_unconfirmed": True,
+                "reason": "The keeper ended. Some descendants may still run. Inspect the machine's process list.",
+            }
+        return {**found, "already": True} if already else found
+
     if found["state"] != "running" and not found.get("still_runs"):
-        return {**found, "already": True}
+        return result(found, already=True)
     if meta.get("stop_reserved"):
         (job / "stop.pending").unlink(missing_ok=True)
     else:
@@ -540,7 +550,7 @@ def stop(spec, job, found):
             if not found:
                 raise Refused("another_run", "The old job record was removed.")
             if found["state"] != "running" and not found.get("still_runs"):
-                return found
+                return result(found)
             time.sleep(0.1)
     raise Refused(
         "still_runs",

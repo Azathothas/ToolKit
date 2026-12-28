@@ -150,7 +150,7 @@ def ask(manager, lease, verb, **spec):
         checked_job(answer)
     if spec.get("id") and (answer["job"] if verb == "log" else answer).get("id") != spec["id"]:
         invalid()
-    return answer, 0
+    return answer, LOST if verb == "stop" and answer.get("stop_unconfirmed") else 0
 
 
 # --- where the last reader stopped ------------------------------------------------------------------------------------
@@ -656,4 +656,4 @@ def command(manager, args, *, after_json=None):
     if code or "state" not in found or args.as_json:
         return found, code
     sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
-    return None, 0
+    return None, code
