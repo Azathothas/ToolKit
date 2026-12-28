@@ -24,6 +24,8 @@ Each worker has its own machine and its own conversation. It goes on when you en
 
 Wait in a loop: while one of your workers runs, do not end your turn. Call wait again after each worker that ended,
 and also when wait says that nothing has ended yet (exit code 75).
+start_unknown means that a start got no answer: the worker may be running. Look with status. The same command again
+finds that start and does nothing twice.
 The tool dot_bridge_machines takes the same words, if your shell cannot run the command.
 
 Your order:
