@@ -19,3 +19,18 @@ def test_setup_download_failure(tmp_path, monkeypatch, failure):
     with pytest.raises(ValidationError, match=r"download.*connection.*dot_bridge post-install"):
         post_install._provision_codex(target, post_install._CodexPlan())
     assert not target.exists()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_watch_missing_login_stops_immediately(as_json, capsys):
+    from dot_bridge.errors import AuthError
+    from dot_bridge.watch import watch_events
+
+    class SignedOut:
+        def stream_events(self, **kwargs):
+            raise AuthError("Sign in with `codex login`.")
+
+    assert watch_events(None, ws_client=SignedOut(), as_json=as_json, sleep_fn=lambda _: pytest.fail("retried")) == 1
+    output = capsys.readouterr().out
+    assert "codex login" in output
+    assert "reconnect" not in output

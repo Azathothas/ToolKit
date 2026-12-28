@@ -30,7 +30,7 @@ from typing import Any
 from websockets.exceptions import WebSocketException
 
 from .backend import DotsBackendClient
-from .errors import BridgeError, redact_text
+from .errors import AuthError, BridgeError, redact_text
 from .messages import is_message_error, normalize_message
 from .runtime_env import codex_child_env, run_subprocess_tree_safe
 from .ws import DotsWsClient, PushEvent
@@ -339,7 +339,7 @@ def watch_events(
                 )
                 sleeper(delay)
             except (WebSocketException, BridgeError, OSError, TimeoutError) as exc:
-                if reconnects >= max_reconnects:
+                if isinstance(exc, AuthError) or reconnects >= max_reconnects:
                     _write_record(
                         {"type": "watch_error", "at": _utc_now(), "error": redact_text(str(exc))},
                         f"[{_utc_now()}] watch error (giving up): {redact_text(str(exc))}",
