@@ -486,7 +486,9 @@ def condition(row):
     if reply_lost(row):
         return "unconfirmed"
     if row.get("state") != "running":
-        return "ending" if row.get("state") == "cleanup_pending" else str(row.get("state") or "unverified")
+        if row.get("state") == "cleanup_pending":
+            return "closing" if member.get("closing") else "ending"  # Its owner ends it, or its grant is over.
+        return str(row.get("state") or "unverified")
     if member.get("replaced"):
         return "replaced"
     if grant_ended(row, 0):

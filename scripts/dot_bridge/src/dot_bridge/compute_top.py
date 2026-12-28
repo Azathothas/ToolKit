@@ -20,7 +20,7 @@ COLUMNS = (
     *("NAME", "STATE", "PROCESSOR", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
     *("SEEN", "ENDS", "PROFILE"),
 )
-GONE = ("expired", "replaced", "ending")  # Nobody can act on the disk of a machine that ended.
+GONE = ("expired", "replaced", "ending", "closing")  # Nobody can act on the disk of a machine that ended.
 
 
 def homes(home):

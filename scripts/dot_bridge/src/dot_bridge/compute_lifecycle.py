@@ -1541,3 +1541,9 @@ def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
 
         ensure_for_leases(manager)  # It completes a retirement that could not end now.
     return report, code
+    """The owner ends this lease. From now on others read `closing` in list and top, and the feed says it once."""
+        told = row.get("state") != "running" and "closing" in row["compute"]
+        if not told:
+            row["compute"]["closing"] = {"at": time.time()}
+        if not told:
+            publish(manager.home, "lease.closing", alias_of(row["compute"]) or worker)
