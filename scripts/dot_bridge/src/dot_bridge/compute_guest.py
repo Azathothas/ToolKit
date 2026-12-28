@@ -103,7 +103,9 @@ def packed_kit(manager, row, kit):
     if len(packed) <= KIT_ARGUMENT_BYTES:
         return packed.decode("ascii")
     path = "/tmp/.dot-bridge-kit-" + secrets.token_hex(16)
-    manager.service.write_file(row["environment_id"], path, packed)
+    from .upload_slots import upload
+
+    upload(lambda: manager.service.write_file(row["environment_id"], path, packed))
     return f"file:{path}:{hashlib.sha256(packed).hexdigest()}"
 
 

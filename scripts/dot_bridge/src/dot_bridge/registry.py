@@ -219,6 +219,9 @@ ENVIRONMENT = {
         "usage_sources",
         "Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)",
     ),
+    "DOT_BRIDGE_UPLOADS_AT_ONCE": Environment(
+        "upload_slots", "Uploads that all programs of this user run at once on this PC, 8, valid 1..64", False
+    ),
     "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
     "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),
     "DOT_BRIDGE_WORKER_EFFORT": Environment("supervise", "Worker override before general effort", False),
@@ -540,6 +543,12 @@ FILES = {
         "Workers",
         "worker_plane",
         "Serializes fork publication and archive claims across profile homes",
+    ),
+    "~/.dot_bridge/uploads/*.lock": FileFamily(
+        "~/.dot_bridge/uploads/*.lock",
+        "Workers and cloud",
+        "upload_slots",
+        "One place each among the uploads that all programs of this user run at once",
     ),
     "D/dot_worker_limit.json": FileFamily(
         "D/dot_worker_limit.json",

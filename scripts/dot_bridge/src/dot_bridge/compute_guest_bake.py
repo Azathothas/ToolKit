@@ -315,6 +315,10 @@ def inject(service, lease, config_id):
             raise BakeFailure(message)
         return result.get("stdout")
 
+    from functools import partial
+
+    from .upload_slots import upload
+
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:
         staged = dict(contents)
@@ -334,7 +338,8 @@ def inject(service, lease, config_id):
         for name, data in staged.items():
             count = 0
             for offset in range(0, len(data), 512 * 1024):
-                service.write_file(env, f"{stage}/{name}.{count}", data[offset : offset + 512 * 1024])
+                part, target = data[offset : offset + 512 * 1024], f"{stage}/{name}.{count}"
+                upload(partial(service.write_file, env, target, part))  # A broken part goes again, not the whole file.
                 count += 1
             manifest[name] = [hashlib.sha256(data).hexdigest(), count]
         cache_program = CACHE_PROGRAM.read_text(encoding="utf8")

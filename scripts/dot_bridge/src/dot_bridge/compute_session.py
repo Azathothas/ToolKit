@@ -186,7 +186,9 @@ def guest_home(manager, row):
 
 def write_guest(manager, row, path, data):
     require_no_platform_state(path)
-    manager.service.write_file(row["environment_id"], path, data)
+    from .upload_slots import upload
+
+    upload(lambda: manager.service.write_file(row["environment_id"], path, data))
 
 
 EXEMPT = {"127.0.0.1/32", "::1/128"}

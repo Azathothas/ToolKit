@@ -353,13 +353,20 @@ class EnvService:
         stage_write(self._write, env_id, path, data, timeout)
 
     def _write(self, env_id: str, path: str, data: bytes, timeout: float) -> None:
+        from .upload_slots import upload
+
         req = {"environment_id": env_id, "path": path, "data_base64": base64.b64encode(data).decode("ascii")}
-        try:
-            self._unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
-        except AsbRpcError as exc:
-            if str(exc.rpc_code).upper() in ("7", "PERMISSION_DENIED"):
-                exc.details = {**exc.details, "write_access_lost": True}
-            raise
+
+        def send():
+            try:
+                self._unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
+            except AsbRpcError as exc:
+                if str(exc.rpc_code).upper() in ("7", "PERMISSION_DENIED"):
+                    exc.details = {**exc.details, "write_access_lost": True}
+                raise
+
+        # Whoever may write a whole file twice repeats it there, with `upload` around this call.
+        upload(send, repeat=False)
 
     def read_directory(self, env_id: str, path: str) -> list[dict[str, Any]]:
         res = self._unary(RPC_METHODS["READ_DIRECTORY"], {"environment_id": env_id, "path": path}, timeout=60.0)
