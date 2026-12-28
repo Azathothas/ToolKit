@@ -782,3 +782,9 @@ def test_machine_guide_explains_quiet_lease_recovery():
 def test_release_notes_explain_repository_work_inside_dependencies():
     text = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "node_modules" in text and "commit, stash or file of its own" in text
+
+
+def test_release_notes_explain_unchanged_grants():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    for term in ("--to-most", "lease_at_most", "lease_not_extended"):
+        assert term in text

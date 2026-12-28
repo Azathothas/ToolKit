@@ -100,6 +100,9 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Better
 
+- With `compute extend --to-most`, `lease_at_most` means the existing grant already reaches the service maximum. It exits 0.
+- If the service accepts the request without extending the grant, `lease_not_extended` exits 1.
+
 - Watch for `machine.new_disk` after a service restart. Commands that detect a replacement disk can return exit code 79. Check the lease before resuming work.
 
 - Before streaming, a worker limit returns HTTP 400 with `dot_worker_limit`. The daily limit returns HTTP 429 with `orbit_daily_limit`.
