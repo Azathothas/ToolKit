@@ -239,15 +239,20 @@ def verify(launcher, tag):
 def writer(root):
     # An OS lock on an existing file survives neither a crash nor normal process exit.
     with (root / "uv-receipt.toml").open("rb") as receipt:
-        if os.name == "nt":
-            import msvcrt
+        try:
+            if os.name == "nt":
+                import msvcrt
 
-            receipt.seek(0x40000000)
-            msvcrt.locking(receipt.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
+                receipt.seek(0x40000000)
+                msvcrt.locking(receipt.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
 
-            fcntl.flock(receipt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(receipt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            from .lock_holder import refusal
+
+            raise BlockingIOError(f"Another update of this installation runs. {refusal(receipt.name)}") from exc
         yield
 
 

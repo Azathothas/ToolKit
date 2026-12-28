@@ -197,7 +197,9 @@ def _publish_private(plan: _CodexPlan, target: Path, binary: Path | None = None)
             else:
                 atomic_replace(binary, target)
     except Timeout as exc:
-        raise ValidationError("Another installer holds the Codex lock. Retry dot_bridge post-install.") from exc
+        from .lock_holder import refusal
+
+        raise ValidationError(f"Another installer replaces the Codex CLI. {refusal(exc.lock_file)}") from exc
 
 
 def _check_private_plan(plan: _CodexPlan) -> None:

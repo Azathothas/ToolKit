@@ -237,8 +237,11 @@ class ContainerLock:
                 self._write(self.path, new)
                 return new
         except Timeout as exc:
+            from .lock_holder import refusal
+
             raise CloudEnvBusyError(
-                "Another process is taking the cloud container slot right now.", retry_after=10
+                f"Another process is taking the cloud container slot right now. {refusal(exc.lock_file)}",
+                retry_after=10,
             ) from exc
 
     def held_s(self, rec: dict[str, Any]) -> int:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import agent_spec, dot_limits, machine_workers
+from . import agent_spec, dot_limits, lock_holder, machine_workers
 from .agents import ACTIVE, MEMBER_DONE, AgentTeam, AdmissionLimit, batch_name, wait_delivery
 from .auth import load_auth_file
 from .container_lock import ContainerLock
@@ -37,7 +37,7 @@ def _admission_lock(path):
     try:
         return lock.acquire(timeout=ADMISSION_LOCK_SECONDS)
     except Timeout:
-        raise BridgeError("Worker admission is busy. Retry the same request.", code="busy") from None
+        raise BridgeError(f"Worker admission is busy. {lock_holder.refusal(path)}", code="busy") from None
 
 
 def _tag(result, profile):

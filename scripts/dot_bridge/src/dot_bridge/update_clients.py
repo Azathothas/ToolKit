@@ -397,4 +397,13 @@ def _legacy_entry(config, home, launcher, preview):
 
 
 if __name__ == "__main__":
-    print(json.dumps(repair(**json.load(sys.stdin))))
+    from filelock import Timeout
+
+    try:
+        print(json.dumps(repair(**json.load(sys.stdin))))
+    except Timeout as exc:
+        try:
+            from dot_bridge.lock_holder import refusal
+        except ImportError:  # The selected release is older.
+            raise exc from None
+        raise SystemExit(refusal(exc.lock_file)) from None

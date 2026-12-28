@@ -23,7 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import __version__, dot_limits, wire
+from filelock import Timeout
+
+from . import __version__, dot_limits, lock_holder, wire
 from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
@@ -4944,7 +4946,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
         return 0
-    except BridgeError as exc:
+    except (BridgeError, Timeout) as exc:
+        if isinstance(exc, Timeout):
+            exc = lock_holder.error(exc)
         if args.as_json and getattr(parser, "compute_request", False):
             from .compute_lifecycle import input_failure
 

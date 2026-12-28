@@ -27,7 +27,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agent_spec, machine_workers
+from filelock import Timeout
+
+from . import __version__, agent_spec, lock_holder, machine_workers
 from . import env_access as _env_limits
 from .agent_spec import is_worker_tool
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
@@ -1341,7 +1343,9 @@ class McpDispatcher:
                         text_view[group] = [_compact_text_entry(entry, group) for entry in text_view[group]]
             content = _answer_content(name, text_view) + inline
             return {"content": content, "structuredContent": structured, "isError": failed}
-        except BridgeError as exc:
+        except (BridgeError, Timeout) as exc:
+            if isinstance(exc, Timeout):
+                exc = lock_holder.error(exc, http=http_client is not None)
             # `error_code` mirrors `code` so refusals and failed turns share one field across backends.
             if (
                 name.startswith("env_")
