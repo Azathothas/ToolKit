@@ -210,6 +210,7 @@ def test_decoder_failure_and_deadline(monkeypatch):
     with pytest.raises(MediaError) as err:
         binary_part(picture("PDF"))
     assert err.value.code == "media_timeout"
+    assert "in 15 s" in str(err.value) and "Send it smaller" in str(err.value)
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 4))
     with pytest.raises(MediaError) as err:
         binary_part(picture("PDF"))

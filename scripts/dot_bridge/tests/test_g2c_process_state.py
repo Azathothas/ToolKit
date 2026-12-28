@@ -142,18 +142,33 @@ def test_analytics_stalled(tmp_path, root, monkeypatch):
     assert len(ledger.read_records()) == 1
 
 
-def test_decoder_capacity(monkeypatch):
+def test_decoders_follow_the_processors_and_the_setting(monkeypatch):
+    monkeypatch.delenv("DOT_BRIDGE_MEDIA_DECODERS", raising=False)
+    for processors, count in ((1, 2), (2, 2), (5, 5), (64, 8), (None, 2)):
+        monkeypatch.setattr(documents.os, "process_cpu_count", lambda n=processors: n)
+        assert documents.decoder_count() == count
+    for setting, count in (("1", 1), ("12", 12), ("99", 32), ("0", 2), ("many", 2)):
+        monkeypatch.setenv("DOT_BRIDGE_MEDIA_DECODERS", setting)
+        assert documents.decoder_count() == count
+
+
+@pytest.fixture
+def two_decoders(monkeypatch):
+    monkeypatch.setattr(documents, "_SLOTS", threading.BoundedSemaphore(2))
+
+
+def test_decoder_capacity(monkeypatch, two_decoders):
     monkeypatch.setattr(documents, "_TIMEOUT", 0.01)
     with documents._SLOTS, documents._SLOTS:
         with pytest.raises(BridgeError) as exc:
             documents.inspect_media(b"x", "x", convert=True)
         assert exc.value.code == "media_busy"
-        assert exc.value.details["oldest_age_s"] >= 0
+        assert exc.value.details["oldest_age_s"] >= 0 and "Retry shortly" in str(exc.value)
     monkeypatch.setattr(documents.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0, stdout=b"{}")))
     assert documents.inspect_media(b"x", "x", convert=True) == {}
 
 
-def test_twenty_workers_with_pictures_wait_for_a_decoder(monkeypatch):
+def test_twenty_workers_with_pictures_wait_for_a_decoder(monkeypatch, two_decoders):
     """Each takes 0.1 s, and two run at once. The last ones wait for almost a second, and nobody is refused."""
     runs = []
 
@@ -578,7 +593,7 @@ def test_durable_generation_fenced(tmp_path, root):
     assert json.loads(path.read_text()) == replacement
 
 
-def test_converters_stalled(tmp_path, monkeypatch):
+def test_converters_stalled(tmp_path, monkeypatch, two_decoders):
     entered = threading.Barrier(3)
     release = threading.Event()
 

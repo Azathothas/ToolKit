@@ -57,7 +57,22 @@ MAX_VIDEO_PIXELS = 1_000_000_000
 MAX_VIDEO_SECONDS = 60
 _MEMORY = 768 << 20
 _TIMEOUT = 15
-_SLOTS = threading.BoundedSemaphore(2)
+
+
+def decoder_count():
+    """One decoder for each processor, 2 to 8, or the number of the operator. Two long PDFs once held up everybody."""
+    if __name__ == "__main__":
+        return 1
+    from dot_bridge.registry import process as bridge_env
+
+    raw = (bridge_env.get("DOT_BRIDGE_MEDIA_DECODERS") or "").strip()
+    if raw.isascii() and raw.isdigit() and int(raw):
+        return min(32, int(raw))
+    return min(8, max(2, os.process_cpu_count() or 2))
+
+
+DECODERS = decoder_count()
+_SLOTS = threading.BoundedSemaphore(DECODERS)
 _DECODERS = {}
 _DECODER_LOCK = threading.Lock()
 _PENDING: dict[tuple, Future] = {}
@@ -77,6 +92,7 @@ def decoder_status():
     with _DECODER_LOCK:
         return dict(
             active=len(_DECODERS),
+            decoders=DECODERS,
             oldest_age_s=max((time.monotonic() - at for at in _DECODERS.values()), default=0),
             timeout_s=_TIMEOUT,
         )
@@ -539,8 +555,13 @@ def _run_decoder(data, mime, convert, *, batch_count=0):
     from .registry import process as bridge_env
 
     ticket = object()
-    if not _SLOTS.acquire(timeout=min(_TIMEOUT, DECODER_QUEUE_S)):
-        error = MediaError("Media decoder busy.", code="media_busy", status_code=429)
+    wait = min(_TIMEOUT, DECODER_QUEUE_S)
+    if not _SLOTS.acquire(timeout=wait):
+        error = MediaError(
+            f"All {DECODERS} attachment decoders were busy for {wait:g} s. Retry shortly.",
+            code="media_busy",
+            status_code=429,
+        )
         error.details = decoder_status()
         raise error
     try:
@@ -567,7 +588,12 @@ def _run_decoder(data, mime, convert, *, batch_count=0):
         if child.returncode == 0:
             return json.loads(child.stdout), child.stdout
     except subprocess.TimeoutExpired as exc:
-        failure = MediaError("Media decoder timed out.", code="media_timeout", status_code=413)
+        failure = MediaError(
+            f"The decoder did not finish this attachment in {_TIMEOUT} s. Send it smaller: reduce its resolution or "
+            "length, or split the document. If the gateway host is overloaded, the same request can work later.",
+            code="media_timeout",
+            status_code=413,
+        )
         if batch_count:
             return _batch_reply(exc.stdout, batch_count, failure)
         raise failure from None

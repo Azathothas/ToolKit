@@ -180,6 +180,9 @@ ENVIRONMENT = {
     "DOT_BRIDGE_LEAD_EFFORT": Environment("supervise", "Lead override before general effort", False),
     "DOT_BRIDGE_MANAGED_INSTANCE": Environment("gateway, http_server", "Internal child identity", False),
     "DOT_BRIDGE_MAX_CONCURRENT": Environment("delegate", "Active delegation cap, 8, clamp 1..32", False),
+    "DOT_BRIDGE_MEDIA_DECODERS": Environment(
+        "documents", "Attachment decoders at once, one per processor within 2..8, valid 1..32", False
+    ),
     "DOT_BRIDGE_MODEL": Environment("analytics, asb, supervise, gateway", "Model override for these routes", False),
     "MSYSTEM": Environment("msys_paths, events", "Git Bash environment for native launcher path conversion", False),
     "DOT_BRIDGE_MSYS_ARGS": Environment(

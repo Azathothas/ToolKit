@@ -1630,7 +1630,9 @@ Server paths, URI fetches and opaque binary input are refused. Use explicit mana
 
 PNG, JPEG, WebP and static GIF allow 8192 pixels per side, 16 MP each and 64 MP total.
 
-Two isolated decoder slots allow 15 seconds and 768 MiB per process. An attachment waits up to 10 seconds for one.
+The gateway runs one isolated decoder per processor, from 2 to 8. Set `DOT_BRIDGE_MEDIA_DECODERS` for another number.
+Each decoder has 15 seconds and 768 MiB. An attachment waits up to 10 seconds for one.
+For HTTP 413 `media_timeout`, reduce the resolution or length, or split the document.
 
 Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
 proxy or credentials.

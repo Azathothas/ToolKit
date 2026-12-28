@@ -824,6 +824,7 @@ def test_verified_image_cache_is_scoped(tmp_path, monkeypatch):
     try:
         parse([image], files=first)
         monkeypatch.setattr(documents, "_TIMEOUT", 0.01)
+        monkeypatch.setattr(documents, "_SLOTS", threading.BoundedSemaphore(2))
         with documents._SLOTS, documents._SLOTS:
             parse([image], files=first)
             with pytest.raises(media.MediaError) as error:
