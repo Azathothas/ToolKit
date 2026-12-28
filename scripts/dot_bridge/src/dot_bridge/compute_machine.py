@@ -75,6 +75,7 @@ try:
 except OSError: portal=False
 grows=os.access("/usr/lib/podos/vm-seed",os.X_OK) and any(Path("/sys/class/block").glob("ubd*/rescan"))
 boot=(words("/proc/sys/kernel/random/boot_id") or [""])[0]
+chip=(re.findall(r"^model name[ \\t]*: (.+)$",text("/proc/cpuinfo"),re.M) or [""])[0]
 jobs={}
 for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
     try:
@@ -94,7 +95,7 @@ print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*dis
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=boot,grows=grows,jobs=jobs)))
+    boot=boot,grows=grows,jobs=jobs,cpu_model=chip)))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
@@ -114,6 +115,16 @@ def number(value, least=0):
     if not least <= (found := int(value)) <= MOST:
         raise ValueError("senseless number")
     return found
+
+
+def chip(model):
+    """`EPYC 9V74` of "AMD EPYC 9V74 80-Core Processor", `Xeon 8573C` of "Intel(R) Xeon(R) Platinum 8573C"."""
+    if not isinstance(model, str) or not model.strip():
+        return None
+    words = re.sub(r"\((?:R|TM)\)|@.*", " ", model, flags=re.I).split()
+    plain = {"amd", "intel", "cpu", "processor", "platinum", "gold", "silver", "bronze"}
+    kept = [w for w in words if w.casefold() not in plain and not re.fullmatch(r"\d+-core", w, re.I)]
+    return " ".join(kept)[:24] or model.strip()[:24]
 
 
 def told_jobs(said):
@@ -154,6 +165,9 @@ def look(manager, row, *, read_only=False):
     facts.update({name: number(seen[name]) for name in COUNTS if seen.get(name) is not None})
     room = reply.get("room") or {}
     facts.update({name: number(room[name]) for name in ROOM if name in room})
+    # The kernel of a guest names itself as its processor. The container below names the real one.
+    if model := printable(str((room if guest else seen).get("cpu_model") or "")[:80]).strip():
+        facts["cpu_model"] = model
     if seen.get("load"):
         one, five = seen["load"]
         facts["load"] = [number(100 * value) / 100 for value in (one, five)]
@@ -277,6 +291,8 @@ def report(member, now):
     known = {
         "load": facts.get("load"),
         "cpu_percent": facts.get("cpu_percent"),
+        "cpu_model": facts.get("cpu_model"),
+        "cpu_type": chip(facts.get("cpu_model")),
         "memory_used_percent": None if used is None else percent(used, facts["memory_bytes"], up=1),
         "memory_largest": facts.get("memory_largest"),
         "disk_free_bytes": free,
@@ -486,7 +502,7 @@ def condition(row):
 
 # --- compute list in a terminal -------------------------------------------------------------------------------
 
-COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
+COLUMNS = ("NAME", "STATE", "SIZE", "PROCESSOR", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
 
 
 def amount(count):
@@ -591,6 +607,7 @@ def table(report):
         lines.append(f"{others} other entries (environments, slots, configurations, workers): compute list --json")
     return "\n".join(lines)
 
+        seen.get("cpu_type") or dash,
 
 def wants_table(args):
     """A person at a terminal reads a table. Programs keep the JSON report, with or without --json."""

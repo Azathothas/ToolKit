@@ -911,6 +911,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
             action.add_argument(
+            action.add_argument(
+                "--cpu",
+                metavar="TEXT",
+                help="Without LEASE: choose only among machines whose processor has this text, for example 9V74.",
+            )
                 "--dir",
                 dest="machine_folder",
                 metavar="DIR",

@@ -17,7 +17,7 @@ from .compute_machine import STALE_S, amount, span
 
 SCHEMA = "compute-top/1"
 COLUMNS = (
-    *("NAME", "STATE", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
+    *("NAME", "STATE", "PROCESSOR", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
     *("SEEN", "ENDS", "PROFILE"),
 )
 GONE = ("expired", "replaced", "ending")  # Nobody can act on the disk of a machine that ended.
@@ -94,6 +94,8 @@ def machine(home, profile, handle, row, now):
         "cpu_percent": seen.get("cpu_percent"),
         "load_1m": load[0],
         "load_5m": load[1],
+        "cpu_model": seen.get("cpu_model"),
+        "cpu_type": seen.get("cpu_type"),
         "memory_bytes": seen.get("memory_bytes"),
         "memory_used_percent": seen.get("memory_used_percent"),
         "disk_bytes": seen.get("disk_bytes"),
@@ -181,6 +183,7 @@ def cells(row):
         share("cpu_percent"),
         dash if row["load_1m"] is None else f"{row['load_1m']:.1f}/{row['cpus']}{mark}",
         share("memory_used_percent", "memory_bytes", 2**30),  # As in the size of a machine: 4v24g53d.
+        row["cpu_type"] or dash,
         share("disk_used_percent", "disk_bytes"),
         dash if row["processes"] is None else f"{row['processes']}{mark}",
         dash if None in net else " / ".join(amount(count).replace(" ", "") for count in net),

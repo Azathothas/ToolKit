@@ -25,14 +25,19 @@ def manager_for(home, args):
         yield Environments(home, backend, asb)
 
 
+def has_cpu(model, wanted):
+    return not wanted or (isinstance(model, str) and wanted.casefold() in model.casefold())
+
+
 @contextmanager
-def placement(manager, *, worker=False, light=False):
+def placement(manager, *, worker=False, light=False, cpu=None):
     # Hold until the start is visible to the next CLI process, across both types of work.
     with FileLock(machines.folder(manager.home) / "placement.lock"):
-        yield choose(manager, worker, light)
+        yield choose(manager, worker, light=light, cpu=cpu)
 
 
-def choose(manager, worker, light=False):
+def choose(manager, worker, light=False, cpu=None):
+    """`cpu`: only a machine whose processor has this text in its name, such as 9V74 or EPYC."""
     from time import time
 
     registered = machines.load(manager.home)
@@ -60,6 +65,7 @@ def choose(manager, worker, light=False):
                     or other_build(row)
                     or compute_machine.condition(row) != "running"
                     or row["compute"].get("quiet_until", 0) > time()
+                    or not has_cpu((row["compute"].get("machine") or {}).get("cpu_model"), cpu)
                 ):
                     return None
                 found, code = compute_job.ask(manager, handle, "list")
@@ -70,7 +76,7 @@ def choose(manager, worker, light=False):
                 load = (facts.get("load") or [None])[0]
             else:
                 facts = machines.call(manager.home, name, "check")
-                if not facts.get("gateway") or not facts.get("client"):
+                if not facts.get("gateway") or not facts.get("client") or not has_cpu(facts.get("cpu_model"), cpu):
                     return None
                 load = facts.get("load_1m")
             used = max(units.get(identity, 0), units_on(manager.home, name, ask=True) if worker else 0)
@@ -89,6 +95,10 @@ def choose(manager, worker, light=False):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         choices = [result for result in pool.map(inspect, candidates) if result]
+    if not choices and cpu:
+        raise ValidationError(
+            f"No available machine with a processor {cpu!r}. dot_bridge compute list shows the processor of each one."
+        )
     if not choices:
         raise ValidationError("No available machine for this work in the current profile.")
     return min(choices)[1]

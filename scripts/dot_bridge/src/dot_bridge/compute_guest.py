@@ -419,7 +419,9 @@ os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking
 ROOM = """
 import json
 disk,room=(root/"vm/root.ext4").stat(),os.statvfs(root)
-print(json.dumps(dict(host_free_bytes=room.f_bavail*room.f_frsize,image_bytes=disk.st_size,
+try: chip=next((l.partition(":")[2].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")),"")
+except OSError: chip=""
+print(json.dumps(dict(cpu_model=chip,host_free_bytes=room.f_bavail*room.f_frsize,image_bytes=disk.st_size,
     image_used_bytes=disk.st_blocks*512)),flush=True)
 """
 

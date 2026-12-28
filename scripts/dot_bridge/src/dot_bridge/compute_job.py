@@ -597,7 +597,7 @@ def command(manager, args, *, after_json=None):
         if args.lease is None:
             from .work_placement import placement
 
-            with placement(manager) as choice:
+            with placement(manager, cpu=getattr(args, "cpu", None)) as choice:
                 args.lease = choice["machine"]
                 found, code = ask(manager, args.lease, "start", argv=argv, **spec)
                 found["placement"] = choice
