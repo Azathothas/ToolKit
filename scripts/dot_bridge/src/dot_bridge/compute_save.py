@@ -41,7 +41,7 @@ WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side 
 
 # The last look: what changed since save_collect read it. A program of its own, with the list that the save left there.
 RECHECK = """
-import hashlib, json, os, re, subprocess, sys
+import hashlib, json, os, re, stat, subprocess, sys
 path = sys.argv[1]
 with open(path, "rb") as source:
     raw = source.read()
@@ -73,11 +73,22 @@ for name, old in observed.items():
         pass
     changed.add(name)
 jobs = calm[2] if len(calm) > 2 else "(?!)"
-quiet = sorted(  # What was never read is no log that grew. The jobs of the bridge begin new pieces of their output.
-    name
-    for name in changed
-    if re.fullmatch(jobs, name) or observed.get(name) and (re.fullmatch(calm[0], name) or name in calm[1])
-)
+def continued_output(name):
+    old = observed.get(name)
+    job = re.fullmatch(jobs, name)
+    if not (job or old and (re.fullmatch(calm[0], name) or name in calm[1])):
+        return False
+    try:
+        st = os.lstat(name)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if old is None:
+        return bool(job)
+    return old[:3] == [st.st_dev, st.st_ino, st.st_mode] and (job or name in calm[1] or st.st_size > old[3])
+
+quiet = sorted(name for name in changed if continued_output(name))
 changed.difference_update(quiet)
 if changed:
     data = json.dumps(sorted(changed)).encode("ascii")

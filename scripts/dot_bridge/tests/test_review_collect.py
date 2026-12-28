@@ -9,6 +9,7 @@ import subprocess
 from test_compute_save import bare_clone, machine as machine
 from test_compute_draft import lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
+from test_rv_third import end as end
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Runs the Linux lease collector.")
 
@@ -53,3 +54,29 @@ def test_large_custom_bare_description(machine, tmp_path):  # noqa: F811
         row["path"] == str(target) and row["reason"] == "one-file size limit" and row["partial"]
         for row in json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]
     )
+
+
+@pytest.mark.parametrize("change", ["directory", "shorter", "same size", "other inode"])
+def test_rewritten_log_blocks_retirement(machine, end, monkeypatch, change):
+    from dot_bridge import compute_save
+
+    path = machine.work / "server.log"
+    path.write_bytes(b"original")
+    verify = compute_save.verify_repos
+
+    def meanwhile(*args):
+        if change == "directory":
+            path.unlink()
+            path.mkdir()
+            (path / "notes").write_text("new work")
+        elif change == "other inode":
+            replacement = machine.work / "replacement"
+            replacement.write_text("new content on a different inode")
+            replacement.replace(path)
+        else:
+            path.write_bytes(b"new" if change == "shorter" else b"replaced")
+        return verify(*args)
+
+    monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
+    ended, _, omissions = end()
+    assert not ended and any(name == str(path) and partial for name, _, partial in omissions)
