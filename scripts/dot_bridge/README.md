@@ -7189,12 +7189,16 @@ file and its parent directory. New guest kits begin writeback after about five s
 in a plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
-gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
-with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself.
-
-The timer keeps the
+gone, the state is `new_disk` and the event is `machine.new_disk`. A compute command that names such a machine, or that
+is about all machines, exits with 79, also if it did its part, such as `extend` and `keep`. `compute list` and
+`compute top` show it and keep their exit code. `compute proxy` ends with 77. The text begins
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
-for example with `compute save`.
+for example with `compute save`. `compute repair`, `copy`, `grow`, `guest`, `measure`, `quiet` and `unsaved` refuse there.
+
+A machine that could never store a mark has nothing to compare. If its key is gone after a restart, the text says that the
+disk may be new, the event is `machine.disk_unknown`, and `compute down` still looks for the outputs. In doubt a lease is
+renewed.
 
 The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
 minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
@@ -7274,7 +7278,7 @@ Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./s
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
-Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
+Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
 The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
 
@@ -8580,6 +8584,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/compute-fleets/{list}.json[.lock]` | `Workers and cloud` | `compute_fleet` | `One call of compute up --count: names, options and whom it gave out. The last 20 stay.` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
+| `D/compute-ssh/names.conf.lock` | `Workers and cloud` | `compute_session` | `One writer of names.conf at a time` |
 | `D/compute-ssh/{handle}.dbr/group-pair` | `Workers and cloud` | `compute_group` | `What the relay asks of those who connect to this lease of a group` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=762788fc97053442052c166fa123f3a71a9ce7e0f7a896b4855592c094b5bbc2 -->
+<!-- bridge-sha256: PinnedSha256=804f5504309113ea7c061c04e12a29a79e346f63fe8c1f66ec1253c2cdd80a50 -->
 
 # dot-bridge-operator
 
@@ -2908,6 +2908,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/compute-fleets/{list}.json[.lock]` | `Workers and cloud` | `compute_fleet` | `One call of compute up --count: names, options and whom it gave out. The last 20 stay.` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
+| `D/compute-ssh/names.conf.lock` | `Workers and cloud` | `compute_session` | `One writer of names.conf at a time` |
 | `D/compute-ssh/{handle}.dbr/group-pair` | `Workers and cloud` | `compute_group` | `What the relay asks of those who connect to this lease of a group` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
