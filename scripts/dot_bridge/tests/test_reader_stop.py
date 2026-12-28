@@ -193,3 +193,19 @@ def test_clock_jump_after_restart_does_not_expire_a_recent_reader(gateway, monke
     clock.monotonic.side_effect = lambda: time.monotonic() + 301
     h.server.state.expire_readers()
     assert h.asb.interrupts == [turn]
+
+
+@pytest.mark.parametrize("damage", [b"truncated", b"\xff"])
+def test_next_message_with_damaged_marker(gateway, damage):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    [marker] = (h.home / ".dot_bridge" / "replay" / "detached").iterdir()
+    marker.write_bytes(damage)
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    reply = next_message(h)
+    assert reply.status_code == 200, reply.text
+    assert streamed_text(reply, PATH) == "next"
+    assert h.asb.interrupts == [turn]
+    assert not marker.exists()

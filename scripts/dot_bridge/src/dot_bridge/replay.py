@@ -697,7 +697,7 @@ class Receipt:
         if previous.get("abandoned") and not self.detached() and previous.get("key"):
             marker = self.path.parent / "detached" / _digest(previous["key"])
             with suppress(OSError):
-                if marker.read_text(encoding="utf8") == self.path.stem:
+                if _marker_key(marker) in (None, self.path.stem):
                     marker.unlink()
 
     def frontier_failure(self):
@@ -1236,13 +1236,21 @@ def claim(home, key, *, expire=True):
         yield receipt
 
 
+def _marker_key(marker):
+    try:
+        key = read_shared(marker)
+    except UnicodeDecodeError:
+        return None
+    return key if re.fullmatch("[a-f0-9]{64}", key) else None
+
+
 def expire_readers(home, connect):
     """A repeat owns its receipt throughout recovery. Skip it even across processes."""
     root = home / ".dot_bridge" / "replay"
     for marker in (root / "detached").glob("*"):
         try:
-            key = marker.read_text(encoding="utf8")
-            if not re.fullmatch("[a-f0-9]{64}", key):
+            key = _marker_key(marker)
+            if not key:
                 continue
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
@@ -1265,12 +1273,23 @@ def expire_readers(home, connect):
 def detached_reader(home, binding_key):
     marker = home / ".dot_bridge" / "replay" / "detached" / _digest(binding_key)
     try:
-        key = marker.read_text(encoding="utf8")
+        key = _marker_key(marker)
     except FileNotFoundError:
         yield None
         return
-    if not re.fullmatch("[a-f0-9]{64}", key):
-        raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+    if not key:
+        # Only a damaged index warrants a scan. Never guess between turns.
+        matches = []
+        for path in _pending_paths(home):
+            try:
+                candidate = Receipt(path)
+            except BridgeError:
+                continue
+            if candidate.detached() and candidate.data.get("key") == binding_key:
+                matches.append(path.stem)
+        if len(matches) != 1:
+            raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+        key = matches[0]
     with claim(home, key, expire=False) as prior:
         yield prior if prior.detached() and prior.data["key"] == binding_key else None
 
