@@ -383,8 +383,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
         ):
             # A source that refused a changed file closes its streams before SSH
             # has necessarily delivered its exit status. Preserve that refusal.
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                processes[0].wait(3)
+            monitor.join(3)
             codes = [refused[0]["exit"] if refused else processes[0].poll()]
             codes.append(failure["exit"] if failure and "exit" in failure else processes[1].poll())
             # What broke at the source is the cause. The target only sees that its streams end.

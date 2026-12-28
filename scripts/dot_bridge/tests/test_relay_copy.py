@@ -264,6 +264,39 @@ def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which):
     assert hub.clean()
 
 
+def test_a_tls_connection_that_ends_is_a_break_and_a_wrong_certificate_is_not(monkeypatch):
+    import ssl
+
+    from dot_bridge import copy_peer
+
+    monkeypatch.setattr(copy_peer.files, "message", lambda value: None)
+    for error, code in (
+        (ssl.SSLEOFError("EOF occurred in violation of protocol"), 75),
+        (ssl.SSLError("decryption failed or bad record mac"), 75),
+        (ssl.SSLCertVerificationError("self-signed certificate"), 1),
+        (OSError("Source changed during copy"), 1),
+    ):
+        assert copy_peer.report(error) == code
+
+
+def test_the_reason_of_the_source_is_waited_for(folders, monkeypatch):  # noqa: F811
+    """The target ends first, and the thread that reads the source is slow."""
+    setup = "import sys; b=sys.stdin.buffer; b.read(int(b.readline())); b.readline(); print('{}', flush=True); b.readline(); "
+    source = setup + """print('{"error": "Source changed during copy", "exit": 1}', flush=True); sys.exit(1)"""
+    commands = [[sys.executable, "-c", script] for script in (source, setup + "sys.exit(75)")]
+
+    def loads(line):
+        if b"Source changed" in line:
+            time.sleep(1)
+        return copy_files.json.loads(line)
+
+    monkeypatch.setattr(copy, "json", SimpleNamespace(loads=loads, dumps=copy_files.json.dumps))
+    ends = [copy.Endpoint("ssh", "/a"), copy.Endpoint("ssh", "/b")]
+    with pytest.raises(copy.TransferError, match="Source changed") as caught:
+        copy.transfer(ends, commands, None, {"via": copy.RELAY, "podnet": {}}, 1)
+    assert not caught.value.retryable
+
+
 def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
     from dot_bridge import relay_copy as relay
 

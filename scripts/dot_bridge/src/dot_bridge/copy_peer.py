@@ -380,6 +380,8 @@ def endpoint(cfg):
 def report(exc):
     """The PC gets the reason on the same way as the progress and says it once. It goes to stderr if that is closed."""
     transient = isinstance(exc, (ConnectionError, EOFError, TimeoutError))
+    # TLS has its own errors for a connection that ended or was damaged on the way.
+    transient |= isinstance(exc, ssl.SSLError) and not isinstance(exc, ssl.SSLCertVerificationError)
     if type(exc).__module__.startswith("websockets."):
         from websockets.exceptions import ConnectionClosed
 
