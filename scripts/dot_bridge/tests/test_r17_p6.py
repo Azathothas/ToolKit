@@ -237,34 +237,43 @@ def test_canary_policy_stops_before_another_member(config, admission):
     assert len(calls) == 1
 
 
-def test_p12_deadline_and_release(config):
+def test_p12_deadline_and_release(config, monkeypatch):
     import threading
+    from types import SimpleNamespace
 
+    from dot_bridge import pool as pool_module
     from dot_bridge.pool import ProbeResult
 
     config = replace(config, probe=True, members=config.members[:1])
-    finished = threading.Event()
+    expired = threading.Event()
+    release = threading.Event()
+    returned = threading.Event()
+    deadline = 100.0
+    clock = SimpleNamespace(monotonic=lambda: deadline if expired.is_set() else deadline - 60, time=time.time)
+    monkeypatch.setattr(pool_module, "time", clock)
     seen = []
 
-    def slow(m, s):
-        seen.append(s)
-        try:
-            time.sleep(2)
-            return ProbeResult("completed")
-        finally:
-            finished.set()
+    def slow(member, settings):
+        seen.append(settings)
+        with pool._condition:
+            expired.set()
+            pool._condition.notify_all()
+        release.wait(30)
+        returned.set()
+        return ProbeResult("completed")
 
     pool_cases.prior_canary_failure(config)
     pool = DotPool(config, probe=slow, capacity=1)
-    start = time.monotonic()
     try:
         with pytest.raises(PoolError):
-            run(pool, request(), deadline=start + 0.1, submit=unexpected)
-        assert time.monotonic() - start < 1.5  # Long before the probe ends, also on a busy PC.
-        assert seen[0]["deadline"] == start + 0.1 and seen[0]["cancel"].is_set()
+            run(pool, request(), deadline=deadline, submit=unexpected)
+        assert not returned.is_set()
+        assert seen and seen[0]["deadline"] == deadline and seen[0]["cancel"].is_set()
         assert pool._load[config.members[0].account].running == 0
     finally:
-        assert finished.wait(10)
+        release.set()
+        with pool._condition:
+            assert pool._condition.wait_for(lambda: not pool._checks, timeout=30)
     assert not pool._store.health(config.members[0].account).success
 
 
