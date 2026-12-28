@@ -146,3 +146,18 @@ def test_first_command_offers_help(argv, capsys):
     assert "dot_bridge --help" in error
     if argv:
         assert argv[0] in error
+
+
+@pytest.mark.parametrize("words", [["exec", "proxy"], ["exec-recorder"], ["exec", "wrap"]])
+def test_recorder_restores_backup_setting(tmp_path, monkeypatch, words):
+    from dot_bridge import cli
+    from dot_bridge.install_mcp import keep_backups
+
+    monkeypatch.setattr(cli.ExecWsProxy, "serve_forever", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "run_exec_wrapper", lambda *args, **kwargs: 0)
+    token = keep_backups.set(17)
+    try:
+        assert cli.main(["--codex-home", str(tmp_path), *words]) == 0
+        assert keep_backups.get() == 17
+    finally:
+        keep_backups.reset(token)

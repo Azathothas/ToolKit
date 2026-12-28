@@ -3233,7 +3233,7 @@ def main(argv: list[str] | None = None) -> int:
     resources = vars(args)
     previous_env = {}
     restore_log = None
-    policy = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
+    backup_token = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
     try:
         from . import rpc_log
 
@@ -5068,4 +5068,4 @@ def main(argv: list[str] | None = None) -> int:
                 bridge_env.pop(key, None)
             else:
                 bridge_env.set(key, value)
-        keep_backups.reset(policy)
+        keep_backups.reset(backup_token)
