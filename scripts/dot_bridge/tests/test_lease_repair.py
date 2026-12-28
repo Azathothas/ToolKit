@@ -2005,6 +2005,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
         records=lambda **kw: rows,
         record=rows.get,
         _store=rows.__setitem__,
+        _stop_request=lambda worker: tmp_path / (worker + ".stop"),
         _check_lease=check,
         asb=SimpleNamespace(unary=unary),
     )
