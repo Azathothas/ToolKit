@@ -215,7 +215,7 @@ def repair_codex_file(home, launcher, *, apply, managed=True):
             servers[name] = new
         if changes:
             _tracked_backup(home, path)
-            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom)
+            _write_config_text(path, _verified_splice(candidate, data, text), bom=bom, original=text)
         return _done(rows, apply)
 
 

@@ -237,3 +237,37 @@ def test_install_preserves_linked_client_file(accounts, isolated_env, client):
             ctx = ProfileContext("work", home, "test")
             hosts.install_claude(ctx, "claude-code", None, "user", None, False, False, command=str(launcher))
     assert path.is_symlink() and target.read_bytes() == original
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_external_edit_survives_config_backup(accounts, monkeypatch, managed):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    path = home / "config.toml"
+    path.write_text(tomli_w.dumps({"mcp_servers": {"work": saved(launcher, homes, "0.1.20")["work"]}}))
+    backup = install_mcp._tracked_backup
+    edit = b"# newly saved by editor\r\n"
+
+    def backup_and_edit(*args):
+        copy = backup(*args)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(bytes.fromhex(sys.argv[2]))",
+                str(path),
+                edit.hex(),
+            ],
+            check=True,
+        )
+        return copy
+
+    monkeypatch.setattr(install_mcp, "_tracked_backup", backup_and_edit)
+    with pytest.raises(ValidationError, match="changed"):
+        if managed:
+            install_mcp.update_codex_config(home, command=str(launcher))
+        else:
+            client_entries.repair_codex_file(home, str(launcher), apply=True)
+    assert path.read_bytes() == edit
