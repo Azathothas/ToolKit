@@ -779,7 +779,7 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
     helper = place.folder / "helper.pid"
     program = place.folder / "ssh with a helper"
     program.write_text(
-        f"#!/bin/sh\ncase \" $*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >>'{helper}'\nsleep 60\n"
+        f"#!/bin/sh\ncase \" $*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >>'{helper}'\nexec sleep 60\n"
     )
     program.chmod(0o700)
     for number in range(6):
