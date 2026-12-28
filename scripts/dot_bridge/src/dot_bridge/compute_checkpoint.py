@@ -129,7 +129,14 @@ HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 WINDOWS_COMMAND = 32_767  # Characters of one command, with the program name and the options of ssh.
 
 
-LONG_PROGRAM = "import sys,zlib;exec(zlib.decompress(sys.stdin.buffer.read()))"
+NOT_WHOLE = "dot-bridge: the program did not arrive whole"
+LONG_PROGRAM = (
+    "import sys,zlib;d=zlib.decompressobj();s=b''\n"
+    "try:s=d.decompress(sys.stdin.buffer.read())\n"
+    "except zlib.error:pass\n"
+    f"if not d.eof:sys.exit({NOT_WHOLE!r})\n"
+    "exec(s)"
+)
 
 
 def through_ssh(argv, windows):

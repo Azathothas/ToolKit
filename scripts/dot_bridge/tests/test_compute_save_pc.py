@@ -536,7 +536,7 @@ def test_a_long_program_goes_through_the_input(windows):
 
     program = "import sys\nprint(sys.argv[1])\n# " + random.Random(1).randbytes(60_000).hex()
     command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program, "a"], windows)
-    assert len(subprocess.list2cmdline(command)) < 200 and command[4:] == ["a"]
+    assert len(subprocess.list2cmdline(command)) < 400 and command[4:] == ["a"]
     done = subprocess.run([sys.executable, *command[1:]], input=data, capture_output=True, check=True)
     assert done.stdout.split() == [b"a"] and zlib.decompress(data).decode() == program
     short = ["python3", "-IB", "-c", "print(1)"]
@@ -610,5 +610,5 @@ def test_the_program_of_the_save_has_room(pc):
     assert "os.scandir" not in look and "def check(" in look and "while queue:" in look
     program = compute_save.collector() + repr(look)
     command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program], True)
-    assert len(command[3]) < 100 and len(data) < 32 * 1024
+    assert len(command[3]) < 300 and len(data) < 32 * 1024
     assert len(program.encode()) < 100_000  # The channel of the service takes 131,071 bytes in one argument.

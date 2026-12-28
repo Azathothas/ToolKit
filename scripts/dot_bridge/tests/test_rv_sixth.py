@@ -290,14 +290,25 @@ def shell(tmp_path, argv, data, before=""):
         "",
         "echo Welcome",
         "printf 'no newline'",
-        fault("read -t 1 answer", why="X7", id="read"),
         "stty -echo",
-        fault("cat >/dev/null", why="X7", id="cat"),
     ],
 )
 def test_a_login_file_beside_the_program(tmp_path, before):
     done = shell(tmp_path, *program(), before)
     assert done.returncode == 0 and b"END" in done.stdout, done.stderr[-300:]
+
+
+@pytest.mark.parametrize("before", ["read -t 1 answer", "cat >/dev/null"])
+def test_a_login_file_that_reads_the_program(tmp_path, before):
+    """Nothing can give the bytes back. The program says it, and the save names the cause: see the next test."""
+    done = shell(tmp_path, *program(), before)
+    assert done.returncode == 1 and compute_checkpoint.NOT_WHOLE.encode() in done.stderr and b"END" not in done.stdout
+
+
+def test_the_save_names_a_login_file_that_reads_the_program(machine):
+    machine.instrument.program = f"sys.exit({compute_checkpoint.NOT_WHOLE!r})"
+    code, receipt = machine.save()
+    assert code == 1 and "~/.bashrc" in receipt["detail"] and "[ -t 0 ] || return" in receipt["detail"], receipt
 
 
 @pytest.mark.parametrize("part", [0.0, 0.5, 0.999])

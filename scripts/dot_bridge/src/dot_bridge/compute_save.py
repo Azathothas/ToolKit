@@ -24,7 +24,7 @@ from httpx import TransportError
 from .owner_only import shared
 from .guest_kit import save_collect, save_rules
 from .save_restore import by_folder, prepare_restore, sync_directory
-from .compute_checkpoint import _export_route, check_machine, read_part, run_in_target
+from .compute_checkpoint import _export_route, check_machine, NOT_WHOLE, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
 from .compute_errors import printable
@@ -643,6 +643,12 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     timeout_ms=int(seconds(deadline) * 1000),
                     output_bytes_cap=192 * 1024,
                     deadline=deadline,
+                )
+                require(
+                    NOT_WHOLE not in (response.get("stderr") or ""),
+                    "The program for the save did not arrive whole. The usual cause is a command such as read or cat in "
+                    "~/.bashrc on the machine, which reads the input of every login. Let that file return at once without "
+                    "a terminal, for example with [ -t 0 ] || return in its first line, and repeat the save.",
                 )
                 require(response.get("exit_code") == 0, "The lease could not finish collecting its work.")
                 receipt = json.loads(response["stdout"])
