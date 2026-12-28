@@ -345,6 +345,28 @@ def keep(job, meta, ready, lock):
     write_end(job, end)
 
 
+def reserve_request(root, request):
+    """Keep a receipt after job history expires. The caller holds the start lock."""
+    if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
+        raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
+    directory = root / ".requests"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    try:
+        (directory / request).touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        raise Refused(
+            "request_used",
+            f"Start request {request} was already received. Inspect the retained runs with dot_bridge compute job list --json.",
+        ) from None
+    # Persist both directory entries before the command can execute.
+    for path in (directory, root):
+        fd = os.open(path, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def start(spec):
     root, argv = folder(), spec.get("argv")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
@@ -368,6 +390,8 @@ def start(spec):
                 "invalid_name",
                 "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, underscores or hyphens.",
             )
+        if "request_id" in spec:
+            reserve_request(root, spec["request_id"])
         job = root / name
         if job.exists():
             before = state(job)

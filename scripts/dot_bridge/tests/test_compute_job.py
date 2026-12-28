@@ -1175,3 +1175,20 @@ def test_machine_report_counts_running_jobs_beyond_the_details(machine):
     facts = compute_machine.look(manager, {"compute": {}, "environment_id": "test"})
     assert len(facts["jobs"]) == 20
     assert compute_machine.report({"machine": facts}, facts["at"])["jobs_running"] == 200
+
+
+@LINUX
+def test_replayed_start_runs_once_even_after_log_pruning(machine):
+    request = dict(request_id="a" * 32, argv=["sh", "-c", "echo once >> calls"])
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: machine("start", **request), range(2)))
+    assert sum("id" in reply for reply in replies) == 1
+    assert any(reply.get("code") == "request_used" for reply in replies)
+    machine.ended("job-1")
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    for name in ("another", "third"):
+        machine.sh("true", name=name)
+        machine.ended(name)
+    assert not machine.folder("job-1").exists()
+    assert machine("start", **request)["code"] == "request_used"
+    assert (machine.home / "calls").read_text() == "once\n"
