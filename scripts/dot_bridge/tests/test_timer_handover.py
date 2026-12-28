@@ -507,9 +507,15 @@ def test_repair_commands_list_timers_and_preview_only_the_selected_pid():
     # Supply process records on every platform. PowerShell performs the real filtering and stop preview.
     command = f"""
 function Get-CimInstance($ClassName) {{
-    [pscustomobject]@{{ ProcessId=$PID; CommandLine='python -m dot_bridge.compute_maintenance home-one' }}
-    [pscustomobject]@{{ ProcessId=12; CommandLine='python -m dot_bridge.compute_maintenance home-two' }}
-    [pscustomobject]@{{ ProcessId=13; CommandLine='python unrelated-command' }}
+    [pscustomobject]@{{
+        ProcessId=$PID; CommandLine='python -m dot_bridge.compute_maintenance home-one'
+    }}
+    [pscustomobject]@{{
+        ProcessId=12; CommandLine='python -m dot_bridge.compute_maintenance home-two'
+    }}
+    [pscustomobject]@{{
+        ProcessId=13; CommandLine='python unrelated-command'
+    }}
 }}
 {docs.LIST_TIMERS}
 $timerProcessId = $PID
