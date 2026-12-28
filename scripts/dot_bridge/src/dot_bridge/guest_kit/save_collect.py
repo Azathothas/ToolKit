@@ -43,7 +43,7 @@ def safe_setting(key, value):
     if value.startswith("-") or "::" in value or re.search(r"[\x00-\x1f]", value):
         return False
     if not found:
-        return True
+        return ":" not in value.rpartition("@")[0]  # user@host:path, or a folder
     login = rest.split("/", 1)[0].rpartition("@")[0]
     if scheme.lower() in ("http", "https"):
         return not login and "?" not in rest  # A token can stand in place of the name.

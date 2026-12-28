@@ -278,6 +278,7 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
         ("remote.origin.url", "https://private-fixture@example.invalid/a.git", False),
         ("remote.origin.url", "ssh://me:private-fixture@example.invalid/a.git", False),
         ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", False),
+        ("remote.origin.url", "me:private-fixture@example.invalid:a.git", False),
         ("remote.origin.url", "ext::private-fixture", False),
         ("branch.main.remote", "https://private-fixture@example.invalid/a.git", False),
         ("core.sshcommand", "private-fixture", False),
