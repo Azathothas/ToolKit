@@ -762,3 +762,21 @@ def test_from_this_pc_to_a_host_of_the_ssh_configuration(folders, two_hosts):  #
     assert code == 0 and result["via"] == "ssh" and snapshot(dst) == snapshot(src)
     with pytest.raises(ValidationError, match="has only one"):
         two_hosts(str(src / "file"), f"copy-test:{dst / 'file'}", "--via", "relay")
+
+
+def test_relay_child_that_ignores_termination_is_reaped(monkeypatch):
+    import subprocess
+
+    from dot_bridge import relay_copy
+
+    monkeypatch.setattr(relay_copy, "CLOSE_S", 0.1)
+    link = relay_copy.Link.__new__(relay_copy.Link)
+    script = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(2)"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as link.child:
+        assert link.child.stdout.readline() == b"ready\n"
+        link.close()
+        assert link.child.returncode == -signal.SIGKILL

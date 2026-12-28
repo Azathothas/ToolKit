@@ -365,7 +365,11 @@ class Link:
             self.child.wait(CLOSE_S)
         except subprocess.TimeoutExpired:
             self.child.terminate()
-            self.child.wait()
+            try:
+                self.child.wait(CLOSE_S)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
         said = self.child.stderr.read().decode(errors="replace")
         self.child.stdout.close()
         self.child.stderr.close()
