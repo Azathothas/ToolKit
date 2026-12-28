@@ -1270,8 +1270,21 @@ class GatewayServer(BridgeHTTPServer):
             super().server_activate()
 
     def wait_for_connections(self, seconds):
-        with self._drain:
-            self._drain.wait_for(lambda: not self._connections, timeout=seconds)
+        """Finish the accepted requests. A successor gets each conversation as soon as no request uses it."""
+        end = time.monotonic() + seconds
+        while True:
+            if self.bridge is not None:
+                try:
+                    self.bridge.hand_over()
+                except (BridgeError, OSError) as exc:
+                    log.warning("conversations not handed over yet: %s", type(exc).__name__)
+            with self._drain:
+                if self._drain.wait_for(
+                    lambda: not self._connections, timeout=min(0.5, max(0, end - time.monotonic()))
+                ):
+                    return
+            if time.monotonic() >= end:
+                return
 
     def _fence(self):
         with self._drain:

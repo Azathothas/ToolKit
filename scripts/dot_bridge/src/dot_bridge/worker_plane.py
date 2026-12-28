@@ -30,7 +30,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -213,6 +213,8 @@ JANITOR_IDLE_S = 3600.0
 OPEN_WORKER_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
+# Another process can look at the lease file of a pool at the moment in which the pool locks it.
+LEASE_WAIT_S = 5.0
 JANITOR_MAX_ARCHIVES = 8
 CLOSE_CONCURRENCY = 8
 MAX_FORK_SOURCES = 3
@@ -713,6 +715,21 @@ def _same_archive(current, row):
     return bool(current) and all(
         current.get(k) == row.get(k) for k in ("status", "thread_id", "generation", "compute_owner")
     )
+
+
+class WorkerElsewhere(BridgeError):
+    """A living process on this home has the worker of this key."""
+
+    code = "busy"
+
+    def __init__(self, row):
+        # Idle: that process runs no turn on it, so the thread stands still.
+        self.idle = row.get("status") == "idle"
+        pid = row.get("owner_pid")
+        super().__init__(
+            f"This worker key is held by another live process{f' (PID {pid})' if type(pid) is int else ''}. "
+            "Retry, or stop that process if it should not run."
+        )
 
 
 class WorkerRegistry:
@@ -2518,7 +2535,9 @@ class WorkerPool:
         if diagnostics_only:
             return
         _ensure_private_dir(self.root)
-        self._lease.acquire(timeout=0)
+        # Under the lock that also covers each removal of a lease file. Nobody can remove this one as unowned.
+        with self.registry.lock:
+            self._lease.acquire(timeout=LEASE_WAIT_S)
         self.startup_reconciliation = self.reconcile()
         if janitor_interval_s is not None:
             self.start_janitor(float(janitor_interval_s))
@@ -2611,6 +2630,7 @@ class WorkerPool:
         """One bounded gc: dead owners' rows idle for JANITOR_IDLE_S (managed: JANITOR_MANAGED_IDLE_S).
         Never raises: the outcome is kept in `last_janitor` and logged."""
         try:
+            self._keep_lease()
             # reconcile also prunes archived rows past retention, so a long-lived registry stays small.
             pruned = self.reconcile()["pruned"]
             out = self.gc(
@@ -2682,9 +2702,11 @@ class WorkerPool:
             rows = self.registry.load()
             counts = self._reconcile_rows(rows)
             self.registry.save(rows)
-        for path in self.root.glob("*.owner"):
-            if len(path.stem) == 32 and path.stem != self.owner and not self._owner_alive(path.stem):
-                path.unlink(missing_ok=True)
+            for path in self.root.glob("*.owner"):
+                if len(path.stem) == 32 and path.stem != self.owner and not self._owner_alive(path.stem):
+                    # Windows keeps a file that an owner of an older release opens at this moment.
+                    with suppress(PermissionError):
+                        path.unlink(missing_ok=True)
         return counts
 
     def flush_drift(self) -> None:
@@ -2703,32 +2725,49 @@ class WorkerPool:
         # invert that order.
         return self._sessions.get(session.key) is not session
 
-    def _claim_cached(self, session, row):
-        """Under the registry lock, restore only this cached generation and thread."""
+    def _custody(self, session, row):
+        """Under the registry lock: who has the thread of this session now.
+
+        `ours`: this pool, or no row says otherwise. `free`: the process that took the row is gone.
+        `elsewhere`: a living process has it. `replaced`: the key has another thread, or the thread is archived."""
+        if row is None:
+            return "ours"
         if (
-            not row
-            or row.get("status") not in ACTIVE_STATES
-            or row.get("generation") != session.generation
+            row.get("status") not in ACTIVE_STATES
             or row.get("thread_id") != session.thread_id
+            or row.get("generation", 1) != session.generation
         ):
-            raise BridgeError("Worker binding changed.", code="not_owner")
+            return "replaced"
         owner = row.get("owner")
         if owner == self.owner:
-            return False
-        if self._released(session) or (
-            owner is not None
-            and (not isinstance(owner, str) or not re.fullmatch("[0-9a-f]{32}", owner) or self._owner_alive(owner))
-        ):
-            raise BridgeError("Worker ownership changed.", code="not_owner")
-        self._check_compute_owner(session.key_hash, row)
-        row.update(owner=self.owner, owner_pid=os.getpid())
-        return True
+            return "ours"
+        return "elsewhere" if self._owner_alive(owner) else "free"
 
-    def verify_cached_owner(self, session):
+    def _keep_custody(self, session) -> bool:
+        """Whether this pool can go on with its cached session. A row without a living owner is taken back."""
+        self._keep_lease()
         with self.registry.lock:
             rows = self.registry.load()
-            if self._claim_cached(session, rows.get(session.key_hash)):
+            row = rows.get(session.key_hash)
+            state = self._custody(session, row)
+            if state == "free":
+                self._check_compute_owner(session.key_hash, row)
+                row.update(owner=self.owner, owner_pid=os.getpid())
                 self.registry.save(rows)
+        return state in ("ours", "free")
+
+    def _keep_lease(self) -> None:
+        """Renew the lease file if somebody removed it. Releases up to 0.2.0 remove one that they saw just before
+        its owner had locked it. Without the file every other process takes the workers of this one for free."""
+        path = self.root / (self.owner + ".owner")
+        if path.exists():
+            return
+        with self._lock:
+            if self._closing or self._diagnostics_only or path.exists():
+                return
+            _log.warning("worker lease file is gone, renewed")
+            self._lease.release()
+            self._lease.acquire(timeout=LEASE_WAIT_S)
 
     def _record(
         self, session: WorkerSession, *, status: str, turn_finished: bool = False, detach: bool = False
@@ -2736,8 +2775,13 @@ class WorkerPool:
         now = _iso(self.clock())
 
         def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
-            self._claim_cached(session, row)
+            state = self._custody(session, row)
+            # A session that this pool gave away stays with whoever takes it next.
+            if row is None or not (state == "ours" or (state == "free" and not self._released(session))):
+                return row
             row.update(
+                owner=self.owner,
+                owner_pid=os.getpid(),
                 status=status,
                 last_used_at=now,
                 requested=dict(session.requested),
@@ -2755,6 +2799,28 @@ class WorkerPool:
         except (BridgeError, Timeout, OSError) as exc:
             # The in-memory session stays authoritative for this process; the row is healed on next write.
             session.confirmed.setdefault("registry_error", type(exc).__name__)
+
+    def hand_over(self, keys) -> int:
+        """Leave these sessions to the next process on this home, as `close` does. The caller proved that no
+        request uses them. One write of the registry covers all, so a successor waits only for a moment."""
+        with self._lock:
+            sessions = {}
+            for key in keys:
+                session = self._sessions.get(key)
+                # A container ends with its gateway. Its session stays until close, with the outputs that it owes.
+                if session is not None and session.environment.mode != "managed" and not session._starting_spare:
+                    sessions[session.key_hash] = self._sessions.pop(key)
+        if not sessions:
+            return 0
+        now = _iso(self.clock())
+        with self.registry.lock:
+            rows = self.registry.load()
+            for khash, session in sessions.items():
+                row = rows.get(khash)
+                if row is not None and row.get("owner") == self.owner and self._custody(session, row) == "ours":
+                    row.update(status="idle", last_used_at=now, owner=None, owner_pid=None)
+            self.registry.save(rows)
+        return len(sessions)
 
     # --- sources ---
 
@@ -4710,10 +4776,16 @@ class WorkerPool:
                     self._closing or session is not None or self._sessions.get(_spare_for.key) is not _spare_for
                 ):
                     raise BridgeError("Spare unavailable.", code="busy")
-            if session is not None:
-                self.verify_cached_owner(session)
             if session is not None and session._starting_spare:
                 raise BridgeError("This spare is reserved.", code="busy")
+            if session is not None and not self._keep_custody(session):
+                if session.busy:
+                    raise BridgeError("A turn is running on this worker.", code="busy")
+                # Another process has the key now. Its record decides from here on, as after a restart.
+                with self._lock:
+                    if self._sessions.get(key) is session:
+                        self._sessions.pop(key)
+                session = None
             if binding is not None:
                 self._check_binding(self._row(khash), binding)
             if session is None and not fresh:
@@ -4774,7 +4846,7 @@ class WorkerPool:
                     raise BridgeError("Worker cleanup in progress.", code="busy")
                 if previous and previous.get("status") in ACTIVE_STATES and previous.get("thread_id"):
                     if self._owner_alive(previous.get("owner")) and previous.get("owner") != self.owner:
-                        raise BridgeError("This worker key is held by another live process.", code="busy")
+                        raise WorkerElsewhere(previous)
                     detached = self._session_from_row(key, previous, {})
                     if self._retire(detached, detached=previous)[0] == "failed":
                         raise BridgeError("Retry worker cleanup before replacement.", code="cleanup_pending")
@@ -5259,7 +5331,7 @@ class WorkerPool:
                     self._reserved -= 1
                     return None
                 if row.get("owner") and row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
-                    raise BridgeError("This worker key is held by another live process.", code="busy")
+                    raise WorkerElsewhere(row)
                 self._check_compute_owner(khash, row)
                 row.update(owner=self.owner, owner_pid=os.getpid())
                 self.registry.save(rows)

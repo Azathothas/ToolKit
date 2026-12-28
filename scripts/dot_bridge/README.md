@@ -733,7 +733,7 @@ An expired cursor returns `validation_error` and exits 1. With `--json`, stderr 
 
 The gateway binds `127.0.0.1:18426` by default and refuses to start without a bearer token. A non-loopback `--host` starts with a warning, because the token then travels over plain HTTP.
 
-Each serving process binds its port and takes an exclusive lock on its profile home before opening worker records. Use a separate home for an independent gateway. When a cached worker still matches the recorded generation and thread, the gateway can recover it after the recorded owner exits.
+A gateway binds its port before it opens worker records. A second gateway that does not get the port changes nothing. Two gateways, also of different releases from 0.1.20 on, can use one profile home on two ports. Send each conversation to one of them. When its gateway ends, the other one goes on with the same worker. A request that finds an idle worker held by the other gateway waits 3 seconds. Then it continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 
 Tokens come from `--token-file`, `--token-sha256`, `--token` or `DOT_BRIDGE_HTTP_TOKEN`. They compare as SHA-256 digests in constant time. `PROFILE=TOKEN` pins a token to one profile.
 

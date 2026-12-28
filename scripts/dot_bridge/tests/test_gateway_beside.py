@@ -22,7 +22,7 @@ TOOL = {"type": "function", "name": "exec_command", "description": "run", "param
 class Gateway:
     def __init__(self, tree, name, root):
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (tree / "src", tree / "tests")))}
-        argv = [sys.executable, "-B", str(TESTS / "gateway_beside.py"), name, str(root)]
+        argv = [sys.executable, "-P", "-B", str(TESTS / "gateway_beside.py"), name, str(root)]
         self.errors = (root / f"{name}.err").open("w+")
         self.proc = subprocess.Popen(
             argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True

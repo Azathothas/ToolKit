@@ -3933,14 +3933,13 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
-            from .gateway import clean_stop, listener_home, listener_started, serving
+            from .gateway import clean_stop, listener_started, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
                 stack.enter_context(clean_stop())
                 listener = GatewayServer((cfg.host, cfg.port), None)
                 stack.callback(listener.socket.close)
-                stack.enter_context(listener_home(pctx.codex_home))
                 dispatcher = McpDispatcher(
                     pctx,
                     allow_direct_refresh=args.allow_direct_refresh,

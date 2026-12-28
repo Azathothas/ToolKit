@@ -128,6 +128,7 @@ MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
+HAND_OVER_WAIT_S = 3.0
 PAUSE_WAIT_S = 5.0
 # The service usually confirms a tool result within a second. Without a reply after this time, and a second more for
 # each 100 KB, the outcome is unknown. The time stays below UNCERTAIN_S, so that a repeat of the request can still
@@ -1715,9 +1716,12 @@ class BindingStore:
         found = self.get(key)
         return found if found is not None and found.scope == scope else None
 
-    def idle(self, now: float) -> list[Binding]:
+    def known(self) -> list[Binding]:
         with self._lock:
-            rows = [*self._bindings.values(), *self._evicted.values()]
+            return [*self._bindings.values(), *self._evicted.values()]
+
+    def idle(self, now: float) -> list[Binding]:
+        rows = self.known()
         return [b for b in rows if b.live_handle() is None and now - b.updated_at >= binding_ttl(b)]
 
 
@@ -2547,6 +2551,25 @@ class WorkerBridge:
             except Exception as exc:  # noqa: BLE001 - the janitor must outlive one profile's failure
                 log.warning("idle sweep failed: %s", type(exc).__name__)
         return released
+
+    def hand_over(self) -> int:
+        """Give each conversation that no request uses to the next gateway on this home, also in a tool pause."""
+        with self._lock:
+            states = list(self._states.values())
+        given = 0
+        for st in states:
+            free = [b for b in st.store.known() if b.lock.acquire(blocking=False)]
+            try:
+                for binding in free:
+                    if live := binding.live_handle():
+                        # The next gateway reads this turn from here on and sends its tool results.
+                        live._driver.detach()
+                        binding.handle, binding.calls = None, {}
+                given += st.pool.hand_over([b.worker_key or b.key for b in free])
+            finally:
+                for binding in free:
+                    binding.lock.release()
+        return given
 
     def begin_shutdown(self) -> None:
         self._janitor_stop.set()
@@ -3931,6 +3954,17 @@ class WorkerBridge:
                 raise _rebuild_limit(lost)
 
         def acquire():
+            # A gateway that ends hands its conversations over within a moment. That keeps the worker.
+            end = time.monotonic() + (0 if rebuild else HAND_OVER_WAIT_S)
+            while True:
+                try:
+                    return bind()
+                except BridgeError as exc:
+                    if not getattr(exc, "idle", False) or time.monotonic() >= end:
+                        raise
+                time.sleep(0.1)
+
+        def bind():
             return st.pool.acquire(
                 binding.worker_key or binding.key,
                 model=req.model,
@@ -3951,9 +3985,24 @@ class WorkerBridge:
                     raise
                 raise TurnLost() from exc
             except BridgeError as exc:
-                if state != "mismatch" or environment.own_tools or exc.code != "cleanup_pending":
+                taken = exc.code == "not_owner" or getattr(exc, "idle", False)
+                if (
+                    taken
+                    and state == "matched"
+                    and not had_open_turn
+                    and binding.environment == "none"
+                    and environment.mode == "none"
+                    and _whole_history(req)
+                    and binding.can_replay_answers(req.items)
+                ):
+                    # Another process keeps the worker, and no turn of it runs. The history is enough to go on.
+                    raise TurnLost() from exc
+                if state == "matched" or environment.own_tools or not (taken or exc.code == "cleanup_pending"):
                     raise
-                # The old thread waits for its cleanup. The conversation continues under another worker key.
+                if state == "new" and not taken:
+                    raise
+                # The old thread waits for its cleanup or belongs to another process. The conversation continues
+                # under another worker key.
                 binding.worker_key = "gw1:hedge:" + secrets.token_hex(16)
                 session = acquire()
         except DotWorkerLimitError as exc:
