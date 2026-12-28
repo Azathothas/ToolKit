@@ -705,3 +705,12 @@ def test_down_save_warns_about_writers_in_help_guide_and_command(box, capsys, tm
     monkeypatch.setattr("dot_bridge.compute_save.save", lambda *a, **kw: ({"state": "partial"}, 2))
     assert box.main("--save", str(tmp_path)) == 2
     assert warning in capsys.readouterr().err
+
+
+def test_small_ignored_result_in_clean_clone_needs_confirmation(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("result.txt\n")
+    (app / "result.txt").write_text("only copy")
+    found = work.look()
+    assert found["complete"]
+    assert compute_unsaved.summary(found, False)
