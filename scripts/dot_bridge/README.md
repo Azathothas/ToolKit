@@ -21,7 +21,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
-| [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| [Your first gateway](#your-first-gateway) | `dot_bridge serve --token-file client.token` |
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
@@ -84,7 +84,22 @@ See [worker failure diagnostics](#worker-failure-diagnostics).
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
-The rest of this file is the full reference, written for operators and for the agents that use these tools.
+### How is it going?
+
+Use the same profile that started the work. For the first row, ask the client to use the named tools.
+For terminal commands, substitute your own names and create a file named next.md with your follow-up.
+
+| What you started | Look | Message | Stop | Who pays |
+| --- | --- | --- | --- | --- |
+| First worker in your client | `worker_list`, then `worker_result` | `worker_send` | `worker_close` also archives the thread | Dot credits by default |
+| Fleet session | `dot_bridge fleet watch review --once` | `dot_bridge fleet send review --message next.md` | `dot_bridge fleet stop review` | Gateway account’s Dot credits |
+| Worker on a Linux machine | `dot_bridge machine status HOST` | `dot_bridge machine send HOST review next.md` | `dot_bridge machine kill HOST review` stops the turn | Gateway profile’s Dot credits by default |
+| Shell job on a lease | `dot_bridge compute job log dev check` | No chat | `dot_bridge compute job stop dev check` leaves the lease running | No model turn for the job itself |
+
+Check `dot_bridge quota` for available credit information. The list-price estimates in
+`dot_bridge usage` do not tell you how many credits were deducted.
+
+See [Exit codes](#exit-codes) for command and installer results. The rest of this file is the full reference, written for operators and for the agents that use these tools.
 <!-- bridge-docs:end people -->
 
 ## For agents
@@ -1860,6 +1875,45 @@ Each example shows a separate task. Check the returned status before continuing.
 Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.
 
 Explicit flags override saved settings. The tables name environment and profile defaults where applicable.
+
+### Exit codes
+
+Read the code with the command. `env exec` and `compute job wait` can pass through the
+program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+A timeout or a disconnected terminal does not prove that remote work stopped.
+
+| Exit | Meaning and next step |
+| --- | --- |
+| `0` | Completed or reported local information. Check for partial results and empty selections. |
+| `1` | Failed or refused. Read the reason before repeating a command. A wait can also report failed work. |
+| `2` | Check command syntax and the error. Also used for unexpected failures, truncated env read output and partial saves. |
+| `3` | Sign in again after renew-sign-in. During installation this can mean the prompt was declined. |
+| `4` | The bootstrap installer could not download or verify its prerequisite. |
+| `5` | Setup or its checks failed. Inspect the report. The installer can also refuse an installation it cannot verify. |
+| `6` | Detach is incomplete. Resolve conflicts before removing the tool. |
+| `10` | Local setup succeeded. Run the sign-in command it printed. |
+| `11` | A decision is pending. Review the plan interactively. |
+| `12` | The Windows installer found a process using the installation. Close the listed programs. |
+| `70` | The job was lost. Check its last recorded output. |
+| `75` | A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming. |
+| `77` | The lease refused the connection. Check its status. |
+| `78` | The connection helper needs a local change. Check the name, profile and prerequisites. |
+| `79` | A machine has a new disk. Check its contents before continuing. |
+| `130` | Interrupted. Some local watchers instead exit successfully on Ctrl-C. |
+| `255` | SSH can report connection failure. Check stderr because a remote command can also return this code. |
+
+These codes can also appear inside a report or diagnostic from a helper.
+The bridge can translate them into a different process exit.
+
+| Helper code | Meaning |
+| --- | --- |
+| `76` | The guest kit changed. |
+| `86` | File checksum mismatch. |
+| `87` | The file destination is a directory. |
+| `88` | The source is not a regular file. |
+| `89` | The source exceeds the transfer limit. |
+| `124` | A workspace command timed out. |
+| `127` | A required remote command was unavailable. |
 
 ### Shared controls
 
@@ -6886,6 +6940,29 @@ rotations.
 
 
 ## Run a gateway
+
+### Your first gateway
+
+After sign-in, create a private UTF-8 file named `client.token` outside the checkout.
+Put one long random bearer token from a password manager on its own line. Allow only your user to read it.
+Keep the file out of chat and version control. Use the same directory and profile in both terminals.
+
+1. Start the gateway in the first terminal. Leave it running.
+
+```sh
+dot_bridge serve --token-file client.token
+```
+
+2. Check the connection from the second terminal. Look for the tool list. This check spends no worker turn.
+
+```sh
+dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file client.token
+```
+
+The default listener is local to this computer. If port 18426 is busy, add `--port 18436` to
+`serve` and change the port in the probe URL to match. Choose a free port if both are busy.
+For a managed gateway, `dot_bridge gateway status` uses the saved port. If none is saved,
+supply its port with `--port`. Stop the foreground server with Ctrl-C in the first terminal.
 
 ### Restart a gateway without a pause
 
