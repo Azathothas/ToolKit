@@ -1470,6 +1470,14 @@ class WorkerSession:
         self.pool.registry.update(self.key_hash, mark)
         return changed
 
+    def _keeps_turn(self, turn_id) -> bool:
+        """False if the conversation of this paused turn went to another account, perhaps through another process."""
+        try:
+            row = self.pool._row(self.key_hash) or {}
+        except (BridgeError, Timeout, OSError):
+            return True
+        return not (turn_id and row.get("left_turn") == turn_id)
+
     def recover_existing(self, turn_id, answered=(), *, files: FileScope | None = None):
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
@@ -1485,6 +1493,7 @@ class WorkerSession:
                 drift_home=self.pool.home,
                 tool_resolver=self._resolve_tool,
                 tool_deadline_s=self.pool.tool_deadline_s,
+                still_ours=self._keeps_turn,
                 turn_timeout_s=self.pool.turn_timeout_s,
                 on_finish=self._on_finish,
             )
@@ -1523,6 +1532,7 @@ class WorkerSession:
             drift_home=self.pool.home,
             tool_resolver=self._resolve_tool,
             tool_deadline_s=self.pool.tool_deadline_s,
+            still_ours=self._keeps_turn,
             turn_timeout_s=self.pool.turn_timeout_s,
             on_finish=self._on_finish,
         )
@@ -2801,6 +2811,43 @@ class WorkerPool:
         except (BridgeError, Timeout, OSError) as exc:
             # The in-memory session stays authoritative for this process; the row is healed on next write.
             session.confirmed.setdefault("registry_error", type(exc).__name__)
+
+    def leave_turn(self, key: str, turn_id: str | None) -> None:
+        """End a paused turn whose tool result goes on at another account.
+
+        First the mark, which every process on this home reads before it answers an open call for the client. Then the
+        turn at the service, wherever its reader is. The worker is archived in the background: the new one must not wait.
+        """
+        from .upstream import request_deadline
+
+        khash = key_hash(key)
+
+        def mark(row):
+            return row if row is None else row | {"left_turn": turn_id}
+
+        row = self.registry.update(khash, mark) or {}
+        with self._lock:
+            session = self._sessions.get(key)
+        live = session._turn if session is not None and session.busy else None
+        try:
+            with request_deadline(time.monotonic() + 2):
+                if live is not None:
+                    live.interrupt()
+                elif row.get("thread_id"):
+                    self.asb.interrupt_turn(row["thread_id"], turn_id=turn_id)
+        except PolicyRefusal:
+            raise
+        except (BridgeError, OSError) as exc:
+            _log.warning("left turn not interrupted: %s", type(exc).__name__)
+        finally:
+            if live is not None and live.status not in TERMINAL_TURN_STATES:
+                live._driver.detach()
+
+        def archive():
+            with suppress(BridgeError, Timeout, OSError):  # Its owner or the janitor archives it later.
+                self.release(key)
+
+        threading.Thread(target=archive, name="left-worker", daemon=True).start()
 
     def hand_over(self, keys) -> int:
         """Leave these sessions to the next process on this home, as `close` does. The caller proved that no

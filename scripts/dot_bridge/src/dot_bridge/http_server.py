@@ -1632,6 +1632,10 @@ def create_http_server(
         _slot = None
         _limit: limit_wait.Wait | None = None
         _codex_member: Path | None = None  # The account whose Codex window this request uses.
+        _queue: tuple | None = (
+            None  # The accounts at which this request waits for a place, its conversation, since when.
+        )
+        _queued_at = 0.0
         _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
         _limit_request: tuple | None = None
         _refusals: hedge.RefusalHistory | None = None
@@ -2425,7 +2429,7 @@ def create_http_server(
             self._producer = False
             self._client_home = None
             self._refusals = None
-            self._limit = self._limit_request = None
+            self._limit = self._limit_request = self._queue = None
             self._holding = self._message_started = False
             self._opened = None
             self._body_consumed = False
@@ -3424,6 +3428,19 @@ def create_http_server(
         def _wait_enabled(self, req):
             return bool(config.limit_wait_seconds and req.stream and self.headers.get("X-Dot-Bridge-Limit-Wait") != "0")
 
+        def _stay_in_queue(self):
+            """Keep the turn of this request among all that wait for a place, over all gateways of this home."""
+            if self._queue:
+                self._queued_at = time.monotonic()
+                with suppress(BridgeError):  # Without the file it still asks again, only without its rank.
+                    shares.wait(*self._queue)
+
+        def _leave_queue(self):
+            queue, self._queue = self._queue, None
+            if queue:
+                with suppress(BridgeError):
+                    shares.stop_waiting(queue[1])
+
         def _codex_route(self):
             return self._router is not None and self._router is state.codex_pool
 
@@ -3472,9 +3489,13 @@ def create_http_server(
                     ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
                 )
                 self._limit = wait
+            self._leave_queue()
             if full:
                 # Every place is taken. Ask again soon, for places end at any time.
                 self._limit.not_before = time.monotonic() + min(exc.retry_after, SHARE_WAIT_S)
+                if exc.conversation:
+                    self._queue = ([("account", name) for name in exc.accounts], exc.conversation, self._limit.started)
+                    self._stay_in_queue()
             if crossed or full:
                 # No member refused this request. The next free one may take it at once.
                 self._limit.tried.clear()
@@ -3515,10 +3536,16 @@ def create_http_server(
                             outcome = "over" if wait.over() else "go"
                     if time.monotonic() - self._last_frame >= interval:
                         beat()
+                    if self._queue and time.monotonic() - self._queued_at >= gateway_share.BEAT:
+                        self._stay_in_queue()
             except OSError:
                 outcome = "client_disconnected"
             finally:
                 state.limit_waits.leave(wait)
+                if outcome == "go":
+                    self._stay_in_queue()  # Until it asks for the place, which is the next thing it does.
+                else:
+                    self._leave_queue()
                 wait.waited += time.monotonic() - began
             if outcome == "go":
                 wait.attempts += 1
@@ -4277,9 +4304,19 @@ def create_http_server(
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
                     shares.admit(subjects, conversation)
 
+                def leave(attempt, conversation):
+                    ctx = attempt.member.profile
+                    bundle = dispatcher._get_clients(ctx)
+                    attempt.request.account_scope = _account_id(bundle, attempt.member)
+                    attempt.member.verify_account(attempt.request.account_scope)
+                    state.bridge.leave_paused(ctx, bundle, attempt.request, attempt.principal_id)
+                    if not codex:  # The other number counts over all accounts, and the conversation keeps its place.
+                        shares.leave(("account", ctx.name), conversation)
+
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
+                    leave=leave,
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,

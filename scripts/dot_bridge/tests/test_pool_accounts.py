@@ -119,6 +119,130 @@ def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeyp
     assert [s for s in served if s[1] == "turn"] == [("a", "turn", False), ("b", "turn", False)]
 
 
+@pytest.mark.parametrize("reader", ["here", "in another process", "in another process, no interrupt"])
+def test_the_old_turn_ends_when_its_tool_result_moves(h, clock, monkeypatch, tmp_path, reader):  # noqa: F811
+    """Its timer went on. The first worker was told that the call had timed out, although it had succeeded."""
+    clock.return_value = now = time.time()
+    h.tool_deadline_s = 3
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    shares, answer = Shares(h.home), h.asb.script
+
+    def script(thread, turn, text):
+        events = answer(thread, turn, text)
+        if served[-1] != ("a", "turn", False):
+            return events
+        return [tool_req(thread, turn, f"r-{turn}", "exec", {"input": EXEC_INPUT}, ns="local__functions")]
+
+    h.asb.script = script
+    shares.set("account", "b", 0, None)
+    call = completed(h.post(PATH, CAP["body"], person(1)))["output"][-1]
+    pool, old = next((p, s) for p in h.pools for s in p._sessions.values() if s.awaiting_tools)
+    thread, driver = old.thread_id, old._turn._driver
+    if reader != "here":
+        # Another gateway of this home reads the turn. This one knows only the records on the disk.
+        pool._sessions.clear()
+        for state in h.server.state.bridge._states.values():
+            state.store._bindings.clear()
+    if reader.endswith("no interrupt"):
+        monkeypatch.setattr(h.asb, "interrupt_turn", Mock(side_effect=OSError("offline")))
+    limited["a"] = True
+    a = tmp_path / "a"
+    dot_limits._record(a, dot_limits.WORKER, dot_limits.scope(a), now, source="worker")
+    shares.remove("account", "b")
+    shares.set("account", "a", 1, None)
+    with clients(h, 2) as executor:
+        twice = [
+            executor.submit(h.post, PATH, follow_up(CAP["body"], call, "unique-result"), person(1)) for _ in range(2)
+        ]
+        assert [completed(r.result(15))["output_text"] for r in twice] == ["DONE", "DONE"]
+    assert [s[:2] for s in served] == [("a", "turn"), ("b", "turn")]
+    assert sum("unique-result" in str(message["text"]) for message in h.asb.added) == 1
+    if reader != "in another process, no interrupt":
+        assert driver.status == "interrupted" or until(lambda: driver.status == "interrupted")
+    time.sleep(3.5)  # The deadline of the call is over now.
+    assert not h.asb.responses, "the first worker got a second answer to its call"
+    assert driver.status in ("interrupted", "failed")
+    if reader == "here":
+        until(lambda: thread in h.asb.archived)
+        assert thread not in {s.thread_id for p in h.pools for s in p._sessions.values()}
+    # The place of the conversation at the first account is free.
+    shares.admit([("account", "a")], "somebody else")
+
+
+def test_who_waits_longest_gets_the_next_place(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    """A waiting request lost three places in a row to clients that came later."""
+    from dot_bridge import gateway_share
+
+    clock.return_value = time.time()
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=clock))
+    monkeypatch.setattr("dot_bridge.http_server.SHARE_WAIT_S", 0.4)
+    _, served = pooled(h, monkeypatch, tmp_path)
+    shares, order = Shares(h.home), []
+    shares.set("account", "a", 0, None)
+    shares.set("account", "b", 1, None)
+    assert completed(h.post(PATH, CAP["body"], person(1)))["output_text"] == "DONE"
+
+    def ask(number):
+        reply = completed(h.post(PATH, CAP["body"], person(number)))
+        order.append(number)
+        return reply["output_text"]
+
+    with clients(h, 4) as executor:
+        replies = [executor.submit(ask, 2)]
+        until(lambda: waits(h).get("waiting") == 1)
+        for number in (3, 4, 5):
+            clock.return_value += gateway_share.ACTIVE + 1  # One place opens, and at this moment a new client comes.
+            replies.append(executor.submit(ask, number))
+            until(lambda count=number - 2: len(order) == count, 12)
+            until(lambda: waits(h).get("waiting") == 1)
+        clock.return_value += gateway_share.ACTIVE + 1
+        assert [r.result(15) for r in replies] == ["DONE"] * 4
+    assert order == [2, 3, 4, 5]
+
+
+def test_a_client_that_left_holds_nobody_up(h, clock, monkeypatch, tmp_path):  # noqa: F811
+    import httpx
+    from provider_harness import TOKEN
+
+    clock.return_value = time.time()
+    pooled(h, monkeypatch, tmp_path)
+    shares = Shares(h.home)
+    shares.set("account", "a", 0, None)
+    shares.set("account", "b", 1, None)
+    assert completed(h.post(PATH, CAP["body"], person(1)))["output_text"] == "DONE"
+    headers = {"Authorization": f"Bearer {TOKEN}", **person(2)}
+    with httpx.stream("POST", h.base + PATH, json=CAP["body"], headers=headers, timeout=10) as reply:
+        next(reply.iter_lines())
+        until(lambda: waits(h).get("waiting") == 1)
+    until(lambda: not waits(h))
+    shares.set("account", "b", 2, None)
+    began = time.monotonic()
+    assert completed(h.post(PATH, CAP["body"], person(3)))["output_text"] == "DONE"
+    assert time.monotonic() - began < 5
+
+
+def test_the_order_holds_over_two_gateways_of_one_home(tmp_path, monkeypatch):
+    """During a restart the old process still holds its waiting requests."""
+    from dot_bridge import gateway_share
+
+    old, new, place = Shares(tmp_path), Shares(tmp_path), ("account", "a")
+    old.set(*place, 1, None)
+    old.wait([place], "first", 10.0)
+    new.wait([place], "second", 20.0)
+    for late in ("second", "third"):
+        with pytest.raises(gateway_share.ShareLimit) as refused:
+            new.admit([place], late)
+        assert refused.value.retry_after <= gateway_share.SILENT
+    old.admit([place], "first")
+    new.leave(place, "first")
+    with pytest.raises(gateway_share.ShareLimit):
+        old.admit([place], "third")
+    # A process that ended gives no sign of life any more.
+    now = gateway_share.monotonic()
+    monkeypatch.setattr(gateway_share, "monotonic", lambda: now + gateway_share.SILENT + 1)
+    old.admit([place], "third")
+
+
 def test_the_gateway_has_a_place_for_each_slot(h, clock, monkeypatch, tmp_path):  # noqa: F811
     h.config["pool_slots"] = 20
     pooled(h, monkeypatch, tmp_path)

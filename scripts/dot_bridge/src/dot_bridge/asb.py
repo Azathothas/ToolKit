@@ -3798,6 +3798,7 @@ class AsbTurnDriver:
         drift_home: Path | None = None,
         tool_resolver: ToolResolver | None = None,
         tool_deadline_s: float = DEFAULT_TOOL_DEADLINE_S,
+        still_ours: Callable[[str | None], bool] | None = None,
         turn_timeout_s: float | None = None,
         idle_timeout_s: float | None = None,
         attach_timeout_s: float = 300.0,
@@ -3819,6 +3820,8 @@ class AsbTurnDriver:
         self.thread_id = thread_id
         self.turn_id: str | None = None
         self.tool_deadline_s = float(tool_deadline_s)
+        # Another process can take the conversation of this turn away. Asked only when a tool call runs out of time.
+        self.still_ours = still_ours
         if turn_timeout_s is None:
             # The client's setting (serve --worker-turn-timeout), else the default.
             client_cap = getattr(asb, "turn_timeout_s", None)
@@ -4565,6 +4568,10 @@ class AsbTurnDriver:
                 if now >= deadline and request_id not in self._submitting:
                     self._submitting.add(request_id)
                     expired.append(request_id)
+        if expired and self.still_ours and not self.still_ours(self.turn_id):
+            # The result went on elsewhere. A failure from here would be a second answer to the same call.
+            self.detach()
+            return
         for request_id in expired:
             try:
                 self.asb.respond_server_request(

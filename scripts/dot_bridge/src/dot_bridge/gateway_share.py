@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 import time
+from time import monotonic
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
@@ -13,6 +14,9 @@ from .errors import BridgeError, ValidationError
 ACTIVE = 180
 RETURN = 900
 REST = 60
+# A request that waits for a place gives a sign of life this often. Without one it holds nobody up any more.
+BEAT = 3
+SILENT = 10
 CODEX = ("codex", "all")  # The conversations on Codex credits, over all accounts of a pool.
 
 
@@ -38,6 +42,9 @@ def valid_name(name):
 
 class ShareLimit(BridgeError):
     code = "gateway_share_limit"
+    # In a pool: every account at which the conversation waits for a place.
+    accounts = frozenset()
+    conversation = ""
 
     def __init__(self, kind, name, maximum, until, retry_at, now):
         self.kind = kind
@@ -91,6 +98,11 @@ class Shares:
                     "CREATE TABLE IF NOT EXISTS visits (kind TEXT, name TEXT, conversation TEXT, seen REAL, PRIMARY KEY(kind,name,conversation))"
                 )
                 db.execute("CREATE INDEX IF NOT EXISTS visits_seen ON visits(seen)")
+                # The clock of the computer, which all its processes share and nobody sets back.
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS queue (kind TEXT, name TEXT, conversation TEXT, since REAL, beat REAL, "
+                    "PRIMARY KEY(kind,name,conversation))"
+                )
                 yield db
         except (OSError, sqlite3.Error) as exc:
             raise BridgeError("Cannot read or update gateway conversation shares.") from exc
@@ -121,6 +133,36 @@ class Shares:
                 (kind, name, now),
             ).fetchone()
         return ShareLimit(kind, name, 0, row[0], row[0] or now + 60, now) if row else None
+
+    def wait(self, subjects, conversation, since):
+        """This conversation waits for a place at one of these. Repeat it as a sign of life."""
+        now = monotonic()
+        with self.transaction() as db:
+            db.execute(
+                "DELETE FROM queue WHERE conversation=? OR beat<? OR beat>?", (conversation, now - SILENT, now + 1)
+            )
+            for subject in subjects:
+                db.execute("INSERT OR REPLACE INTO queue VALUES(?,?,?,?,?)", (*subject, conversation, since, now))
+
+    def stop_waiting(self, conversation):
+        with self.transaction() as db:
+            db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
+
+    @staticmethod
+    def _ahead(db, subject, conversation):
+        """How many conversations have waited longer than this one for a place there, and still do."""
+        now = monotonic()
+        rows = db.execute(
+            "SELECT conversation,since FROM queue WHERE kind=? AND name=? AND beat>=? AND beat<=?",
+            (*subject, now - SILENT, now + 1),
+        ).fetchall()
+        mine = next((since for name, since in rows if name == conversation), math.inf)
+        return sum(since < mine for name, since in rows if name != conversation)
+
+    def leave(self, subject, conversation):
+        """The conversation goes on somewhere else, so its place here is free at once."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation))
 
     def rest(self, subject, conversation):
         """Its turn ended and no command of it runs. Give its place away after a minute without a next message."""
@@ -160,13 +202,19 @@ class Shares:
                             "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
                             (*subject, now - held),
                         ).fetchall()
-                        if maximum == 0 or len(active) >= maximum:
-                            retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
-                            if tuple(subject) == CODEX:
+                        # A free place belongs to those who have waited longer, also in another process.
+                        ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
+                        if maximum == 0 or len(active) + ahead >= maximum:
+                            if len(active) >= maximum:
+                                retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
+                            else:
+                                retry = now + SILENT
+                            if capped:
                                 # A place can be free long before its last possible moment. Clients wait as told.
                                 retry = min(retry, now + REST)
                             raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
                     db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
+                    db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
 
 
 def command(home, args):

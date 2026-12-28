@@ -3175,6 +3175,27 @@ class WorkerBridge:
             )
             receipt.recovery = "isolated_rebuild"
 
+    def leave_paused(self, pctx, bundle, req, principal_id):
+        """End the paused turn of a conversation that goes on at another account with its tool result.
+
+        It can run again without harm. After it, nothing here or in another process answers the open call."""
+        owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
+        key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
+        st = self.state(pctx, bundle)
+        binding = st.store.get(key)
+        if binding is None or binding.scope != binding_scope(owner, req.agent_name, req.lane):
+            return
+        if not binding.lock.acquire(timeout=replay.PRIOR_WAIT_S):
+            raise _conflict("The conversation still ends its last request. Retry shortly.", "prior_request_open")
+        try:
+            live = binding.live_handle()
+            turn_id = live.turn_id if live else binding.paused.get("turn_id")
+            st.pool.leave_turn(binding.worker_key or binding.key, turn_id)
+            binding.handle, binding.calls, binding.paused = None, {}, {}
+            st.store.forget(binding)
+        finally:
+            binding.lock.release()
+
     def _drop_turn(self, st, binding, *, over, prior=None, thread=None):
         """Stop the old turn as far as possible and forget it. The next request starts from its history.
 

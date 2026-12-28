@@ -78,6 +78,14 @@ def check_pool_request(headers: Mapping, body: Mapping, *, plane: str = "worker"
         raise ProfileIsolationError("Dot pools cannot override the authorized worker route.")
 
 
+def _all_full(refusals: Sequence[ShareLimit], conversation: str) -> ShareLimit:
+    """The refusal that ends first, with all accounts at which this conversation now waits for a place."""
+    first = min(refusals, key=ShareLimit.next_opening)
+    first.accounts = {name for exc in refusals for name in (exc.accounts or {exc.fields["account"]})}
+    first.conversation = conversation
+    return first
+
+
 class _Restart(PoolError):
     """Nothing of the original turn can still run. `how`: see `closed_turn`."""
 
@@ -581,7 +589,7 @@ class DotPool:
                 return
             left = end - time.monotonic()
             if share_refusals and (not remaining or left <= 0):
-                raise min(share_refusals, key=ShareLimit.next_opening)
+                raise _all_full(share_refusals, "")
             if left <= 0 or not candidates:
                 if delays and len(delays) == len(candidates):
                     raise PoolError("pool_limited", status_code=429, retry_after=min(delays))
@@ -624,6 +632,7 @@ class DotPool:
         dropped: bool = False,
         refusal_history=None,
         admit_member=None,
+        leave: Callable[[Attempt, str], None] | None = None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -790,7 +799,11 @@ class DotPool:
                         and any(m.account != owner and self._open_now(m) for m in self.config.members)
                     ):
                         # Its turn waits for this tool result, and the account takes none for hours. The history holds
-                        # the call and the result, so another account goes on with them.
+                        # the call and the result, so another account goes on with them. The old turn ends first: its
+                        # timer would answer the same call with a failure. A repeat finds nothing left to end.
+                        if leave:
+                            old = Intent(owner, route.binding, "", "", False, False, False)
+                            leave(_attempt(current, req, seed, old), digest(conv.scope, conv.key))
                         raise _Restart(None, "dropped")
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     if testable and (refusal := self._closed_member(current)):
@@ -864,7 +877,7 @@ class DotPool:
                     if not ready and limited:
                         raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if not ready and shut:
-                        raise min(shut, key=ShareLimit.next_opening)
+                        raise _all_full(shut, digest(conv.scope, conv.key))
                     if limited:
                         failover = True
                     if not ready and (
@@ -885,8 +898,10 @@ class DotPool:
                     )
                     member = place.__enter__()
                 except ShareLimit as exc:
-                    if exc.kind != "account" or owner in ("", *skipped) or not can_move or not _portable(req):
+                    if exc.kind != "account":
                         raise
+                    if owner in ("", *skipped) or not can_move or not _portable(req):
+                        raise _all_full([*shut, exc], digest(conv.scope, conv.key)) from None
                     # Its place went to another conversation, or the operator closed the account.
                     shut.append(exc)
                     skipped.add(owner)
