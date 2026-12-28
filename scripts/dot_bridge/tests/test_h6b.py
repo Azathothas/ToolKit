@@ -127,6 +127,40 @@ def test_selected_release_starts_the_scheduled_gateway(layout, monkeypatch, acti
         assert not calls
 
 
+@pytest.mark.parametrize("words", [["later", "update"], ["gateway", "later", "autostart"]])
+def test_a_command_of_a_later_release_reaches_it(layout, monkeypatch, capsys, words):
+    """0.1.15 parsed each line with the word update itself, so it refused `configuration update` of 0.2.0."""
+    root, bins = layout
+    versions = root / release_layout.VERSIONS
+    tag = "dot-bridge-v9.0.0"
+    (versions / tag).mkdir(parents=True)
+    (versions / tag / "lease").touch()
+    updater.point(versions, tag)
+    monkeypatch.setattr(sys, "prefix", str(root))
+    monkeypatch.setattr(sys, "argv", ["dot_bridge", *words])
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _: bins / "dot_bridge.exe")
+    monkeypatch.setattr(subprocess, "call", lambda cmd: 7 if list(cmd)[-len(words) :] == words else 1)
+    with pytest.raises(SystemExit) as code:
+        release_layout.forward("dot_bridge")
+    assert code.value.code == 7 and not capsys.readouterr().err
+
+
+def test_an_old_first_installation_is_named_with_its_command(layout, monkeypatch):
+    root, _ = layout
+    new = "dot-bridge-v0.2.1"
+    assert updater.old_base("dot-bridge-v0.2.0", new) is None
+    assert updater.old_base("dot-bridge-v0.1.15", "dot-bridge-v0.1.20") is None
+    row = updater.old_base("dot-bridge-v0.1.15", new)
+    assert "configuration update" in row["problem"] and new in row["command"]
+    site = root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.13/site-packages")
+    (site / "dot_bridge-0.1.15.dist-info").mkdir(parents=True)
+    monkeypatch.setattr(updater, "__version__", "0.2.1")
+    monkeypatch.setattr(sys, "prefix", str(root))
+    assert updater.old_base_advice() is None
+    monkeypatch.setattr(sys, "prefix", str(root / release_layout.VERSIONS / new / "tools/dot-bridge"))
+    assert row["command"] in updater.old_base_advice()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows bootstrap receipt fixture")
 def test_old_config_writer_sees_public_identity(layout, tmp_path, monkeypatch):
     root, bins = layout

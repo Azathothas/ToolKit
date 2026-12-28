@@ -135,6 +135,15 @@ def test_current_folder_wrapper(update, tmp_path, monkeypatch):
     assert Path(updater.path_launcher()).resolve() == launcher.resolve()
 
 
+def test_the_step_after_0115_is_in_one_document():
+    root = Path(__file__).resolve().parents[3]
+    manual = (root / "scripts/dot_bridge/README.md").read_text(encoding="utf-8")
+    assert manual.count("Upgrading from 0.1.15?") == 1 and "older custom Claude profiles" in manual
+    others = [root / "scripts/cg_profile/README.md", *root.glob("skills/*/SKILL.md")]
+    assert len(others) > 5
+    assert not [p for p in others if "0.1.15" in p.read_text(encoding="utf-8")]
+
+
 def test_install_paragraph():
     from dot_bridge.docs import release_install
 
@@ -142,7 +151,6 @@ def test_install_paragraph():
     assert "Preview the upgrade and repairs" in paragraph
     assert "For a checkout" in paragraph
     assert "ModuleNotFoundError" in paragraph and "Connection closed" in paragraph
-    assert "0.1.15" in paragraph and "older custom Claude profiles" in paragraph
     for block in paragraph.split("\n\n"):
         sentences = re.split(r"(?<=[.!?])\s+", block)
         assert len(sentences) <= 6

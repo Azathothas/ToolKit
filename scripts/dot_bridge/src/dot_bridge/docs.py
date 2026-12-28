@@ -1131,8 +1131,6 @@ def release_install(known):
         "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
         f"Older Windows installs upgrade with the release's `install.ps1 -Ref {tag}`. "
         "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
-        "Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. "
-        "Register older custom Claude profiles again with `install-mcp`.\n\n"
         "0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. "
         "Sessionless calls get `session_not_found`. Call `initialize` first. "
         "Then send its Mcp-Session-Id header. Stdio is unchanged.\n\n"
@@ -1371,6 +1369,10 @@ def requirements_text(known):
     return "\n\n".join(
         [
             release_install(known),
+            "Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. "
+            "Register older custom Claude profiles again with `install-mcp`. "
+            "An installation that began before 0.2.0 refuses `configuration update` and `configuration pool update`. "
+            "`dot_bridge update --dry-run` and `dot_bridge doctor` then name the one command that replaces it.",
             f"For the bootstrap scripts below, use `--ref {known['bridge.tag']}` on Unix "
             f"or `-Ref {known['bridge.tag']}` on Windows.",
             "Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. "

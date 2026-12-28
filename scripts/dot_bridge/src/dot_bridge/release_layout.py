@@ -6,7 +6,8 @@ import re
 import subprocess
 import sys
 import tomllib
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 TAG = re.compile(r"dot-bridge-v([0-9]+\.[0-9]+\.[0-9]+)")
@@ -84,6 +85,19 @@ def reconcile_releases(versions):
         return
 
 
+def parsed(args):
+    """The options as this installation knows them, or None for a command line that only a newer release knows."""
+    from .cli import _build_parser
+
+    try:
+        with redirect_stderr(StringIO()):
+            return _build_parser().parse_known_args(args)[0]
+    except SystemExit as exc:
+        if not exc.code:
+            raise  # Its help or version is already on the screen.
+        return None  # The selected release answers, also with the error.
+
+
 def forward(name):
     root = Path(sys.prefix)
     if (
@@ -110,10 +124,8 @@ def forward(name):
     # Keep the updater reachable after pinning a release that predates this command.
     args = sys.argv[1:]
     if name == "dot_bridge" and "autostart" in args and "gateway" in args:
-        from .cli import _build_parser
-
-        options, _ = _build_parser().parse_known_args(args)
-        if options.command == "gateway" and options.action == "autostart":
+        options = parsed(args)
+        if options and options.command == "gateway" and options.action == "autostart":
             # This installation keeps the registration, also when another release is selected or selected no more.
             # Only the scheduled check starts a gateway, so the selected release answers it.
             if "--dry-run" not in args:
@@ -121,10 +133,12 @@ def forward(name):
             if options.registration != "check" or not has_module(versions, "autostart.py"):
                 return
     if name == "dot_bridge" and "update" in args:
-        from .cli import _build_parser
-
-        options, _ = _build_parser().parse_known_args(args)
-        if options.command == "update" and ((versions / "previous").exists() or not has_module(versions, "updater.py")):
+        options = parsed(args)
+        if (
+            options
+            and options.command == "update"
+            and ((versions / "previous").exists() or not has_module(versions, "updater.py"))
+        ):
             return
     if "--dry-run" not in args and "update" not in args:
         reconcile_releases(versions)

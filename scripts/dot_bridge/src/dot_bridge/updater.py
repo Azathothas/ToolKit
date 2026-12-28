@@ -29,6 +29,9 @@ REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
 # An earlier release does not know leased machines: it renews none and copies no outputs.
 MACHINES_SINCE = (0, 2, 0)
+# The installation below reads each command line with the word "update" itself. An earlier one refuses commands
+# that it does not know, such as "configuration update", before the selected release sees them.
+FORWARDS_SINCE = (0, 2, 0)
 LAUNCHERS = NAMES | {name.removesuffix(".exe") for name in NAMES}
 
 
@@ -50,7 +53,7 @@ def release(pin):
         page += 1
     if not tags:
         raise ValueError("No matching published stable bridge release.")
-    return max(tags, key=lambda t: tuple(map(int, TAG.fullmatch(t)[1].split("."))))
+    return max(tags, key=number)
 
 
 def release_documents(tag):
@@ -471,6 +474,51 @@ def base_version(root, launcher):
     return subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent], text=True).strip()
 
 
+def number(tag):
+    return tuple(map(int, TAG.fullmatch(tag)[1].split(".")))
+
+
+def old_base(base_tag, tag):
+    """What an installation from before 0.2.0 refuses below a newer release, and the one command that replaces it."""
+    if number(base_tag) >= FORWARDS_SINCE or number(tag) < FORWARDS_SINCE:
+        return None
+    if os.name == "nt":
+        url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/scripts/dot_bridge/install.ps1"
+        command = (
+            f"irm {url} -OutFile dot-bridge-install.ps1; "
+            f"powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./dot-bridge-install.ps1 -Ref {tag}"
+        )
+    else:
+        command = command_line(
+            [
+                *("uv", "tool", "install", "--reinstall", "--python", "3.13"),
+                f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge",
+            ]
+        )
+    return {
+        "version": TAG.fullmatch(base_tag)[1],
+        "problem": (
+            f"The first installation is still {TAG.fullmatch(base_tag)[1]}. It refuses `dot_bridge configuration "
+            "update` and `configuration pool update` with `invalid choice`. Everything else works. "
+            "Close the clients and replace it once with this command."
+        ),
+        "command": command,
+    }
+
+
+def old_base_advice():
+    """For doctor, which runs in the selected release. None when that release is the installation itself."""
+    root = install_root()
+    if root == Path(sys.prefix):
+        return None
+    pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
+    for path in root.glob(f"{pattern}/dot_bridge-*.dist-info"):
+        base = "dot-bridge-v" + path.name.removeprefix("dot_bridge-").removesuffix(".dist-info")
+        if TAG.fullmatch(base) and (row := old_base(base, f"dot-bridge-v{__version__}")):
+            return f"{row['problem']} {row['command']}"
+    return None
+
+
 def client_homes(ctx):
     return sorted({p for p in [ctx.codex_home, *(r.codex_home for r in ctx.discovered)] if p.is_dir()})
 
@@ -545,7 +593,7 @@ def left_behind(tag, homes, launcher):
     """The leased machines that the release `tag` would leave without anybody, each with the command that ends it."""
     from .env_access import Environments
 
-    if tuple(map(int, TAG.fullmatch(tag)[1].split("."))) >= MACHINES_SINCE:
+    if number(tag) >= MACHINES_SINCE:
         return []
     found = []
     for home in homes:
@@ -615,6 +663,8 @@ def update_release(args, *, ask=None):
             previous_version=active or base_tag,
             mode="dry_run" if args.dry_run else "apply",
         )
+        if target and (row := old_base(base_tag, tag)):
+            report["old_base"] = row
         if machines := left_behind(tag, homes, launcher):
             report["leased_machines"] = machines
             names = ", ".join(row["name"] for row in machines)

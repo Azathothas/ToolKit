@@ -2543,6 +2543,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "Opt-in active: --allow-direct-refresh calls auth.openai.com directly; "
             "prefer stock `codex app-server` refresh."
         )
+    from .updater import old_base_advice
+
+    if advice := old_base_advice():
+        advisories.append(advice)
 
     from .auth import load_refresh_report
     from .distribution import build_commit
