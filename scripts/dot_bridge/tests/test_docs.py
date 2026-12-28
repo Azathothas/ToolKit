@@ -548,3 +548,11 @@ def test_each_gateway_action_has_words_in_the_generated_guides(spec):
     # The words come from the source of the guides, not from an edit of the result.
     for words in ("gateway restart --graceful", "--drain-seconds", "gateway share set", "gateway share remove"):
         assert words in reference.GATEWAY_RUN
+
+
+def test_restart_guide_gives_drain_limits():
+    from dot_bridge.gateway_restart import DRAIN_LIMITS
+
+    low, high = DRAIN_LIMITS
+    assert f"from {low} to {high} seconds" in reference.GATEWAY_RUN
+    assert "gateway restart --graceful" in (docs.BRIDGE / "NOTES-new.md").read_text()

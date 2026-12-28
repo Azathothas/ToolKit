@@ -63,6 +63,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ### Gateway and profiles
 
+- Run `dot_bridge gateway restart --graceful` to keep the listening socket during restart. Existing requests get four hours to finish by default.
+
 - Use one local MCP server for several homes with `dot_bridge install-mcp --profiles p1,p2`. Substitute configured profile names. A worker or lease keeps its owning profile.
 - Share a model gateway with `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file TOKEN_FILE`. Supply a private file with one unbound bearer. Failover can send the conversation history to another member. Use `--pool-slots` to set concurrency per member.
 - See measured tokens and estimated Dot usage with `dot_bridge quota --all-profiles`. Warnings mark 80% and 95% of the estimate. Responses streams pass on token counts when the service supplies them.
