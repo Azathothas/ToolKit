@@ -225,12 +225,18 @@ def install_lock(root):
     # On Windows O_TEMPORARY releases the lock and removes the file even after a crash.
     import msvcrt
 
-    fd = os.open(root.parent / ".dot-bridge-update.lock", os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+    fd = None
     try:
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        try:
+            fd = os.open(root.parent / ".dot-bridge-update.lock", os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError as exc:
+            text = "Another installer of dot_bridge runs. This one changed nothing. Wait for the other, then run this again."
+            raise BlockingIOError(f"{text} ({exc})") from exc
         yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def check_stage(stage, root, bins):
@@ -1000,7 +1006,7 @@ receipt.write_bytes(tomli_w.dumps(data).encode())
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except PublicationDeferred as exc:
+    except (PublicationDeferred, BlockingIOError) as exc:
         raise SystemExit(str(exc)) from None
 '@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource $env:LOCALAPPDATA
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

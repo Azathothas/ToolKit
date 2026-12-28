@@ -120,3 +120,13 @@ def test_update_installs_into_a_folder_outside_the_code_page(tmp_path):
     updater.install_version(folder, [uv, "tool", "install", "--python", sys.executable, str(ROOT)])
     code = "import sys; print(ascii(sys._dot_bridge_lease.name))"
     assert ask(updater.python_for(folder / "tools/dot-bridge"), "-c", code) == ascii(str(folder / "lease"))
+
+
+@windows
+def test_the_second_of_two_installers_says_why_it_ends(layout, tmp_path):
+    root, bins = layout
+    program = [sys.executable, upgrade_install.__file__, "uv", root.parent, bins, "--recover", tmp_path]
+    with upgrade_install.install_lock(root):
+        done = subprocess.run(program, capture_output=True, text=True)
+    assert done.returncode == 1 and done.stderr.startswith("Another installer of dot_bridge runs.")
+    assert "Traceback" not in done.stderr and not (root.parent / ".dot-bridge-store").exists()
