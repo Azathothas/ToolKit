@@ -188,12 +188,13 @@ ADVERSARIAL = [
 
 @pytest.mark.parametrize("text", ADVERSARIAL, ids=[f"adv{i}" for i in range(len(ADVERSARIAL))])
 def test_adversarial_input_is_linear(text):
-    started = time.perf_counter()
+    # Charge the redactor for CPU used by this thread, including its regex passes.
+    started = time.thread_time()
     redact_text(text)
-    small = time.perf_counter() - started
+    small = time.thread_time() - started
     # A quadratic pass on ~100k characters takes seconds; linear passes take milliseconds.
     assert small < 1.0, f"{small:.3f}s"
-    started = time.perf_counter()
+    started = time.thread_time()
     redact_text(text * 4)
-    big = time.perf_counter() - started
+    big = time.thread_time() - started
     assert big < 2.0 and big < max(0.05, small * 16), (small, big)
