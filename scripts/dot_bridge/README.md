@@ -7993,10 +7993,15 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Active hooks and additional local settings are kept for inspection below `patches/REPOSITORY/.saved`.
-A successful save can omit personal files inside a working repository's `.git` directory, including edited sample hooks and
-`info/exclude`. It can also omit Git objects that no reference or reflog reaches. If you rely on that data, keep the lease
-until you have copied and verified it separately.
+Hooks, additional local settings and your own files in a working repository's `.git` directory, for example an edited
+`info/exclude` or a changed sample hook, are kept to be read below `patches/REPOSITORY/.saved`. The restore never puts them into
+force. A submodule without its work directory is named, and makes the save partial if it has commits or stashes of its own.
+
+Git objects that no reference, reflog or index reaches, for example a file that you staged and then dropped, or a dropped stash,
+come back in the restored repository: `git cat-file -p NAME` and `git fsck --lost-found` find them. A save takes up to 20,000 of
+them and 16 MiB for each repository, the small ones first. The receipt gives the number and size of the rest. They do not make the
+save partial, because Git itself deletes them after some time. Such an object has no file name. It counts as a credential only if
+a directory among the objects gives it such a name, or if it equals a credential file that was left out.
 
 A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
 the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
