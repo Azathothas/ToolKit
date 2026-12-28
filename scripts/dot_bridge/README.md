@@ -1326,7 +1326,7 @@ An unavailable explicit selection blocks admission. The implicit default can fal
 
 With a signed-in account, `post-install` offers this update only for a verified private configuration that matches a published bridge release. It checks the revision again before writing. Review custom changes before running a manual update, which replaces the installer and start skill.
 
-Only an affirmative answer or `--yes` starts the offered build. If setup needs a decision in JSON mode or without an interactive terminal, it returns the plan and exits 11. The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.
+Only interactive confirmation starts the offered cloud build. With `--yes` or JSON output, the offer stays pending. Exit 11 applies when local setup needs confirmation. The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.
 
 Run `dot_bridge configuration show` to compare the local specification with the selected environment. Use `dot_bridge configuration verify` to check for drift. The snapshot adds Go, Rust, build tools and skills. Run `cw-session-start --status` inside the worker to check setup. See the [environment sources and build steps](cloud_worker/README.md).
 

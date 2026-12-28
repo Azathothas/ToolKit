@@ -27,7 +27,6 @@ from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_versi
 CODEX = MIN_CODEX_CLI_VERSION
 SETUP_FAILED = 5
 INCOMPLETE_DETACH = 6
-SIGN_IN_REQUIRED = 10
 # A required setup decision was previewed or has no interactive input.
 NEEDS_CONFIRMATION = 11
 PINNED_SHA256: dict[str, str] = {}
@@ -618,7 +617,7 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
     if error or expired:
         detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
         action = "sign_in"
-        code = SIGN_IN_REQUIRED if len(issues) == 1 and not pending else SETUP_FAILED
+        code = 10 if len(issues) == 1 and not pending else 5
     elif issues or pending:
         action, code = "failed", SETUP_FAILED
         detail = f"Doctor found setup issues. Run `{bridge} doctor --local-only`."

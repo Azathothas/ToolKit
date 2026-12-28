@@ -345,7 +345,7 @@ def exit_codes_text():
         4: "The bootstrap installer could not download or verify its prerequisite.",
         post_install.SETUP_FAILED: "Setup or its checks failed. Inspect the report. The installer can also refuse an installation it cannot verify.",
         post_install.INCOMPLETE_DETACH: "Detach is incomplete. Resolve conflicts before removing the tool.",
-        post_install.SIGN_IN_REQUIRED: "Local setup succeeded. Run the sign-in command it printed.",
+        10: "Local setup succeeded. Run the sign-in command it printed.",
         post_install.NEEDS_CONFIRMATION: "A decision is pending. Review the plan interactively.",
         12: "The Windows installer found a process using the installation. Close the listed programs.",
         compute_job.LOST: "The job was lost. Check its last recorded output.",

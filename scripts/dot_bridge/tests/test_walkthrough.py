@@ -439,3 +439,18 @@ def test_exit_table_covers_cli_and_installer_codes():
         codes.update(map(int, re.findall(r"(?i)\bexit\s+(?:/b\s+)?(\d+)", script)))
         codes.update(map(int, re.findall(r'\bfail "[^"\n]*" (\d+)', script)))
     assert not codes - documented, sorted(codes - documented)
+
+
+def test_setup_exit_matches_cloud_confirmation_policy(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from dot_bridge import docs, post_install
+
+    report = {"issues": ["missing sign-in"], "auth": {"error": "missing sign-in"}}
+    monkeypatch.setattr(
+        post_install.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1, json.dumps(report))
+    )
+    status = post_install._check_sign_in({}, tmp_path, tmp_path / "client")
+    assert f"| `{status}` | Local setup succeeded." in docs.exit_codes_text()
+    manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
+    assert "Only an affirmative answer or `--yes` starts the offered build." not in manual
