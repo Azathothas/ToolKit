@@ -238,6 +238,17 @@ def group(pid, number):
     return False
 
 
+def adopted_children():
+    parent = str(os.getpid()).encode()
+    children = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError):
+            fields = stat.read_bytes().rpartition(b")")[2].split()
+            if fields[1:2] == [parent]:
+                children.append(int(stat.parent.name))
+    return children
+
+
 def keep(job, meta, ready, lock):
     """Run the job to its end. `ready` tells the starter that the job runs, or why it does not."""
     with suppress(OSError, AttributeError):
@@ -327,6 +338,15 @@ def keep(job, meta, ready, lock):
             group(pid, signal.SIGTERM)
         elif now - closing > 2:
             group(pid, signal.SIGKILL)
+        if (job / "stop").exists():
+            # Once their parent exits, even new-session descendants are adopted by this subreaper.
+            # Until this single-threaded keeper reaps a child, its PID cannot belong to anyone else.
+            children = adopted_children()
+            for child in children:
+                with suppress(ProcessLookupError):
+                    os.kill(child, signal.SIGKILL if now - closing > 2 else signal.SIGTERM)
+            if children:
+                continue
         if (not opened and not group(pid, 0)) or now - closing > 3:
             break
     code = os.waitstatus_to_exitcode(status)

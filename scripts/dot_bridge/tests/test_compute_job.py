@@ -1192,3 +1192,21 @@ def test_replayed_start_runs_once_even_after_log_pruning(machine):
     assert not machine.folder("job-1").exists()
     assert machine("start", **request)["code"] == "request_used"
     assert (machine.home / "calls").read_text() == "once\n"
+
+
+@LINUX
+def test_explicit_stop_collects_children_that_started_new_sessions(machine):
+    script = (
+        """setsid sh -c 'trap "" TERM; echo ready > ready; exec sleep 90' </dev/null >log 2>&1 & """
+        "echo $! > child; exec sleep 90"
+    )
+    with subprocess.Popen(["sleep", "90"]) as unrelated:
+        try:
+            machine.sh(script, name="tree")
+            until(lambda: (machine.home / "ready").exists())
+            child = int((machine.home / "child").read_text())
+            assert machine("stop", name="tree")["state"] == "stopped"
+            assert not Path(f"/proc/{child}").exists()
+            assert unrelated.poll() is None
+        finally:
+            unrelated.terminate()
