@@ -389,6 +389,8 @@ def take_over(cfg):
     one, waits until that has tidied up, and goes on with what is there.
 
     The name is a socket without a file. It is gone with its last process, also after a kill."""
+    if not hasattr(socket, "AF_UNIX"):
+        return None  # Not Linux. The lock of the target still protects it.
     name = f"\0dot-bridge-copy-{cfg['copy']}-{'source' if cfg['source'] else 'target'}"
     until = time.monotonic() + TAKE_OVER_S
     while True:
