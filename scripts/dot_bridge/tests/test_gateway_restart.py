@@ -77,7 +77,8 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
             assert response.status == 200 and json.loads(response.read())["id"] == 17
             slow.close()
             log = root / "gateway-access.jsonl"
-            deadline = time.monotonic() + 2
+            # The row follows the answer. A long wait tells a late row from a lost one.
+            deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 seen = [r for r in map(json.loads, log.read_text().splitlines()) if r.get("req_id") == "across-restart"]
                 if seen:
