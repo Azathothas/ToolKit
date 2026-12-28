@@ -287,7 +287,7 @@ def renewal_due(row, grant, now, ahead=0):
     if left > 1800 and 0 <= now - previous.get("attempt_at", 0) < KEEP_RETRY_S:
         return False  # There is time: ask a service that did not extend it again later.
     since = service_time(previous.get("attempt_at", now))
-    retry_window = 60 if "guest_options" not in member else min(60, (grant - since) / 2)
+    retry_window = min(60, (grant - since) / 3)  # Near the end the next try comes sooner.
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
         (previous.get("dispatched", True) or previous.get("unanswered"))
         and 0 <= now - previous.get("attempt_at", 0) < retry_window

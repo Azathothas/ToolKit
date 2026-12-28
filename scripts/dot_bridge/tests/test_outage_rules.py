@@ -34,6 +34,7 @@ from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
 from dot_bridge.errors import AsbRpcError, BridgeError
 from dot_bridge.rendezvous import rdvlib
+from dot_bridge.upstream import current_deadline
 
 KIT = str(compute_guest.KIT)
 
@@ -276,6 +277,54 @@ def test_after_a_long_sleep_the_most_urgent_leases_go_first_and_none_is_lost(mon
     assert [w[:4] for w in order[:60]] == ["last"] * 30 + ["soon"] * 30
     assert order[:30] == [f"last{n}" for n in range(30)] and many.begun[29][0] - now <= 15
     assert many.most_within(maintenance.PASS_S) <= 10
+
+
+def denied():
+    return AsbRpcError("denied", rpc_code="PERMISSION_DENIED", status_code=403)
+
+
+FAULTS = {
+    "refused": lambda: compute_errors.RenewalRefused("refused for the moment"),
+    "cut": lambda: ConnectionError("cut"),
+    "denied": denied,
+}
+
+
+@pytest.mark.parametrize("left", [30, 65, 90, 110, 119, 200, 400])
+@pytest.mark.parametrize("fault", FAULTS)
+def test_failures_near_the_end_never_leave_a_lease_without_another_try(monkeypatch, tmp_path, fault, left):
+    """The real schedule and the real attempt. The service fails until 12 s before the end, and then it renews."""
+    now, tries, end = [1_000_000.0], [], 1_000_000 + left
+    row = dict(state="running", create_at=0, compute=dict(schema=2, admission="admitted", ttl_seconds=10**8, grant=end))
+
+    def renew(manager, worker, *args):
+        tries.append(now[0])
+        if now[0] < end - 12:
+            row["compute"]["renewal"] = dict(attempt_at=now[0], observed_grant=end, dispatched=True)
+            raise FAULTS[fault]()
+        row["compute"]["grant"] = now[0] + 21_600
+
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(lifecycle, "renew", renew)
+    monkeypatch.setattr(maintenance, "note", lambda *a, **k: None)
+    monkeypatch.setattr(maintenance.Renewal, "start", maintenance.Renewal.run)
+    visits = maintenance.Visits(lambda: SimpleNamespace(home=tmp_path))
+    visits.leases, visits.visit = lambda: {"a": row}, lambda *args: None
+    while now[0] < end and row["compute"]["grant"] == end:
+        visits.look()
+        now[0] += maintenance.PASS_S
+    assert row["compute"]["grant"] > end, [round(at - end) for at in tries]
+    assert all(after - at <= max(maintenance.PASS_S * 2, (end - at) / 2) for at, after in zip(tries, tries[1:]))
+
+
+def test_a_renewal_that_hangs_leaves_time_for_the_next_one(monkeypatch, tmp_path):
+    budgets = []
+    monkeypatch.setattr(maintenance, "note", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle, "renew", lambda *a: budgets.append(current_deadline() - time.monotonic()))
+    for left in (90, 30, 6000):
+        row = {"compute": {"grant": time.time() + left}}
+        maintenance.Renewal(lambda: SimpleNamespace(home=tmp_path), "a", row, 1).run()
+    assert [round(budget) for budget in budgets] == [30, 20, 90]
 
 
 # --- a list of computers that came in part ---------------------------------------------------------------------

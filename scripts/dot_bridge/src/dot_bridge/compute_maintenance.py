@@ -230,6 +230,14 @@ def retry_delay(row, count):
     return min(limit, 10 * 2 ** min(count - 1, 6))
 
 
+def next_try(delay, left):
+    """How long to wait after a failed renewal: never longer than a third of the time that the lease has left, and in
+    its last minute as short as one pass. So the tries go on until the end, whatever the failure was."""
+    if left <= 0:
+        return delay
+    return PASS_S if left <= 60 else max(PASS_S, min(delay, left / 3))
+
+
 class Renewal(threading.Thread):
     """One grant attempt. Only this lease's check waits for its result."""
 
@@ -249,9 +257,13 @@ class Renewal(threading.Thread):
         from .compute_errors import RENEWAL_REFUSED_S, RenewalRefused
 
         manager = self.manager()
-        self.sign_in = auth_stamp(manager.home)
+        self.sign_in, grant = auth_stamp(manager.home), None
         try:
-            with request_deadline(time.monotonic() + RENEW_BUDGET_S):
+            # A try that hangs must not use up the time of the next ones. A good one took 6 to 12 s.
+            grant = self.row["compute"].get("grant")
+            left = grant - service_time() if isinstance(grant, (int, float)) else 0
+            budget = min(RENEW_BUDGET_S, max(20, left / 3)) if left > 0 else RENEW_BUDGET_S
+            with request_deadline(time.monotonic() + budget):
                 renew(manager, self.worker, None, VISIT_WORK_S)
         except Exception as exc:  # noqa: BLE001 - retry this lease independently of its check
             self.failed = dict(step="renewal", **Visits.reason(exc))
@@ -264,11 +276,8 @@ class Renewal(threading.Thread):
                 delay = BACKOFF_S
                 if mark := revoked_sign_in(manager.home, asking=True):
                     self.failed["since"] = mark.get("since")
-            # Leave every remaining timer tick available in the final minute of the grant.
-            grant = self.row["compute"].get("grant")
-            if isinstance(grant, (int, float)) and 0 < grant - service_time() <= 60:
-                delay = PASS_S
-            self.retry_at = time.time() + delay
+            left = grant - service_time() if isinstance(grant, (int, float)) else 0
+            self.retry_at = time.time() + next_try(delay, left)
             note(manager, self.worker, failed=self.failed)
 
 
