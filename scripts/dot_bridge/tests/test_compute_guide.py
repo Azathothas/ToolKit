@@ -45,3 +45,9 @@ def test_job_error_recovery():
     assert "group" in FAILURES["unsafe_folder"].recovery
     assert "compute status LEASE" in FAILURES["job_failed"].recovery
     assert "compute job list LEASE" in FAILURES["job_refused"].recovery
+
+
+def test_saved_source_error_recovery():
+    for code in ("saved_source_changed", "saved_source_unverified", "saved_discard_unconfirmed"):
+        assert f"`{code}`" in reference.COMPUTE
+    assert "dot_bridge compute status LEASE" in reference.COMPUTE.split("`saved_discard_unconfirmed`", 1)[1][:180]

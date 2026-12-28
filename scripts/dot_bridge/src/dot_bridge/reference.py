@@ -2593,6 +2593,14 @@ while ($true) {
    for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask, and it looks for at
    most 15 seconds. You can repeat the same command: a name that has ended already is said and left out.
 
+### A saved lease could not finish retirement
+
+With `saved_source_changed`, files changed after the save. Retirement was cancelled. Repeat the save to capture those changes.
+With `saved_source_unverified`, the bridge could not confirm the saved files. Retirement was cancelled. Repeat the save.
+
+With `saved_discard_unconfirmed`, an earlier discard request has an unknown outcome.
+Run `dot_bridge compute status LEASE` before taking further action.
+
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
