@@ -753,6 +753,11 @@ class Collection:
                 others.append(os.fsencode("\n".join(without_secret(key, value))))
             elif key not in defaults:
                 others.append(entry)
+        notes = [line for line in source.read_bytes().splitlines() if line.lstrip()[:1] in (b"#", b";")]
+        if notes and (self.scan["credentials"] or not LOOKS_SECRET.search(b"\n".join(notes))):
+            self.extra(repo, name + "-comments", b"\n".join(notes) + b"\n")  # git config --list leaves them out.
+        elif notes:
+            self.omit(source, "credential in a comment of the local Git settings")
         if others:  # They can run programs, so the restore does not put them into force.
             self.extra(repo, name, b"\0".join(others) + b"\0")
 

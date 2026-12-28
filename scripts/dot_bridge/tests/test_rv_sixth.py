@@ -104,7 +104,6 @@ def test_words_of_the_user_in_the_folder_of_git(machine, end, tmp_path, name):
     assert not ended or DRAFT.encode() in everything(restored(machine, tmp_path)) or any(name in p for p, _, _ in rows)
 
 
-@pytest.mark.xfail(strict=True, reason="known fault X6")
 def test_a_comment_in_the_config(machine, end, tmp_path):
     app = pushed(machine.work / "app")
     with (app / ".git/config").open("a") as config:
