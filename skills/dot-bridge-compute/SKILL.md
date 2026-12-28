@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=c35794732b3057f5091166b2b08934c632165c569f223e8aee3a440c46980ede -->
+<!-- bridge-sha256: PinnedSha256=8ad73175b4554ff581487582eb18627bacbb83ba4c4ba232788f576a40b47621 -->
 
 # dot-bridge-compute
 
@@ -868,6 +868,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
 
@@ -950,7 +951,9 @@ dot_bridge compute extend LEASE --ttl 90m --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
-| `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
+| `[LEASE ...]` | `optional` | `More leases. Four run at once.` |
+| `--ttl TTL` | `choose one in group 1` | `Requested lifetime from now, for example 90m.` |
+| `--to-most` | `choose one in group 1` | `Renew now up to the most that the service grants, whatever is left (seen: 6 hours).` |
 
 ### compute status
 
@@ -1121,6 +1124,7 @@ dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[LEASE ...]` | `optional` | `More leases for the same quiet period.` |
 | `--until TIME` | `required` | `End of the quiet period, in local time or with a UTC offset.` |
 
 ### compute keep

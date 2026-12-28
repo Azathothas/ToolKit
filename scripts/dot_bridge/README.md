@@ -3036,6 +3036,7 @@ dot_bridge compute job start dev --name check -- uname -s
 | --- | --- | --- |
 | `[LEASE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--name NAME` | `optional` | `Name of the job (default: job-1, job-2 and so on).` |
+| `--cpu TEXT` | `optional` | `Without LEASE: choose only among machines whose processor has this text, for example 9V74.` |
 | `--dir DIR` | `optional` | `Working directory on the lease. Defaults to /workspace when present, otherwise the login user's home.` |
 | `[ARG ...]` | `optional` | `Use -- before the command and its arguments.` |
 
@@ -3118,7 +3119,9 @@ dot_bridge compute extend LEASE --ttl 90m --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
-| `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
+| `[LEASE ...]` | `optional` | `More leases. Four run at once.` |
+| `--ttl TTL` | `choose one in group 1` | `Requested lifetime from now, for example 90m.` |
+| `--to-most` | `choose one in group 1` | `Renew now up to the most that the service grants, whatever is left (seen: 6 hours).` |
 
 ### compute status
 
@@ -3289,6 +3292,7 @@ dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `[LEASE ...]` | `optional` | `More leases for the same quiet period.` |
 | `--until TIME` | `required` | `End of the quiet period, in local time or with a UTC offset.` |
 
 ### compute keep
@@ -6441,7 +6445,9 @@ Server paths, URI fetches and opaque binary input are refused. Use explicit mana
 
 PNG, JPEG, WebP and static GIF allow 8192 pixels per side, 16 MP each and 64 MP total.
 
-Two isolated decoder slots allow 15 seconds and 768 MiB per process. An attachment waits up to 10 seconds for one.
+The gateway runs one isolated decoder per processor, from 2 to 8. Set `DOT_BRIDGE_MEDIA_DECODERS` for another number.
+Each decoder has 15 seconds and 768 MiB. An attachment waits up to 10 seconds for one.
+For HTTP 413 `media_timeout`, reduce the resolution or length, or split the document.
 
 Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
 proxy or credentials.
@@ -7066,11 +7072,29 @@ A fault of the moment, such as a server error, a lost connection, WinError 10035
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
 request for a container is sent again only if it never reached the service, so one start never makes two containers.
 
-A restart keeps the SSH key and the lease. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
-On a plain machine, run `sync` at build checkpoints without root. For a newly created or renamed file,
-programs should fsync the file and its parent directory. New guest kits begin writeback after about five seconds. It ends running programs, background jobs and /dev/shm, and a
-guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
-container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+A restart keeps the SSH key and the lease, and in almost all cases the disk. It ends running programs, background jobs
+and /dev/shm, and a guest starts again from its disk. Status and ls say so with the time and the number of restarts.
+Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a plain
+machine, run `sync` at build checkpoints without root. For a newly created or renamed file, programs should fsync the
+file and its parent directory. New guest kits begin writeback after about five seconds. If only the bridge's SSH server
+in a plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+
+After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
+gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
+grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
+for example with `compute save`.
+
+The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
+minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
+within 1 to 2 minutes, repairs a machine as often as it comes back while the grant lasts, and renews the grant also
+while the machine is away. It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
+`service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
+renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
+
+The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
+`compute proxy` reads the record at each connection, and a saved `ssh-config` file calls `compute proxy`. The door of a
+share for another PC has a port of its own, which stays the same after a restart.
 
 ### How compute configurations are built
 
@@ -7130,13 +7154,21 @@ Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
-From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. For long work, use `compute save` and start a fresh machine.
+From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. A younger machine is not safe: others were restarted at an age of 13 hours. For long work, use `compute save` and start a fresh machine.
 
 Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel, or eight with `--add-configuration`. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
+
+The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
+
+`compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
+
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing. `compute job start --cpu 9V74 -- COMMAND` chooses only among machines whose processor has this text. `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. `compute top` also counts the jobs and workers that run on each machine, such as `2j 1w`.
+
+At most 8 uploads of files to machines run at once from this PC, over all programs of the user. `DOT_BRIDGE_UPLOADS_AT_ONCE` changes the number (1 to 64). A broken upload goes again after a pause.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
@@ -8224,6 +8256,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Attachment decoders at once, one per processor within 2..8, valid 1..32` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
@@ -8248,6 +8281,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
 | `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE` | `True` |
 | `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
+| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Uploads that all programs of this user run at once on this PC, 8, valid 1..64` | `False` |
 | `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
 | `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
 | `DOT_BRIDGE_WORKER_EFFORT` | `supervise` | `Worker override before general effort` | `False` |
@@ -8400,6 +8434,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
+| `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
@@ -8625,6 +8660,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
+| `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=434f19a2a92a4982b3771f9e78d69c76ba1da2307a32ac69fb20ce23e0a81cf9 -->
+<!-- bridge-sha256: PinnedSha256=cfeeb9dbc38fa5e0cf911dd53d01a8fb1f21da6e4d3a18e4b0058c2436e67b9c -->
 
 # dot-bridge-operator
 
@@ -245,6 +245,20 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
+
+| Limit | Before the stream | In a stream |
+|---|---|---|
+| Dot worker | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
+| Dot room | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
+| Dot room, daily | HTTP 429 `orbit_daily_limit` | The error event has `orbit_daily_limit`. |
+| Codex credits | HTTP 429 `usage_limit_exceeded` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
+
+After a Codex refusal, the gateway reads the usage windows again. Check `full_windows`, `windows`, `reset_at` and
+`retry_after` in the error. `service_code` keeps the code of the service, which can be `out_of_workspace_credits`
+for a full window. If no window is full or readable, that code is the public code and the message says so.
+For Responses, HTTP 429 has the type `usage_limit_reached`, so Codex CLI stops and shows the window and its reset.
+
+A reset clock of the present minute, or up to 5 minutes before it, means now. The bridge checks again after 45 seconds.
 
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
@@ -2661,6 +2675,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Attachment decoders at once, one per processor within 2..8, valid 1..32` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
@@ -2685,6 +2700,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
 | `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE` | `True` |
 | `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
+| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Uploads that all programs of this user run at once on this PC, 8, valid 1..64` | `False` |
 | `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
 | `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
 | `DOT_BRIDGE_WORKER_EFFORT` | `supervise` | `Worker override before general effort` | `False` |
@@ -2837,6 +2853,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/compute-timer.{lock\|work}` | `Workers and cloud` | `compute_maintenance` | `The one lease timer of a profile; which process it is and which records it reads` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
+| `D/env/env-{handle}.look` | `Workers and cloud` | `compute_maintenance` | `A connection that broke: the timer looks now` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
@@ -3062,6 +3079,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
+| `~/.dot_bridge/uploads/*.lock` | `Workers and cloud` | `upload_slots` | `One place each among the uploads that all programs of this user run at once` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot-bridge/jobs/{name}/ on the lease` | `Workers and cloud` | `job_remote` | `A job of compute job: job.json has the command and its processes, end.json the exit code, log-* the output.` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
