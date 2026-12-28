@@ -778,7 +778,9 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
     """An SSH proxy can outlive its SSH program. A cut line then came back late, and the supervisor ended late."""
     helper = place.folder / "helper.pid"
     program = place.folder / "ssh with a helper"
-    program.write_text(f"#!/bin/sh\ncase \"$*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >'{helper}'\nsleep 60\n")
+    program.write_text(
+        f"#!/bin/sh\ncase \" $*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >'{helper}'\nsleep 60\n"
+    )
     program.chmod(0o700)
     machines.add(place.home, "m", ssh_program=str(program))
     place.supervisor = LocalSupervisor(place.home)
