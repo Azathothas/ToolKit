@@ -321,17 +321,19 @@ from pathlib import Path
 os.umask(0o077)
 def put(path,data,mode):
     path.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile("w",dir=path.parent,delete=False) as f: f.write(data)
+    with tempfile.NamedTemporaryFile("wb",dir=path.parent,delete=False) as f: f.write(data)
     os.chmod(f.name,mode)
     os.replace(f.name,path)
-home,lines=Path.home(),"Match all\\nInclude dot-bridge-tailnet.conf\\n"
-put(home/".local/bin/dbr-dial",sys.argv[1],0o755)
-put(home/".ssh/dot-bridge-tailnet.conf",sys.argv[2],0o600)
+home,lines=Path.home(),b"Match all\\nInclude dot-bridge-tailnet.conf\\n"
+put(home/".local/bin/dbr-dial",sys.argv[1].encode(),0o755)
+put(home/".ssh/dot-bridge-tailnet.conf",sys.argv[2].encode(),0o600)
 config=home/".ssh/config"
-old=config.read_text() if config.exists() else ""
-if old and not old.endswith("\\n"): old+="\\n"
+old=config.read_bytes() if config.exists() else b""
+if old and not old.endswith(b"\\n"): old+=b"\\n"
 # At the end: there ssh knows the address behind a name of the user, and what the user set before counts first.
-if lines not in old: put(config.resolve(),old+lines,0o600)
+if lines not in old.replace(b"\\r\\n",b"\\n"):
+    mode=config.stat().st_mode & 0o7777 if config.exists() else 0o600
+    put(config.resolve(),old+lines,mode)
 """
 
 

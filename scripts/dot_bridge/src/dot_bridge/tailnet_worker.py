@@ -1019,9 +1019,10 @@ import tempfile
 from pathlib import Path
 
 home = Path.home()
-def publish(path, data):
+def publish(path, data, mode=0o600):
     with tempfile.NamedTemporaryFile(dir=home, delete=False) as tmp:
         tmp.write(data)
+    os.chmod(tmp.name, mode)
     os.replace(tmp.name, path)
 
 publish(home / ".dot-bridge-proxy.sh", __PAYLOAD__)
@@ -1033,7 +1034,7 @@ for name in (".bashrc", ".profile"):
     old = path.read_bytes() if path.exists() else b""
     updated = hook + b"".join(line for line in old.splitlines(True) if line != hook)
     if old != updated:
-        publish(path, updated)
+        publish(path, updated, path.stat().st_mode & 0o7777 if path.exists() else 0o600)
 PY
 # shellcheck source=/dev/null
 . "$HOME/.dot-bridge-proxy.sh"

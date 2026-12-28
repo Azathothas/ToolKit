@@ -676,3 +676,24 @@ def test_ssh_takes_the_dial_program_for_the_tailnet_and_for_nothing_else(tmp_pat
     for name in names[taken]:
         out = subprocess.run(["ssh", "-G", "-F", str(config), name], capture_output=True, text=True).stdout
         assert ("dbr-dial" in out) is taken, name
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux SSH file permissions")
+@pytest.mark.parametrize("original", [b"Host own\r\n    User me\r\n", b"# old encoding: \xe9\nHost last"])
+def test_install_keeps_config_bytes_and_permissions(tmp_path, original):
+    folder = tmp_path / ".ssh"
+    folder.mkdir()
+    path = folder / "config"
+    path.write_bytes(original)
+    path.chmod(0o640)
+    for _ in range(2):
+        subprocess.run(
+            [sys.executable, "-IB", "-c", road.INSTALL, "dial", road.SSH_CONFIG],
+            env={**os.environ, "HOME": str(tmp_path)},
+            check=True,
+        )
+    assert (
+        path.read_bytes()
+        == original + (b"" if original.endswith(b"\n") else b"\n") + b"Match all\nInclude dot-bridge-tailnet.conf\n"
+    )
+    assert path.stat().st_mode & 0o777 == 0o640

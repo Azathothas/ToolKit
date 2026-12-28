@@ -276,6 +276,8 @@ def test_m8_shell_install(tmp_path):
     script = PROXY_INSTALL.split("<<'PY'\n")[1].split("\nPY\n")[0]
     bashrc = tmp_path / ".bashrc"
     bashrc.write_text("return\n")
+    if sys.platform == "linux":
+        bashrc.chmod(0o640)
     for _ in range(2):
         subprocess.run(
             [sys.executable, "-I", "-B", "-c", script.replace("Path.home()", "Path(" + repr(str(tmp_path)) + ")")],
@@ -286,6 +288,8 @@ def test_m8_shell_install(tmp_path):
         assert ".dot-bridge-proxy.sh" in data.splitlines()[0]
         assert data.count(".dot-bridge-proxy.sh") == 1
     assert bashrc.read_text().endswith("return\n")
+    if sys.platform == "linux":
+        assert bashrc.stat().st_mode & 0o777 == 0o640
     assert (tmp_path / ".dot-bridge-proxy.sh").read_text() == PROXY_SHELL
     assert "eval" not in PROXY_SHELL
     for name in (
