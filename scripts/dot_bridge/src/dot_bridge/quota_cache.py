@@ -123,8 +123,7 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
     # Every full window must reset before the service takes a turn again.
     resets = [windows[name]["reset_at"] for name in full]
     reset = max((dt.datetime.fromisoformat(stamp).astimezone(dt.UTC) for stamp in resets if stamp), default=None)
-    if not all(resets):
-        reset = None
+    reset = reset.replace(microsecond=0) if reset and all(resets) else None
     if full:
         names = " and ".join(_WINDOW_NAMES[name] for name in full)
         facts = f"Full: {names} window (used: {used}). "
