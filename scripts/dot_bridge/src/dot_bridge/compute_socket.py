@@ -8,6 +8,7 @@ answers nothing while its machine takes no data, so with data under way it gets 
 """
 
 import asyncio
+import os
 import threading
 import time
 from concurrent.futures import CancelledError
@@ -37,16 +38,36 @@ class Unreachable(ConnectionError):
 
 
 class Heard(ClientConnection):
-    """Notes when the last byte of the peer came, how much it was sent since then, and whether it pings by itself."""
+    """Notes when the last byte of the peer came, how much of our data it has not answered, and whether it pings.
 
-    heard, sent, pings = 0.0, 0, False
+    Only its answer to a ping of ours says that the data before that ping arrived. A greeting, output or an answer to
+    an older ping can cross an upload on its way, and says nothing about it."""
+
+    heard, sent, taken, pings = 0.0, 0, 0, False
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.asked = {}  # {payload of a ping: how much was sent before it}
+
+    @property
+    def unanswered(self):
+        return self.sent - self.taken
 
     def data_received(self, data):
-        self.heard, self.sent = time.monotonic(), 0
+        self.heard = time.monotonic()
         super().data_received(data)
 
+    async def ping(self, data=None):
+        data = os.urandom(8) if data is None else data
+        self.asked[data] = self.sent
+        return await super().ping(data)
+
     def process_event(self, event):
-        self.pings = self.pings or getattr(event, "opcode", None) is Opcode.PING
+        opcode = getattr(event, "opcode", None)
+        self.pings = self.pings or opcode is Opcode.PING
+        if opcode is Opcode.PONG and (before := self.asked.get(bytes(event.data))) is not None:
+            self.taken = max(self.taken, before)
+            self.asked = {ping: sent for ping, sent in self.asked.items() if sent > before}
         super().process_event(event)
 
 
@@ -135,9 +156,9 @@ class PortalSocket:
     def _patience(self, ws):
         """podportal pings whatever its machine does. dbrelay does not, and it answers our pings only after what we
         sent before them went to the machine. So there an unanswered upload is no dead network."""
-        if ws.pings or not ws.sent:
+        if ws.pings or not ws.unanswered:
             return SILENCE_S
-        return STALL_S if self.sending or ws.sent >= UPLOAD else SILENCE_S * 1.5
+        return STALL_S if self.sending or ws.unanswered >= UPLOAD else SILENCE_S * 1.5
 
     async def _recv(self):
         self.receiving = time.monotonic()

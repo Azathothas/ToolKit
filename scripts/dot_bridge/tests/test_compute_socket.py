@@ -129,6 +129,38 @@ def test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_nev
     assert got.hexdigest() == hashlib.sha256(b"".join(chunks)).hexdigest()
 
 
+@pytest.mark.parametrize("crossing", ["a greeting", "an answer to an older ping"])
+def test_what_crosses_an_upload_on_its_way_does_not_shorten_its_patience(peer, quick, crossing):
+    """Seen in a run of this file: the greeting came just after the upload, and the upload was cut after 60 s."""
+    size, held = 2 * 327_680, []
+
+    def session(peer, sock):
+        while sock.recv(1, socket.MSG_PEEK) == b"\x89":
+            held.append(read_frame(sock)[1])
+        time.sleep(0.2)  # The upload is under way, and nobody has answered it.
+        sock.sendall(frame(2, b"SSH-2.0-x") if crossing == "a greeting" else frame(10, held[-1]))
+        peer.stop.wait(100 / SPEED)
+        left = size
+        while left > 0:
+            opcode, payload = read_frame(sock)
+            left -= len(payload) if opcode in (0, 2) else 0
+        pipe.end.set()
+        sock.sendall(frame(8, b""))
+
+    class Late(Pipe):
+        """The upload begins after the first pings."""
+
+        def read(self, count):
+            while not self.end.is_set() and self.chunks and not self.waited:
+                self.waited = not time.sleep(1.5 * 20 / SPEED)
+            return super().read(count)
+
+    pipe = Late(os.urandom(size))
+    pipe.waited = False
+    ended, result = pumped(quick(peer(session).port), pipe, io.BytesIO(), 40)
+    assert ended and result == [None]
+
+
 @pytest.mark.parametrize("typed, limit", [(b"", 60), (b"ls\n", 90)], ids=["nothing sent", "a few bytes sent"])
 def test_a_dead_network_without_an_upload_is_noticed_as_before(peer, quick, typed, limit):
     ws = quick(peer(lambda peer, sock: peer.stop.wait(40)).port)
