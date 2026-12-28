@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=804f5504309113ea7c061c04e12a29a79e346f63fe8c1f66ec1253c2cdd80a50 -->
+<!-- bridge-sha256: PinnedSha256=5dd966095df232b05c10a9e47e09bc55d52e0ecdf6951c240e3f73e2703bdb27 -->
 
 # dot-bridge-operator
 
@@ -88,6 +88,11 @@ The local client keeps its provider.
 Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (quote the remote path).
 Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
+
+`machine wait` and `machine answer` tell a program how it went. Exit code 0: it finished well. 1: it ended badly, and
+the state says how. 75: no end yet. With `--json` the field `verdict` says finished, ended_badly or no_end_yet.
+Take a name out of the next wait after its end: a wait returns at once for a worker that has ended already.
+If a machine is away, the wait says since when and goes on. Without `--timeout` it ends after 24 hours with 75.
 
 `machine status` gives the reason of each stop: credit limit with the time when it opens again, restarted machine,
 new disk, refusal by policy, result too large. `machine send` goes on after a limit and after a restart.
@@ -741,7 +746,7 @@ dot_bridge machine status HOST
 
 ### machine answer
 
-`Read the latest turn of a worker.`
+`Read the latest turn of a worker. Exit code 0: it finished well. 1: it ended badly, and the state says how (failed, stopped, limit, lost). 75: no end yet. With --json the field verdict says finished, ended_badly or no_end_yet. Exit code 1 without a verdict: the command itself failed.`
 
 ```sh
 dot_bridge machine answer HOST NAME
@@ -782,7 +787,7 @@ dot_bridge machine kill HOST NAME
 
 ### machine wait
 
-`Return when any selected worker or job ends.`
+`Return when any selected worker or job ends. Exit code 0: it finished well. 1: it ended badly, and the state says how (failed, stopped, limit, lost). 75: no end yet. With --json the field verdict says finished, ended_badly or no_end_yet. Exit code 1 without a verdict: the command itself failed.`
 
 ```sh
 dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
@@ -791,7 +796,7 @@ dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[KIND/MACHINE/NAME ...]` | `optional` | `Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.` |
-| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
+| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m. Without it the wait ends after 24 hours with exit code 75.` |
 
 ### machine remove
 

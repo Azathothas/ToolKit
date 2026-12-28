@@ -2047,7 +2047,7 @@ dot_bridge machine status HOST
 
 ### machine answer
 
-`Read the latest turn of a worker.`
+`Read the latest turn of a worker. Exit code 0: it finished well. 1: it ended badly, and the state says how (failed, stopped, limit, lost). 75: no end yet. With --json the field verdict says finished, ended_badly or no_end_yet. Exit code 1 without a verdict: the command itself failed.`
 
 ```sh
 dot_bridge machine answer HOST NAME
@@ -2088,7 +2088,7 @@ dot_bridge machine kill HOST NAME
 
 ### machine wait
 
-`Return when any selected worker or job ends.`
+`Return when any selected worker or job ends. Exit code 0: it finished well. 1: it ended badly, and the state says how (failed, stopped, limit, lost). 75: no end yet. With --json the field verdict says finished, ended_badly or no_end_yet. Exit code 1 without a verdict: the command itself failed.`
 
 ```sh
 dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
@@ -2097,7 +2097,7 @@ dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[KIND/MACHINE/NAME ...]` | `optional` | `Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.` |
-| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
+| `--timeout DURATION` | `optional` | `Maximum wait, for example 30m. Without it the wait ends after 24 hours with exit code 75.` |
 
 ### machine remove
 
@@ -7268,7 +7268,7 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first entry that ended. Exit code 0: it finished well. 1: it ended badly. 75: no end yet, also after 24 hours without `--timeout`. `machine answer` has the same codes, and `--json` has them as `verdict`. A line on standard error says when a machine goes away and comes back.
 
 Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
