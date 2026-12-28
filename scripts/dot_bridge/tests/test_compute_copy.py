@@ -873,6 +873,29 @@ def test_retry_keeps_copy_settings_and_profile(many):
 
 
 @pytest.mark.parametrize("size", [None, 1 << 20])
+def test_both_logins_run_side_by_side(folders, monkeypatch, size):
+    """SSH reads nothing before its login is through, here after 2 seconds. A pipe of Windows is full long before."""
+    if size:
+        monkeypatch.setattr(copy, "bundle", lambda way: bytes(size))
+    login = "import sys,time; time.sleep(2); b=sys.stdin.buffer; b.read(int(b.readline())); b.readline(); "
+    ready = [sys.executable, "-c", login + "print('{}', flush=True); time.sleep(20)"]
+    ends = [copy.Endpoint("ssh", str(path), name) for path, name in zip(folders, ("box1", "box2"))]
+    began, heard, times = time.monotonic(), copy.heard, []
+
+    def note(process, progress):
+        word = heard(process, progress)
+        times.append(time.monotonic() - began)
+        if len(times) == 2:
+            raise RuntimeError("both are in")
+        return word
+
+    monkeypatch.setattr(copy, "heard", note)
+    with pytest.raises(RuntimeError, match="both are in"):
+        copy.transfer(ends, [ready, ready], None, {"via": copy.RELAY, "podnet": {}}, 1)
+    assert times[1] < 3.7, times
+
+
+@pytest.mark.parametrize("size", [None, 1 << 20])
 def test_interrupt_reaps_helpers_waiting_for_setup(folders, monkeypatch, size):
     import threading
 

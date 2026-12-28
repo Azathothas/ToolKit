@@ -338,11 +338,14 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
     with contextlib.ExitStack() as stack:
         processes = []
         progress = stack.enter_context(progress_deadline(processes, stop))
-        for i, (end, argv) in enumerate(zip(ends, commands)):
+        # Both logins first. SSH reads its input only after the login, and the program for the machine is larger than a
+        # pipe of Windows, so writing it to the first one would hold back the second login until the first is through.
+        for argv in commands:
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             stack.callback(shutdown, process)
             processes.append(process)
             progress()
+        for i, (end, process) in enumerate(zip(ends, processes)):
             cfg = dict(
                 path=end.path,
                 home=end.kind != "local",
@@ -364,7 +367,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 if end.kind != "local":
                     process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
                 send(process, cfg)
-            progress()  # A stop meanwhile must not start the other end.
+            progress()  # A stop meanwhile ends it here.
         ready = []
         for end, proc in zip(ends, processes):
             word = heard(proc, progress)
