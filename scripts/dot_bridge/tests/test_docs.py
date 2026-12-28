@@ -737,3 +737,7 @@ def test_compute_guide_mentions_existing_portal_keeper():
 
 def test_guide_explains_the_guest_mapped_file_limit():
     assert "many memory areas" in reference.COMPUTE and "incorrect data" in reference.COMPUTE
+
+
+def test_standalone_pool_guide_requires_two_profiles():
+    assert "at least two distinct profile names" in reference.CLIENTS
