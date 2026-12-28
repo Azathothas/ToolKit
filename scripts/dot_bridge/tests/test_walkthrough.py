@@ -206,3 +206,17 @@ def test_missing_copy_lease_never_starts_ssh(tmp_path, words, monkeypatch, capsy
     text = capsys.readouterr().err
     assert "No lease" in text and "dot_bridge compute list" in text
     assert len(text.splitlines()) == 1
+
+
+def test_missing_status_at_terminal(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from dot_bridge import cli
+
+    args = ["--codex-home", str(tmp_path), "compute", "status", "missing"]
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert cli.main(args) == 1
+    text = capsys.readouterr().out
+    assert text.startswith("No lease") and "missing" in text and "compute list" in text
+    assert cli.main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "no_active_record"
