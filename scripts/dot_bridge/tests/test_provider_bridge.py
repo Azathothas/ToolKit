@@ -596,3 +596,36 @@ def test_instructions_name_the_client_tools_not_the_worker_builtins():
     assert "`local__collaboration__spawn_agent`" in out and "`local__collaboration__wait_agent`" in out
     assert "to=local__collaboration__spawn_agent" in out and "local__functions__exec for code" in out
     assert "local__clock__sleep" in out and "my_spawn_agent" in out and "`exec`" in out
+
+
+def test_headerless_tool_result_survives_restart_within_tool_deadline(harness):
+    from dot_bridge.http_server import WORKER_TOOL_DEADLINE_S
+
+    factory = harness.config["worker_pool_factory"]
+
+    def pool_with_gateway_deadline(*args, **kwargs):
+        pool = factory(*args, **kwargs)
+        pool.tool_deadline_s = WORKER_TOOL_DEADLINE_S
+        return pool
+
+    harness.stop()
+    harness.config["worker_pool_factory"] = pool_with_gateway_deadline
+    harness.start()
+    asb = harness.asb
+    codex_turn_script(asb)
+    body = fixture("codex_turn_request.json")["body"].copy()
+    body.pop("prompt_cache_key", None)
+    call = completed(harness.post("/v1/responses", body))["output"][-1]
+    harness.restart()
+    original_clock = harness.server.bridge.clock
+    harness.server.bridge.clock = lambda: original_clock() + 3900
+    attach = asb.attach
+
+    def resume(thread, **kwargs):
+        yield from asb.script(thread, asb.added[0]["turn"], "")
+        yield from attach(thread, **kwargs)
+
+    asb.attach = resume
+    reply = harness.post("/v1/responses", follow_up(body, call, "result"))
+    assert len(asb.added) == 1 and asb.responses == [("r1", True, "result")]
+    assert completed(reply)["output_text"] == "Done: CAPTURE-OK"

@@ -1540,8 +1540,9 @@ def chain_hashes(scope: str, hashes: list[str]) -> list[str]:
 class BindingStore:
     """Bindings by key (memory, backed by one versioned file each), response ids and prefix index."""
 
-    def __init__(self, root: Path, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, root: Path, *, clock: Callable[[], float] = time.time, tool_deadline_s: float = 0) -> None:
         self.root = root
+        self.tool_deadline_s = tool_deadline_s
         self.clock = clock
         self._lock = threading.Lock()
         self._bindings: OrderedDict[str, Binding] = OrderedDict()
@@ -1590,6 +1591,12 @@ class BindingStore:
     def _link(self, identifier: str) -> Path:
         return self.root / "links" / (_sha(identifier) + ".json")
 
+    def retention_seconds(self, binding: Binding) -> float:
+        ttl = binding_ttl(binding)
+        if binding.paused.get("calls"):
+            return max(ttl, self.tool_deadline_s)
+        return ttl
+
     def linked_binding(self, identifier: str) -> Binding | None:
         try:
             key = json.loads(self._link(identifier).read_text(encoding="utf-8"))["key"]
@@ -1601,7 +1608,9 @@ class BindingStore:
         if (
             candidate
             and identifier in candidate.link_ids()
-            and (candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < binding_ttl(candidate))
+            and (
+                candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < self.retention_seconds(candidate)
+            )
         ):
             return candidate
         return None
@@ -1687,7 +1696,9 @@ class BindingStore:
         if (
             candidate
             and candidate.last_response_id == response_id
-            and (candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < binding_ttl(candidate))
+            and (
+                candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < self.retention_seconds(candidate)
+            )
         ):
             return candidate
         return None
@@ -1722,7 +1733,7 @@ class BindingStore:
 
     def idle(self, now: float) -> list[Binding]:
         rows = self.known()
-        return [b for b in rows if b.live_handle() is None and now - b.updated_at >= binding_ttl(b)]
+        return [b for b in rows if b.live_handle() is None and now - b.updated_at >= self.retention_seconds(b)]
 
 
 # --- exchanges ---
@@ -2525,7 +2536,12 @@ class WorkerBridge:
             found = self._states.get(home)
             if found is None:
                 pool = self.pool_factory(pctx, bundle)
-                found = _ProfileState(pool, BindingStore(Path(home) / ".dot_bridge" / "bindings", clock=self.clock))
+                store = BindingStore(
+                    Path(home) / ".dot_bridge" / "bindings",
+                    clock=self.clock,
+                    tool_deadline_s=getattr(pool, "tool_deadline_s", 0),
+                )
+                found = _ProfileState(pool, store)
                 self._states[home] = found
             if self._janitor_enabled and self._janitor is None and not self._janitor_stop.is_set():
                 self._janitor = threading.Thread(target=self._janitor_loop, name="worker-janitor", daemon=True)
@@ -2601,7 +2617,7 @@ class WorkerBridge:
                 continue
             try:
                 # Re-checked under the lock: a request may have revived the binding since idle() ran.
-                if binding.live_handle() is not None or now - binding.updated_at < binding_ttl(binding):
+                if binding.live_handle() is not None or now - binding.updated_at < st.store.retention_seconds(binding):
                     continue
                 released += 1
                 st.pool.release(binding.worker_key or binding.key, archive=True)
