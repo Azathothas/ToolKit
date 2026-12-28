@@ -1959,6 +1959,9 @@ paired history within 64 MiB.
 
 After 2 consecutive confirmed turn failures, the gateway can replace a broken thread using complete history.
 An unresolved tool call stays with its worker. Repeating the same request allows only one replacement thread.
+If parallel tool replies lose their acknowledgement, repeat the request with the original calls and results.
+The bridge can deliver outstanding results without rerunning completed calls.
+
 If the final text item is missing, the bridge checks the original turn history for the answer.
 When the service rejects an oversized tool result, the worker can receive a short notice and continue.
 

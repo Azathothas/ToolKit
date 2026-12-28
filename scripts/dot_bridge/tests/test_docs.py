@@ -725,3 +725,7 @@ def test_combined_server_guide_explains_distinct_homes():
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### mcp\n")[1].split("### ")[0]
     assert "each name must resolve to a distinct home" in section
+
+
+def test_guide_explains_lost_parallel_tool_replies():
+    assert "parallel tool replies" in reference.CLIENTS and "completed calls" in reference.CLIENTS
