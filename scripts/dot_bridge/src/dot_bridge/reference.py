@@ -2623,6 +2623,8 @@ the named directory. Copy handles regular files and directories and refuses sour
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
 
+A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
+
 Use a fresh destination directory when you need a separate copy. On POSIX, published files have
 mode 0600 and new directories are private. Copy uses destination timestamps. Restore executable bits or
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
@@ -2636,6 +2638,7 @@ for little data or on a machine with one or two processors. The other ways use o
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
+If a machine cannot be reached then, the copy tries for two minutes. A new attempt ends what the one before left running there.
 
 Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
