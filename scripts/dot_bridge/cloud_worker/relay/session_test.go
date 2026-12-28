@@ -319,6 +319,23 @@ func TestHoldResume(t *testing.T) {
 	}
 }
 
+// waitDelivered waits until the session has counted n bytes as written. The target has them a moment earlier, and a
+// leg cut in that moment reports the older count: the peer sends them again and onData drops them.
+func (h *harness) waitDelivered(t *testing.T, n int64) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.s.mu.Lock()
+		got := h.s.delivered
+		h.s.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("delivered %d, want %d", got, n)
+		}
+	}
+}
+
 // A cut leg is redialed with the received count; after "resumed" nothing is sent until x.rx:<m>.
 func TestCutResumedXrx(t *testing.T) {
 	h := start(t, 1<<20, 0)
@@ -332,6 +349,7 @@ func TestCutResumedXrx(t *testing.T) {
 	if _, err := ioReadFull(h.tgt, buf); err != nil || !bytes.Equal(buf, peer) {
 		t.Fatalf("target: %v", err)
 	}
+	h.waitDelivered(t, 7777)
 	w2, leg2 := newLeg(t)
 	h.next <- w2
 	h.leg.c.Close() // cut: no close frame
@@ -389,27 +407,32 @@ func TestSessionLostAndBadFin(t *testing.T) {
 	}
 }
 
-// Coalescing: a target writing 4 KiB pieces every 0.5 ms yields far fewer frames with -coalesce 2ms.
+// Coalescing: the pieces that a target writes within the window leave as one frame, and without a window each piece
+// leaves at once. Every burst waits until the relay has its bytes, and the window is much longer than a burst. So the
+// counts do not depend on how long this system sleeps: a sleep of 0.5 ms can take 1 ms or more on Windows.
 func TestCoalesce(t *testing.T) {
-	frames := func(co time.Duration) int64 {
-		h := start(t, 1<<20, co)
-		go func() {
-			p := random(4096)
-			for i := 0; i < 64; i++ {
+	const pieces = 64
+	frames := func(window time.Duration, burst int) int64 {
+		h := start(t, 1<<20, window)
+		p := random(4096)
+		for sent := 0; sent < pieces; sent += burst {
+			for i := 0; i < burst; i++ {
 				h.tgt.Write(p)
 				time.Sleep(500 * time.Microsecond)
 			}
-		}()
-		h.leg.readData(64 * 4096)
+			h.leg.readData(burst * len(p))
+		}
 		return h.s.framesOut.Load()
 	}
-	off, on := frames(0), frames(2*time.Millisecond)
-	t.Logf("frames for 256 KiB in 4 KiB writes: coalesce off %d, 2 ms %d", off, on)
-	if on*2 > off {
-		t.Fatalf("coalescing did not halve the frames: off %d, on %d", off, on)
+	off, on := frames(0, 1), frames(250*time.Millisecond, 16)
+	t.Logf("frames for %d pieces of 4 KiB: no window %d, bursts of 16 in a window %d", pieces, off, on)
+	if off < pieces {
+		t.Fatalf("a piece waited without a window: %d frames", off)
+	}
+	if on > 2*pieces/16 { // One frame for each burst, and one more if this system stood still for a whole window.
+		t.Fatalf("the window did not join the pieces of a burst: %d frames", on)
 	}
 }
-
 func ioReadFull(c net.Conn, b []byte) (int, error) {
 	n := 0
 	for n < len(b) {
