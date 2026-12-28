@@ -587,9 +587,9 @@ def test_list_and_top_show_the_processor_and_the_idle_choice_takes_it(live, monk
     assert "PROCESSOR" in compute_machine.table(listing) and "EPYC 9V74" in compute_machine.table(listing)
     monkeypatch.setattr(machines, "load", lambda home: {})
     monkeypatch.setattr(compute_job, "ask", lambda *a: ({"jobs": []}, 0))
-    assert work_placement.choose(m, False, "9v74")["machine"] == HANDLE
+    assert work_placement.choose(m, False, cpu="9v74")["machine"] == HANDLE
     with pytest.raises(BridgeError, match="8573C"):
-        work_placement.choose(m, False, "8573C")
+        work_placement.choose(m, False, cpu="8573C")
 
 
 def test_top_shows_the_work_the_measured_speed_and_what_is_not_given_out(live, monkeypatch):  # noqa: F811

@@ -36,7 +36,7 @@ def placement(manager, *, worker=False, light=False, cpu=None):
         yield choose(manager, worker, light=light, cpu=cpu)
 
 
-def choose(manager, worker, light=False, cpu=None):
+def choose(manager, worker, *, light=False, cpu=None):
     """`cpu`: only a machine whose processor has this text in its name, such as 9V74 or EPYC."""
     from time import time
 
