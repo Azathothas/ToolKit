@@ -579,3 +579,8 @@ def test_batch_build_guide_counts_attempts():
     text = reference.COMPUTE
     assert f"{BUSY_TRIES} attempts in total" in text
     assert "two consecutive failures" in text
+
+
+def test_machine_wait_guide_explains_empty_success():
+    assert "exit code 0 and an empty" in reference.COMPUTE
+    assert "machine wait" in (docs.BRIDGE / "NOTES-new.md").read_text()

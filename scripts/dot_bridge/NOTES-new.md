@@ -50,6 +50,9 @@ Stop writers before using `dot_bridge compute down dev --save`. It checks the sa
 
 ### Workers on your own Linux machine
 
+- Start a lead with `dot_bridge machine run HOST review prompt.md --lead`. It can assign work to other group members.
+- Use `dot_bridge machine wait --timeout 30m` to collect worker outcomes. Exit 75 means the wait expired while work was outstanding.
+
 Put the brief in `prompt.md` on the PC. Replace `HOST` with a Linux SSH alias with Python 3.10 or newer. From a signed-in profile, wait for registration to report ready, then run the worker and check its status before reading the answer.
 
 ```sh

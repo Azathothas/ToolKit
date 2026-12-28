@@ -2461,9 +2461,18 @@ The MCP job log returns up to 16 KiB per page. `--follow` starts at the retained
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first entry that ended. Exit code 0: it finished well. 1: it ended badly. 75: no end yet, also after 24 hours without `--timeout`. `machine answer` has the same codes, and `--json` has them as `verdict`. A line on standard error says when a machine goes away and comes back.
+Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
+Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
+Give a positive whole number of up to seven digits. Use seconds or add `s`, `m`, `h` or `d`.
+The default timeout is 24 hours. Standard error reports when a machine goes away or returns.
 
-Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
+Exit codes 0, 1 and 75 mean success, failure and no end yet.
+A reported worker outcome includes the corresponding `verdict` string in JSON.
+Without selectors, `dot_bridge machine wait` reports each newly ended worker once, including workers started by a lead.
+When all ends were reported and no worker runs, it returns exit code 0 and an empty `ended` list in JSON.
+
+TOKENS shows the current request size. For a LONG conversation, use `dot_bridge machine send HOST NAME next.md --handover` after the worker ends.
+The new worker uses the same folder and receives the old answer path and Git state.
 
 From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. A younger machine is not safe: others were restarted at an age of 13 hours. For long work, use `compute save` and start a fresh machine.
 
