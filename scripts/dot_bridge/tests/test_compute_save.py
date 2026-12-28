@@ -1217,6 +1217,13 @@ def test_a_pattern_in_the_name_of_a_target_hides_nothing(machine, name):
     assert lost == {str(srv / folder / "x") for folder in ("data-of-last-week", "dataX", "ax", "backslash")}
 
 
+def test_a_look_without_time_says_so(machine, monkeypatch):
+    monkeypatch.setattr(compute_save, "LOOK_S", 0)
+    (machine.work / "notes").write_text("work")
+    code, receipt = machine.save()
+    assert code == 2 and "not looked at, because the time for the look was over" in receipt["detail"]
+
+
 def test_a_list_that_is_too_long_is_refused_in_words(machine, monkeypatch):
     monkeypatch.setattr(compute_save, "INVENTORY_BYTES", 20_000)
     for number in range(200):

@@ -466,7 +466,7 @@ def survey(scan, until):
         temp = inside(folder, temporary)
         if time.monotonic() > limit:
             for rest, _, _ in [(folder, 0, 0), *stack]:
-                skip(rest, "no time left", True)
+                skip(rest, "not looked at, because the time for the look was over", True)
             break
         try:
             info, names = folder.lstat(), sorted(os.listdir(folder))
