@@ -714,3 +714,17 @@ def test_small_ignored_result_in_clean_clone_needs_confirmation(work, tmp_path):
     found = work.look()
     assert found["complete"]
     assert compute_unsaved.summary(found, False)
+
+
+@pytest.mark.parametrize("damage_after_resolving", [True, False])
+def test_unreadable_registry_offers_a_runnable_list_command(box, monkeypatch, damage_after_resolving):
+    def unreadable(*args):
+        raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    if damage_after_resolving:
+        monkeypatch.setattr(box.m, "record", unreadable)
+    else:
+        monkeypatch.setattr("dot_bridge.compute_session.resolve_handle", unreadable)
+    report, code = guard(box.m, HANDLE)
+    assert code == 1
+    assert report["next_argv"][-2:] == ["compute", "list"]

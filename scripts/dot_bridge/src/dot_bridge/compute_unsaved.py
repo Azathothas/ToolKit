@@ -342,7 +342,10 @@ def refusal(manager, row, worker, reason, detail, step, **fields):
 
     out = projection(manager.home, worker, row) if row else result(manager.home, worker)
     called = out["name"] or worker
-    out.update(state="refused", reason=reason, detail=detail, next_argv=[*prefix(manager), step, called], **fields)
+    next_argv = [*prefix(manager), step]
+    if step != "list":
+        next_argv.append(called)
+    out.update(state="refused", reason=reason, detail=detail, next_argv=next_argv, **fields)
     return out, 1
 
 
@@ -393,7 +396,9 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     except BridgeError as exc:
         if exc.code != "invalid_registry":
             return None  # There is no such lease. The stop itself says so.
-        detail = "Nothing was stopped, because the leases of this profile could not be read. Try again."
+        detail = (
+            "Nothing was stopped because the lease registry could not be read. Check it with dot_bridge compute list."
+        )
         return refusal(manager, None, worker, UNKNOWN, detail, "list", cause=exc.code)
     member = (row or {}).get("compute")
     if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
