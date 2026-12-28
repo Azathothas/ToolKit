@@ -62,9 +62,7 @@ for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
             path=os.path.join(folder,name)
             try: info=os.lstat(path)
             except OSError: continue
-            if info.st_dev!=device or info.st_size<20*10**6: continue
-            # What came with the image got its place on this host later than the first key, but it is older inside.
-            if (max(info.st_mtime,info.st_ctime) if root in (home,"/workspace") else info.st_mtime)<=since: continue
+            if info.st_dev!=device or info.st_size<20*10**6 or max(info.st_mtime,info.st_ctime)<=since: continue
             if info.st_mode&0o170000!=0o100000 or (info.st_dev,info.st_ino) in seen: continue
             seen.add((info.st_dev,info.st_ino)); files.append([path,min(info.st_size,info.st_blocks*512)])
 files.sort(key=lambda f:-f[1])
