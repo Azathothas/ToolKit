@@ -1123,6 +1123,7 @@ class _ServerState:
             "confirmed_effort",
             "effort_evidence",
             "confirmed_context_window",
+            "context_window_reduced",
             "generation",
             "strategy",
             "billing_basis",
@@ -3505,6 +3506,14 @@ def create_http_server(
             if crossed:
                 # A member can reach its limit, or start its test turn, between its choice and its reservation.
                 exc = limit_wait.member_limit(contexts) or exc
+            if self._limit and exc.code == "catalog_busy" and not admitted:
+                # It has waited for hours, and only the list of models was slow at the moment of the move.
+                if state.limit_waits.accepts(self._limit):
+                    self._limit.not_before = time.monotonic() + 2
+                    self._limit.tried.clear()
+                    self._holding = True
+                    raise limit_wait.Held(exc)
+                return
             full = isinstance(exc, gateway_share.ShareLimit) and exc.kind == "account" and state.dot_pool
             if full and not (exc.fields["max"] or exc.fields["until"]):
                 return  # Closed without an end. Nobody knows how long to wait.
@@ -4146,6 +4155,7 @@ def create_http_server(
             deadline = started + config.worker_turn_timeout_s
             refused = []
             windows = {}
+            largest = {}
 
             def compatible(member, candidate):
                 from .model_health import refused_models
@@ -4172,6 +4182,7 @@ def create_http_server(
                     window = candidate.context_window
                     if not row or (window and window > worker_window(row)):
                         return False
+                    largest[(member.account, model)] = worker_window(row)
                     if window is None:
                         window = worker_window(row, standard=config.default_context_window == "default")
                     windows[(member.account, model)] = window
@@ -4179,10 +4190,12 @@ def create_http_server(
                 except (AuthError, ProfileIsolationError, ValidationError):
                     return False
 
-            def member_window(ctx, bundle, model, effort):
+            def member_window(ctx, bundle, model, effort, first=None):
                 rows = [base_rows(r) for r in self._catalog_rows(principal, ctx, bundle, model)]
                 row = ModelCatalog.validate_any(rows, model, effort)
-                window = row and worker_window(row, standard=config.default_context_window == "default")
+                window = row and worker_window(row, standard=not first and config.default_context_window == "default")
+                if window and first:
+                    window = min(window, first)
                 if not window:
                     raise BridgeError(
                         "The catalog has no window for the replacement worker. Retry the same request when the catalog is available.",
@@ -4269,10 +4282,15 @@ def create_http_server(
                 if codex:
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
+                first, room = request.first_window, largest.get((member.account, request.model))
+                if first and room:
+                    window = min(first, room)
                 # A selected catalog default must not override a paused or saved worker.
                 # Only a window supplied by the request belongs in request.context_window.
                 request.new_window = (
-                    (lambda: window) if window else partial(member_window, ctx, bundle, request.model, request.effort)
+                    (lambda: window)
+                    if window
+                    else partial(member_window, ctx, bundle, request.model, request.effort, first)
                 )
                 request.full_history = attempt.failover or request.untrimmed
                 # A repeat can read a saved answer without consulting a changed catalog.
@@ -4401,10 +4419,34 @@ def create_http_server(
                     if not codex:  # The other number counts over all accounts, and the conversation keeps its place.
                         shares.leave(("account", ctx.name), conversation)
 
+                def first_window(attempt):
+                    ctx = attempt.member.profile
+                    bundle = dispatcher._get_clients(ctx)
+                    attempt.request.account_scope = _account_id(bundle, attempt.member)
+                    return state.bridge.worker_window(ctx, bundle, attempt.request, attempt.principal_id)
+
+                def largest_window(member, candidate):
+                    key = member.account, candidate.model
+                    if key not in largest:
+                        compatible(member, replace(candidate))
+                    return largest.get(key)
+
+                def fits(request, tokens):
+                    from .provider_bridge import move_budget_chars, render_transcript
+
+                    try:
+                        render_transcript(
+                            request.items, reason="history", max_chars=move_budget_chars(tokens), require_full=True
+                        )
+                    except ValidationError:
+                        return False
+                    return True
+
                 with router.dispatch(
                     req,
                     admit_member=admit_member,
                     leave=leave,
+                    windows=pool.Windows(first_window, largest_window, fits),
                     refusal_history=self._refusals,
                     principal_id=principal.principal_id,
                     submit=attempt_once,
@@ -4439,6 +4481,9 @@ def create_http_server(
                         )
                         self._replay(ex, log, started)
                         return
+                    turn.note_window(ex.session.requested.get("context_window"), named=bool(req.context_window))
+                    if turn.reduced:
+                        log["context_window_reduced"] = "{}-to-{}".format(*turn.reduced)
                     ctx = turn.member.profile
                     log["_home"] = ctx.codex_home
                     self._deliver(

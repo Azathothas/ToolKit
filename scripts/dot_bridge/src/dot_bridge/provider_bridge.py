@@ -794,6 +794,8 @@ class ProviderRequest:
     untrimmed: bool = False
     # The window that a new worker gets when the request names none. Asked only when one is made.
     new_window: Callable[[], int | None] | None = None
+    # The window that the conversation began with, perhaps at another account.
+    first_window: int | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -3268,6 +3270,14 @@ class WorkerBridge:
             )
             receipt.recovery = "isolated_rebuild"
 
+    def worker_window(self, pctx, bundle, req, principal_id) -> int | None:
+        """The window that the present worker of a pooled conversation was made with."""
+        owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
+        key = binding_key(owner, req.conv_id, req.agent_name, req.lane)
+        st = self.state(pctx, bundle)
+        binding = st.store.get(key)
+        return st.pool.requested_window(binding.worker_key or binding.key) if binding else None
+
     def leave_paused(self, pctx, bundle, req, principal_id):
         """End the paused turn of a conversation that goes on at another account with its tool result.
 
@@ -4151,9 +4161,9 @@ class WorkerBridge:
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
             size = session.confirmed.get("context_window") or window
             mode = "bootstrap"
-            text = render_transcript(
-                turn_items, reason="worker_replaced", max_chars=move_budget_chars(size), require_full=True
-            )
+            # The old worker may have compacted a history that is larger than its window. Then the newest part goes on,
+            # with a note. A refusal would end the conversation for good.
+            text = render_transcript(turn_items, reason="worker_replaced", max_chars=move_budget_chars(size))
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")

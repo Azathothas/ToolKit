@@ -39,6 +39,7 @@ TEST_WAIT_S = 30
 # The longest Retry-After while nobody can say how a turn stands.
 MAX_RETRY_S = 45
 FAILOVER_HEADER = "x-dot-bridge-profile-failover"
+REDUCED_HEADER = "x-dot-bridge-context-window-reduced"
 AUTH_FAILURES = {"auth_error", "reauth_required"}
 
 
@@ -221,6 +222,15 @@ def _after(route: Route, environment: str) -> Route:
     )
 
 
+@dataclass(frozen=True)
+class Windows:
+    """What the gateway knows about context windows. Sizes are in tokens, and None is unknown."""
+
+    first: Callable[[Attempt], int | None]  # What the present worker of the conversation was made with.
+    largest: Callable[[Member, ProviderRequest], int | None]  # What this account can give for the model.
+    fits: Callable[[ProviderRequest, int], bool]  # The whole history goes into a window of this size.
+
+
 @dataclass
 class Turn:
     exchange: Any
@@ -231,6 +241,8 @@ class Turn:
     refusal: dict | None = None
     # The original turn was lost, and this one starts anew from the history.
     restarted: bool = False
+    # The window that the conversation began with, and the smaller one that it has now.
+    reduced: tuple[int, int] | None = None
 
     @property
     def member(self) -> Member:
@@ -238,7 +250,21 @@ class Turn:
 
     @property
     def headers(self) -> dict[str, str]:
-        return {FAILOVER_HEADER: "1"} if self.attempt.failover else {}
+        found = {FAILOVER_HEADER: "1"} if self.attempt.failover else {}
+        if self.reduced:
+            found[REDUCED_HEADER] = "{}-to-{}".format(*self.reduced)
+        return found
+
+    def note_window(self, tokens: int | None, *, named: bool) -> None:
+        """Remember the first window. Only a request that names another one changes it."""
+        conv = self._conversation
+        if conv is None or not tokens:
+            return
+        first = conv.window
+        if not first or named and first != tokens:
+            conv.keep_window(tokens)
+        elif tokens < first:
+            self.reduced = first, tokens
 
     def finish(
         self,
@@ -633,6 +659,7 @@ class DotPool:
         refusal_history=None,
         admit_member=None,
         leave: Callable[[Attempt, str], None] | None = None,
+        windows: Windows | None = None,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -778,6 +805,22 @@ class DotPool:
             owner = route.intent.account if route.intent else route.account
             failover = route.intent.failover if route.intent else route.refused
             skipped = {owner} if route.refused and not route.intent else set()
+            first = req.context_window or conv.window
+            if windows and not first and route.account and not route.intent:
+                # A conversation from before this was kept. Its worker knows, as long as its account is the owner.
+                held = next(m for m in self.config.members if m.account == route.account)
+                old = Intent(route.account, route.binding, "", "", False, False, False)
+                if first := windows.first(_attempt(held, req, seed, old)) or 0:
+                    conv.keep_window(first)
+
+            def room(m, candidate):
+                """The smaller window that this account would give the conversation, or 0 if it is not smaller."""
+                size = windows.largest(m, candidate) if windows and first and m.account != route.account else None
+                return size if size and size < first else 0
+
+            def takes(m):
+                return not (size := room(m, req)) or windows.fits(req, size)
+
             rule = self.config.model_routes.get(req.model)
             limited = []
             shut = []
@@ -797,7 +840,7 @@ class DotPool:
                         and artifact_account is None
                         and conv.prefix in tips
                         and _portable(req)
-                        and any(m.account != owner and self._open_now(m) for m in self.config.members)
+                        and any(m.account != owner and self._open_now(m) and takes(m) for m in self.config.members)
                     ):
                         # Its turn waits for this tool result, and the account takes none for hours. The history holds
                         # the call and the result, so another account goes on with them. The old turn ends first: its
@@ -835,6 +878,7 @@ class DotPool:
                     raise ProfileIsolationError("Unknown artifact owner.")
                 choices = {}
                 preference = {}
+                small = {}
                 if not route.intent:
                     ready = []
                     due = []
@@ -864,6 +908,8 @@ class DotPool:
                         if rule:
                             preference[m.account] = (m.account in choices, m.profile.name != rule.first_choice)
                         ready.append(m)
+                        if size := room(m, candidate):
+                            small[m.account] = size
                         if evidence.get("probe_due"):
                             due.append(m)
                     if self._test_limit and due:
@@ -875,12 +921,26 @@ class DotPool:
                                 limited.append(evidence)
                             if not finished or self._limits.blocked(evidence):
                                 ready.remove(m)
+                    tight = []
+                    if ready and all(m.account in small for m in ready):
+                        # Nobody has the first window now. A history that fits goes on with less, and the answer says so.
+                        tight = [m for m in ready if not windows.fits(req, small[m.account])]
+                        most = max((small[m.account] for m in ready if m not in tight), default=0)
+                        ready = [m for m in ready if m not in tight and small[m.account] == most]
+                    else:
+                        ready = [m for m in ready if m.account not in small]
                     if not ready and limited:
                         raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if not ready and shut:
                         raise _all_full(shut, digest(conv.scope, conv.key))
                     if limited:
                         failover = True
+                    if tight and not ready:
+                        raise BridgeError(
+                            f"This conversation needs its first context window of {first} tokens. "
+                            f"The accounts that are free have at most {max(small.values())}.",
+                            code="model_unavailable",
+                        )
                     if not ready and (
                         rejected_models
                         or any(req.model in self._refused_models(m.profile.codex_home) for m in candidates)
@@ -924,6 +984,7 @@ class DotPool:
                         effort=choices[member.account].effort if member.account in choices else "",
                     )
                     attempt = _attempt(member, req, seed, intent)
+                    attempt.request.first_window = first or None
                     if route.intent:
                         try:
                             exchange = self._recover(reattach, attempt)

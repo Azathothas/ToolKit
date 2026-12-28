@@ -18,7 +18,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from conftest import write_auth_json
-from provider_harness import TOKEN, Harness, sse_events
+from provider_harness import CATALOG, TOKEN, Harness, sse_events
 from test_cloud_env import EnvAsb
 from test_fix29_m4b import ERROR as LIMIT
 from test_fix29_m4b import typed
@@ -267,7 +267,8 @@ class Gateway(Harness):
         pool.acquire = named
         return pool
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, windows=None):
+        """`windows`: the largest context window of each account, if they are not all alike."""
         from dot_bridge.pool import Member, PoolConfig
         from dot_bridge.profiles import ProfileContext
 
@@ -276,7 +277,7 @@ class Gateway(Harness):
         self.stop()
         self.service = Service(self.asb)
         self.members, bundles = [], {}
-        for name in ("a", "b"):
+        for name in windows or ("a", "b"):
             home = tmp_path / name
             write_auth_json(home, account_id="acct-" + name, user_id="user-" + name)
             ctx = ProfileContext(
@@ -285,6 +286,9 @@ class Gateway(Harness):
             bundles[home] = bundle = Mock()
             bundle.backend.auth.read.return_value.account_id = "acct-" + name
             bundle.backend.get_wham_models = self.bundle.backend.get_wham_models
+            if windows:
+                rows = [dict(row, max_context_window=windows[name]) for row in CATALOG]
+                bundle.backend.get_wham_models = Mock(return_value={"models": rows})
             self.members.append(Member(ctx, http_server.hash_token("acct-" + name)))
         self.dispatcher._get_clients.side_effect = lambda ctx=None: bundles.get(
             getattr(ctx, "codex_home", None), self.bundle

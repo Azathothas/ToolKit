@@ -85,6 +85,9 @@ def _load(cls, data: dict):
     return cls(**{key: value for key, value in data.items() if key in known})
 
 
+WINDOW_TTL_S = 30 * 86400
+
+
 @dataclass
 class Conversation:
     store: Affinity
@@ -94,6 +97,21 @@ class Conversation:
     route: Route
     response: str
     prefix: str
+
+    @property
+    def window(self) -> int:
+        """The context window that this conversation began with. 0: unknown. It outlives each account and route."""
+        with self.store.transaction() as db:
+            row = db.execute(
+                "SELECT tokens FROM windows WHERE scope=? AND conversation=?", (self.scope, self.key)
+            ).fetchone()
+        return row[0] if row else 0
+
+    def keep_window(self, tokens: int) -> None:
+        now = time.time()
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM windows WHERE seen<?", (now - WINDOW_TTL_S,))
+            db.execute("INSERT OR REPLACE INTO windows VALUES (?,?,?,?)", (self.scope, self.key, tokens, now))
 
     def save(
         self,
@@ -139,6 +157,9 @@ class Conversation:
                 key = secrets.token_hex(32)
                 db.execute(
                     "UPDATE routes SET conversation=? WHERE scope=? AND conversation=?", (key, self.scope, self.key)
+                )
+                db.execute(
+                    "UPDATE windows SET conversation=? WHERE scope=? AND conversation=?", (key, self.scope, self.key)
                 )
             if route.pending != self.route.pending:
                 db.execute("DELETE FROM pending WHERE scope=? AND conversation=?", (self.scope, key))
@@ -202,6 +223,8 @@ class Affinity:
                     PRIMARY KEY(scope,fingerprint));
                 CREATE INDEX IF NOT EXISTS completed_expiry ON completed(expires);
                 CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
+                CREATE TABLE IF NOT EXISTS windows(
+                    scope TEXT, conversation TEXT, tokens INTEGER, seen REAL, PRIMARY KEY(scope, conversation));
             """)
         for suffix in (".lock", ".retry.lock"):
             replay.remove_abandoned(root, suffix=suffix)
