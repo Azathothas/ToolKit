@@ -3061,13 +3061,14 @@ caches of npm, Cargo and Go. The receipt names each with its size, and they do n
 them is saved if it has a commit, stash or file that no remote has. Other files that Git ignores, and folders such as `build`,
 `dist`, `out` and `bin`, are saved like your own work.
 
-A save takes /workspace, the home directory and /dev/shm. It names what it finds elsewhere and does not take it: volumes and
-running containers, and new files in `/srv`, `/opt`, `/mnt`, `/media`, `/root`, `/usr/local`, `/var/www`, `/tmp`, the usual database
-directories and directories of your own below `/`. Unless they are empty, or temporary files of known tools, they make the
-save partial. Changes in `/etc`, installed system packages and stopped containers are not looked at.
+A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
+the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
+volumes and running containers, and new files in `/srv`, `/opt`, `/mnt`, `/media`, `/root`, `/usr/local`, `/var/www`, the usual
+database directories and directories of your own below `/`. Unless they are empty, they make the save partial. The receipt
+counts stopped containers. Changes in `/etc` and installed system packages are not looked at.
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
-/workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, and in each of
+/workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
 them the small files first. What a limit drops makes the save partial.
 Of a repository's own settings, the user, remotes and branches are saved. Remote addresses that contain a login and all
 other settings are only named.
