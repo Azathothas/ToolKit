@@ -799,11 +799,12 @@ def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_c
     assert row["status"] == "cleanup_pending" and not team._pool.list_registry()
     # Complete the scheduled cleanup after close samples the row and releases the registry lock.
     release = team.lock.release
+    closer = threading.current_thread()
     finished = []
 
     def after_unlock(*args, **kwargs):
         release(*args, **kwargs)
-        if not finished and not team.lock.is_locked:
+        if threading.current_thread() is closer and not finished and not team.lock.is_locked:
             finished.append(row["id"])
             team._retry_cleanup(row, last=False)
             assert team.close_receipts["ci"]["generation_id"] == row["id"]
@@ -811,6 +812,7 @@ def test_close_reports_the_stop_when_cleanup_finishes_during_admission(managed_c
     monkeypatch.setattr(team.lock, "release", after_unlock)
     closed = tool(d, "close", name="ci")["structuredContent"]
     assert finished == [row["id"]]
+    assert "status" in closed, closed
     assert (closed["status"], closed["container"], closed["generation_id"]) == ("closed", "stopped", row["id"]), closed
 
 
