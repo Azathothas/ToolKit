@@ -599,7 +599,9 @@ class ProfileRouter:
             ):
                 return out
             left = deadline - time.monotonic()
-            if left <= 0 or not (out["pending"] or any(r.get("status") in ACTIVE for r in out["agents"])):
+            # A profile that did not answer in time can hold a result. Its next sample tells.
+            slow = "busy" in errors.values()
+            if left <= 0 or not (slow or out["pending"] or any(r.get("status") in ACTIVE for r in out["agents"])):
                 return out
             if ctx.cancel_event.wait(min(left, 0.1)):
                 raise CancelledError

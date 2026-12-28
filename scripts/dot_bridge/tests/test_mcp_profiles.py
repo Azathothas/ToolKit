@@ -292,9 +292,12 @@ def test_credit_preflight_fails_over_before_submission(tmp_path):
         server.close()
 
 
-def test_failed_flush_returns_every_profiles_results_to_wait(tmp_path):
+def test_failed_flush_returns_every_profiles_results_to_wait(tmp_path, monkeypatch):
+    from dot_bridge import mcp_profiles
     from dot_bridge.agents import wait_delivery
 
+    # The subject is the delivery. A busy computer can need more than the usual limit for one read.
+    monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 20)
     server, _ = multi(tmp_path, 2)
     try:
         for label in server.profiles:
@@ -1026,3 +1029,31 @@ def test_combined_startup_bounds_a_stalled_wire_read(tmp_path, monkeypatch):
         assert time.monotonic() - start < 1.0
     finally:
         release.set()
+
+
+def test_wait_goes_on_while_a_profile_is_slow(tmp_path, monkeypatch):
+    """A wait of 30 seconds ended at once and empty, when no profile answered within the limit of one read."""
+    import time
+    from dot_bridge import mcp_profiles
+    from dot_bridge.agents import AgentTeam
+
+    server, _ = multi(tmp_path, 2)
+    try:
+        for label in server.profiles:
+            invoke(server, "spawn", profile=label, name=label, prompt=label, backend="codex")
+        settle(server)
+        monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.2)
+        real, slow = AgentTeam._observe, {0: 0.6, 1: 0.6}
+
+        def observe(self, action, *args, **options):
+            time.sleep(slow.popitem()[1] if slow and action == "wait" else 0)
+            return real(self, action, *args, **options)
+
+        monkeypatch.setattr(AgentTeam, "_observe", observe)
+        found = []
+        for _ in range(2):
+            found += invoke(server, "wait", timeout=5, all=True)["ready"]
+        assert {r["profile"] for r in found} == set(server.profiles) and len(found) == 2
+        assert not slow and invoke(server, "wait", timeout=0)["ready"] == []
+    finally:
+        server.close()
