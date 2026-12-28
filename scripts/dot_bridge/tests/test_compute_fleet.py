@@ -653,3 +653,14 @@ def test_two_new_lists_with_the_same_prefix_are_independent(tmp_path, monkeypatc
         a, b = pool.map(begin, (1, 2))
     assert a.ident != b.ident
     assert [json.loads(f.path.read_text())["count"] for f in (a, b)] == [1, 2]
+
+
+def test_list_discovery_and_retention_preserve_unrecognized_files(tmp_path, monkeypatch):
+    folder = compute_fleet.folder(tmp_path)
+    folder.mkdir(parents=True)
+    for name, data in (("a", []), ("b", {}), ("c", {"state": "later"}), ("d", {"state": "open"})):
+        (folder / f"{name}.json").write_text(json.dumps(data))
+    assert compute_fleet.open_lists(tmp_path) == ["d"]
+    monkeypatch.setattr(compute_fleet, "KEEP_LISTS", 1)
+    compute_fleet.Fleet.new(tmp_path, "work", {})
+    assert {p.stem for p in folder.glob("*.json")} == {"a", "b", "c", "d"}

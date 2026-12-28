@@ -66,10 +66,15 @@ class Fleet:
     def new(cls, home, prefix, data):
         fleet = cls(home, f"{prefix[:40]}-{uuid4().hex}", data)
         fleet.path.parent.mkdir(parents=True, exist_ok=True)
-        lists = sorted(fleet.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime)
-        for old in lists[:-KEEP_LISTS]:
+        lists = []
+        for path in fleet.path.parent.glob("*.json"):
+            with suppress(OSError):
+                lists.append((path.stat().st_mtime, path))
+        lists.sort()
+        for _, old in lists[:-KEEP_LISTS]:
             with suppress(OSError, ValueError):
-                if json.loads(read_shared(old)).get("state") != "open":
+                data = json.loads(read_shared(old))
+                if isinstance(data, dict) and data.get("state") in ("cancelled", "done"):
                     old.unlink()
         return fleet
 
@@ -112,7 +117,8 @@ def open_lists(home):
     found = []
     for path in sorted(folder(home).glob("*.json")):
         with suppress(OSError, ValueError):
-            if json.loads(read_shared(path)).get("state") == "open":
+            data = json.loads(read_shared(path))
+            if isinstance(data, dict) and data.get("state") == "open":
                 found.append(path.stem)
     return found
 
