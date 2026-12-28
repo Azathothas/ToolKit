@@ -2275,11 +2275,29 @@ A fault of the moment, such as a server error, a lost connection, WinError 10035
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
 request for a container is sent again only if it never reached the service, so one start never makes two containers.
 
-A restart keeps the SSH key and the lease. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
-On a plain machine, run `sync` at build checkpoints without root. For a newly created or renamed file,
-programs should fsync the file and its parent directory. New guest kits begin writeback after about five seconds. It ends running programs, background jobs and /dev/shm, and a
-guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
-container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+A restart keeps the SSH key and the lease, and in almost all cases the disk. It ends running programs, background jobs
+and /dev/shm, and a guest starts again from its disk. Status and ls say so with the time and the number of restarts.
+Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a plain
+machine, run `sync` at build checkpoints without root. For a newly created or renamed file, programs should fsync the
+file and its parent directory. New guest kits begin writeback after about five seconds. If only the bridge's SSH server
+in a plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+
+After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
+gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
+grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
+for example with `compute save`.
+
+The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
+minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
+within 1 to 2 minutes, repairs a machine as often as it comes back while the grant lasts, and renews the grant also
+while the machine is away. It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
+`service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
+renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
+
+The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
+`compute proxy` reads the record at each connection, and a saved `ssh-config` file calls `compute proxy`. The door of a
+share for another PC has a port of its own, which stays the same after a restart.
 
 ### How compute configurations are built
 

@@ -366,7 +366,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
     `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
-    from .compute_session import resolve_handle
+    from .compute_session import has_new_disk, resolve_handle
 
     if yes:
         return None
@@ -385,6 +385,9 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
         return None  # No compute lease, refused by the stop itself, or its end was decided before.
     if "guest_options" in member and not (member.get("admitted_at") or member.get("admission") == "admitted"):
         return None  # Nobody can log in to a guest before its first admission.
+    if has_new_disk(member):
+        say(f"{lease} has a new, empty disk, so there is nothing to look at.")
+        return None
     say(f"Looking for unsaved work on {lease}, for at most {ANSWER_S} s. --yes skips this.")
     outputs = [] if skip_copy else member.get("outputs", ["outputs"])
     try:

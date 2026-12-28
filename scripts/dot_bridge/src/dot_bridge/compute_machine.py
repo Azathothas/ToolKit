@@ -472,7 +472,7 @@ def platform_start(row):
 
 
 def uptime_warning(row, now):
-    if row.get("state") != "running" or condition(row) in ("stopped", "expired", "replaced"):
+    if row.get("state") != "running" or condition(row) in ("stopped", "expired", "replaced", "new disk"):
         return None
     since = row.get("create_at")
     if isinstance(since, (int, float)) and now - since >= 44 * 3600:
@@ -490,7 +490,9 @@ def condition(row):
             return "closing" if member.get("closing") else "ending"  # Its owner ends it, or its grant is over.
         return str(row.get("state") or "unverified")
     if member.get("replaced"):
-        return "replaced"
+        from .compute_session import has_new_disk
+
+        return "new disk" if has_new_disk(member) else "replaced"
     if grant_ended(row, 0):
         return "expired"
     if member.get("stopped_since"):

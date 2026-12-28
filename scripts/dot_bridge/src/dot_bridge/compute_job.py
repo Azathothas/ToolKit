@@ -440,14 +440,17 @@ def setup(manager, lease, name, data, on_output=None):
 
 
 def running_leases(manager, errors):
-    """[(name, handle)] of the machines of this profile that are not gone."""
-    from .compute_session import alias_of
+    """[(name, handle)] of the machines of this profile that are not gone. One with a new disk is named, too: its jobs
+    are gone, and a list without it would hide that."""
+    from .compute_session import alias_of, has_new_disk
 
     rows = manager.records(errors=errors).items()
     return [
         (alias_of(row["compute"]) or handle, handle)
         for handle, row in rows
-        if isinstance(row.get("compute"), dict) and row.get("state") == "running" and not row["compute"].get("replaced")
+        if isinstance(row.get("compute"), dict)
+        and row.get("state") == "running"
+        and (not row["compute"].get("replaced") or has_new_disk(row["compute"]))
     ]
 
 

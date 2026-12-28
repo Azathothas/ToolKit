@@ -258,6 +258,45 @@ class Replaced(ConfirmedRefusal):
     """The lease host key, or the boot id together with the workspace, differs from the admitted generation."""
 
 
+NEW_DISK = "new_disk"
+NEW_DISK_TEXT = (
+    "NEW DISK: everything that was on it is gone. The service started this machine again with an empty disk, so there "
+    "is no login. dot_bridge compute down NAME ends the lease, and compute up NAME starts a new one."
+)
+
+
+class NewDisk(Replaced):
+    """The machine of this lease runs, and neither our host key nor the name of its workspace is on its disk."""
+
+    def __init__(self, changed=(), name="NAME"):
+        text = NEW_DISK_TEXT.replace("NAME", name)
+        super().__init__(text, code=NEW_DISK, details={"reason": NEW_DISK, "changed": list(changed)})
+
+
+def has_new_disk(member):
+    return (member.get("replaced") or {}).get("reason") == NEW_DISK
+
+
+def require_same_disk(member):
+    """For everybody who uses files on a machine: go on, or raise NewDisk. The lease timer compares the marks of the
+    disk after each return of the machine (`same_machine`, `ask_disk`), and this asks what it found."""
+    if has_new_disk(member):
+        raise NewDisk(member["replaced"].get("changed", ()), alias_of(member) or "NAME")
+
+
+def ask_disk(manager, worker, row):
+    """The files of the guest are missing on its container. Raise NewDisk if the name of the workspace is, too."""
+    from .compute_admission import FAILURES
+
+    known = row["compute"].get("workspace_id")
+    try:
+        seen = read_identity(manager, row, worker) if known else {}
+    except FAILURES:
+        return  # Nobody knows. The next visit asks again.
+    if known and seen.get("workspace") != known:
+        raise NewDisk(["workspace", "guest"], alias_of(row["compute"]) or "NAME")
+
+
 class Restarted(BridgeError):
     """The admitted machine booted again: same environment, host key and workspace. It must be admitted again."""
 
@@ -318,6 +357,10 @@ raise SystemExit(1)
 """
 
 
+def known_disk(member):
+    return {"workspace_id": member.get("workspace_id"), "alias": alias_of(member)}
+
+
 def same_machine(member, seen):
     """Raise Restarted for a new boot of the admitted machine, and Replaced for another machine."""
     info = member.get("ssh") or {}
@@ -344,6 +387,8 @@ def same_machine(member, seen):
             )
         changed.append("workspace")
     if changed:
+    if {"boot_id", "host_key"} <= set(changed) and seen.get("workspace") != member.get("workspace_id"):
+        raise NewDisk([*changed, "workspace"], alias_of(member) or "NAME")
         raise Replaced(
             "The lease machine or its SSH daemon was replaced.",
             code="environment_replaced",
@@ -372,7 +417,7 @@ def new_boot(manager, worker, row):
     or one disk of it. So an older copy of the same disk looks like a restart: it has the same host key and name."""
     member = row["compute"]
     guest = "guest_options" in member
-    known = {"ssh": member.get("host_ssh" if guest else "ssh"), "workspace_id": member.get("workspace_id")}
+    known = {**known_disk(member), "ssh": member.get("host_ssh" if guest else "ssh")}
     if not known["ssh"]:
         # A machine that never had a server of ours has nothing to compare, not even its boot.
         whose = "this guest's container" if guest else "this machine"
@@ -550,7 +595,7 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     field = "host_ssh" if host_plane else "ssh"
     restarted = False
     try:
-        same_machine({"ssh": row["compute"].get(field), "workspace_id": row["compute"].get("workspace_id")}, seen)
+        same_machine({**known_disk(row["compute"]), "ssh": row["compute"].get(field)}, seen)
     except Restarted:
         restarted = True
     if restarted:
@@ -929,7 +974,7 @@ def failure_line(verb, exc, home=None, host=None):
         if home is not None and host:
             name = host.removesuffix(SUFFIX)
             stable = re.fullmatch(r"env-[a-f0-9]{32}", name)
-            action = "down" if stable and code == "environment_replaced" else "status"
+            action = "down" if stable and code in ("environment_replaced", NEW_DISK) else "status"
             if code == "cloud_env_config_error" and (getattr(exc, "details", None) or {}).get("repairable"):
                 action = "repair"
             if (stable or valid_alias(name) or GUEST_NAME.fullmatch(name)) and str(home.resolve()).isprintable():

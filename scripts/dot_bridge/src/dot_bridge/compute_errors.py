@@ -224,7 +224,7 @@ def classify_failure(exc, *, scope="proof"):
     if scope == "proof" and (
         isinstance(exc, ConfirmedRefusal)
         or isinstance(exc, BridgeError)
-        and code in {"environment_unverified", "environment_replaced", "cloud_env_expired"}
+        and code in {"environment_unverified", "environment_replaced", "new_disk", "cloud_env_expired"}
     ):
         return Outcome.REFUSED
     return Outcome.UNKNOWN

@@ -206,12 +206,19 @@ FOREVER = float("inf")
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
-    if not keep or keep.get("off") or row["compute"].get("replaced"):
+    if not keep or keep.get("off") or another_machine(row["compute"]):
         return None
     return FOREVER if keep.get("until") is None else keep["until"]
 
 
 def is_kept(row, now):
+def another_machine(member):
+    """Nobody renews a machine that is not ours any more. One with a new disk is ours, and its owner decides."""
+    from .compute_session import has_new_disk
+
+    return bool(member.get("replaced")) and not has_new_disk(member)
+
+
     until = kept_until(row)
     return until is not None and until > now
 
@@ -252,7 +259,7 @@ def renewal_due(row, grant, now, ahead=0):
     # still act on a newly discovered shorter grant before the scheduler sees it.
     if compute_maintenance._in_timer and not ahead and "guest_options" in member and grant == member.get("grant"):
         return False
-    if member.get("replaced") or ("admission" in member and not was_admitted(row)):
+    if another_machine(member) or ("admission" in member and not was_admitted(row)):
         return False  # A start that never passed its checks. Nobody can use it, so it ends with its first grant.
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
@@ -301,7 +308,7 @@ def timer_renewal_due(row, now, ahead):
     member = row["compute"]
     grant = member.get("grant")
     return (
-        grant is not None and (not member.get("replaced") or is_kept(row, now)) and renewal_due(row, grant, now, ahead)
+        grant is not None and (not another_machine(member) or is_kept(row, now)) and renewal_due(row, grant, now, ahead)
     )
 
 
@@ -438,7 +445,7 @@ def compute_extend(manager, lease, ttl=None):
             )
             return out, 1
         member = local(manager, worker, row)
-        require(row.get("state") == "running" and not member.get("replaced"), "Lease is retired or replaced.")
+        require(row.get("state") == "running" and not another_machine(member), "Lease is retired or replaced.")
         require_compute_config((member.get("publication") or {}).get("name"))
         allocated = row.get("create_at")
         require(isinstance(allocated, (float, int)) and "ttl_seconds" in member, "Missing allocation lifetime.")
@@ -660,7 +667,7 @@ def keep(manager, lease, *, duration=None, until=None, off=False, request=None):
                 return out, 1
             member = local(manager, worker, row)
             require(row.get("state") == "running" and "ttl_seconds" in member, "The lease is being retired.")
-            require(off or not member.get("replaced"), "Cannot renew a replaced machine.")
+            require(off or not another_machine(member), "Cannot renew a replaced machine.")
             member["keep"] = request
             manager._store(worker, row)
         timer = ensure(manager.home)
@@ -1234,6 +1241,10 @@ def copy_loss_text(receipt):
     reason = receipt.get("reason")
     kept = (receipt.get("last_verified") or {}).get("path")
     text = f"No final copy of the outputs: {COPY_LOSS.get(reason, reason)}."
+    if member.get("replaced") and compute_machine.condition(row) == "new disk":
+        from .compute_admission import replaced_error
+
+        out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     return text + (f" The last verified copy is {kept}." if kept else " No earlier copy exists.")
 
 
@@ -1343,6 +1354,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                     return out, 0
                 out.update(state="pending", recovery_argv=out["next_argv"][:-2] + ["reap", worker])
                 out["next_argv"] = out["recovery_argv"]
+    "new_disk": "the machine came back with a new, empty disk",
             if dry_run:
                 out["reason"] = "would_recheck"
                 return out, 0

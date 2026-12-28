@@ -652,6 +652,9 @@ def derive(manager, worker, row):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out
     if "grant" not in member:
+        if compute_session.has_new_disk(member):
+            out.update(state=compute_session.NEW_DISK, reason=compute_session.NEW_DISK)
+            out["detail"] = str(replaced_error(member))
         out.update(state="pending", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
         return out
     out.update(compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], member["grant"], time.time()))
@@ -797,6 +800,10 @@ def valid_ticket(member, token):
 def replaced_error(member):
     return compute_session.Replaced(
         "The lease machine or its SSH daemon was replaced.",
+    if compute_session.has_new_disk(member):
+        return compute_session.NewDisk(
+            member["replaced"].get("changed", ()), compute_session.alias_of(member) or "NAME"
+        )
         code="environment_replaced",
         details={"reason": "replaced", "changed": (member.get("replaced") or {}).get("changed", [])},
     )
@@ -1730,7 +1737,7 @@ def recovery(manager, worker, reason):
         return pre + ["list"]
     if compute_draft.other_build(row):
         return None  # Its owner supplies the commands for this lease schema.
-    if reason == "environment_replaced" or (row.get("compute") or {}).get("replaced"):
+    if reason in ("environment_replaced", compute_session.NEW_DISK) or (row.get("compute") or {}).get("replaced"):
         return pre + ["down", worker]
     if row.get("state") == "running" and (row.get("compute") or {}).get("guest_stopped"):
         return pre + ["guest", "up", worker]

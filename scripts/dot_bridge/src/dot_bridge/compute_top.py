@@ -14,6 +14,7 @@ from . import compute_machine
 from .compute_draft import other_build
 from .compute_lifecycle import expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
+from .compute_session import NEW_DISK_TEXT
 
 SCHEMA = "compute-top/1"
 COLUMNS = (
@@ -72,7 +73,9 @@ def machine(home, profile, handle, row, now):
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
     found = timer_findings(lease)
-    if lease["condition"] not in GONE:
+    if lease["condition"] == "new disk":
+        found.insert(0, {"reason": "new_disk", "text": NEW_DISK_TEXT.replace("NAME", name)})
+    elif lease["condition"] not in GONE:
         found += compute_machine.findings(seen, name)
     if other_build(row):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."

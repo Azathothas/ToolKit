@@ -29,6 +29,10 @@ MESSAGES = {
     "machine.back": "machine answers again",
     "machine.restarted": "machine restarted (count {})",
     "machine.replaced": "machine was replaced",
+    "machine.new_disk": "NEW DISK: everything that was on it is gone",
+    "service.outage": "the service restarts machines, {} of them until now. The lease timer repairs each one again and "
+    "again",
+    "service.outage_ended": "the service restarted no machine for 30 minutes",
     "lease.quiet": "machine visits paused until Unix time {}. Lease renewal continues",
     "lease.quiet_ended": "quiet period ended",
     "lease.renewed": "lease was renewed",

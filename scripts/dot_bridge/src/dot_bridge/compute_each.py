@@ -25,7 +25,9 @@ def each(context, args):
     def run(item):
         place, profile, row = item
         target = dict(profile=profile, name=row["name"], handle=row["handle"])
-        if row["state"] in compute_top.GONE or any(w["reason"] == "other_build" for w in row["warnings"]):
+        if row["state"] in (*compute_top.GONE, "new disk") or any(
+            w["reason"] == "other_build" for w in row["warnings"]
+        ):
             return dict(target, reason="lease_unavailable", state=row["state"], warnings=row["warnings"])
         try:
             auth = AuthManager(place, allow_direct_refresh=args.allow_direct_refresh)

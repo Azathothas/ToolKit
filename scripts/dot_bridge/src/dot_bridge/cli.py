@@ -90,6 +90,7 @@ from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
 
+NEW_DISK_EXIT = 79  # Every compute command that meets a machine that came back with an empty disk.
 SAVE_WRITER_WARNING = "Stop writers before saving because work written after the final check can still be lost."
 
 
@@ -4305,6 +4306,8 @@ def main(argv: list[str] | None = None) -> int:
                     if getattr(args, "show_ids", False):
                         row = manager.record(report["handle"]) if report["handle"] else None
                         report["environment_id"] = (row or {}).get("environment_id")
+                if code and isinstance(report, dict) and report.get("reason") == "new_disk":
+                    code = NEW_DISK_EXIT
                 if report is not None:
                     if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
                         _emit(report, as_json=args.as_json, ascii_only=True)

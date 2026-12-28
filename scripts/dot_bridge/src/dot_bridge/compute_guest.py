@@ -303,7 +303,14 @@ def control(manager, worker, row, action, *options, **environment):
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(kits), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}
-    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))
+    try:
+        data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))
+    except BridgeError as exc:
+        if exc.details.get("reason") == "guest_kit_changed":
+            from .compute_session import ask_disk
+
+            ask_disk(manager, worker, row)  # A kit that is missing can mean a new disk.
+        raise
     require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
     if data.get("error") == "guest_capacity_changed":

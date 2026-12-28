@@ -685,6 +685,7 @@ def stop(manager, worker, row):
     from .env_access import lifecycle
     from .found_container import confirm, text
 
+    from .compute_session import has_new_disk
     settle_lost_create(manager, worker, row)
     if undispatched(row):
         slot = manager._reservation(row)
@@ -714,7 +715,7 @@ def stop(manager, worker, row):
     replaced = bool(row["compute"].get("replaced"))
     # Why no final copy can be taken, if so. A machine that has ended has no files to read.
     skip = bool(row["compute"].get("skip_final_copy"))
-    lost = "skipped_by_user" if skip else None
+    lost = "skipped_by_user" if skip else "new_disk" if has_new_disk(row["compute"]) else None
     terminal_loss = False
     step("checking the service's record of the lease")
     if guest or row["compute"].get("checkpoint_required"):
