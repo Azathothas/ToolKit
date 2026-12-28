@@ -454,7 +454,7 @@ def setup(manager, lease, name, data, on_output=None):
         return {"state": "unknown", "detail": f"Look with: dot_bridge compute job wait {lease} setup"}
     if job["state"] == "lost":
         return {"state": "lost", "id": job["id"], "reason": "job_lost", "detail": job["reason"]}
-    return {"state": job["state"], "exit_code": code_of(job)}
+    return {"state": job["state"], "exit_code": code_of(job), **({"signal": job["signal"]} if "signal" in job else {})}
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------

@@ -1297,3 +1297,10 @@ def test_log_page_survives_rotation_between_listing_and_open(tmp_path, monkeypat
         assert base64.b64decode(page["data"]) == b"efghijkl"
     finally:
         os.close(log.fd)
+
+
+def test_setup_reports_the_signal_that_ended_the_script(lease, monkeypatch):
+    monkeypatch.setattr(compute_calls, "push", lambda *args: ({"sha256": "ok"}, 0))
+    lease.answers = [dict(JOB, state="running"), [{"job": dict(ENDED, exit_code=143, signal=15)}]]
+    outcome = compute_job.setup(lease.manager, "dev", "setup.sh", b"exec sleep 90")
+    assert outcome == {"state": "ended", "exit_code": 143, "signal": 15}
