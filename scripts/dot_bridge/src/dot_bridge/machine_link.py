@@ -292,7 +292,7 @@ def _turn(value):
     name, state = value.get("id"), value.get("state")
     if not isinstance(name, str) or not _HEX.fullmatch(name) or not isinstance(state, str) or state not in _STATES:
         raise Malformed
-    out = dict(id=name, state=state, later=value.get("later") is True)
+    out = dict(id=name, state=state, later=value.get("later") is True, seq=whole(value.get("seq"), 1))
     for key in ("started_at", "ended_at"):
         out[key] = number(value.get(key), 1, 4e9)
     out["exit_code"] = whole(value.get("exit_code"), -255, 255)
@@ -372,7 +372,8 @@ def _start(value, request):
     out = dict(worker=_worker(value.get("worker"), request["worker"]), replayed=value.get("replayed") is True)
     if not any(turn["id"] == request["turn"] for turn in out["worker"]["turns"]):
         raise Malformed
-    return dict(out, workdir=words(value.get("workdir"), 1000) or None)
+    beside = [words(name, 64) for name in _list_of(value.get("beside") or [], 100)]
+    return dict(out, workdir=words(value.get("workdir"), 1000) or None, beside=beside)
 
 
 def _lookup(value, request):

@@ -56,6 +56,7 @@ LISTED_TURNS = 50
 HEAVY = 3  # machine_rules.HEAVY. So much counts a worker that says nothing about itself.
 STARTS_S = 15
 GIT_CAP = 4000
+LISTED_ORDERS = 20
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
 UMASK = 0o022
@@ -535,7 +536,7 @@ def claim(root, folder, request):
     # The caller chose this machine for its free room. Somebody else can have taken that in the meantime.
     if request.get("room") is not None and units(root) > request["room"]:
         raise Refusal("machine_busy", "Another worker started here a moment ago. Choose again.")
-    keys = ("name", "by", "lead", "weight")
+    keys = ("name", "by", "lead", "weight", "took_over")
     kept = {key: request.get(key) for key in keys}
     if request.get("follows"):
         kept["by"] = None  # A worker of an earlier version. Whoever writes to it now did not start it.
@@ -546,12 +547,45 @@ def units(root):
     """How much runs here. Reads only: a caller can hold the lock of one worker, and must not wait for another's."""
     total = 0
     for folder, note in workers_of(root):
-        last = turns_of(folder)[-1][2]
-        if read_json(last / "state.json").get("state") not in FINAL and (
-            alive(read_json(folder / "runner.json")) or time.time() - last.stat().st_mtime < STARTS_S
-        ):
+        if works(folder):
             total += note.get("weight") or HEAVY
     return total
+
+
+def works(folder):
+    last = turns_of(folder)[-1][2]
+    return read_json(last / "state.json").get("state") not in FINAL and (
+        alive(read_json(folder / "runner.json")) or time.time() - last.stat().st_mtime < STARTS_S
+    )
+
+
+def line_of(root, worker):
+    """This worker and those that it took over from, one after the other."""
+    found = []
+    while worker and worker not in found:
+        found.append(worker)
+        worker = read_json(root / "workers" / worker / "worker.json").get("took_over")
+    return found
+
+
+def company(root, folder, request, workdir):
+    """The names of others that work in this folder now. Caller holds names.lock, so no start slips in between.
+
+    Workers of one line of handovers never work there together: each of them would do the work of the others again.
+    """
+    names, place = [], os.path.realpath(workdir)
+    line = {*line_of(root, folder.name), *line_of(root, request.get("took_over"))}
+    for other, note in workers_of(root):
+        if other == folder or not works(other):
+            continue
+        if os.path.realpath(read_json(turns_of(other)[-1][2] / "request.json").get("workdir") or "/") != place:
+            continue
+        name = name_of(other, note)
+        if request.get("handover") or line.intersection(line_of(root, other.name)):
+            text = f"{name} works in {workdir} now, and nothing was started beside it. Go on with {name}: wait for it, "
+            raise Refusal("validation_error", text + "send to it, or kill it first.", reason="folder in use")
+        names.append(name)
+    return names
 
 
 def group():
@@ -834,6 +868,8 @@ def op_list(request):
     tunnel, now = tunnel_state(root), time.time()
     down = None if tunnel.get("port") else max(0, now - (tunnel.get("down_since") or tunnel.get("at") or now))
     facts = dict(units=units(root), disk=disk_of(root), clock=now, tunnel_down_s=down)
+    # The PC can close a worker that a lead still waits for. Its files stay, so it is not lost.
+    facts["closed"] = [name for name in request.get("mine", ()) if (worker_folder(root, name) / "closed").exists()]
     return dict(workers=rows, **facts, **pressure(), **space(root))
 
 
@@ -865,7 +901,8 @@ def listed(folder, note, answer=False):
 def op_lookup(request):
     """Answer once and for all whether a turn exists. A missing turn is fenced, so a late copy cannot start."""
     root = root_of(request)
-    folder = worker_folder(root, request["worker"], create=True)
+    worker = request["worker"] if request.get("worker") else called(root, request["called"])
+    folder = worker_folder(root, worker, create=True)
     with locked(folder):
         found = any(name == request["turn"] for _, name, _ in turns_of(folder))
         if not found:
@@ -962,8 +999,15 @@ def start_turn(root, folder, request):
         kept = {key: request.get(key) for key in keys}
         write(staged / "request.json", json.dumps(dict(kept, workdir=str(workdir), umask=UMASK)))
         with locked(root, "names.lock"):
+            try:
+                beside = company(root, folder, request, str(workdir))
+            except Refusal:
+                shutil.rmtree(staged, ignore_errors=True)
+                raise
             if not (folder / "worker.json").exists():
                 claim(root, folder, request)
+            if request.get("crew"):
+                write(folder / "crew.json", json.dumps(request["crew"]))
             os.rename(staged, folder / "turns" / f"{seq:04d}-{turn}")
         if idle:
             launch(root, folder, program)
@@ -978,7 +1022,7 @@ def start_turn(root, folder, request):
             if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
                 break
             time.sleep(0.1)
-    return dict(replayed=False, workdir=str(workdir), worker=now)
+    return dict(replayed=False, workdir=str(workdir), worker=now, beside=beside)
 
 
 def taken_over(root, request):
@@ -995,16 +1039,43 @@ def taken_over(root, request):
         paths = [path for _, _, path in turns_of(old)]
         last = read_json(paths[-1] / "request.json")
     workdir = request.get("workdir") or last["workdir"]
-    answers = [path / "answer.md" for path in paths if (path / "answer.md").is_file()]
     note = read_json(old / "worker.json")
     title = name_of(old, note)
-    request = dict(request, **{key: request.get(key) or note.get(key) for key in ("lead", "weight")})
     text = f"You take over the work of {title} in {workdir}. That conversation became long, so you begin without it.\n"
-    text += f"Its last answer: {answers[-1] if answers else 'none'}\nIts orders, the oldest first:\n"
-    text += "".join(f"  {path / 'prompt.md'}\n" for path in paths[-20:])
+    text += answer_of(paths)
+    text += f"Its orders, the oldest first ({len(paths)}):\n  {paths[0] / 'prompt.md'}\n"
+    if (left := len(paths) - LISTED_ORDERS) > 0:
+        text += f"  ({left} older orders are not listed here. They are in {old / 'turns'})\n"
+    text += "".join(f"  {path / 'prompt.md'}\n" for path in paths[1:][1 - LISTED_ORDERS :])
+    for other, later in workers_of(root):
+        if old.name in line_of(root, other.name)[1:]:
+            text += f"{name_of(other, later)} has worked in this folder since then. "
+            text += answer_of([path for _, _, path in turns_of(other)])
+    with locked(old, "crew.lock"):
+        crew = {key: row for key, row in read_json(old / "crew.json").items() if not row.get("told")}
+    if crew:
+        text += (
+            f"It leads workers whose end nobody has read yet: {', '.join(f'worker/{key}' for key in sorted(crew))}. "
+        )
+        text += "They are yours now. machine wait tells their ends.\n"
     text += f"Read the last answer first, and look at the files themselves before you rely on it.\n{git_state(workdir)}"
     found = {key: request.get(key) or last.get(key) for key in ("model", "effort")}
-    return dict(request, **found, workdir=workdir, prompt=f"{text}\nYour order:\n\n{request['prompt']}")
+    found.update({key: request.get(key) or note.get(key) for key in ("lead", "weight")})
+    prompt = f"{text}\nYour order:\n\n{request['prompt']}"
+    return dict(request, **found, workdir=workdir, prompt=prompt, crew=crew, took_over=old.name)
+
+
+def answer_of(paths):
+    """Where the last answer is, and how the last turn ended if that answer is not from it."""
+    given = [path for path in paths if (path / "answer.md").is_file()]
+    text = f"Its last answer: {given[-1] / 'answer.md' if given else 'none'}\n"
+    end = read_json(paths[-1] / "state.json")
+    if end.get("terminal") != "completed":
+        how = "failed" if end.get("state") == "finished" else end.get("state") or "never started"
+        text += f"Its LAST TURN did not finish ({how}): {paths[-1]}. Its work can be half done.\n"
+    elif given and given[-1] != paths[-1]:
+        text += f"That answer is from an earlier turn. The last turn left none: {paths[-1]}\n"
+    return text
 
 
 def git_state(folder):

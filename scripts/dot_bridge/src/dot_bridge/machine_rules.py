@@ -29,6 +29,7 @@ The tool dot_bridge_machines takes the same words, if your shell cannot run the 
 Your order:
 
 """
+KILLS = (-9, -15)  # Only these come from outside. With any other signal the client ended itself.
 TOO_LARGE = ("payload_too_large", "media_too_large", "context_window_too_large")
 
 
@@ -89,6 +90,9 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
             return "interrupted", "interrupted", "machine_restarted", f"The machine was restarted. {kept}"
         text = "Something on the machine killed the worker before it finished, for example a lack of memory."
         return "interrupted", "interrupted", "killed_on_machine", f"{text} {kept}"
+    if state == "closed":
+        text = f"The PC closed this worker. Its files are still in {place}. {new}"
+        return "cancelled", "worker_closing", "closed_by_pc", text
     if state == "stopped":
         return "cancelled", "cancelled", "stopped", f"The turn was stopped on request. {kept}"
     if state == "timed_out":
@@ -109,7 +113,10 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
     if code and (not known or code in known):
         text = f"The gateway refused a request of this turn ({code}).{detail} {kept}"
         return "failed", code, "gateway_refused", text
-    if (turn.get("exit_code") or 0) < 0:
+    if (turn.get("exit_code") or 0) < 0 and turn["exit_code"] not in KILLS:
+        text = f"The client crashed (signal {-turn['exit_code']}).{detail} {kept}"
+        return "failed", "worker_failed", "client_crashed", text
+    if turn.get("exit_code") in KILLS:
         text = (
             f"Something on the machine killed the client (signal {-turn['exit_code']}), for example a lack of memory."
         )
