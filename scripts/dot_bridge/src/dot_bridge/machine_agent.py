@@ -527,7 +527,7 @@ def claim(root, folder, request):
     for other, note in workers_of(root):
         if other.name == request.get("replaces"):
             (other / "closed").touch(mode=0o600)
-        elif other != folder and note.get("name") == request["name"]:
+        elif other != folder and note.get("name") == request["name"] and not request.get("follows"):
             by = note.get("by") or {}
             who = f"by {by.get('worker') or 'a person'} on {by.get('machine')}" if by else "by the PC"
             text = f"The name {request['name']} is in use on this machine, started {who}. Take another name."
@@ -536,7 +536,10 @@ def claim(root, folder, request):
     if request.get("room") is not None and units(root) > request["room"]:
         raise Refusal("machine_busy", "Another worker started here a moment ago. Choose again.")
     keys = ("name", "by", "lead", "weight")
-    write(folder / "worker.json", json.dumps(dict({key: request.get(key) for key in keys}, at=time.time())))
+    kept = {key: request.get(key) for key in keys}
+    if request.get("follows"):
+        kept["by"] = None  # A worker of an earlier version. Whoever writes to it now did not start it.
+    write(folder / "worker.json", json.dumps(dict(kept, at=time.time())))
 
 
 def units(root):

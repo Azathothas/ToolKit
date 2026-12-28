@@ -242,6 +242,18 @@ def test_the_pc_takes_a_name_that_it_uses_elsewhere(crew):
     farm.one("own")
 
 
+def test_a_worker_of_an_earlier_version_goes_on_beside_a_new_one_with_its_name(crew):
+    farm = crew.farm
+    farm.spawn("part", "m2")
+    farm.one("part")
+    (note,) = crew.home("m2").rglob("worker.json")
+    note.unlink()
+    assert len(crew("m1", "status", "m2")["work"]) == 1  # A lead sees it, under the start of its id.
+    crew("m1", "run", "m2", "part", crew.order("m1", "x"), *model_of(crew))
+    farm.good("send", name="part", message="go on")
+    assert "message 2" in farm.one("part")["text"]
+
+
 def test_the_table_of_the_pc_says_that_a_machine_is_away(crew, monkeypatch):
     from contextlib import nullcontext
 
