@@ -497,6 +497,7 @@ def test_mcp_hints_mark_env_exec_and_env_write_destructive(tmp_path):
     ("value", "out"),
     [
         ("xhigh", "xhigh"),
+        ("high\n", "invalid"),
         ("828400", "828400"),
         ("forked_dot_thread", "forked_dot_thread"),
         ("high\r\nX-Evil: 1", "invalid"),

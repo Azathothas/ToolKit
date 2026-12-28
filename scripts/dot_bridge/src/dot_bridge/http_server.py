@@ -217,7 +217,7 @@ def safe_header_value(value: Any, *, name: str = "") -> str:
         r"[A-Za-z0-9._:+ ()',;%-]{1,512}", text
     ):
         return text
-    return text if _HEADER_VALUE_RE.match(text) else "invalid"
+    return text if _HEADER_VALUE_RE.fullmatch(text) else "invalid"
 
 
 def _client_version_from_user_agent(user_agent: str | None) -> str | None:
