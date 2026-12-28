@@ -209,7 +209,9 @@ def test_large_binary_crash_inside_second_file(clients, managed, monkeypatch, tm
     exit_at(owner, snapshots[0])
     reads.clear()
     adopter = clients()
-    receipt = call(adopter, "adopt")
+    call(adopter, "adopt")
+    # Adoption can return a progress receipt while the remaining files are being read.
+    [receipt] = wait_ready(adopter, ["job"])
     assert receipt["capture"]["bytes"] == 12582912
     assert receipt["capture"]["files_done"] == 3
     assert set(reads) == {"probe1.bin", "probe2.bin"}
