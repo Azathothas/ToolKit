@@ -664,3 +664,13 @@ def test_list_discovery_and_retention_preserve_unrecognized_files(tmp_path, monk
     monkeypatch.setattr(compute_fleet, "KEEP_LISTS", 1)
     compute_fleet.Fleet.new(tmp_path, "work", {})
     assert {p.stem for p in folder.glob("*.json")} == {"a", "b", "c", "d"}
+
+
+def test_cancel_discards_an_unfinished_handover(cloud):
+    cloud.at = ("give", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "1")
+    assert code == 130 and not out["given_out"]
+    out, code = cloud.up("--cancel", out["id"])
+    assert code == 0 and cloud.ended == ["work-1"]
+    assert out["given_out"] == []
+    assert out["machines"][0]["state"] == "ended"

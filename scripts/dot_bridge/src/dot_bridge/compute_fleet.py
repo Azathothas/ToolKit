@@ -696,7 +696,10 @@ def cancel(manager, fleet, args, say):
     from .compute_autostart import settle_quietly
 
     call = Call(manager, args, fleet, None, say)
-    call.end(list(mine(manager, fleet.ident)))
+    held = mine(manager, fleet.ident)
+    # Remove unfinished handovers before ending their leases. Their absence after an end cannot prove delivery.
+    fleet.save(giving={name: handle for name, handle in fleet.data["giving"].items() if name not in held})
+    call.end(list(held))
     left, code = mine(manager, fleet.ident), int(bool(call.why))
     fleet.save(state="open" if left else "cancelled")
     settle_quietly(manager.home)
