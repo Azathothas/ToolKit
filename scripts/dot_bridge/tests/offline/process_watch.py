@@ -41,25 +41,27 @@ def marked(run):
 
 
 def descendants(known):
-    """Add the new children of the known processes. `known` maps a process ID to its process, with its start time."""
+    """Add the children of the known processes. `known` maps a process ID to its process, with its start time."""
     import psutil
 
-    rows = {}
-    for proc in psutil.process_iter():
+    for proc in list(known.values()):
         try:
-            rows[proc.pid] = proc, proc.ppid(), proc.create_time()
+            below = proc.children(recursive=True)  # It compares start times, so a reused number is no child.
         except (psutil.Error, OSError):
             continue
-    grown = True
-    while grown:
-        grown = False
-        for pid, (proc, parent, born) in rows.items():
-            above = known.get(parent)
-            if pid in known or pid == os.getpid() or above is None or born < above.create_time():
-                continue
-            if parent in rows and rows[parent][0] == above:  # Not a later process with the same number.
-                known[pid] = proc
-                grown = True
+        for child in below:
+            if child.pid != os.getpid():
+                known[child.pid] = child
+
+
+def alive(proc):
+    """A process can end between two questions about it. That is an answer too, and no error."""
+    import psutil
+
+    try:
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except (psutil.Error, OSError):
+        return False
 
 
 def end(procs):
@@ -81,14 +83,14 @@ def watch(pid, run):
     except psutil.Error:
         owner = None
     known = {pid: owner} if owner else {}
-    while owner and owner.is_running() and owner.status() != psutil.STATUS_ZOMBIE:
+    while owner and alive(owner):
         descendants(known)
         time.sleep(LOOK_SECONDS)
     known.pop(pid, None)
     quiet = 0
     for _ in range(40):
         descendants(known)
-        left = [p for p in known.values() if p.is_running()] + [p for p, _ in marked(run)]
+        left = [p for p in known.values() if alive(p)] + [p for p, _ in marked(run)]
         end(left)
         quiet = 0 if left else quiet + 1
         if quiet == 3:

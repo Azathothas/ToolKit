@@ -76,3 +76,32 @@ def test_nothing_outlives_the_run(tmp_path, ending):
             for proc in started:
                 if proc.is_running():
                     proc.kill()
+
+
+def test_a_run_that_ends_between_two_looks_is_cleaned_up(monkeypatch):
+    """The watcher asked whether the run lives and then for its state. A run that ended in between ended the watcher."""
+    import uuid
+
+    sys.path.insert(0, str(TESTS / "offline"))
+    import process_watch
+
+    mark = uuid.uuid4().hex
+    argv = [sys.executable, "-I", "-c", SLEEP]
+    env = {**os.environ, process_watch.MARK: mark}
+    real = psutil.Process.status
+    with subprocess.Popen(argv) as run, subprocess.Popen(argv, env=env) as left:
+
+        def status(self):
+            if self.pid == run.pid:
+                run.kill()
+                run.wait()
+                raise psutil.NoSuchProcess(self.pid)
+            return real(self)
+
+        monkeypatch.setattr(psutil.Process, "status", status)
+        try:
+            process_watch.watch(run.pid, mark)
+            left.wait(timeout=10)
+        finally:
+            run.kill()
+            left.kill()
