@@ -26,6 +26,7 @@ from .cloud_worker_env import (
     _bind_pending,
     _desired_inbox,
     _pending_record,
+    remove_pending,
     _publication_lock_path,
     _snapshot_pending,
     _stage,
@@ -287,7 +288,7 @@ def claim(manager, count, reservations):
             pending = _snapshot_pending(manager.home, name)
             fresh = name not in names and not _pending_record(pending).get("config")
             if fresh:  # An intent without a configuration can be one of another version. This one replaces it.
-                pending.unlink(missing_ok=True)
+                remove_pending(pending)
             if not pending.exists():
                 _bind_pending(pending, replace(spec, name=name), None)
             found.append((name, guard, fresh))
@@ -370,7 +371,7 @@ def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
         try:
             if stop.is_set():
                 if fresh:
-                    _snapshot_pending(manager.home, name).unlink(missing_ok=True)
+                    remove_pending(_snapshot_pending(manager.home, name))
                 return
             running[name] = stages
             out = build(manager, say, name, limit_s, tries)

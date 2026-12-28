@@ -52,7 +52,7 @@ from filelock import FileLock, Timeout
 
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, PolicyRefusal, ValidationError, redact_text
-from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, retry_sharing_violation
+from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, read_shared, retry_sharing_violation
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
 from .upstream import current_deadline, own_deadline, request_deadline
@@ -2041,13 +2041,21 @@ def _own_build_open(home):
     )
 
 
+def remove_pending(path):
+    """Delete a journal of a build. On Windows another command that reads it, or a virus scanner, refuses that for a
+    moment, and one small file must not end a build."""
+    retry_sharing_violation(lambda: path.unlink(missing_ok=True), attempts=JOURNAL_ATTEMPTS)
+
+
 def _pending_record(path):
     if not path.exists():
         return {}
     try:
-        record = json.loads(path.read_text(encoding="utf-8") or "{}")
+        record = json.loads(read_shared(path) or "{}")  # Its owner can replace or delete it meanwhile.
         if isinstance(record, dict):
             return record
+    except FileNotFoundError:
+        return {}
     except ValueError:
         pass
     raise CloudEnvConfigError("Cannot read the pending snapshot. Restore the last valid snapshot journal from backup.")
@@ -2935,7 +2943,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
         intended["guest_inbox"] = inbox
     bound = {**intended, "config": config_id} if config_id else intended
     if pending.exists():
-        data = pending.read_text(encoding="utf-8")
+        data = read_shared(pending)
         try:
             record = json.loads(data) if data else intended
         except ValueError as exc:
@@ -3021,7 +3029,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
     expected = _pending_record(pending)
     result = build_snapshot(service.asb, config_id, timeout_s=timeout_s)
     cfg = checked()
-    if json.loads(pending.read_text(encoding="utf-8")) != expected:
+    if json.loads(read_shared(pending)) != expected:
         raise CloudEnvConfigError("Pending snapshot changed during publication.")
     retry_sharing_violation(pending.unlink, attempts=JOURNAL_ATTEMPTS)
     clear_resolution_cache()

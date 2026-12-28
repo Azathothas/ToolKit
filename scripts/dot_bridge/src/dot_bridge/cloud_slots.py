@@ -29,6 +29,7 @@ from .cloud_worker_env import (
     _field,
     _identity_error,
     _pending_record,
+    remove_pending,
     _slot_busy,
     _snapshot_pending,
     _some,
@@ -461,4 +462,4 @@ def _forget(asb, home, name, ident):
     clear_resolution_cache()
     pending = _snapshot_pending(home, name)
     if _pending_record(pending).get("config") == ident:
-        pending.unlink(missing_ok=True)
+        remove_pending(pending)

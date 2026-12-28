@@ -140,3 +140,38 @@ def test_a_reader_never_keeps_the_writer_out(tmp_path):
     assert fileio.read_shared(path) == "new"
     with pytest.raises(FileNotFoundError):
         fileio.read_shared(tmp_path / "none")
+
+
+def test_reading_the_journal_of_a_build_never_keeps_its_owner_out(tmp_path):
+    """`configuration create` removes the journal while `compute list` or the lease timer reads it."""
+    path = cloud_worker_env._snapshot_pending(tmp_path)
+    path.parent.mkdir()
+    stop, reads = threading.Event(), []
+
+    def look():
+        while not stop.is_set():
+            assert cloud_worker_env._pending_record(path) == {}
+            reads.append(True)
+
+    readers = [threading.Thread(target=look) for _ in range(3)]
+    for thread in readers:
+        thread.start()
+    try:
+        for _ in range(400):
+            path.touch()
+            path.unlink()
+    finally:
+        stop.set()
+        for thread in readers:
+            thread.join()
+    assert len(reads) > 20
+
+
+def test_a_scanner_that_holds_the_journal_does_not_end_a_build(tmp_path):
+    path = cloud_worker_env._snapshot_pending(tmp_path)
+    path.parent.mkdir()
+    path.write_text("{}")
+    with Held(path):
+        cloud_worker_env.remove_pending(path)
+    assert not path.exists()
+    cloud_worker_env.remove_pending(path)  # Another command was faster.
