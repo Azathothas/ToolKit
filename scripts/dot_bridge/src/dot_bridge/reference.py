@@ -2474,7 +2474,11 @@ Placement takes machines with room first, then compares running work, load per C
 
 Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`, `-` for none and `?` for unknown.
 
-At most 8 uploads of files to machines run at once from this PC, over all programs of the user. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to change the number (1 to 64). A broken upload goes again after a pause.
+Bridge uploads share eight slots across this user's programs on this PC.
+Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to a number from 1 to 64 to change the slot count.
+An upload waits up to 120 seconds for a slot, or less under a deadline.
+It proceeds without a slot if the wait expires or the lock directory is unusable.
+Repeatable upload steps can retry after a temporary transport or service failure.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.

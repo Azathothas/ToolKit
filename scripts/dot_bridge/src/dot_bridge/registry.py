@@ -220,7 +220,9 @@ ENVIRONMENT = {
         "Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)",
     ),
     "DOT_BRIDGE_UPLOADS_AT_ONCE": Environment(
-        "upload_slots", "Uploads that all programs of this user run at once on this PC, 8, valid 1..64", False
+        "upload_slots",
+        "Shared upload slots on this PC. Default 8, range 1 to 64. Uploads proceed when the slot wait expires.",
+        False,
     ),
     "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
     "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),

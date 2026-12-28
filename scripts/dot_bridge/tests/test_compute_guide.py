@@ -11,3 +11,14 @@ def test_fleet_example_with_fewer_free_configurations(monkeypatch):
     args = SimpleNamespace(count=20, over=None, add_configuration=False)
     planned = compute_fleet.plan(None, args, lambda message: None)
     assert f"With 25 free configurations, it plans {planned} machines." in reference.COMPUTE
+
+
+def test_upload_guide_explains_what_happens_after_waiting(monkeypatch, tmp_path):
+    from dot_bridge import upload_slots
+
+    monkeypatch.setattr(upload_slots, "folder", lambda: tmp_path)
+    monkeypatch.setattr(upload_slots, "_take", lambda places: None)
+    with upload_slots.upload_slot(wait_s=0) as acquired:
+        assert not acquired
+    assert f"waits up to {upload_slots.WAIT_S} seconds" in reference.COMPUTE
+    assert "proceeds without a slot" in reference.COMPUTE
