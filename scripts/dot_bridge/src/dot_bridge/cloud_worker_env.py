@@ -55,11 +55,15 @@ from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, PolicyRefusal, 
 from .fileio import JOURNAL_ATTEMPTS, atomic_write_text, retry_sharing_violation
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
-from .upstream import current_deadline, request_deadline
+from .upstream import current_deadline, own_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
 IMAGE_MINUTES = "2 to 4"
 COMPUTE_IMAGE_MINUTES = "4 to 6"  # 264, 300 and 343 s measured.
+IMAGE_S, COMPUTE_IMAGE_S = 180, 450  # One build, for the likely time of a wait.
+# The wait for another build has its own limit. The limit of a build (--timeout) begins when it is its turn.
+LINE_WAIT_S = 4 * 3600
+SETTLE_S = 180  # For the end of the helper machine of a build that was stopped, after the time of the build is over.
 CLEANUP_LOOKS_S = (3, 6, 12, 24)  # Pauses before the looks at the helper machine of a finished build.
 CLEANUP_BUDGET_S = 60
 CREATE_ATTEMPTS = 20  # Deleted configurations of one name and setup that the service still remembers.
@@ -770,13 +774,26 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None, closin
 
 @contextmanager
 def publication_lock(path, timeout_s, name=CONFIG_NAME, *, image=True):
-    """One build after the other in a profile. A user who waits for this command reads what it does: it waits for
-    another build, or it makes the image of `name`."""
+    """One build after the other for one journal, in the order of arrival. A user who waits for this command reads what
+    it does: it waits for another build, or it makes the image of `name`. `timeout_s` is the limit of the wait only."""
     from .compute_record import noted
-    from .compute_repeat import phase, take
+    from .compute_repeat import held_by, phase, take
 
-    with take(path, timeout_s), noted(path, "configuration"):
-        usual = COMPUTE_IMAGE_MINUTES if compute_config_name(name) else IMAGE_MINUTES
+    compute = compute_config_name(name)
+    limit = _remaining(timeout_s)
+    try:
+        turn = take(path, limit, typical_s=COMPUTE_IMAGE_S if compute else IMAGE_S)
+    except Timeout as exc:
+        what, who, _ = held_by(path)
+        waited = f"{round(limit / 60)} min" if limit >= 60 else f"{limit:.0f} s"
+        raise CloudEnvBusyError(
+            f"Another {what} of this profile{who} still runs. This one waited {waited} for it, the limit of the wait. "
+            "Nothing was changed. Run the same command again.",
+            retry_after=120,
+            details={"reason": "build_line"},
+        ) from exc
+    with turn, noted(path, "configuration"):
+        usual = COMPUTE_IMAGE_MINUTES if compute else IMAGE_MINUTES
         phase("making the image" if image else None, usual)
         try:
             yield
@@ -793,17 +810,13 @@ def _setup_lock(path, timeout_s, *, image=True):
         with publication_lock(path, timeout_s, image=image):
             yield
         return
-    lock = FileLock(str(path))
-    end = time.monotonic() + min(timeout_s, LOOKUP_S)
-    while True:
-        _check_cancelled()
-        try:
-            guard = lock.acquire(timeout=0)
-            break
-        except Timeout:
-            if time.monotonic() >= end:
-                raise CloudEnvConfigError("Cloud configuration update in progress. Retry the spawn.") from None
-            _preparation_wait(0.1)
+    from .compute_repeat import take
+
+    _check_cancelled()
+    try:
+        guard = take(path, min(timeout_s, LOOKUP_S), pause=_preparation_wait)
+    except Timeout:
+        raise CloudEnvConfigError("Cloud configuration update in progress. Retry the spawn.") from None
     with guard, noted(path, "configuration"):
         _check_cancelled()
         yield
@@ -1861,17 +1874,25 @@ def _create_here(service: ConfigService, home: Path, spec: ConfigSpec) -> dict[s
 
 
 def ensure_config(
-    asb: Any, home: Path, *, offline: bool = False, wait: bool = True, timeout_s: float = 1800.0
+    asb: Any,
+    home: Path,
+    *,
+    offline: bool = False,
+    wait: bool = True,
+    timeout_s: float = 1800.0,
+    line_s: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Single create path for setup, CLI and workers. A ready initial version can still need baking."""
+    """Single create path for setup, CLI and workers. A ready initial version can still need baking.
+
+    `timeout_s` is the limit of the work, and `line_s` the one of the wait for another build before it."""
     service = ConfigService(asb)
     name = OFFLINE_CONFIG_NAME if offline else CONFIG_NAME
     pending = _snapshot_pending(home)
     pending.parent.mkdir(parents=True, exist_ok=True)
     try:
         with (
+            _setup_lock(pending.parent / "cloud-config.lock", line_s or timeout_s, image=wait and not offline),
             request_deadline(time.monotonic() + _remaining(timeout_s)),
-            _setup_lock(pending.parent / "cloud-config.lock", timeout_s, image=wait and not offline),
         ):
             matches = service.find_named(name)
             _check_cancelled()
@@ -2728,6 +2749,39 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     return out
 
 
+@contextmanager
+def _build_limit(home, name, timeout_s):
+    """The limit of one build, from the moment when it is its turn. A build that is stopped by it says what is left and
+    which command goes on. What is left belongs to this name alone, so it stands in the way of no other build."""
+    limit = _remaining(timeout_s)
+    end = time.monotonic() + limit
+    try:
+        with request_deadline(end):
+            yield
+    except (BridgeError, Timeout) as exc:
+        if time.monotonic() < end or isinstance(exc, _PublicationJournalPending):
+            raise
+        details = getattr(exc, "details", None) or {}
+        pending = _snapshot_pending(home, name)
+        record = _pending_record(pending)
+        cleanup = details.get("cleanup")
+        left = (
+            "The service may still finish its snapshot"
+            if record.get("generation")
+            else "Its snapshot is not finished"
+            if pending.exists()
+            else "Nothing of it is left"
+        )
+        helper = f" Its helper machine {cleanup.get('worker')} has not ended yet." if cleanup else ""
+        command = bake_recovery(home, name, record)["command"]
+        spent = f"{round(limit / 60)} min" if limit >= 60 else f"{limit:.0f} s"
+        raise CloudEnvConfigTimeout(
+            f"The build of {name!r} was stopped after {spent}, the limit of one build. {left}.{helper} Other builds do "
+            f"not wait for it. To go on with it, run {command}",
+            details={**details, "reason": "build_limit", "next_call": command},
+        ) from exc
+
+
 def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expected=None, verb="create"):
     """Create compute's private configuration once and publish its snapshot. Idempotent on a retry.
 
@@ -2739,8 +2793,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
     pending = _snapshot_pending(home, spec.name)
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
-        request_deadline(time.monotonic() + _remaining(timeout_s)),
-        publication_lock(_publication_lock_path(home, spec.name), timeout_s, spec.name),
+        publication_lock(_publication_lock_path(home, spec.name), LINE_WAIT_S, spec.name),
+        _build_limit(home, spec.name, timeout_s),
     ):
         existing = service.find_named(spec.name)
         if len(existing) > 1:
@@ -2842,6 +2896,8 @@ def bake_recovery(home, name, record):
     from .owned_compute import _display_command
 
     way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--compute-configuration", name]
+    if name == CONFIG_NAME:
+        way = ["update"]
     argv = [launcher_command(), "--codex-home", str(home.resolve()), "configuration", *way]
     return dict(
         cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
@@ -3111,8 +3167,8 @@ def _cloudenv_command(
             if verb == "build" and not wait:
                 raise ValidationError("Build requires waiting. Run dot_bridge configuration build without --no-wait.")
             with (
-                request_deadline(time.monotonic() + _remaining(timeout_s)),
-                publication_lock(pending.parent / "cloud-config.lock", timeout_s, spec.name, image=wait),
+                publication_lock(pending.parent / "cloud-config.lock", LINE_WAIT_S, spec.name, image=wait),
+                _build_limit(home, spec.name, timeout_s),
             ):
                 if verb == "build":
                     _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)
@@ -3138,7 +3194,7 @@ def _cloudenv_command(
                 "Could not record or lock the snapshot update. Run dot_bridge configuration verify."
             ) from exc
     if verb == "create":
-        cfg, out = ensure_config(asb, home, wait=wait, timeout_s=timeout_s)
+        cfg, out = ensure_config(asb, home, wait=wait, timeout_s=timeout_s, line_s=LINE_WAIT_S)
         out.update({"created": config_view(cfg, show_ids=show_ids), "verify": _verify_worker(cfg, spec)})
         if not out.get("publication_pending") and not out["verify"]["ok"]:
             out.update(
@@ -3600,9 +3656,12 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                 raise
             finally:
                 # A cleanup failure never replaces the error that ended the lease (GitHub issue 54).
+                # The end of the helper machine frees the slot for the next build, so it has a time of its own: after
+                # the limit of the build every request would fail at once.
                 cleanup = _cleanup_context.get()
                 try:
-                    manager.settle(worker, row, failure, None if cleanup is None else cleanup.run)
+                    with own_deadline(time.monotonic() + SETTLE_S):
+                        manager.settle(worker, row, failure, None if cleanup is None else cleanup.run)
                 except Exception:
                     if not row.get("published"):
                         raise

@@ -22,6 +22,7 @@ from .cloud_worker_env import (
     COMPUTE_CONFIG_NAME,
     CONFIG_NAME,
     IMAGE_MINUTES,
+    LINE_WAIT_S,
     OFFLINE_CONFIG_NAME,
     CloudEnvConfigError,
     ConfigService,
@@ -245,8 +246,8 @@ def _update_one(asb, home, service, ident, name, row, timeout_s, not_in_use=Fals
     pending = _snapshot_pending(home, name)
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
+        publication_lock(pending.parent / "cloud-config.lock", LINE_WAIT_S, name),
         request_deadline(time.monotonic() + timeout_s),
-        publication_lock(pending.parent / "cloud-config.lock", timeout_s, name),
     ):
         # The list can be minutes old by now.
         cfg = service.read(ident)
