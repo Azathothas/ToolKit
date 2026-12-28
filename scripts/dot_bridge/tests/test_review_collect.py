@@ -1,0 +1,27 @@
+"""Independent restore comparisons for files in and beside bare Git stores."""
+
+import sys
+
+import pytest
+import subprocess
+
+from test_compute_save import bare_clone, machine as machine
+from test_compute_draft import lease  # noqa: F401
+from test_lease_locks import live  # noqa: F401
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Runs the Linux lease collector.")
+
+
+def test_git_pack_prefix_does_not_hide_user_files(machine, tmp_path):  # noqa: F811
+    app = bare_clone(machine, tmp_path)
+    paths = ["objects/pack/pack-notes.md", "objects/pack/tmp_results.csv"]
+    for name in paths:
+        (app / name).write_text(name)
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    after = tmp_path / "restore"
+    after.mkdir()
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    assert [(after / "workspace/app" / name).read_bytes() for name in paths] == [
+        (app / name).read_bytes() for name in paths
+    ]

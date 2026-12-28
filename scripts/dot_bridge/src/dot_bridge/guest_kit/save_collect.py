@@ -34,7 +34,7 @@ BROUGHT = (
 # The place and the name of what Git makes in a repository without a work folder: made_by_git().
 GIT_FORM = re.compile(
     r"(([A-Z]+_)*HEAD|AUTO_MERGE|(MERGE|SQUASH|COMMIT|TAG|BISECT)_[A-Z]+|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
-    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|tmp_|pack-).*"
+    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
     r"|info/(packs|(http-)?alternates|commit-graph(s/.+)?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/(refs|sparse-checkout)"
     r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/(objects|tmp|cache|incomplete))/.+)(\.lock)?"
 )
