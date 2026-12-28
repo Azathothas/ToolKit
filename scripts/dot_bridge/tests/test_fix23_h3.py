@@ -583,10 +583,12 @@ def test_chat_comment_disconnect_preserves_followers(h):
     handler._sse_write_lock = threading.Lock()
     handler.wfile = Mock()
     handler.wfile.write.side_effect = BrokenPipeError
+    handler.connection = Mock()
     handler._live = replay.LiveStream()
     handler._write_sse_comment()
     handler._write_sse("heartbeat")
     assert handler._live.owner_gone and handler._live.frames == [(None, "heartbeat")]
+    handler.connection.shutdown.assert_called_once()
 
 
 def test_blocked_cli_is_not_success(tmp_path, monkeypatch, capsys):
