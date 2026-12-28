@@ -20,7 +20,9 @@ from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text
 from .release_layout import VERSIONS, install_root, reader, selected
 
-HANDOFF_SECONDS = 2.0
+# For the new process to start and get ready. The old one serves meanwhile, and one that fails ends at once, so only a
+# new process that hangs costs this time. Two seconds were too few on a computer with other work.
+HANDOFF_SECONDS = 30.0
 CLOSE_SECONDS = 10
 # Requests that wait for a usage limit, and then a whole turn, fit in it. Without requests the old process ends at once.
 DRAIN_SECONDS = 4 * 3600
@@ -137,7 +139,7 @@ def _python(stack, replacing):
 def _wait(control, deadline):
     left = deadline - time.monotonic()
     if left <= 0 or not control.poll(left):
-        raise BridgeError("Replacement missed the two-second handoff deadline.")
+        raise BridgeError(f"Replacement was not ready within {HANDOFF_SECONDS:.0f} seconds.")
 
 
 class Generation:

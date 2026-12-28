@@ -149,6 +149,25 @@ def served(tmp_path):
         proc.wait(timeout=60)
 
 
+@pytest.fixture
+def slow_start(tmp_path, monkeypatch):
+    """Each server process of a gateway needs three seconds more to start, as on a busy computer."""
+    folder = tmp_path / "slow"
+    folder.mkdir()
+    (folder / "sitecustomize.py").write_text(
+        "import sys, time, db_offline_guard\n"
+        "db_offline_guard.install()\n"
+        "if any('gateway_restart import _worker' in word for word in sys.orig_argv): time.sleep(3)\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(folder), os.environ["PYTHONPATH"]]))
+
+
+def test_a_busy_computer_can_restart_its_gateway(slow_start, served):
+    """The new process had two seconds to get ready, so a restart failed whenever the computer had other work."""
+    port, restart = served
+    assert restart()["restarted"]
+
+
 def test_drain_deadline_ends_stalled_connection(served):
     port, restart = served
     with socket.create_connection(("127.0.0.1", port), timeout=1) as stalled:

@@ -1618,7 +1618,7 @@ It works for a managed gateway and for `serve`. Use another terminal and the sam
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
 It uses the same listening socket, so no connection is refused.
-It has two seconds to get ready. If it does not, the old process keeps serving.
+It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
 Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
