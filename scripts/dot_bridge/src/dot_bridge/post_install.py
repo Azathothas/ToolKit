@@ -25,7 +25,9 @@ from .install_mcp import config_lock, update_codex_config
 from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_version, private_codex, resolve_codex
 
 CODEX = MIN_CODEX_CLI_VERSION
+SETUP_FAILED = 5
 INCOMPLETE_DETACH = 6
+SIGN_IN_REQUIRED = 10
 # A required setup decision was previewed or has no interactive input.
 NEEDS_CONFIRMATION = 11
 PINNED_SHA256: dict[str, str] = {}
@@ -525,7 +527,7 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         offer.update(status="failed", detail="Cloud update unconfirmed. Run `dot_bridge configuration verify`.")
     if not as_json:
         print(offer["detail"])
-    return 5 if offer["status"] == "failed" else 0
+    return SETUP_FAILED if offer["status"] == "failed" else 0
 
 
 def _shell_path(path: Path) -> str:
@@ -611,14 +613,14 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
             "action": "failed",
             "detail": f"Doctor could not complete the local check. Run `{bridge} doctor --local-only`.",
         }
-        return 5
+        return SETUP_FAILED
     plan["doctor"] = {"exit_code": status, "issues": len(issues)}
     if error or expired:
         detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
         action = "sign_in"
-        code = 10 if len(issues) == 1 and not pending else 5
+        code = SIGN_IN_REQUIRED if len(issues) == 1 and not pending else SETUP_FAILED
     elif issues or pending:
-        action, code = "failed", 5
+        action, code = "failed", SETUP_FAILED
         detail = f"Doctor found setup issues. Run `{bridge} doctor --local-only`."
     else:
         action, code = "none", 0

@@ -334,6 +334,59 @@ def table(head, rows):
     return "\n".join([line(head), line(["---"] * len(head)), *(line(list(map(literal, row))) for row in rows)])
 
 
+def exit_codes_text():
+    from . import compute_calls, compute_guest, compute_job, compute_new_disk, compute_session, post_install, renewal
+
+    rows = {
+        0: "Completed or reported local information. Check for partial results and empty selections.",
+        1: "Failed or refused. Read the reason before repeating a command. A wait can also report failed work.",
+        2: "Check command syntax and the error. Also used for unexpected failures, truncated env read output and partial saves.",
+        renewal.SIGN_IN_AGAIN: "Sign in again after renew-sign-in. During installation this can mean the prompt was declined.",
+        4: "The bootstrap installer could not download or verify its prerequisite.",
+        post_install.SETUP_FAILED: "Setup or its checks failed. Inspect the report. The installer can also refuse an installation it cannot verify.",
+        post_install.INCOMPLETE_DETACH: "Detach is incomplete. Resolve conflicts before removing the tool.",
+        post_install.SIGN_IN_REQUIRED: "Local setup succeeded. Run the sign-in command it printed.",
+        post_install.NEEDS_CONFIRMATION: "A decision is pending. Review the plan interactively.",
+        12: "The Windows installer found a process using the installation. Close the listed programs.",
+        compute_job.LOST: "The job was lost. Check its last recorded output.",
+        compute_job.STILL_RUNS: "A wait has no final result, a connection is temporarily unavailable or copy retries ran out. Check state before resuming.",
+        compute_session.REFUSED: "The lease refused the connection. Check its status.",
+        compute_session.UNUSABLE: "The connection helper needs a local change. Check the name, profile and prerequisites.",
+        compute_new_disk.EXIT: "A machine has a new disk. Check its contents before continuing.",
+        compute_session.INTERRUPTED: "Interrupted. Some local watchers instead exit successfully on Ctrl-C.",
+        compute_calls.SSH_FAILED: "SSH can report connection failure. Check stderr because a remote command can also return this code.",
+    }
+    helpers = {
+        compute_guest.KIT_CHANGED_EXIT: "The guest kit changed.",
+        compute_calls.EXIT_SHA_MISMATCH: "File checksum mismatch.",
+        compute_calls.EXIT_TARGET_IS_DIR: "The file destination is a directory.",
+        compute_calls.EXIT_NOT_A_FILE: "The source is not a regular file.",
+        compute_calls.EXIT_TOO_LARGE: "The source exceeds the transfer limit.",
+        124: "A workspace command timed out.",
+        127: "A required remote command was unavailable.",
+    }
+
+    def render(items):
+        return "\n".join(f"| `{code}` | {message} |" for code, message in sorted(items.items()))
+
+    return f"""### Exit codes
+
+Read the code with the command. `env exec` and `compute job wait` can pass through the
+program’s own code (0–255). SSH, client wrappers and installers can also pass through child exits.
+A timeout or a disconnected terminal does not prove that remote work stopped.
+
+| Exit | Meaning and next step |
+| --- | --- |
+{render(rows)}
+
+These codes can also appear inside a report or diagnostic from a helper.
+The bridge can translate them into a different process exit.
+
+| Helper code | Meaning |
+| --- | --- |
+{render(helpers)}"""
+
+
 def cli_text(spec, owner=None):
     out = [
         "## Gateway commands" if owner == "dot-bridge" else "## Command reference",
@@ -346,6 +399,8 @@ def cli_text(spec, owner=None):
         "Shared options apply to each command. Brackets mark optional input. An ellipsis allows more values.",
         "Explicit flags override saved settings. The tables name environment and profile defaults where applicable.",
     ]
+    if owner is None:
+        out.append(exit_codes_text())
     shared = spec.cli[""].options
     for key, cmd in spec.cli.items():
         share = owner == "dot-bridge-compute" and key.split(" ", 1)[0] in {"local-work", "replay"}
@@ -1445,7 +1500,7 @@ For terminal commands, substitute your own names and put a follow-up in `next.md
 Check `dot_bridge quota` for available credit information. The list-price estimates in
 `dot_bridge usage` do not tell you how many credits were deducted.
 
-The rest of this file is the full reference, written for operators and for the agents that use these tools."""
+See [Exit codes](#exit-codes) for command and installer results. The rest of this file is the full reference, written for operators and for the agents that use these tools."""
 
 
 def requirements_text(known):

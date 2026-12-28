@@ -381,3 +381,53 @@ def test_profiles_with_quotes_have_executable_login_argv(tmp_path):
     else:
         assert step.argv == ["env", f"CODEX_HOME={home}", str(client), "login"]
         assert step.sh == step.command
+
+
+def test_exit_table_covers_cli_and_installer_codes():
+    """Check literal status returns, named exit constants and both bootstrap programs."""
+    import ast
+    import re
+    from dot_bridge import docs
+
+    def values(node):
+        # POSIX exit statuses use one byte. HTTP response codes are separate.
+        if isinstance(node, ast.Constant) and type(node.value) is int and 0 <= node.value <= 255:
+            yield node.value
+        elif isinstance(node, ast.IfExp):
+            yield from values(node.body)
+            yield from values(node.orelse)
+        elif isinstance(node, ast.Tuple) and node.elts:
+            yield from values(node.elts[-1])
+
+    text = docs.exit_codes_text()
+    documented = {int(v) for v in re.findall(r"^\| `(\d+)` \|", text, re.M)}
+    assert "0–255" in text
+    codes = set()
+    for path in docs.HERE.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Return):
+                codes.update(values(node.value))
+            elif (
+                isinstance(node, ast.Call)
+                and node.args
+                and ast.unparse(node.func) in ("exit", "sys.exit", "SystemExit")
+            ):
+                codes.update(values(node.args[0]))
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
+                        pairs = zip(target.elts, node.value.elts)
+                    else:
+                        pairs = [(target, node.value)]
+                    for key, value in pairs:
+                        if isinstance(key, ast.Name) and re.fullmatch(
+                            r"code|exit_code|rc|returncode|exit_status|EXIT(_.*)?|.*_EXIT|STILL_RUNS|LOST|INTERRUPTED|REFUSED|RETRY|UNUSABLE|SSH_FAILED|NEEDS_CONFIRMATION|SIGN_IN_REQUIRED|SIGN_IN_AGAIN|SETUP_FAILED|INCOMPLETE_DETACH",
+                            key.id,
+                        ):
+                            codes.update(values(value))
+    for name in ("install.sh", "install.ps1", "dot_bridge", "dot_bridge.ps1", "dot_bridge.cmd"):
+        script = (docs.BRIDGE / name).read_text(encoding="utf-8-sig")
+        codes.update(map(int, re.findall(r"(?i)\bexit\s+(?:/b\s+)?(\d+)", script)))
+        codes.update(map(int, re.findall(r'\bfail "[^"\n]*" (\d+)', script)))
+    assert not codes - documented, sorted(codes - documented)
