@@ -30,10 +30,11 @@ def shown(machine, w):
                 [
                     w.get("error") or ("The turn finished." if w["status"] == "completed" else ""),
                     w.get("warning_not_sent"),
+                    w.get("warning_also_ran"),
                 ],
             )
         ),
-        **{key: w[key] for key in ("reason", "started_by", "request_tokens") if w.get(key)},
+        **{key: w[key] for key in ("reason", "started_by", "request_tokens", "also_ran") if w.get(key)},
     )
 
 

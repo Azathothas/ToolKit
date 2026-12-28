@@ -704,7 +704,13 @@ class MachineWorkers:
             fresh = [turn for turn in _done(row) if not turn.get("collected_at") and not turn.get("told_at")]
             if fresh and not _active(row):
                 marks.append((row, {turn["id"] for turn in fresh}))
-                out.append(self.view(row))
+                view, last = self.view(row), _in_order(row)[-1]
+                if ran := [
+                    turn["prompt"] for turn in fresh if turn.get("doubt") and turn is not last and turn.get("seq")
+                ]:
+                    text = "Earlier messages to it that got no answer have run too"
+                    view.update(also_ran=ran, warning_also_ran=f"{text}: {'; '.join(text[:80] for text in ran)}.")
+                out.append(view)
 
         def told():
             for row, turns in marks:

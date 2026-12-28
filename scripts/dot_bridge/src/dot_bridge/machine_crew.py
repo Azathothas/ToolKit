@@ -380,12 +380,17 @@ def reserve(machine, name, request, order):
             note = dict(before) if before and request.get("called") else dict(id=request.get("worker"))
             past = note.pop("past", {})
             if note.get("doubt"):  # It is there, and its caller has not read that. The same order must still find it.
-                past = dict([*past.items(), (note["order"], dict(turn=note["turn"], id=note["id"]))][-20:])
+                past = dict(
+                    [*past.items(), (note["order"], dict(turn=note["turn"], id=note["id"], text=note.get("text")))][
+                        -20:
+                    ]
+                )
             for old in ("never", "files", "before"):
                 note.pop(old, None)
             # Until the machine has the new start, the earlier one is what runs there, and its end is still to be told.
             note.update(before=before, past=past)
             turn = secrets.token_hex(16)
+            note.update(text=rules.printable(request["prompt"])[:80])
             note.update(turn=turn, order=order, doubt=True, told=False, sure=False, at=time.time())
             rows[key] = dict(note, sender=agent.proof(os.getpid()))
             return turn, before
@@ -405,6 +410,11 @@ def begin(machine, name, request, order, first=None):
     except Problem as exc:
         if exc.away:
             raise Problem(f"{doubt(machine, name)} ({exc})", "start_unknown", away=True) from None
+        if first and exc.code in ("unknown_id", "worker_closing"):
+            # The worker is closed or gone, so nothing of the order can begin there any more.
+            read_start(key, turn, order)
+            text = f"{exc} This order was sent to it before and got no answer. It may have run then, and not again."
+            raise Problem(text, exc.code) from None
         if first or exc.after_cut:
             # Another copy of this start got no answer. It must not begin after we have said that nothing ran.
             change(key, turn, sure=False, sender=None)
@@ -444,6 +454,22 @@ def read_start(key, turn, order):
             del past[order]
 
 
+def covered(key):
+    """Orders without an answer that a later one to the same worker has covered. They have run too, and their caller
+    must read that. After it the same words are a new order."""
+    past = (notes_of().get(key) or {}).get("past") or {}
+    return [row.get("text") or "?" for row in past.values()]
+
+
+def with_covered(row):
+    if ran := covered(f"{row['machine']}/{row['name']}"):
+        text = (
+            f"Earlier orders to it that got no answer have run too: {'; '.join(ran)}. The same order again runs again."
+        )
+        return dict(row, also_ran=ran, why=f"{row['why']} {text}")
+    return row
+
+
 def read_end(key, turn):
     """The caller knows this end. A start that never arrived makes way for what it had covered."""
     with memory() as rows:
@@ -451,7 +477,7 @@ def read_end(key, turn):
             if note.get("never") and note.get("before"):
                 rows[key] = note["before"]
             else:
-                note.update(told=True, doubt=False)
+                note.update(told=True, doubt=False, past={})
 
 
 def run(args):
@@ -666,7 +692,7 @@ def wait(args):
         if ended:
             until = min(until, time.monotonic() + 1)
     over.set()
-    out = dict(ended=[{k: v for k, v in row.items() if k != "note"} for row in ended])
+    out = dict(ended=[with_covered({k: v for k, v in row.items() if k != "note"}) for row in ended])
     known = {f"{row['machine']}/{row['name']}" for row in ended}
     unsure = [
         doubt(*key.split("/", 1))
