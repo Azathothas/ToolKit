@@ -641,8 +641,10 @@ def test_listing_at_the_service_gets_network_time(tmp_path, monkeypatch):
     server, _ = multi(tmp_path, 2, tool_set="compute")
     monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.1)
 
+    hangs = {"p1": 3}
+
     def inventory(manager, *, offline):
-        time.sleep(0.5)
+        time.sleep(hangs.get(manager.home.name, 0) if offline else 0.5)
         return {"resources": [{"kind": "configuration", "name": manager.home.name}]}, 0
 
     monkeypatch.setattr(compute_calls, "inventory", inventory)
@@ -651,6 +653,6 @@ def test_listing_at_the_service_gets_network_time(tmp_path, monkeypatch):
         assert not failed and not report["profile_errors"], report
         assert {row["name"] for row in report["resources"]} == {"p0", "p1"}
         report, failed = call(server, "compute_list", offline=True)
-        assert report["profile_errors"] == {"p0": "busy", "p1": "busy"}
+        assert report["profile_errors"] == {"p1": "busy"}  # The other home answered, so this one hangs.
     finally:
         server.close()

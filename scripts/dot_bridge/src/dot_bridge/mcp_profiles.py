@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import CancelledError, Future, wait
+from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, wait
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import replace
@@ -26,7 +26,10 @@ from .slot_holders import local_holders
 
 # MCP ToolAnnotations defaults apply when a hint is omitted from discovery.
 _HINT_DEFAULTS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+# One home that hangs must not hold up the others: they set the pace. It gets this time, or three times that of the
+# first answer. While no home has answered, the computer itself is slow, and all of them get the longer limit.
 PROFILE_READ_SECONDS = 0.35
+PROFILE_SLOW_SECONDS = 5
 # A listing that asks the service needs network time. Local reads keep the short limit.
 PROFILE_LIST_SECONDS = 20
 ADMISSION_LOCK_SECONDS = 5
@@ -85,6 +88,11 @@ def _claims(row):
             yield member
 
 
+def _patience(first):
+    """Seconds that a read of several homes may take, when the first answer came after `first` seconds."""
+    return PROFILE_SLOW_SECONDS if first is None else max(PROFILE_READ_SECONDS, 3 * first)
+
+
 class ProfileRouter:
     def __init__(self, profiles, agent_team, max_wait, route_context):
         self.profiles = profiles
@@ -104,8 +112,10 @@ class ProfileRouter:
         changed = threading.Condition()
         values, errors = {}, {}
         accepting = True
+        began, first = time.monotonic(), None
 
         def run(label):
+            nonlocal first
             try:
                 with ExitStack() as stack:
                     include = stack.enter_context(wait_delivery(partial=True))
@@ -122,6 +132,8 @@ class ProfileRouter:
                 with self.read_lock:
                     self.reading[operation, label] -= 1
                 with changed:
+                    if first is None:
+                        first = time.monotonic() - began
                     changed.notify_all()
 
         with changed:
@@ -132,10 +144,11 @@ class ProfileRouter:
                         continue
                     self.reading[operation, label] += 1
                 threading.Thread(target=copy_context().run, args=(run, label), daemon=True).start()
-            changed.wait_for(
-                lambda: len(values) + len(errors) == len(labels),
-                timeout=PROFILE_READ_SECONDS if seconds is None else seconds,
-            )
+            while len(values) + len(errors) < len(labels):
+                left = began + (_patience(first) if seconds is None else seconds) - time.monotonic()
+                if left <= 0:
+                    break
+                changed.wait(left)
             accepting = False
             for label in labels:
                 if label not in values:
@@ -331,7 +344,11 @@ class ProfileRouter:
                     self.capacity_reads[key] = future = Future()
                     threading.Thread(target=copy_context().run, args=(read, label, key, future), daemon=True).start()
                 reads[label] = future
-        done, _ = wait(reads.values(), timeout=PROFILE_READ_SECONDS)
+        began = time.monotonic()
+        done, late = wait(reads.values(), timeout=_patience(None), return_when=FIRST_COMPLETED)
+        if done and late:
+            spent = time.monotonic() - began
+            done, _ = wait(reads.values(), timeout=max(0, _patience(spent) - spent))
         if not done:
             raise BridgeError("Profile capacity is busy. Retry the same request.", code="busy")
         return {label: f.result() for label, f in reads.items() if f in done}, len(done) < len(candidates)

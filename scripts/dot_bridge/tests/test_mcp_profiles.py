@@ -1042,7 +1042,7 @@ def test_wait_goes_on_while_a_profile_is_slow(tmp_path, monkeypatch):
         for label in server.profiles:
             invoke(server, "spawn", profile=label, name=label, prompt=label, backend="codex")
         settle(server)
-        monkeypatch.setattr(mcp_profiles, "PROFILE_READ_SECONDS", 0.2)
+        monkeypatch.setattr(mcp_profiles, "PROFILE_SLOW_SECONDS", 0.2)
         real, slow = AgentTeam._observe, {0: 0.6, 1: 0.6}
 
         def observe(self, action, *args, **options):
@@ -1055,5 +1055,33 @@ def test_wait_goes_on_while_a_profile_is_slow(tmp_path, monkeypatch):
             found += invoke(server, "wait", timeout=5, all=True)["ready"]
         assert {r["profile"] for r in found} == set(server.profiles) and len(found) == 2
         assert not slow and invoke(server, "wait", timeout=0)["ready"] == []
+    finally:
+        server.close()
+
+
+def test_a_slow_computer_is_no_busy_account(tmp_path):
+    """Each account of a busy computer needed longer than 0.35 s, and all of them were reported as busy."""
+    import time
+
+    server, _ = multi(tmp_path, 3)
+    router, delays = server.router, dict(p0=0.6, p1=0.8, p2=1.0)
+
+    def read(label):
+        time.sleep(delays[label])
+        return label
+
+    try:
+        assert router._sample(router.profiles, "slow", read) == ({p: p for p in delays}, {})
+        found, incomplete = router.sample_capacity(router.profiles, "slow", read)
+        assert found == {p: p for p in delays} and not incomplete
+        # One home that hangs beside quick ones costs no more than before.
+        delays.update(p0=0, p1=0, p2=4)
+        for sample in (
+            lambda: router._sample(router.profiles, "hang", read),
+            lambda: router.sample_capacity(router.profiles, "hang", read),
+        ):
+            began = time.monotonic()
+            assert set(sample()[0]) == {"p0", "p1"}
+            assert time.monotonic() - began < 2
     finally:
         server.close()
