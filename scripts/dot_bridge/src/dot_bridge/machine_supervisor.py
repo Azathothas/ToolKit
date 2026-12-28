@@ -49,6 +49,7 @@ from .machine_link import (
     outcome_path,
     refused_turn_marker,
     parse_line,
+    pool_home,
     program_id,
     read_json,
     ssh_argv,
@@ -180,17 +181,13 @@ class Gateway:
     def record(self):
         if row := foreground_gateway(self.root):
             return row
-        if not self.signed_in():
+        if pool_home(self.home):
             return None  # A managed gateway of an earlier day would answer every worker with a sign-in error.
         row = read_json(self.root / "managed.json")
         settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
         if row and (row.get("mode") not in ("worker", "room") or settings.get("allow_codex_credits")):
             raise HttpError(403, "machine_payer_refused", "Machine workers use Dot credits, and this gateway does not.")
         return row if isinstance(row.get("port"), int) else None
-
-    def signed_in(self):
-        """The home of a pool can have no sign-in. Then only its operator can start the gateway there."""
-        return (self.home / "auth.json").is_file()
 
     def token(self, row):
         if row and row.get("token_file"):
@@ -234,7 +231,7 @@ class Gateway:
             await asyncio.sleep(1)
 
     async def start(self, seen):
-        if not self.signed_in():
+        if pool_home(self.home):
             return  # The request waits for the gateway of the operator.
         async with self.lock:
             if await asyncio.to_thread(self.record) != seen:

@@ -203,6 +203,11 @@ def foreground_token(row):
     return None
 
 
+def pool_home(home):
+    """A home that only holds a pool. It has no sign-in, so a gateway of its own would refuse every worker."""
+    return (home / ".dot_bridge" / "dot-pools.json").is_file() and not (home / "auth.json").is_file()
+
+
 def foreground_gateway(root):
     for path in sorted(root.glob("serve-*.json")):
         row = read_json(path)
