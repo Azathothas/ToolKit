@@ -337,3 +337,35 @@ def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
     while foreground_gateway(root):
         assert time.monotonic() < end
         time.sleep(0.1)
+
+
+def test_a_slow_start_of_the_new_process_costs_no_request(tmp_path):
+    """On a busy computer the new process needs some seconds to load. The restart then failed, each time again."""
+    from dot_bridge.gateway_restart import request_restart
+
+    port, slow = free_port(), tmp_path / "slow"
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site/sitecustomize.py").write_text(
+        f"import os, time\nif os.path.exists({str(slow)!r}):\n    time.sleep(3)\n"
+    )
+    url = f"http://127.0.0.1:{port}"
+    path = os.pathsep.join(filter(None, [str(tmp_path / "site"), os.environ.get("PYTHONPATH")]))
+    env = {**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url, "PYTHONPATH": path}
+    command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(tmp_path), "serve", "--port", str(port)]
+    proc = subprocess.Popen([*command, "--token", "synthetic-bearer"], env=env)
+    try:
+        end = time.monotonic() + 20
+        while not (tmp_path / ".dot_bridge" / f"restart-{port}.json").exists():
+            assert time.monotonic() < end and proc.poll() is None
+            time.sleep(0.05)
+        slow.touch()
+        with ThreadPoolExecutor(max_workers=1) as threads:
+            asked = threads.submit(request_restart, tmp_path, port)
+            while not asked.done():
+                assert httpx.get(url + "/healthz", trust_env=False, timeout=2).status_code == 200
+                time.sleep(0.05)
+            assert asked.result()["restarted"]
+        assert httpx.get(url + "/healthz", trust_env=False, timeout=2).status_code == 200
+    finally:
+        proc.terminate()
+        proc.wait(timeout=15)
