@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: 0BSD
+import os
 import socket
 import subprocess
 import sys
@@ -85,7 +86,12 @@ def test_a_lease_file_that_a_neighbour_removed_comes_back(fakes, tmp_path):
     # Releases up to 0.2.0 look at a new lease file just before its owner locks it, and remove it just after.
     pool, _, _ = fakes
     session = pool.acquire("conversation", **ACQUIRE)
-    (pool.root / (pool.owner + ".owner")).unlink()
+    lease = pool.root / (pool.owner + ".owner")
+    if os.name == "nt":
+        with pytest.raises(PermissionError):
+            lease.unlink()  # Windows keeps a file that its owner has open. Nobody can remove it.
+        return
+    lease.unlink()
     pool.acquire("conversation", **ACQUIRE)
     neighbour = make_pool(tmp_path, pool.backend, pool.asb)
     try:
@@ -123,6 +129,28 @@ def test_a_neighbour_cannot_remove_a_lease_that_is_just_taken(fakes, tmp_path, m
         assert neighbours[0].owner == fresh and alive(pool, fresh)
     finally:
         neighbours[0].close()
+
+
+@pytest.mark.parametrize("proof", ["unreadable", "held"])
+def test_a_record_that_nobody_can_retire_does_not_stop_the_conversation(tmp_path, monkeypatch, proof):
+    """The gateway let an idle worker go. Another profile seems to hold its thread, or its records cannot be read."""
+    gate = Harness(tmp_path)
+    headers = {"thread-id": "stuck"}
+    try:
+        said = [{"role": "user", "content": "the first question"}]
+        assert gate.post("/v1/responses", {**CHAT, "input": said}, headers).status_code == 200
+        pool, thread = gate.pools[0], gate.asb.added[0]["thread"]
+        (session,) = pool._sessions.values()
+        pool._sessions.clear()
+        pool.registry.update(session.key_hash, lambda row: dict(row, owner=None, owner_pid=None))
+        monkeypatch.setattr(WorkerPool, "_peer_forks", lambda self: None if proof == "unreadable" else {thread})
+        for number in range(3):
+            said = [{"role": "user", "content": f"an edited question {number}"}]
+            reply = gate.post("/v1/responses", {**CHAT, "input": said}, headers)
+            assert reply.status_code == 200, reply.text
+        assert thread not in gate.asb.archived and thread not in [turn["thread"] for turn in gate.asb.added[1:]]
+    finally:
+        gate.stop()
 
 
 CHAT = {"model": "gpt-6.3-astra", "stream": False}
