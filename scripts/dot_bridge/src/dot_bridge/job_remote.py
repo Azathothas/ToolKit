@@ -238,6 +238,10 @@ def group(pid, number):
     return False
 
 
+def stop_requested(job, meta):
+    return (job / "stop").exists() or (meta.get("stop_reserved") and not (job / "stop.pending").exists())
+
+
 def adopted_children():
     parent = str(os.getpid()).encode()
     children = []
@@ -260,6 +264,8 @@ def keep(job, meta, ready, lock):
     began = time.monotonic()
     source, sink = os.pipe()
     log = Log(job)
+    (job / "stop.pending").touch(mode=0o600, exist_ok=False)
+    meta["stop_reserved"] = True
 
     with os.fdopen(os.open(job / "end.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
         stream.write(b" " * END_BYTES)
@@ -338,7 +344,7 @@ def keep(job, meta, ready, lock):
             group(pid, signal.SIGTERM)
         elif now - closing > 2:
             group(pid, signal.SIGKILL)
-        if (job / "stop").exists():
+        if stop_requested(job, meta):
             # Once their parent exits, even new-session descendants are adopted by this subreaper.
             # Until this single-threaded keeper reaps a child, its PID cannot belong to anyone else.
             children = adopted_children()
@@ -360,7 +366,7 @@ def keep(job, meta, ready, lock):
         end["signal"] = -code
     if log.lost:
         end["output_lost"] = log.lost
-    if (job / "stop").exists():
+    if stop_requested(job, meta):
         end["stopped"] = True
     write_end(job, end)
 
@@ -510,8 +516,11 @@ def stop(spec, job, found):
     meta = load(job / "job.json")
     if found["state"] != "running" and not found.get("still_runs"):
         return {**found, "already": True}
-    with suppress(OSError):  # A full disk must not keep a job alive. Then its end says exit 143 and not stopped.
-        (job / "stop").touch(mode=0o600)
+    if meta.get("stop_reserved"):
+        (job / "stop.pending").unlink(missing_ok=True)
+    else:
+        with suppress(OSError):  # Older keepers can only see a newly created stop marker.
+            (job / "stop").touch(mode=0o600)
     for number, wait in ((signal.SIGTERM, STOP_S), (signal.SIGKILL, 5)):
         if runs(meta["pid"], meta["pid_birth"]):
             group(meta["pid"], number)

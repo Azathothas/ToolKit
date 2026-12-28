@@ -1248,3 +1248,28 @@ def test_replay_of_a_pre_receipt_start_survives_pruning(machine):
         machine.ended(name)
     assert not path.exists()
     assert machine("start", argv=["true"], request_id=request)["code"] == "request_used"
+
+
+@LINUX
+def test_stop_collects_detached_children_without_creating_a_disk_entry(machine):
+    machine.sh("setsid sleep 90 </dev/null >log 2>&1 & echo $! > child; exec sleep 90", name="space")
+    until(lambda: (machine.home / "child").exists())
+    child = int((machine.home / "child").read_text())
+    until(lambda: os.getsid(child) == child)
+    machine.change = [
+        (
+            "def main():",
+            """
+original_touch = Path.touch
+def limited_touch(path, *args, **kwargs):
+    if path.name == 'stop':
+        raise OSError(28, 'No space left on device')
+    return original_touch(path, *args, **kwargs)
+Path.touch = limited_touch
+
+
+def main():""",
+        )
+    ]
+    assert machine("stop", name="space")["state"] == "stopped"
+    assert not Path(f"/proc/{child}").exists()
