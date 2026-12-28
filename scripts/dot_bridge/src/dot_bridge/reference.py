@@ -2374,10 +2374,11 @@ dot_bridge configuration create --count 6
 
 The command chooses the free names (`dot-bridge compute 2` and so on) and makes up to eight images at a time. One image
 takes 6 to 10 minutes. `--at-once N` changes the eight. If one fails, the others go on, and the report names the command
-that finishes the rest. If the service has no room for a build, the bridge tries that one again, 5 times at most.
+that finishes the rest. If the service has no room for a build, the bridge tries that one again, 5 times at most. The
+report gives the `tries` of each one, the `waited_seconds` between them and the seconds of each part in `stages`.
 
 `dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
-starts it says how many configurations are free, by the records of this PC. A start with a guest takes 5 to 9 minutes
+starts it says how many configurations are free. A start with a guest takes 5 to 9 minutes
 after that.
 
 Each configuration gets an image of its own, because the service does not take the image of another one.

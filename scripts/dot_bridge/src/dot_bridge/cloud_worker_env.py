@@ -690,6 +690,15 @@ _cleanup_context = ContextVar("cloud_cleanup_context", default=None)
 _admitted = ContextVar("cloud_admission", default=None)
 
 
+build_stages = ContextVar("cloud_build_stages", default=None)  # A list of (stage, when it began), or nobody asks.
+
+
+def _stage(name):
+    """Which part of a build begins now. So a slow build says afterwards, and to who waits, where its time went."""
+    if (stages := build_stages.get()) is not None:
+        stages.append((name, time.monotonic()))
+
+
 def _check_cancelled():
     stop = _preparing.get()
     if stop is None:
@@ -781,6 +790,7 @@ def publication_lock(path, timeout_s, name=CONFIG_NAME, *, image=True):
 
     compute = compute_config_name(name)
     limit = _remaining(timeout_s)
+    _stage("waiting for another build")
     try:
         turn = take(path, limit, typical_s=COMPUTE_IMAGE_S if compute else IMAGE_S)
     except Timeout as exc:
@@ -2796,6 +2806,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         publication_lock(_publication_lock_path(home, spec.name), LINE_WAIT_S, spec.name),
         _build_limit(home, spec.name, timeout_s),
     ):
+        _stage("making the configuration")
         existing = service.find_named(spec.name)
         if len(existing) > 1:
             raise CloudEnvConfigError("Several configurations share the compute name. Keep one.")
@@ -3620,6 +3631,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
             try:
                 with draft_mutex(root):
                     slot = manager._claim(None, worker, row, root, [config_id])
+                _stage("starting the helper machine")
                 service = ConfigService(asb)
                 cfg = service.read(config_id)
                 if _field(cfg, "draft") is not None:
@@ -3658,6 +3670,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                 # A cleanup failure never replaces the error that ended the lease (GitHub issue 54).
                 # The end of the helper machine frees the slot for the next build, so it has a time of its own: after
                 # the limit of the build every request would fail at once.
+                _stage("ending the helper machine")
                 cleanup = _cleanup_context.get()
                 try:
                     with own_deadline(time.monotonic() + SETTLE_S):
@@ -3752,6 +3765,7 @@ def _build_snapshot(
                 or not verify(before, spec)["ok"]
             ):
                 raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge configuration verify.")
+        _stage("installing the tools")
         boot = bootstrap(
             asb,
             env_id,
@@ -3763,8 +3777,11 @@ def _build_snapshot(
         _require_setup(boot)
         from .compute_guest_bake import inject
 
+        _stage("adding the guest inputs")
         helper = inject(environments, lease, config_id)
+        _stage("checking the installed files")
         manifest = guest_manifest(environments, env_id) if lease is not None else None
+        _stage("taking the snapshot")
         draft = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
         cfg = _field(draft, "config") if isinstance(_field(draft, "config"), dict) else {}
         revision = _int(_field(_field(cfg, "draft") or {}, "revision"))

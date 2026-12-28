@@ -11,9 +11,10 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import copy_context
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 
 from filelock import FileLock, Timeout
@@ -27,7 +28,9 @@ from .cloud_worker_env import (
     _pending_record,
     _publication_lock_path,
     _snapshot_pending,
+    _stage,
     build_spec,
+    build_stages,
     cloudenv_command,
     compute_config_name,
 )
@@ -145,11 +148,19 @@ def none_free(exc, count):
     return exc
 
 
+def _listed(manager):
+    return {cfg.get("name") for cfg in ConfigService(manager.asb).list()}
+
+
 def places(manager):
-    """{"free", "configurations"}: how many configurations a start could take now and how many this profile has, by the
-    records of this PC. None if they cannot be read. The service is not asked."""
+    """{"free", "configurations"}: how many configurations a start could take now and how many this profile has. Leases
+    come from the records of this PC. The service is asked once which configurations still exist, because a deleted one
+    can have left its receipt here. If it does not answer, the receipts count. None if the records cannot be read."""
     try:
         names = published(manager)
+        with suppress(Exception):
+            there = _listed(manager)
+            names = {name: ident for name, ident in names.items() if name in there}
         left = [name for name in free(manager, names, {}) if not _reserved(manager, name)]
     except Exception:  # noqa: BLE001 - only a forecast; the start itself reports what is wrong
         return None
@@ -264,8 +275,8 @@ def claim(manager, count, reservations):
         raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
     found = []
     with alone, _guest_inputs(COMPUTE_CONFIG_NAME):
-        service, spec = ConfigService(manager.asb), build_spec()
-        names = {c.get("name") for c in steady("Reading the configurations", service.list)}
+        spec = build_spec()
+        names = steady("Reading the configurations", lambda: _listed(manager))
         for name in new_names(manager, names):
             if _held(_publication_lock_path(manager.home, name)):  # Somebody makes this one now.
                 continue
@@ -285,8 +296,9 @@ def claim(manager, count, reservations):
     raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
 
 
-def build(manager, say, name, limit_s=BAKE_S):
-    """Create and publish the claimed configuration `name`. A refusal for lack of room at the service is repeated."""
+def build(manager, say, name, limit_s=BAKE_S, tries=None):
+    """Create and publish the claimed configuration `name`. A refusal for lack of room at the service is repeated, and
+    `tries` gets the seconds of the pause after each refused try."""
     for left in reversed(range(BUSY_TRIES)):
         try:
             with _guest_inputs(name):
@@ -295,8 +307,22 @@ def build(manager, say, name, limit_s=BAKE_S):
             if not left or (exc.details or {}).get("reason") == "build_line":
                 raise
             pause = min(max(exc.retry_after or 60, 30), 300)
-            say(f"The service has no room for the build of {name!r} now ({exc}). Trying again in {pause:.0f} s")
+            say(
+                f"The service has no room for the build of {name!r} now ({exc}). Trying again in {pause:.0f} s "
+                f"({BUSY_TRIES - left + 1} of {BUSY_TRIES})"
+            )
+        if tries is not None:
+            tries.append(pause)
+        _stage("waiting for room at the service")
         time.sleep(pause)
+
+
+def _spent(stages, end):
+    """{stage: seconds} of one build, summed over its tries. A part of less than a second is left out."""
+    found = {}
+    for (name, since), (_, until) in pairwise([*stages, (None, end)]):
+        found[name] = found.get(name, 0) + until - since
+    return {name: round(seconds, 1) for name, seconds in found.items() if seconds >= 1}
 
 
 def add(manager, say, *, none=False, reservations=None):
@@ -321,22 +347,33 @@ def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
     if type(count) is not int or type(at_once) is not int or count < 1 or at_once < 1:
         raise ValidationError("Give a count of configurations of 1 or more.")
     began, rows, failures = time.monotonic(), {}, 0
-    guard, stop = threading.Lock(), threading.Event()
+    guard, stop, running = threading.Lock(), threading.Event(), {}
 
     def ready():
         return sum(row["state"] == "ready" for row in list(rows.values()))
 
+    def standing():
+        """All of them in one line, with the part of a build that has lasted longest."""
+        text, now = f"making {count} configurations, {ready()} ready", time.monotonic()
+        parts = [(stages[-1][1], name, stages[-1][0]) for name, stages in list(running.items()) if stages]
+        if parts:
+            since, name, what = min(parts)
+            text += f"; longest wait: {name!r}, {what} for {max(1, round((now - since) / 60))} min"
+        return text
+
     def one(name, held, fresh):
         nonlocal failures
         waiting.set(None)  # One line each minute speaks for all of them.
-        started = time.monotonic()
+        started, stages, tries = time.monotonic(), [], []
+        build_stages.set(stages)
         row = {"name": name, "state": "not_started"}
         try:
             if stop.is_set():
                 if fresh:
                     _snapshot_pending(manager.home, name).unlink(missing_ok=True)
                 return
-            out = build(manager, say, name, limit_s)
+            running[name] = stages
+            out = build(manager, say, name, limit_s, tries)
             row = {"name": name, "state": "ready"}
             row.update({key: out[key] for key in ("status", "next_call") if out.get("cleanup") and out.get(key)})
         except Exception as exc:  # noqa: BLE001 - one that fails must not hide the others
@@ -346,15 +383,21 @@ def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
             row.update(detail=redact_text(str(exc))[:600], next_argv=build_recovery(manager, name))
         finally:
             held.release()
+            running.pop(name, None)
             with guard:
+                ended = time.monotonic()
                 if row["state"] != "not_started":
-                    row["seconds"] = round(time.monotonic() - started, 1)
+                    row.update(seconds=round(ended - started, 1), tries=len(tries) + 1)
+                    if tries:
+                        row["waited_seconds"] = round(sum(tries), 1)
+                    row["stages"] = _spent(stages, ended)
                 rows[name] = row
                 failures = failures + 1 if row["state"] == "failed" else 0 if row["state"] == "ready" else failures
                 if failures >= 2:
                     stop.set()
                 if row["state"] == "ready":
-                    say(f"{ready()} of {count} ready: {name!r}")
+                    again = f", {len(tries) + 1} tries" if tries else ""
+                    say(f"{ready()} of {count} ready: {name!r} after {(ended - started) / 60:.1f} min{again}")
                 elif row["state"] == "failed":
                     say(f"{name!r} failed: {row['detail']}")
 
@@ -365,7 +408,7 @@ def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
             f"Making {count} compute configurations, {side} at a time, {COMPUTE_IMAGE_MINUTES} minutes for each: "
             f"{', '.join(repr(name) for name, _, _ in claimed)}. {STAYS}"
         )
-        phase(lambda: f"making {count} configurations, {ready()} ready")
+        phase(standing)
         interrupted = False
         with ThreadPoolExecutor(side, thread_name_prefix="configuration") as pool:
             jobs = [pool.submit(copy_context().run, one, *item) for item in claimed]

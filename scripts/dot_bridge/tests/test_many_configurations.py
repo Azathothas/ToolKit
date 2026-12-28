@@ -211,7 +211,46 @@ def test_a_refusal_for_lack_of_room_is_tried_again(cloud, monkeypatch):
     monkeypatch.setattr(configurations, "time", clock)
     said = []
     report, code = configurations.create_many(cloud.manager, 2, said.append)
-    assert code == 0 and waits == [40] and any("no room" in line and "40 s" in line for line in said)
+    assert code == 0 and waits == [40] and any("no room" in line and "40 s (2 of 5)" in line for line in said)
+    first, second = report["configurations"]
+    assert (first["tries"], second["tries"], second["waited_seconds"]) == (1, 2, 40)
+    assert "waited_seconds" not in first and any(line.endswith(", 2 tries") for line in said)
+
+
+def test_a_slow_build_says_where_its_time_went(cloud, monkeypatch):
+    """Seen live: one of six took 951 s and the others 333 to 518 s, and nothing said why."""
+    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+    clock, passed = time.monotonic, [0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + passed[0])
+    setup, said = cwe.bootstrap, []
+    cloud.may_end.clear()
+
+    def slow(*args, **options):
+        passed[0] += 600
+        return setup(*args, **options)
+
+    def say(text):
+        said.append(text)
+        if "installing the tools for 10 min" in text:
+            cloud.may_end.set()
+
+    monkeypatch.setattr(cwe, "bootstrap", slow)
+    with compute_repeat.minutes(say):
+        report, code = configurations.create_many(cloud.manager, 1, say)
+    (row,) = report["configurations"]
+    assert code == 0 and row["tries"] == 1 and row["stages"]["installing the tools"] >= 600
+    assert sum(row["stages"].values()) <= row["seconds"] + 1
+    assert any(f"longest wait: '{BASE}', installing the tools for 10 min" in line for line in said)
+
+
+def test_a_configuration_that_was_deleted_is_no_place(cloud):
+    """Seen live: 11 of 13 were said to be free, and five of them had been deleted."""
+    configurations.create_many(cloud.manager, 3, lambda text: None)
+    gone = next(ident for ident, cfg in cloud.configs.items() if cfg["name"] == f"{BASE} 2")
+    del cloud.configs[gone]
+    assert configurations.places(cloud.manager) == {"free": 2, "configurations": 2}
+    cloud.ListConfigs = None  # The service does not answer. Then the receipts of this PC count.
+    assert configurations.places(cloud.manager) == {"free": 3, "configurations": 3}
 
 
 def test_one_that_fails_stops_no_other_one_and_the_next_call_finishes_it(cloud, monkeypatch):
