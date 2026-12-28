@@ -283,12 +283,32 @@ def test_cancel_cooldown():
 def test_connect_deadline(tmp_path, monkeypatch):
     client = FakeAsb(tmp_path)
     driver = asb.AsbTurnDriver(client, "thread", connect_timeout_s=0.5)
-    monkeypatch.setattr(client, "resume", lambda _: time.sleep(0.04))
-    monkeypatch.setattr(client, "attach", lambda *a, **kw: iter(()))
-    start = time.monotonic()
-    with pytest.raises(BridgeError), upstream.request_deadline(start + 0.12):
+    clock = Mock()
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr(asb, "time", clock)
+
+    def resume(_):
+        assert upstream.current_deadline() == 100.125
+        clock.monotonic.return_value += 0.03125
+
+    ready = Mock()
+    ready.is_set.return_value = False
+
+    def advance(seconds):
+        clock.monotonic.return_value += seconds
+
+    ready.wait.side_effect = advance
+    reader = Mock(return_value=(ready, threading.Event(), []))
+    monkeypatch.setattr(client, "resume", resume)
+    monkeypatch.setattr(driver, "_spawn_reader", reader)
+    send = Mock()
+    monkeypatch.setattr(client, "add_user_message", send)
+    with pytest.raises(AsbRpcError) as caught, upstream.request_deadline(100.125):
         driver.start("hi", model="m", effort=None, resume=True)
-    assert time.monotonic() - start < 0.35
+    reader.assert_called_once_with(0.09375)
+    assert clock.monotonic() == 100.125
+    assert caught.value.details["remote_turn_created"] is False
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("driver_mode", [False, True])
