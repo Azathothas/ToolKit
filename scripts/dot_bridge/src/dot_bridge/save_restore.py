@@ -154,6 +154,12 @@ def commands(manifest):
         else:
             yield "safe_path " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'
+    for link in manifest.get("links", []):
+        # Last, so that nothing is ever written through one. A system without links still gets everything else.
+        path = quote(link["path"])
+        yield "safe_path " + quote(posixpath.dirname(link["path"]))
+        yield "mkdir -p " + quote(posixpath.dirname(link["path"]))
+        yield f"ln -s -- {quote(link['target'])} {path} 2>/dev/null || printf 'No link: %s\\n' {path} >&2"
     if manifest["skipped"]:
         result = dict(state="restored_with_exclusions", omissions=manifest["omissions"], excluded=by_folder(manifest))
         yield "printf '%s\\n' " + quote(json.dumps(result, ensure_ascii=True))

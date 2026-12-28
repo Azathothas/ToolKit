@@ -209,7 +209,7 @@ moving = Path("""
     assert os.readlink(restored / "shm/alias") == "note"
     assert (restored / "shm/note").read_bytes() == b"loose\n"
     assert not (restored / "workspace/being edited").exists()
-    assert not os.path.lexists(restored / "workspace/outside")
+    assert os.readlink(restored / "workspace/outside") == str(src / "a")  # A link stays a link.
     assert subprocess.run([machine.dest / "restore.sh", restored]).returncode != 0
 
 
@@ -284,24 +284,26 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
         ("remote.origin.url", "ssh://me:" + "private-fixture" + "@example.invalid/a.git", False),
         ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", False),
         ("remote.origin.url", "me:private-fixture@example.invalid:a.git", False),
-        ("remote.origin.url", "ext::private-fixture", False),
+        ("remote.origin.url", "ext::private-fixture", None),
         ("branch.main.remote", "https://private-fixture@example.invalid/a.git", False),
-        ("core.sshcommand", "private-fixture", False),
+        ("core.sshcommand", "private-fixture", None),
         ("http.extraheader", "private-fixture", False),
     ],
 )
 def test_a_git_setting_is_saved_or_named(machine, tmp_path, key, value, saved):
+    """None: it could run a program, so it is kept as a file to read and is not put into force."""
     repo = repository(machine.work / "repo")
     git(repo, "config", key, value)
     code, receipt = machine.save()
-    assert code == (0 if saved else 2) and receipt["omissions"].get("local Git settings", 0) == (not saved), receipt
+    refused = saved is False
+    assert code == (2 if refused else 0) and receipt["omissions"].get("local Git settings", 0) == refused, receipt
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     config = git_bytes(restored / "workspace/repo", "config", "--local", "--list").decode()
-    assert (value in config) is saved
+    assert (value in config) is bool(saved)
     text = b"".join(p.read_bytes() for p in machine.dest.rglob("*") if p.is_file())
-    assert (b"private-fixture" in text) is False
+    assert (b"private-fixture" in text) is (saved is None)
 
 
 def test_matching_transport_hash_cannot_certify_a_broken_bundle(machine):
@@ -429,8 +431,9 @@ def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
     (home / ".config/editor/settings").write_text("of the user")
     (home / ".cargo/registry/index").write_text("a cache")
     code, receipt = machine.save()
-    assert code == 2, receipt
+    assert code == 0, receipt
     assert saved_paths(machine) == {
+        "home/.config/editor/settings",
         "home/.local/opt/node/lib/node_modules/npm/index.js",  # No package.json: nothing can make it again.
         "home/.local/opt/go-1/src/3.go",
         "home/.local/opt/go-1/src/5.go",
@@ -438,9 +441,8 @@ def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
         "home/.local/bin/mine",
         "home/.profile",
     }
-    named = {row["path"]: row for row in receipt["excluded"] if row["partial"]}
-    assert set(named) == {str(home / name) for name in (".local/bin/linked", ".config")}
-    assert named[str(home / ".config")]["files"] == 1
+    (link,) = json.loads((machine.dest / "manifest.json").read_bytes())["links"]
+    assert link == {"path": "home/.local/bin/linked", "target": "/usr/bin/env"}
 
 
 def test_the_oldest_mark_of_the_lease_counts(machine):
@@ -759,9 +761,9 @@ def test_new_files_for_a_while_are_saved_too(machine, tmp_path):
     assert code == 0, receipt
     where = "external" + str(tmp)
     assert saved_paths(machine) == {f"{where}/run/results.csv", f"{where}/package.json", "shm/notes"}
-    reasons = {row["path"]: row["reason"] for row in receipt["excluded"]}
-    assert reasons[str(tmp)].startswith("files of the platform") and reasons[str(clone)] == "can be made again"
-    assert str(tmp / "of the image") not in reasons
+    rows = {(row["path"], row["reason"]): row for row in receipt["excluded"]}
+    assert rows[str(tmp), "files of the platform and locks"]["files"] == 4
+    assert rows[str(tmp), "came with the machine"]["files"] == 1 and (str(clone), "can be made again") in rows
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
@@ -880,7 +882,7 @@ def test_an_empty_new_file_in_the_settings_is_no_work(machine):
 def test_the_receipt_says_where_the_time_went(machine):
     code, receipt = machine.save()
     assert code == 0 and {"lease check", "look and collect", "transfer", "recipe"} <= receipt["seconds"].keys()
-    assert receipt["seconds"]["on the machine"].keys() == {"walk", "sort", "read"}
+    assert receipt["seconds"]["on the machine"].keys() == {"look", "read"}
 
 
 def test_a_long_inventory_comes_with_the_answer(machine, monkeypatch):
@@ -892,6 +894,61 @@ def test_a_long_inventory_comes_with_the_answer(machine, monkeypatch):
     assert machine.save()[0] == 0
     assert (machine.dest / "manifest.json").stat().st_size > 64 * 1024
     assert calls and not any(path.endswith("/manifest") for path in calls)
+
+
+def test_no_place_is_left_out_without_a_word(machine):
+    """The rule over all: a file of the user is in the save, or the receipt names it or the folder that holds it."""
+    from dot_bridge.guest_kit import save_collect as rules
+
+    home, work, shm = machine.home, machine.work, machine.shm
+    srv, root, tmp = (Path(place) for place in machine.places)
+    begin_lease(machine)
+    folders = [home / name for name in (*rules.RUNTIME, *rules.BROUGHT, *rules.CACHES, *rules.CARGO_LOCKS)]
+    folders += [work / name for name in rules.RUNTIME_WORK]
+    folders += [shm / "codex-orbit-desktop", srv, root / "deep", tmp, work / "outputs", home / rules.JOBS]
+    folders += [tmp / name for name in ("codex-daemon-1000", "hsperfdata_me", "tmp.Ab12Cd34Ef", "rustc-x", "pip-x")]
+    folders += [work / "app" / name for name in (each.split("/")[0] for each in REMADE)]
+    hidden = (
+        ".codex/prompts",
+        ".config",
+        ".docker",
+        ".vscode",
+        ".husky",
+        ".dw",
+        ".leasekit-x",
+        ".dot-bridge-x",
+        ".ssh",
+    )
+    folders += [place / name for name in hidden for place in (home, work / "app", work / "repo", tmp)]
+    folders += [work / "app" / name for name in ("build", "dist", "out", "bin", "rootfs", "keys", "auth")]
+    repository(work / "repo")
+    for name in ("package.json", "Cargo.toml", "pyproject.toml"):
+        (work / "app").mkdir(exist_ok=True)
+        (work / "app" / name).write_text("{}")
+    files = []
+    for folder in folders:
+        if any(folder == path or folder in path.parents or path in folder.parents for path in files):
+            continue  # Some of the exact paths are files.
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("work.txt", "deep/work.txt", ".env"):
+            (folder / name).parent.mkdir(exist_ok=True)
+            (folder / name).write_text("made by the user: " + name)
+            files.append(folder / name)
+    assert len(files) > 200
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    saved = {row["path"] for row in manifest["files"]}
+    named = {row["path"] for row in manifest["skipped"]}
+    calm = {row["reason"] for row in manifest["skipped"] if not row["partial"]}
+    allowed = {"platform state", rules.LEFT, rules.AGAIN, rules.BROUGHT_BY, "declared output", "Git metadata"}
+    assert calm <= allowed
+    for path in files:
+        for top, label in ((work, "workspace"), (home, "home"), (shm, "shm"), (Path("/"), "external")):
+            if path.is_relative_to(top):
+                inside = f"{label}/{path.relative_to(top)}"
+                break
+        assert inside in saved or any(str(part) in named for part in (path, *path.parents)), path
 
 
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
@@ -1004,21 +1061,18 @@ def test_local_repository_state_is_named(machine, tmp_path):
     git(project, "merge", "--no-ff", "--no-commit", "side")
     code, receipt = machine.save()
     assert code == 2
-    rows = json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]
-    for path, reason in (
-        (hook, "Git hook"),
-        (project / ".git/config", "local Git settings"),
-        (project / ".git/MERGE_HEAD", "unfinished Git operation"),
-    ):
-        assert any(row["path"] == str(path) and row["reason"] == reason for row in rows)
-        assert receipt["omissions"][reason] >= 1
+    (row,) = [row for row in receipt["excluded"] if row["partial"]]
+    assert row["path"] == str(project / ".git/MERGE_HEAD") and row["reason"] == "unfinished Git operation"
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
     after = restored / "workspace/app"
     for args in (("fsck",), ("log", "--all"), ("stash", "list"), ("status", "--porcelain")):
         assert git_bytes(after, *args) == git_bytes(project, *args)
-    assert not (after / ".git/hooks/pre-commit").exists()
+    assert not (after / ".git/hooks/pre-commit").exists()  # It is kept to read, and it does not run here.
+    kept = restored / "patches/workspace/app/.saved"
+    assert (kept / "hooks/pre-commit").read_text() == "private hook fixture"
+    assert (kept / "git-config").read_bytes() == b"test.local\nprivate config fixture\0"
 
 
 def test_stash_list_matches_source(machine, tmp_path):
@@ -1084,7 +1138,7 @@ def test_nested_and_external_worktrees(machine, tmp_path):
         (target / "a").write_text(target.name)
     (project / "module/a").write_text("submodule bytes")
     code, receipt = machine.save()
-    assert code == 2 and receipt["omissions"]["linked worktree restored independently"] == 2, receipt
+    assert code == 0 and receipt["omissions"]["linked worktree restored independently"] == 2, receipt
     assert receipt["omissions"]["submodule restored independently"] == 1
     restored = tmp_path / "after"
     restored.mkdir()
@@ -1404,13 +1458,12 @@ def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
     assert not (machine.dest / "manifest.json").exists()
 
 
-def test_user_config_is_a_partial_save(machine):
+def test_settings_of_the_user_are_saved(machine):
     config = machine.home / ".config/editor"
     config.mkdir(parents=True)
     (config / "settings").write_text("local settings")
     code, receipt = machine.save()
-    assert code == 2 and receipt["omissions"]["user configuration"] == 1
-    assert any(item["path"] == str(config.parent) and item["partial"] for item in receipt["excluded"])
+    assert code == 0 and saved_paths(machine) == {"home/.config/editor/settings"}, receipt
 
 
 def test_filtered_bytes_restore_without_history(machine, tmp_path):
@@ -1529,7 +1582,7 @@ def test_tracked_sparse_file_discloses_dense_restore(machine, tmp_path):
     git(project, "add", "holes")
     git(project, "commit", "-qm", "sparse file")
     code, receipt = machine.save()
-    assert code == 2 and receipt["omissions"]["sparse file restored densely"] == 1, receipt
+    assert code == 0 and receipt["omissions"]["sparse file restored densely"] == 1, receipt
     restored = tmp_path / "restored"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)

@@ -19,19 +19,22 @@ import zlib
 FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
 BLOCK = 512 * 1024
-# The bridge and the platform keep these. Some hold the keys of this machine, and none has a use on another one.
-PLATFORM = (".dtn", ".dtn-tailbridge", ".local/state/browser")
-# The installation of a machine puts files only here. Elsewhere every file counts as the user's, whatever its age.
+# Exact paths that the bridge or the platform keeps for this one machine. Some hold its keys, and they change all the time.
+RUNTIME = (".dtn", ".dtn-k", ".dtn-tailbridge", ".local/state/browser", ".codex/auth.json", ".codex/tmp")
+RUNTIME += (".local/state/dot-bridge-cloud-worker", ".local/share/dot-bridge-cloud-worker")
+RUNTIME_WORK = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
+# The installation of a machine puts files here. What nobody changed since came with the machine. Elsewhere, and in doubt,
+# a file is the user's.
 BROUGHT = (
-    *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki"),
+    *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki", ".codex"),
     *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
 )
+SAVE, NAME, IGNORE = "save", "name", "ignore"
+BROUGHT_BY = "came with the machine"
 # Package caches. The other folders that a tool makes again from saved files: remade().
 AGAIN = "can be made again"
 CACHES = (".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", "go/pkg", ".cargo/registry", ".cargo/git")
 PYTHON_PROJECT = ("requirements*.txt", "requirements*.in", "pyproject.toml", "uv.lock", "Pipfile", "Pipfile.lock")
-# What the walk says about parts of a folder that is left out as a whole. Any other word means that it could not look.
-INSIDE = ("credential", "user configuration", "platform state", "Git metadata", "declared output", "dependency cache")
 # Beside the home and /workspace: where a user with sudo puts data. /etc, /usr and the packages of the system are not here.
 PLACES = ("/srv", "/opt", "/mnt", "/media", "/root", "/home", "/usr/local", "/var/www", "/var/tmp", "/tmp")
 # What is new in a folder named tmp and belongs to the login user is saved, after everything else.
@@ -45,11 +48,12 @@ SETUP = re.compile(
     r"|/root/\.ssh/authorized_keys"
 )
 TEMPORARY = re.compile(
-    r"\.?dot-bridge-.*|\.dtn-.*|codex-(browser-use|bwrap-.*|daemon-\d+|environment-executor\.log)|caas-.*\.log|\.dotnet"
-    r"|sites-preview-relay.*|hsperfdata_.*|org\.chromium\..*|systemd-private-.*|snap-private-tmp|node-compile-cache"
-    r"|\.(X\d+|X11|ICE|XIM|font)-.*|(ssh|tmux|pytest-of)-.*|(go-build|v8-compile-cache)\d*|uv-\w{16}\.lock|\.tmp\w{6}"
+    r"\.?dot-bridge-(save|kit|cw)[-.]\w+(\.check)?|\.dtn-id-helper|codex-(browser-use|daemon-\d+|environment-executor\.log)"
+    r"|codex-bwrap-synthetic-mount-targets-\d+|caas-prefix-transfer-server\.log|\.dotnet|sites-preview-relay(\.lock)?"
+    r"|hsperfdata_\w+|node-compile-cache|snap-private-tmp|systemd-private-[0-9a-f]{32}-.*|\.(X11|ICE|XIM|font)-unix"
+    r"|pytest-of-\w+"
 )
-LEFT = "files of the platform, links, sockets and locks"
+LEFT = "files of the platform and locks"
 DOCKER = "/var/run/docker.sock"
 CONTAINERS = ".local/share/containers/storage"
 ROOT_KEYS = ("sudo", "-n", "cat", "/root/.ssh/authorized_keys")
@@ -60,6 +64,20 @@ SETTING = re.compile(
     r"|branch\..+\.(remote|merge|rebase)|remote\..+\.(url|pushurl|fetch|tagopt)",
     re.I | re.S,
 )
+
+
+SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
+
+
+def secret_setting(key, value):
+    """If a Git setting can hold a password or a token."""
+    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic ", value, re.I):
+        return True
+    scheme, found, rest = value.partition("://")
+    login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
+    if found and scheme.lower() in ("http", "https"):
+        return bool(login) or "?" in rest  # A token can stand in place of the name.
+    return ":" in login
 
 
 def safe_setting(key, value):
@@ -180,22 +198,14 @@ def machine_start(scan):
     return min(marks, default=0)
 
 
-def user_keys(folder):
-    """What the user put into ~/.ssh of a guest. Its start gives the same login keys to root and to this account, and an
-    empty file holds nothing."""
+def given_key(path):
+    """If this file of ~/.ssh is what the start of a guest made: it gives the same login keys to root and this account."""
+    if not path.stat().st_size:
+        return True
+    if path.name != "authorized_keys":
+        return False
     given = subprocess.run(ROOT_KEYS, stdin=subprocess.DEVNULL, capture_output=True).stdout.splitlines()
-    found = []
-    for item in sorted(folder.iterdir()):
-        info = item.lstat()
-        if stat.S_ISREG(info.st_mode):
-            if not info.st_size:
-                continue
-            if item.name == "authorized_keys":
-                lines = [line for line in item.read_bytes().splitlines() if line.strip()]
-                if all(line in given for line in lines):
-                    continue
-        found.append((item, info))
-    return found
+    return all(line in given for line in path.read_bytes().splitlines() if line.strip())
 
 
 def beside_roots(scan):
@@ -204,7 +214,7 @@ def beside_roots(scan):
     if places is None:
         known = {*SYSTEM.split(), scan["work"].name}
         places = [*PLACES, *(str(top) for top in Path("/").iterdir() if top.is_dir() and top.name not in known)]
-    places = [Path(place) for place in places if os.path.isdir(place) and not os.path.islink(place)]
+    places = [Path(place) for place in places if not os.path.islink(place)]
     return [p for p in places if p.name != "tmp"], [p for p in places if p.name == "tmp"]
 
 
@@ -223,15 +233,21 @@ def stopped(home):
     return rows
 
 
+def newer(scan, places, since, *tests):
+    """The command that finds files of these places which changed after a moment."""
+    pruned = [part for top in scan["roots"] for part in ("-path", str(top), "-prune", "-o")]
+    when = f"@{since // 10**9}.{since % 10**9:09d}"
+    return [*scan["sudo"], "find", *map(str, places), *pruned, "!", "-type", "d", "-newerct", when, *tests]
+
+
 def outside(scan, places, start, until):
     """Rows for files that a user made beside the saved folders since the start of the lease. They are never saved."""
-    sudo = shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
-    root = ["sudo", "-n"] if sudo else []
-    since = f"@{start // 10**9}.{start % 10**9:09d}"
+    root = scan["sudo"]
     rows, last = {}, min(until, time.monotonic() + 30)
     for place in map(str, places):
-        pruned = [part for top in scan["roots"] for part in ("-path", str(top), "-prune", "-o")]
-        argv = [*root, "find", place, *pruned, "!", "-type", "d", "-newerct", since, "-printf", "%s %p\\0"]
+        if not os.path.isdir(place):
+            continue
+        argv = [*newer(scan, [place], start), "-printf", "%s %p\\0"]
         try:
             left = max(1, last - time.monotonic())
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=left)
@@ -255,241 +271,238 @@ def outside(scan, places, start, until):
     ]
 
 
-def sort_out(scan, until):
-    """Take out what is no work of the user: the platform's own state, caches, and what came with the machine.
+def inside(path, places):
+    return next((place for place in places if path == place or place in path.parents), None)
 
-    A file came with the machine if it is in a folder of BROUGHT and its ctime is not after the start of the lease.
-    Writing, replacing, renaming and chmod all set the ctime to the present, and no program can set it back."""
-    home, observed, entries = scan["home"], scan["observations"], scan["directory_entries"]
-    start = machine_start(scan)
-    brought, rows, noted = {}, [], set()
+
+def secret_path(scan, path):
+    """If a part of a path has the name of a credential, below the folder that the save begins with."""
+    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"]))
+    parts = path.relative_to(root).parts if root else path.parts
+    if root == scan["home"] / JOBS:
+        parts = parts[1:]  # The name of a job says nothing about its files.
+    text = "/" + "/".join(parts).lower()
+    known = ("/.docker/config.json", "/.config/gh/hosts.yml", "/.claude.json")
+    if not scan["credentials"] and (text.endswith(known) or "/gcloud/" in text or "/.azure/" in text):
+        return True
+    return any(scan["secret"](part) for part in parts)
+
+
+def runtime(scan, path):
+    """(the exact path that holds it, why) for state of the bridge or the platform."""
+    home, work, shm = scan["home"], scan["work"], scan["shm"]
+    if top := below(path, home, RUNTIME) or below(path, work, RUNTIME_WORK):
+        return top, "platform state"
+    if path.parent == shm and re.fullmatch(r"libpod_(rootless_)?lock(_\d+)?", path.name):
+        return path, "platform state"
+    desktop = shm / "codex-orbit-desktop"
+    if (path == desktop or desktop in path.parents) and desktop.is_dir():
+        return desktop, "platform state"
+    if (temp := inside(path, scan["temporary"])) and path != temp:
+        if TEMPORARY.fullmatch(path.relative_to(temp).parts[0]):
+            return temp, LEFT
+    return None
+
+
+def verdict(scan, path, info, repo=False):
+    """The one rule for every path of the machine: (SAVE, NAME or IGNORE, the reason, the path that the receipt names).
+
+    What is new or changed is the user's and is saved. NAME needs a decision: the machine stays. IGNORE needs none, and
+    each reason of it is here. `repo`: Git told about this file, so only its name and its kind count."""
+    home, mode = scan["home"], info.st_mode if info else 0
+    if not repo and (found := runtime(scan, path)):
+        return IGNORE, found[1], found[0]
+    if output := inside(path, scan["declared"]):
+        return IGNORE, "declared output", output
+    if stat.S_ISDIR(mode):
+        return (IGNORE, AGAIN, path) if remade(path, home) else (SAVE, None, path)
+    if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
+        return IGNORE, "special file", path  # It has no content.
+    if info and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode):
+        return NAME, "special file", path
+    if info and not repo:
+        temp = inside(path, scan["temporary"])
+        if info.st_ctime_ns <= scan["start"] and (top := temp or below(path, home, BROUGHT)):
+            return IGNORE, BROUGHT_BY, top
+        if top := below(path, home, CARGO_LOCKS):
+            return IGNORE, AGAIN, top
+        if temp and not info.st_size and path.suffix in (".lock", ".lck", ".pid"):
+            return IGNORE, LEFT, temp
+        if temp and info.st_uid != os.getuid():
+            return NAME if info.st_size else IGNORE, OUTSIDE, path
+        if path.parent == home / ".ssh" and stat.S_ISREG(mode) and given_key(path):
+            return IGNORE, "platform state", path
+    return (NAME, "credential", path) if secret_path(scan, path) else (SAVE, None, path)
+
+
+def survey(scan, until):
+    """Walk the saved folders. Each file gets its verdict, and each folder that is left out is searched for repositories."""
+    home, observed, entries, skip = scan["home"], scan["observations"], scan["directory_entries"], scan["skip"]
+    start = scan["start"] = machine_start(scan)
     places, temporary = beside_roots(scan)
-    for place in temporary:
-        scan["walk"](place, TEMPORARY.fullmatch)
-    while scan["queue"]:
-        scan["check"](*scan["queue"].pop())
     scan["temporary"] = temporary
-    others = {}
+    counts, loose, empty, left = {}, [], [], set()
 
-    def temp(path):
-        return next((place for place in temporary if path == place or place in path.parents), None)
-
-    def leave(path, reason, info=None):
-        """Something in a folder for temporary files that is not saved. The work of another account is named."""
-        place = temp(path)
-        foreign = reason == OUTSIDE
-        top = place / path.relative_to(place).parts[0] if foreign else place
-        row = others.setdefault((top, reason), [False, 0, 0])
-        size = info.st_size if info else 0
-        row[:] = row[0] or foreign and size > 0, row[1] + 1, row[2] + size
+    def note(path, reason, partial, info=None):
+        row = counts.setdefault((path, reason), [False, 0, 0])
+        row[:] = row[0] or partial, row[1] + 1, row[2] + (info.st_size if info else 0)
 
     def new(path):
-        """If anything of it is newer than the lease."""
+        """If anything in it is newer than the lease."""
         try:
-            if path.lstat().st_ctime_ns > start:
-                return True
-            for folder, _, names in os.walk(path):
-                if any(os.lstat(os.path.join(folder, name)).st_ctime_ns > start for name in names):
+            for folder, names, files in os.walk(path):
+                if any(os.lstat(os.path.join(folder, name)).st_ctime_ns > start for name in files):
                     return True
         except OSError:
             return True
         return False
 
-    def note(top, path, info):
-        if path in noted:
-            return
-        noted.add(path)
-        count = brought.setdefault(top, [0, 0])
-        count[0] += 1
-        count[1] += info.st_size
-
-    desktop = scan["shm"] / "codex-orbit-desktop"
-
-    def platform(path):
-        return below(path, home, PLATFORM) or (desktop.is_dir() and below(path, scan["shm"], (desktop.name,)))
-
-    def cache(path):
-        return below(path, home, CACHES)
-
-    counting = time.monotonic() + 10
-
     def total(folder):
-        """The sum of a folder that is not saved, or nothing if counting takes too long."""
         files = size = 0
         for name, _, names in os.walk(folder):
-            if time.monotonic() > counting:
-                return {}
+            if time.monotonic() > until:
+                return
             for item in names:
                 try:
                     size += os.lstat(os.path.join(name, item)).st_size
                     files += 1
                 except OSError:
                     pass
-        return dict(files=files, bytes=size)
-
-    def changed(path, top):
-        """(files, bytes) that changed below a folder since the start, or None if that cannot be told."""
-        seen, files, size, looked, stack = [], 0, 0, {}, [Path(path)]
-        device, caches = home.stat().st_dev, not cache(path)  # A repository in a cache is asked for itself.
-        try:
-            while stack:
-                item = stack.pop()
-                if time.monotonic() > until:
-                    return None
-                if caches and item != Path(path) and (cache(item) or below(item, home, CARGO_LOCKS)):
-                    continue
-                info = item.lstat()
-                if info.st_dev != device:
-                    return None
-                looked[str(item)] = info
-                if stat.S_ISDIR(info.st_mode):
-                    names = sorted(os.listdir(item))
-                    seen.append((str(item), names))
-                    stack += [item / name for name in names]
-                elif info.st_ctime_ns > start:
-                    files, size = files + 1, size + info.st_size
-        except OSError:
-            return None
-        if not files:
-            for name, info in looked.items():
-                observed.setdefault(name, signature(info))
-                if not stat.S_ISDIR(info.st_mode):
-                    note(top, name, info)
-            for name, names in seen:
-                entries.setdefault(name, names)
         return files, size
 
-    loose = []
-    for path in scan["loose"]:
-        if platform(path) or cache(path) or below(path, home, CARGO_LOCKS):
-            continue
-        if temp(path):
-            try:
-                info = path.lstat()
-            except OSError:
-                continue  # It was temporary.
-            if info.st_ctime_ns <= start:
-                continue
-            if not stat.S_ISREG(info.st_mode) or (not info.st_size and path.suffix in (".lock", ".lck", ".pid")):
-                leave(path, LEFT, info)
-            elif info.st_uid != os.getuid():
-                leave(path, OUTSIDE, info)
-            else:
-                loose.append(path)
-            continue
-        if start and (top := below(path, home, BROUGHT)):
-            try:
-                info = path.lstat()
-                if info.st_ctime_ns <= start:
-                    observed[str(path)] = signature(info)
-                    note(top, str(path), info)
-                    continue
-            except OSError:
-                pass
-        loose.append(path)
-    whole = {}  # folders of the platform that the walk met
-    for path in [*scan["loose"], *(row["path"] for row in scan["skipped"])]:
-        if top := platform(path):
-            whole[top] = "platform state"
-    folders = []
-    for row in scan["skipped"]:
-        path = Path(row["path"])
-        if platform(path):
-            continue
-        if temp(path):
-            if not new(path) or row["reason"] == "Git metadata" or "empty directory" in row["reason"]:
-                continue
-            if row["reason"] == "home or platform exclusion":
-                leave(path, LEFT)
-                continue
-        if inside_remade(path.parent, scan["roots"], home) and (
-            row["reason"] in (*INSIDE, AGAIN) or "empty directory" in row["reason"]
-        ):
-            continue  # The outer folder is named.
-        if path.parent == scan["shm"] and row["reason"] == "home or platform exclusion":
-            # The walk leaves out all that begins like the lock files of podman.
-            if not re.fullmatch(r"libpod_(rootless_)?lock(_\d+)?", path.name):
-                if path.is_dir():
-                    row["partial"] = True
-                else:
-                    loose.append(path)
-                    continue
-        if path == home / ".ssh" and row["reason"] == "credential":
-            try:
-                keys = user_keys(path)
-                observed.update((str(item), signature(item.lstat())) for item in path.iterdir())
-                entries[str(path)] = sorted(os.listdir(path))
-                for item, info in keys:
-                    rows.append(dict(path=str(item), reason="credential", partial=True, files=1, bytes=info.st_size))
-                if keys:
-                    continue
-                row.update(reason="platform state", partial=False)
-            except OSError:
-                pass
-        if row["reason"] == "empty directory inside repository":
-            folders.append(path)
-            continue
-        if path.parent == home / JOBS and row["reason"] == "credential":
-            # The name of a job says nothing about its files.
-            for folder, names, files in os.walk(path):
-                observed[folder] = signature(os.lstat(folder))
-                entries[folder] = sorted(names + files)
-                loose += [Path(folder) / name for name in files]
-            continue
-        if start and not cache(path) and (top := below(path, home, BROUGHT)):
-            if found := changed(path, top):
-                if not found[0]:
-                    continue
-                row.update(files=found[0], bytes=found[1])
-                if not found[1]:
-                    row["partial"] = False  # Only empty files are new.
-        if row["reason"] == AGAIN:
-            row.update(total(path), partial=False)
-        rows.append(row)
-    repos, hidden = [], []
-    for found in scan["lost"]:
-        path = Path(found["path"])
-        if platform(path):
-            continue
-        if temp(path) or searched(path, scan["roots"], home):
-            # In a folder that is left out: one that has nothing of its own can be made again as well.
-            if temp(path) and not new(path):
-                continue
-            if not own_work(found):
-                if temp(path):
-                    rows.append(dict(path=str(path), reason=AGAIN, partial=False, **total(path)))
-                continue
-            hidden.append(str(path))
-        if start and (top := below(path, home, BROUGHT)) and (new := changed(path, top)) and not new[0]:
-            continue
-        repos.append(found)
-    for path in scan["empty_dirs"]:
-        if platform(path) or cache(path) or temp(path):
-            continue
+    stack = [(root, root.stat().st_dev, "save") for root in [*scan["roots"], *temporary] if root.is_dir()][::-1]
+    limit = min(until, scan["until"])
+    while stack:
+        folder, device, mode = stack.pop()
+        temp = inside(folder, temporary)
+        if time.monotonic() > limit:
+            for rest, _, _ in [(folder, 0, 0), *stack]:
+                skip(rest, "no time left", True)
+            break
         try:
-            if start and below(path, home, BROUGHT) and path.lstat().st_ctime_ns <= start:
+            info, names = folder.lstat(), sorted(os.listdir(folder))
+        except OSError as exc:
+            try:
+                old = folder.lstat().st_ctime_ns <= start and (temp or below(folder, home, BROUGHT))
+            except OSError:
+                old = temp  # It was temporary.
+            if not old:
+                skip(folder, exc.strerror or "unreadable", True)
+            continue
+        if mode != "search" and not temp:
+            observed[str(folder)], entries[str(folder)] = signature(info), names
+        bare = {"HEAD", "objects", "refs"} <= set(names)
+        if bare or ".git" in names:
+            scan["check"](folder, bare)
+            if bare:
                 continue
-        except OSError:
-            pass
-        folders.append(path)
-    # The platform writes there all the time. That is no change of the user's work.
-    for table in (observed, entries):
-        for name in list(table):
-            if any(name == repo or name.startswith(repo + "/") for repo in hidden):
+            mode = "git" if mode == "save" else mode
+        if not names and mode != "search" and folder not in scan["roots"] and not temp:
+            if info.st_ctime_ns > start or not below(folder, home, BROUGHT):
+                empty.append(folder)
+        for name in names:
+            path = folder / name
+            if name == ".git":
+                if mode == "git":
+                    note(path, "Git metadata", False)
                 continue
-            if platform(name) or cache(name) or temp(Path(name)) or searched(Path(name), scan["roots"], home):
-                del table[name]
-    rows += [dict(path=str(top), reason=reason, partial=False) for top, reason in whole.items()]
-    rows += [
-        dict(path=str(top), reason="came with the machine", partial=False, files=files, bytes=size)
-        for top, (files, size) in brought.items()
+            if path in scan["roots"] or path in temporary:
+                continue
+            try:
+                info = path.lstat()
+            except OSError as exc:
+                if not temp:
+                    skip(path, exc.strerror or "unreadable", True)
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                if mode == "save":
+                    action, reason, top = verdict(scan, path, info)
+                    if action == SAVE:
+                        loose.append(path)
+                    else:
+                        note(top, reason, action == NAME, info)
+                        if reason == BROUGHT_BY and not temp or below(path, home, (".ssh",)):
+                            observed[str(path)] = signature(info)
+                continue
+            if info.st_dev != device:
+                skip(path, "another file system", True)
+                continue
+            inner = mode
+            if mode != "search":
+                action, reason, top = verdict(scan, path, info)
+                if action == IGNORE:
+                    inner = "search"
+                    left.add(path)
+                    row = counts.setdefault((top, reason), [False, 0, 0])
+                    row[1:] = map(sum, zip(row[1:], total(path) or (0, 0)))
+                    if reason in (LEFT, "declared output"):
+                        continue
+            stack.append((path, device, inner))
+    while scan["queue"]:
+        scan["check"](*scan["queue"].pop())
+
+    def watch(repo):
+        """The last look has to notice work that begins in a repository which is left out as clean."""
+        for folder, inner, files in os.walk(repo):
+            inner[:] = [name for name in inner if not (name == "objects" and folder.endswith(".git"))]
+            entries[folder] = sorted(inner + files)
+            for name in ("", *files):
+                item = os.path.join(folder, name) if name else folder
+                observed[item] = signature(os.lstat(item))
+
+    def own(found, path):
+        """If a repository in a folder that is left out has anything that its tool or its remote cannot give again."""
+        if found.get("problem"):
+            return True
+        cargo = inside(path, (home / ".cargo/git",))
+        if cargo and not found["stashes"] and set(found["files"]) <= {".cargo-ok"} and found["uncommitted"] < 2:
+            commit = scan["run"](path, "rev-parse", "-q", "--verify", "HEAD").strip()
+            if not found["unpushed"] or commit.startswith(path.name) or path.parent == cargo / "db":
+                return False  # Cargo checks a commit out into a folder of its name and leaves this mark.
+        if own_work(found):
+            return path.parent != home / ".cache/uv/git-v0/db"
+        bare = not (path / ".git").exists()
+        ignored = "" if bare else scan["run"](path, "ls-files", "-oiz", "--exclude-standard")
+        return any(not inside_remade((path / name).parent, (path,), home) for name in ignored.split("\0") if name)
+
+    kept = []
+    for found in scan["repos"]:
+        path = Path(found["path"])
+        temp = inside(path, temporary)
+        if (temp or below(path, home, BROUGHT)) and not new(path):
+            note(temp or below(path, home, BROUGHT), BROUGHT_BY, False)
+            continue
+        if temp or inside(path, left):
+            try:
+                if not own(found, path):
+                    if temp and not inside(path, left):
+                        counts[path, AGAIN] = [False, *(total(path) or (0, 0))]
+                    watch(path)
+                    continue
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass  # Nobody knows, so it is collected.
+        kept.append(found)
+    rows = [
+        dict(path=str(path), reason=reason, partial=partial, **({"files": files, "bytes": size} if files else {}))
+        for (path, reason), (partial, files, size) in counts.items()
     ]
-    rows += outside(scan, places, start, until) + stopped(home)
-    rows += [
-        dict(path=str(path), reason=reason, partial=partial, files=files, bytes=size)
-        for (path, reason), (partial, files, size) in others.items()
+    scan["skipped"] += rows + outside(scan, places, start, until) + stopped(home)
+    scan["loose"], scan["lost"], scan["empty_dirs"] = loose, kept, empty
+    # What the last look finds in places that nobody watches file by file.
+    since = scan["began"]
+    names = "|".join(re.escape(str(top)) for top in temporary)
+    scan["looks"] = [
+        [[*newer(scan, places, since), "-print0"], SETUP.pattern],
+        [
+            [*newer(scan, temporary, since, "-type", "f", "-user", str(os.getuid())), "-print0"],
+            rf"({names})/({TEMPORARY.pattern})(/.*)?|.*\.(lock|lck|pid)",
+        ],
+        [["find", *map(str, scan["roots"]), "-name", ".git", "-newerct", f"@{since / 1e9:.6f}", "-print0"], r"(?!)"],
     ]
-    scan["loose"][:], scan["skipped"][:], scan["lost"], scan["empty_dirs"][:] = loose, rows, repos, folders
+    if not temporary:
+        del scan["looks"][1]
+    if not places:
+        del scan["looks"][0]
 
 
 class Collection:
@@ -505,7 +518,7 @@ class Collection:
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
-        self.manifest["temporary"] = list(map(str, scan["temporary"]))
+        self.manifest.update(temporary=list(map(str, scan["temporary"])), links=[])
 
     def remaining(self):
         seconds = self.until - time.monotonic()
@@ -535,10 +548,14 @@ class Collection:
         self.known[whole] = dict(bytes=size, sha256=whole, blocks=blocks)
         return dict(self.known[whole])
 
-    def omit(self, path, reason, partial=False, size=None):
-        self.scan["skip"](path, reason, partial)
-        if size is not None:
-            self.scan["skipped"][-1].update(files=1, bytes=size)
+    def omit(self, path, reason, partial=True, size=None):
+        row = dict(path=str(path), reason=reason, partial=partial)
+        self.scan["skipped"].append({**row, **({} if size is None else {"files": 1, "bytes": size})})
+
+    def extra(self, repo, name, value, mode=0o600):
+        """Something of a repository that is kept as a file to read. Nothing of it runs on the computer of the user."""
+        path = f"patches/{self.location(repo)}/.saved/{name}"
+        self.manifest["files"].append(dict(path=path, mode=mode, **self.artifact(value)))
 
     def order(self, path):
         """What a size limit drops last: the work folder and repositories, then the home, then what Git ignores
@@ -561,7 +578,13 @@ class Collection:
         if os.path.isabs(target) or not any(
             path.is_relative_to(root) and resolved.is_relative_to(root) for root in self.scan["roots"]
         ):
-            self.omit(path, "symbolic link outside saved tree")
+            # A link stays a link. What it leads to is saved or named where it lies, unless no other rule looks there.
+            self.scan["observations"][str(path)] = signature(before)
+            self.manifest["links"].append(dict(path=self.location(path), target=target))
+            looked = inside(resolved, (*self.scan["roots"], *map(Path, PLACES)))
+            system = resolved.parts[1:2] and resolved.parts[1] in set(SYSTEM.split()) - {"home", "tmp"}
+            if not looked and not system and resolved.exists() and resolved.lstat().st_ctime_ns > self.scan["start"]:
+                self.omit(path, "link to something outside the saved folders")
             return
         if signature(before) != signature(path.lstat()):
             raise ValueError("changed during read")
@@ -571,22 +594,19 @@ class Collection:
         )
 
     def exclusion(self, path):
-        if any(path == output or output in path.parents for output in self.scan["declared"]):
-            return "declared output"
-        jobs = self.scan["home"] / JOBS
-        if path != jobs and path.is_relative_to(jobs):
-            return self.scan["path_exclusion"](Path(*path.relative_to(jobs).parts[1:]))
-        for root in (*self.scan["roots"], *self.scan["temporary"]):
-            if path.is_relative_to(root):
-                return self.scan["path_exclusion"](path.relative_to(root))
-        return self.scan["path_exclusion"](path)
+        """(reason, if it is partial) for a path that Git told about, or None."""
+        try:
+            info = path.lstat()
+        except OSError:
+            info = None
+        action, reason, _ = verdict(self.scan, path, info, repo=True)
+        return None if action == SAVE else (reason, action == NAME)
 
-    def file(self, path, *, replace_tracked=False):
+    def file(self, path, *, replace_tracked=False, repo=True):
         size = None
         try:
-            reason = self.exclusion(path)
-            if reason:
-                self.omit(path, reason)
+            if repo and (why := self.exclusion(path)):
+                self.omit(path, *why)
                 return
             self.remaining()
             with parent_directory(path) as parent:
@@ -596,8 +616,6 @@ class Collection:
                     return
                 if not stat.S_ISREG(before.st_mode):
                     self.omit(path, "special file")
-                    if stat.S_ISSOCK(before.st_mode) or stat.S_ISFIFO(before.st_mode):
-                        self.scan["skipped"][-1]["partial"] = False  # It has no content.
                     return
                 size = before.st_size
                 if size > FILE_LIMIT:
@@ -614,7 +632,7 @@ class Collection:
                         raise ValueError("changed during read")
             self.scan["observations"][str(path)] = signature(before)
             if before.st_blocks * 512 < before.st_size:
-                self.omit(path, "sparse file restored densely", True)
+                self.omit(path, "sparse file restored densely", False)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
             if replace_tracked:
                 row["replace_tracked"] = self.location(replace_tracked)
@@ -688,8 +706,15 @@ class Collection:
             .splitlines()
         )
         row["refs"].update({"refs/rescue/" + oid: oid for oid in extra})
+        for entry in git("for-each-ref", "--format=%(refname) %(objectname)").splitlines():
+            ref, _, oid = os.fsdecode(entry).partition(" ")
+            if ref != "refs/stash" and not ref.startswith(("refs/heads/", "refs/tags/", "refs/remotes/")):
+                row["refs"]["refs/rescue/" + ref.removeprefix("refs/")] = oid
         for ref, oid in list(row["refs"].items()):
-            if ref.startswith("refs/tags/") and isolated("cat-file", "-t", oid + "^{}").strip() != b"commit":
+            if (
+                ref.startswith(("refs/tags/", "refs/rescue/"))
+                and isolated("cat-file", "-t", oid + "^{}").strip() != b"commit"
+            ):
                 self.omit(str(repo) + " " + ref, "tag has no commit tree to inspect", True)
                 del row["refs"][ref]
         tips = sorted(set(filter(None, [*row["refs"].values(), row["head"], *row["stashes"]])))
@@ -718,7 +743,7 @@ class Collection:
                 header, raw = entry.split(b"\t", 1)
                 name = os.fsdecode(raw)
                 size = header.split()[-1]
-                reason = self.scan["path_exclusion"](Path(name))
+                reason = "credential" if any(map(self.scan["secret"], Path(name).parts)) else None
                 if size.isdigit() and int(size) > FILE_LIMIT:
                     reason = "one-file size limit"
                 if reason and name not in excluded:
@@ -778,9 +803,9 @@ class Collection:
                         if stat.S_ISDIR(child_info.st_mode):
                             directories.setdefault(str(child), os.listdir(child))
         if private != common:
-            self.omit(repo / ".git", "linked worktree restored independently", True)
+            self.omit(repo / ".git", "linked worktree restored independently", False)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
-            self.omit(repo / ".git", "submodule restored independently", True)
+            self.omit(repo / ".git", "submodule restored independently", False)
         defaults = {
             "core.repositoryformatversion",
             "core.filemode",
@@ -788,19 +813,24 @@ class Collection:
             "core.logallrefupdates",
             "extensions.objectformat",
         }
-        row["settings"], others = [], False
+        row["settings"], others = [], []
         for entry in filter(None, self.git(repo, "config", "--local", "--list", "-z").split(b"\0")):
             key, _, value = os.fsdecode(entry).partition("\n")
             if safe_setting(key, value):
                 row["settings"].append([key, value])
+            elif secret_setting(key, value) and not self.scan["credentials"]:
+                # Never include such a value in the inventory.
+                self.omit(common / "config", "local Git settings")
             elif key not in defaults:
-                others = True
-        if others:
-            # Config may contain credentials. Never include such a value in the inventory.
-            self.omit(common / "config", "local Git settings", True)
+                others.append(entry)
+        if others:  # They can run programs, so the restore does not put them into force.
+            self.extra(repo, "git-config", b"\0".join(others) + b"\0")
         for hook in (common / "hooks").glob("*"):
-            if not hook.name.endswith(".sample"):
-                self.omit(hook, "Git hook", True)
+            if hook.is_symlink():
+                path = f"patches/{self.location(repo)}/.saved/hooks/{hook.name}"
+                self.manifest["links"].append(dict(path=path, target=os.readlink(hook)))
+            elif hook.is_file() and not hook.name.endswith(".sample"):
+                self.extra(repo, "hooks/" + hook.name, hook.read_bytes(), 0o600)
         for name in (
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
@@ -812,9 +842,6 @@ class Collection:
         ):
             if (private / name).exists():
                 self.omit(private / name, "unfinished Git operation", True)
-        for ref in self.git(repo, "for-each-ref", "--format=%(refname)").splitlines():
-            if ref != b"refs/stash" and not ref.startswith((b"refs/heads/", b"refs/tags/", b"refs/remotes/")):
-                self.omit(str(repo) + " " + os.fsdecode(ref), "uncollected Git ref", True)
 
     def inside_remade(self, path, repo):
         return inside_remade(path, (repo,), self.scan["home"])
@@ -833,9 +860,7 @@ class Collection:
             try:
                 if item.is_symlink() or not item.is_dir():
                     self.ignored.append(item)
-                elif why := self.exclusion(item):
-                    self.omit(item, why)
-                elif not remade(item, self.scan["home"]):
+                elif not self.exclusion(item):  # Else the walk named it.
                     names = os.listdir(item)
                     # Another repository below this one is collected by itself.
                     if ".git" not in names and not {"HEAD", "objects", "refs"} <= set(names):
@@ -882,7 +907,7 @@ class Collection:
             for name in filter(None, map(os.fsdecode, names)):
                 why = self.exclusion(repo / name)
                 if why:
-                    self.omit(repo / name, why)
+                    self.omit(repo / name, *why)
                 else:
                     path = repo / name
                     info = path.lstat() if os.path.lexists(path) else None
@@ -934,7 +959,7 @@ class Collection:
                         self.file(path, replace_tracked=repo)
                     else:
                         if tracked_info.st_blocks * 512 < tracked_info.st_size:
-                            self.omit(path, "sparse file restored densely", True)
+                            self.omit(path, "sparse file restored densely", False)
                         row["modes"][os.fsdecode(name)] = mode & 0o777
         if index_before != (signature(index.stat()) if index.exists() else None):
             raise ValueError("index changed during read")
@@ -949,8 +974,8 @@ class Collection:
         for found in sorted(self.scan["lost"], key=lambda found: self.order(Path(found["path"]))):
             repo = Path(found["path"])
             try:
-                if why := self.exclusion(repo):
-                    self.omit(repo, why)
+                if secret_path(self.scan, repo):
+                    self.omit(repo, "credential")
                     continue
                 if found.get("problem"):
                     raise ValueError(found["problem"])
@@ -998,7 +1023,8 @@ class Collection:
             except (OSError, ValueError) as exc:
                 self.omit(path, str(exc), True)
         waiting, taken = [], set()
-        for found, least, most in ((self.untracked, 0, 0), (self.ignored, 2, 2), (self.scan["loose"], 0, 4)):
+        told = ((self.untracked, 0, 0), (self.ignored, 2, 2), (self.scan["loose"], 0, 4))
+        for found, least, most in told:
             for path in found:
                 if path in taken:
                     continue
@@ -1008,10 +1034,12 @@ class Collection:
                 except OSError:
                     size = 0  # file() says what is wrong with it.
                 rank = self.order(path)
-                waiting.append((rank if rank >= 3 else min(max(rank, least), most), size, str(path)))
+                waiting.append(
+                    (rank if rank >= 3 else min(max(rank, least), most), size, str(path), found is not told[2][0])
+                )
         # The small files first, so that one large one never costs a thousand others their place.
-        for _, _, path in sorted(waiting):
-            self.file(Path(path))
+        for _, _, path, repo in sorted(waiting):
+            self.file(Path(path), repo=repo)
         withheld = set()
         for group in self.hardlinks.values():
             first = group[0][2]
@@ -1036,7 +1064,7 @@ class Collection:
 
 
 RECHECK = """
-import hashlib, json, os, sys
+import hashlib, json, os, re, subprocess, sys
 path = sys.argv[1]
 with open(path, "rb") as source:
     raw = source.read()
@@ -1044,8 +1072,12 @@ digest = hashlib.sha256(raw).hexdigest()
 action = sys.argv[2] if len(sys.argv) == 3 else None
 if action not in (None, "keep", digest):
     sys.exit(2)
-observed, directories = json.loads(raw)
+observed, directories, *looks = json.loads(raw)
 changed = set()
+for argv, known in looks[0] if looks else ():
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    found = map(os.fsdecode, filter(None, done.stdout.split(b"\\0")))
+    changed.update(name for name in found if not re.fullmatch(known, name))
 for name, old in observed.items():
     try:
         st = os.lstat(name)
@@ -1111,15 +1143,15 @@ def prepare(directory, scanner, credentials):
     )
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
-    scope["remade"] = lambda path: remade(path, scope["home"])
-    scope["searched"] = lambda path: searched(path, scope["roots"], scope["home"])
+    scope["began"] = directory.lstat().st_ctime_ns
+    sudo = shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    scope["sudo"] = ["sudo", "-n"] if sudo else []
     began = time.monotonic()
     exec(scanner, scope)
+    survey(scope, until)
     looked = time.monotonic()
-    sort_out(scope, until)
-    sorted_out = time.monotonic()
     manifest = Collection(directory, scope, until).collect()
-    (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"]]))
+    (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"], scope["looks"]]))
     for i, group in enumerate(small_groups(manifest)):
         with (directory / ("pack-" + str(i))).open("wb") as pack:
             for digest, _, _ in group:
@@ -1128,8 +1160,7 @@ def prepare(directory, scanner, credentials):
     data = json.dumps(manifest, sort_keys=True).encode()
     (directory / "manifest").write_bytes(data)
     receipt = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-    ends = began, looked, sorted_out, time.monotonic()
-    receipt["seconds"] = dict(zip(("walk", "sort", "read"), (round(y - x, 1) for x, y in zip(ends, ends[1:]))))
+    receipt["seconds"] = {"look": round(looked - began, 1), "read": round(time.monotonic() - looked, 1)}
     if len(data) <= 64 * 1024:
         receipt["inventory"] = data.decode("ascii")
     elif len(packed := base64.b64encode(zlib.compress(data))) <= 64 * 1024:

@@ -37,12 +37,14 @@ credentials=globals().get("credentials",False)
 loose,skipped,empty_dirs=[],[],[]
 def skip(path,why,partial=False):
     if saving: skipped.append(dict(path=str(path),reason=why,partial=partial or why not in ("declared output","Git metadata","platform state","home or platform exclusion","clean repository")))
+def secret(name):
+    name=name.lower()
+    if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".gitconfig",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
 def exclusion(name):
     name=name.lower()
-    if saving and name in (".config",".docker"): return "user configuration"
     if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
-    if not saving and name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
-    if not credentials and (name in (".ssh",".aws",".gnupg",".kube",".netrc",".gitconfig",".git-credentials",".npmrc",".pypirc","authorized_keys","credentials","auth","key","keys") or any(fnmatch.fnmatchcase(name,p) for p in (".env",".env.*","*.pem","*.key","*.p12","*.pfx","id_*","*token*","*credential*","auth.*","auth_*","auth-*","*.keystore","*.gpg","*_key","*.env",".envrc","*secret*"))): return "credential"
+    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
+    return secret(name)
 def path_exclusion(path):
     return next((reason for part in path.parts if (reason:=exclusion(part))),None)
 declared={work/name for name in outputs}
@@ -118,8 +120,9 @@ def check(path,bare=False):
             queue.extend((Path(line),False) for line in found)
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
-def inside(path,entry): return not saving and (entry in ("node_modules","__pycache__") or path==home/"go/pkg")
+def inside(path,entry): return entry in ("node_modules","__pycache__") or path==home/"go/pkg"
 def walk(root,omit):
+    if saving: return  # guest_kit/save_collect.py has a walk of its own.
     try: device=root.stat().st_dev
     except FileNotFoundError: return
     except OSError as exc: missed(root,exc.strerror or "unreadable"); return
@@ -148,14 +151,13 @@ def walk(root,omit):
             path=folder/entry.name
             if entry.name==".git": skip(path,"Git metadata"); continue
             if path in roots and path!=root: continue
-            why=exclusion(entry.name) or (remade(path) if saving else None)
+            why=exclusion(entry.name)
             if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
                 top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
             if why or folder==root and omit(entry.name):
                 skip(path,why or "home or platform exclusion")
                 # Keep discovering embedded repositories even in dependency trees, as down always did.
-                # A save asks its own rule, so that no repository is lost in any folder that it leaves out.
-                if (searched(path) if saving else why=="build or cache" and entry.name=="node_modules") and entry.is_dir(follow_symlinks=False):
+                if why=="build or cache" and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
                     stack.append((path,False))
                 continue
             try:

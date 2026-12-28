@@ -76,9 +76,11 @@ def path_of(item):
 
 
 def artifacts(manifest):
-    leaves = {path_of(file) for file in manifest["files"]}
+    links = manifest.get("links", [])
+    require(all(isinstance(link["target"], str) and "\0" not in link["target"] for link in links), "Invalid link.")
+    leaves = {path_of(file) for file in [*manifest["files"], *links]}
     repos = {path_of(repo) for repo in manifest["repositories"]}
-    require(len(leaves) == len(manifest["files"]) and not leaves & repos, "Duplicate recovery paths.")
+    require(len(leaves) == len(manifest["files"]) + len(links) and not leaves & repos, "Duplicate recovery paths.")
     for path in leaves | repos:
         parts = path.split("/")
         require(not any("/".join(parts[:i]) in leaves for i in range(1, len(parts))), "Conflicting recovery paths.")
@@ -172,6 +174,8 @@ def program_of(module):
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
         elif isinstance(node, ast.FunctionDef) and node.name == "search_source":
             drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
+        elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "RECHECK":
+            drop.update(range(node.lineno, node.end_lineno + 1))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             keep.update(range(node.lineno, node.end_lineno + 1))
     lines = enumerate(text.splitlines(), 1)
