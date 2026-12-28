@@ -40,18 +40,36 @@ def marked(run):
     return found
 
 
-def descendants(known):
-    """Add the children of the known processes. `known` maps a process ID to its process, with its start time."""
+def parents():
+    """{process ID: that of its parent}, from one look at the system."""
     import psutil
 
-    for proc in list(known.values()):
-        try:
-            below = proc.children(recursive=True)  # It compares start times, so a reused number is no child.
-        except (psutil.Error, OSError):
-            continue
-        for child in below:
-            if child.pid != os.getpid():
-                known[child.pid] = child
+    if hasattr(psutil, "_ppid_map"):
+        return psutil._ppid_map()  # One call for all. On Windows a single question costs as much as this one.
+    return {proc.pid: proc.info["ppid"] for proc in psutil.process_iter(["ppid"])}
+
+
+def descendants(known):
+    """Add the children of the known processes. `known` maps a process ID to its process, with its start time.
+
+    Windows keeps the number of a dead parent and gives it away again. So a child counts only below a parent that
+    lives and is older than the child. Else a program of somebody else could be taken for one of this run and ended."""
+    import psutil
+
+    found, grown = parents(), True
+    while grown:
+        grown = False
+        for pid, parent in found.items():
+            above = known.get(parent)
+            if above is None or pid in (os.getpid(), parent) or (pid in known and alive(known[pid])):
+                continue
+            try:
+                child = psutil.Process(pid)
+                if above.is_running() and above.create_time() <= child.create_time():
+                    known[pid] = child
+                    grown = True
+            except (psutil.Error, OSError):
+                continue
 
 
 def alive(proc):
