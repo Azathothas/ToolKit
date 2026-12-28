@@ -99,7 +99,7 @@ def command(home, args):
         return read(home, args, group)
 
     if args.machine_action == "wait" and not args.work:
-        found, working = cli_wait(home, compute_job.seconds_of(args.timeout) if args.timeout else None)
+        found, working, args.after = cli_wait(home, compute_job.seconds_of(args.timeout) if args.timeout else None)
         rows = [shown(view["machine"], view) for view in found]
         detail = None if rows else "Nothing has ended yet." if working else "No worker runs, and each end was told."
         if rows and not args.as_json:

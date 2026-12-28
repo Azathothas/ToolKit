@@ -39,6 +39,7 @@ LEARN_S = 20
 # A machine decides what it reports, this PC how much of it becomes a record here.
 LEARN_MAX = 200
 WAIT_STEP_S = 5
+REPEATED = "This message was sent before and got no answer. It is there. Nothing was started twice."
 MAX_OPEN_TURNS = 8
 KEPT_TURNS = 200
 CLOSED_S = 7 * 86400
@@ -128,6 +129,13 @@ def _open_ids(row):
     return [turn["id"] for turn in _active(row)]
 
 
+def _in_order(row):
+    """The turns as the machine took them. A lead and this PC can both send, and the numbers here only count what was
+    heard of. A turn that the machine has not confirmed yet comes last."""
+    turns = row["turns"]
+    return sorted(turns, key=lambda t: (t["state"] in OPEN and not t.get("confirmed"), t.get("seq") or 0, t["turn"]))
+
+
 def _done(row):
     return [turn for turn in row["turns"] if turn["state"] == "done"]
 
@@ -165,6 +173,7 @@ class MachineWorkers:
         self.problems = {}
         self.pauses = {}
         self.keeper, self.next_keep, self.no_supervisor = None, 0.0, None
+        self.learned = {}
 
     @classmethod
     def of(cls, team):
@@ -397,6 +406,8 @@ class MachineWorkers:
             sent = True
             reply = self._repeat(end, lambda: machines.call(self.home, row["machine"], "start", request))
             self._merge(row["name"], row["id"], reply["worker"], reply.get("workdir"))
+            if reply["beside"]:
+                self._update(row, turn, beside=reply["beside"])
         except Exception as exc:
             if not isinstance(exc, BridgeError):
                 exc = BridgeError(f"The submission failed: {type(exc).__name__}: {exc}", code="worker_failed")
@@ -411,7 +422,7 @@ class MachineWorkers:
 
     def _abandon(self, row, turn):
         try:
-            self._update(row, turn, sender=None)
+            self._update(row, turn, sender=None, unsure=True)
         except BridgeError:
             pass  # The worker was closed meanwhile.
 
@@ -472,6 +483,11 @@ class MachineWorkers:
             raise BridgeError(now["error"], code=now["error_code"], details=details)
         view = self.view(row)
         view["submission"] = "confirmed" if now.get("confirmed") else "pending"
+        if not now.get("confirmed") and not thread.is_alive():
+            view["detail"] = (
+                "The machine gave no answer. The message may be there and may be running. "
+                f"dot_bridge machine status {row['machine']} settles it. The same message again starts nothing twice."
+            )
         view["next_call"] = dict(tool="worker_wait", arguments=dict(names=[row["name"]]))
         return view
 
@@ -491,6 +507,9 @@ class MachineWorkers:
                 if row["keys"][key] != print_:
                     raise BridgeError(agent_spec.error_text("request_key_conflict"), code="request_key_conflict")
                 return dict(self.view(row), replayed=True)
+            sent = [turn for turn in row["turns"] if not turn.get("by")]
+            if not key and sent and self._unread_repeat(sent[-1], print_):
+                return dict(self.view(row), replayed=True, detail=REPEATED)
             pending = [turn for turn in _active(row) if turn["state"] in ("preparing", "sending")]
             if pending or len(_active(row)) >= MAX_OPEN_TURNS:
                 exc = BridgeError(
@@ -505,12 +524,19 @@ class MachineWorkers:
             if key:
                 row["keys"][key] = print_
             turn = self._add_turn(row, args["message"], key, args.get("timeout_s", row["timeout_s"]))
+            turn["order"] = print_
             for old in _done(row)[:-KEPT_TURNS]:
                 if old.get("collected_at"):
                     self._answer_path(old).unlink(missing_ok=True)
                     row["turns"].remove(old)
         self._submit(row, turn, args["message"], args.get("interrupt") is True)
         return self._reply(row, turn, ctx, wait_for_submission=wait_for_submission)
+
+    @staticmethod
+    def _unread_repeat(turn, order):
+        """The same message again after one whose arrival nobody was told. It is there, so it must not run twice."""
+        told = turn.get("collected_at") or turn.get("told_at")
+        return turn.get("unsure") and turn.get("confirmed") and turn.get("order") == order and not told
 
     # --- what a lead on another machine did
 
@@ -525,10 +551,22 @@ class MachineWorkers:
         room = LEARN_MAX - sum(row["machine"] == machine and bool(row.get("by")) for row in known.values())
         for seen in machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]:
             row = known.get(seen["id"])
+            if row and row["machine"] != machine:
+                continue  # A machine speaks for its own workers only. This id belongs to another one.
             if row is None and seen["named"] and seen["by"] and room > 0:
                 row, room = self._take_in(machine, seen), room - 1
             if row and not row.get("closed_at") and row["custody"] == self._custody():
                 self._take_turns(row, seen["turns"])
+        self.learned[machine] = time.monotonic()
+
+    def _catch_up(self, row):
+        """Before "the last answer" is given: a lead can have sent a later message. Only over a tunnel that is up."""
+        machine = row["machine"]
+        state = read_json(machines.folder(self.home) / "supervisor.json").get("tunnels", {}).get(machine, {})
+        if state.get("state") == "up" and time.monotonic() - self.learned.get(machine, -LIST_S) >= LIST_S:
+            with suppress(BridgeError):
+                self.learn(machine)
+        return self.find(row["name"]) or row
 
     def _take_in(self, machine, seen):
         """A name counts for one machine there and for the whole profile here, so it can be taken already."""
@@ -570,13 +608,15 @@ class MachineWorkers:
         try:
             with self.edit(row["name"], row["id"]) as box:
                 row = box["row"]
-                have = {turn["id"] for turn in row["turns"]}
+                have = {turn["id"]: turn for turn in row["turns"]}
                 for turn in turns:
+                    if turn["id"] in have:
+                        have[turn["id"]]["seq"] = turn["seq"]
                     if turn["by"] and turn["id"] not in have and len(row["turns"]) < 2 * KEPT_TURNS:
                         number = row["turns"][-1]["turn"] + 1 if row["turns"] else 1
                         new = dict(turn=number, id=turn["id"], state="queued", status="queued", prompt="", key=None)
                         new.update(submitted_at=turn["started_at"] or time.time(), timeout_s=None, sender=None)
-                        row["turns"].append(dict(new, confirmed=True, by=turn["by"]))
+                        row["turns"].append(dict(new, confirmed=True, by=turn["by"], seq=turn["seq"]))
                         row["observed_at"] = None
         except BridgeError as exc:
             if exc.code != "generation_mismatch":
@@ -588,18 +628,24 @@ class MachineWorkers:
         return rows[0] if rows else self._current(dict(name=name))
 
     def ended(self, names):
-        """(views of the workers with an end that nobody has read or been told, whether others still work)."""
+        """(views of the workers with an end that nobody has read or been told, whether others still work, what to do
+        once somebody has read the views)."""
         rows = self._fresh([row for row in self.rows() if row["machine"] in names])
-        out = []
+        out, marks = [], []
         for row in rows:
             fresh = [turn for turn in _done(row) if not turn.get("collected_at") and not turn.get("told_at")]
             if fresh and not _active(row):
-                with self.edit(row["name"], row["id"]) as box:
-                    for turn in box["row"]["turns"]:
-                        if turn["id"] in {item["id"] for item in fresh}:
-                            turn["told_at"] = time.time()
+                marks.append((row, {turn["id"] for turn in fresh}))
                 out.append(self.view(row))
-        return out, any(_active(row) for row in rows)
+
+        def told():
+            for row, turns in marks:
+                with suppress(BridgeError), self.edit(row["name"], row["id"]) as box:
+                    for turn in box["row"]["turns"]:
+                        if turn["id"] in turns:
+                            turn["told_at"] = time.time()
+
+        return out, any(_active(row) for row in rows), told
 
     # --- what the machine says
 
@@ -632,7 +678,7 @@ class MachineWorkers:
                     if now["later"]:
                         continue  # It ended, but its answer did not fit into this reply. The next look brings it.
                     row["workdir"] = now.get("workdir", row["workdir"])
-                    turn.update(confirmed=True, sender=None, started_at=now.get("started_at"))
+                    turn.update(confirmed=True, sender=None, started_at=now.get("started_at"), seq=now["seq"])
                     if now["state"] in ("queued", "running"):
                         turn.update(state=now["state"], status=now["state"])
                     else:
@@ -709,6 +755,7 @@ class MachineWorkers:
                 asked = dict(worker=row["id"], turn=turn["id"], open=_open_ids(row))
                 reply = machines.call(self.home, row["machine"], "lookup", asked)
                 if reply["found"]:
+                    self._update(row, turn, unsure=True)  # Its sender never told anybody that it arrived.
                     self._merge(row["name"], row["id"], reply["worker"])
                 else:
                     text = f"{row['machine']} never got this message, and it cannot arrive late. Nothing ran for it."
@@ -823,9 +870,9 @@ class MachineWorkers:
     # --- views
 
     def view(self, row):
-        turns = row["turns"]
+        turns = _in_order(row)
         last = turns[-1] if turns else dict(turn=0, status="completed", state="done")
-        now = next(iter(_active(row)), last)
+        now = next((turn for turn in turns if turn["state"] in OPEN), last)
         unread = [turn["turn"] for turn in _done(row) if not turn.get("collected_at")]
         phase = {"preparing": "preparing the machine", "sending": "submitting", "queued": "queued"}.get(now["state"])
         if now["state"] == "running":
@@ -847,6 +894,8 @@ class MachineWorkers:
             age_s=max(0, int(time.time() - row["created_at"])),
             unread=len(unread),
         )
+        if now.get("beside"):
+            out["warning"] = f"{', '.join(now['beside'])} worked in the same folder when this turn started."
         if row.get("last_line"):
             out["last_line"] = row["last_line"]
         if by := row.get("by"):
@@ -1073,10 +1122,14 @@ class MachineWorkers:
         numbers = [args[key] for key in ("turn", "member_turn") if key in args]
         if len(set(numbers)) > 1:
             raise ValidationError("turn and member_turn are the same number for a machine worker. Use one.")
+        if not numbers and "expected_completion_id" not in args:
+            row = self._catch_up(row)
         if _active(row):
             row = next(iter(self._fresh([row])), row)
         turns = {turn["turn"]: turn for turn in row["turns"]}
-        done = [turn for turn in _done(row) if not args.get("last_successful") or turn["status"] == "completed"]
+        done = [turn for turn in _in_order(row) if turn["state"] == "done"]
+        if args.get("last_successful"):
+            done = [turn for turn in done if turn["status"] == "completed"]
         if "expected_completion_id" in args:
             generation, _, number = args["expected_completion_id"].partition(":")
             if generation != row["id"] or not number.isdigit() or (numbers and numbers[0] != int(number)):
@@ -1087,7 +1140,7 @@ class MachineWorkers:
         elif args.get("last_completed") or args.get("last_successful"):
             turn = done[-1] if done else None
         else:
-            turn = row["turns"][-1] if row["turns"] else None
+            turn = _in_order(row)[-1] if row["turns"] else None
         if turn is None:
             raise ValidationError(
                 f"No such turn. Available: {sorted(turns)}.", details=dict(available_turns=sorted(turns))
@@ -1279,9 +1332,9 @@ def _closed(mine, team, name):
 
 
 def cli_wait(home, timeout=None):
-    """(views of the workers that ended, whether others still work), at the first end on any machine.
+    """(views of the workers that ended, whether others still work, `told`), at the first end on any machine.
 
-    Each end is told once, whether this PC or a lead started the worker.
+    Whether this PC or a lead started the worker: each end is told until `told` says that somebody has read it.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1300,10 +1353,10 @@ def cli_wait(home, timeout=None):
             names = sorted(machines.load(home))
             with ThreadPoolExecutor(16) as pool:
                 list(pool.map(learn, names))
-            found, working = workers.ended(names)
+            found, working, told = workers.ended(names)
             left = WAIT_STEP_S if end is None else min(WAIT_STEP_S, end - time.monotonic())
             if found or not working or left <= 0:
-                return found, working
+                return found, working, told
             time.sleep(left)
     finally:
         team.close()
@@ -1356,7 +1409,7 @@ def cli_command(home, args):
         if not row["turns"]:
             return dict(stopped=False, processes_left=0)
         return machines.call(
-            home, args.name, "stop", dict(worker=row["id"], through=row["turns"][-1]["id"]), timeout=CLOSE_S
+            home, args.name, "stop", dict(worker=row["id"], through=_in_order(row)[-1]["id"]), timeout=CLOSE_S
         )
     finally:
         team.close()

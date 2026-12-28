@@ -792,8 +792,11 @@ def run(args, home, emit):
     if action == "wait" or (action == "status" and args.name is None):
         from .machine_work import command
 
+        args.after = None
         result, code = command(home, args)
         emit(result, as_json=args.as_json)
+        if args.after:
+            args.after()  # Only what was written out counts as told.
         return code
     if action in ("run", "status", "answer", "send", "kill"):
         from .machine_workers import cli_command
