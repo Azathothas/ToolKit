@@ -48,6 +48,11 @@ A duration such as `--since 1d` reads retained events. If rotation removed part 
 
 ### One command on every machine
 
+- Use `dot_bridge compute check` to inspect machine readiness. Compare machines in one run with `dot_bridge compute measure work-1 work-2`.
+- Resume an interrupted batch with `dot_bridge compute up --continue LIST`. Use the list identifier in the receipt.
+- Run `dot_bridge compute unsaved` before ending a fleet. It lists work that exists only on the machines.
+- Use `compute quiet` during a timed measurement. The timer keeps renewing the grant during the quiet period.
+
 `dot_bridge compute each -- uptime` reports each lease's result across your profiles, including machines it could not reach. Add `--this-profile` before the command separator to limit the run. `dot_bridge compute assign dev "build team"` adds a local label visible in `dot_bridge compute top`.
 
 ### Workers on your own Linux machine

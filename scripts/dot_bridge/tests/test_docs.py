@@ -633,3 +633,9 @@ def test_release_notes_describe_remote_copy_routes():
     text = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "--via pc" in text and "two Linux SSH hosts" in text
     assert "Each copy needs a lease" not in text
+
+
+def test_release_notes_cover_fleet_inspection():
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    for command in ("compute check", "compute measure", "compute unsaved", "compute quiet", "--continue LIST"):
+        assert command in notes and command in reference.COMPUTE
