@@ -479,7 +479,8 @@ def test_a_source_that_still_cleans_up_does_not_make_a_break_permanent(folders):
     )
 
 
-def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
+@pytest.mark.parametrize("clock_offset", [-86400, 86400])
+def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub, clock_offset):
     from dot_bridge import relay_copy as relay
 
     fill(hub.src / "file", 10)
@@ -487,12 +488,13 @@ def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
     (left / "state/relay").mkdir(parents=True)
     (left / "state/relay/pair-p-left.json").write_text("{}")
     (hub.place / "p-left.token").write_text("x")
-    os.utime(left, (1, 1))
+    timestamp = time.time() + clock_offset
+    os.utime(left, (timestamp, timestamp))
     try:
         with relay.held(left):
             hub.run()
             assert left.exists()  # Somebody still looks after it.
-        os.utime(left, (1, 1))
+        os.utime(left, (timestamp, timestamp))
         hub.run()
         assert not left.exists() and not (hub.place / "p-left.token").exists()
     finally:

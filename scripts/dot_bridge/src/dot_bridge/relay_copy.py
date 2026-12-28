@@ -166,7 +166,13 @@ def sweep(program):
     for place in places():
         for folder in place.glob(FOLDER + "*"):
             with contextlib.suppress(OSError):
-                if folder.lstat().st_uid == os.getuid() and time.time() - folder.lstat().st_mtime > 5:
+                info = folder.lstat()
+                if info.st_uid != os.getuid():
+                    continue
+                age = time.time() - info.st_mtime
+                # Pair records and target names only appear after the keeper holds the lock.
+                # They remain evidence of initialization if the wall clock steps back.
+                if age > 5 or (age < 0 and ((folder / "names").is_file() or (folder / "state/relay").is_dir())):
                     with held(folder):
                         tidy(program, folder)
 
