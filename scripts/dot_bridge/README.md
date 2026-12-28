@@ -2033,6 +2033,10 @@ dot_bridge machine run HOST NAME prompt.md
 | `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
 | `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
+Use up to 64 ASCII characters for a machine or worker name. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
+
+Save a nonempty UTF-8 prompt file on this computer. Use an absolute remote path or a path starting with `~/` for `--dir`. Omit `--model` to use the selected worker model. Omit `--effort` to use the configured worker effort.
+
 ### machine status
 
 `List workers on a registered machine.`
@@ -2259,6 +2263,10 @@ dot_bridge update --dry-run
 | `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
 | `--force` | `optional` | `Back up and refresh edited documents.` |
 
+Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. The updater checks saved MCP entries with custom names in known client files. It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. Run `dot_bridge doctor` for the reason a saved entry cannot start.
+
+Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`.
+
 ### post-install
 
 `Set up MCP for one CLI home, then run local doctor.`
@@ -2290,6 +2298,8 @@ dot_bridge events --all-profiles --follow
 | `--since CURSOR\|DURATION` | `optional` | `Resume after a cursor or look back, e.g. 30m.` |
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
+
+For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. If the requested period begins before retained history, the command can still succeed. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -3364,6 +3374,10 @@ dot_bridge quota --all-profiles
 | `--breakdown` | `optional` | `Include daily token breakdown.` |
 | `--flags` | `optional` | `Include non-PII account plan flags.` |
 
+Use `dot_bridge quota --all-profiles` for measured tokens, estimated Dot usage and account windows. A worker refusal before streaming returns HTTP 400 with `dot_worker_limit`. A daily refusal returns HTTP 429 with `orbit_daily_limit`.
+
+After a credit refusal, check `full_windows` and `reset_at` in the error. Use `retry_after` for the next check. An unreadable window has no verified reset.
+
 ### project
 
 `Manage room or subagent project sessions and parallel fanout.`
@@ -3540,6 +3554,8 @@ dot_bridge doctor
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
+
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -4339,7 +4355,9 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use configured names separated by commas. Here each name must resolve to a distinct home. Omit `auto` from this list.
+
+A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
 Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home.
 
@@ -4347,7 +4365,9 @@ Each profile keeps its own sign-in, worker history and artifacts. List and wait 
 
 Set `request_key` on a new lease. With that key, another entry can recover its original start receipt. That entry must serve the same homes. A replay reports the original outcome. Check current status before using the handle.
 
-A receipt can be missing. Then inspect the named profile before starting again.
+For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.
+
+For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists before repeating the read.
 
 A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
 
@@ -6437,6 +6457,10 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 The default install includes Pillow, pypdfium2 and PyAV. PDF rendering and video decoding increase download and disk
 size.
 
+One new worker message can contain up to 32 source attachments. Size and decoded-media limits also apply.
+A longer conversation can contain more. When rebuilt history exceeds the message budget, notices replace older attachments.
+Repeated pictures can reuse a verified decode within the same caller scope.
+
 Send Responses input_image with image_url and detail, or input_file with file_data.
 
 Chat image_url takes an object with url and detail. Use inline data URLs or a scoped file ID.
@@ -6667,9 +6691,12 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 (newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
 
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --pool-slots 4 --token-file TOKEN_FILE`.
+Give `--pool-profiles` at least two distinct profile names. Use it with `--share-history` and one unbound bearer.
+The pool lists models from its members even when the gateway home has no sign-in.
+
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
-Set `--pool-slots` to bound concurrent requests per member.
+`--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
 
 It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
@@ -6693,7 +6720,9 @@ A named pool prefers the least busy eligible member, then the least recently use
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
 estimated limit. The default is eight slots per member and one second of queuing.
 
-MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
+MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
+A continuation can move when its member is blocked and another has room.
+Send the complete portable history, including the call and its result.
 
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
@@ -6704,6 +6733,14 @@ If the check is inconclusive, a later request may establish the member's state.
 
 Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete
 paired history within 64 MiB.
+
+After 2 consecutive confirmed turn failures, the gateway can replace a broken thread using complete history.
+An unresolved tool call stays with its worker. Repeating the same request allows only one replacement thread.
+If parallel tool replies lose their acknowledgement, repeat the request with the original calls and results.
+The bridge can deliver outstanding results without rerunning completed calls.
+
+If the final text item is missing, the bridge checks the original turn history for the answer.
+When the service rejects an oversized tool result, the worker can receive a short notice and continue.
 
 A lost answer blocks only its own conversation. While the member can find the turn, a repeat follows it there.
 If nothing was sent or the turn is over, the conversation goes on at once.
@@ -6830,11 +6867,11 @@ A running gateway can load new code, tokens or files. Run `dot_bridge gateway re
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-It uses the same listening socket, so no connection is refused.
+The successor uses the existing listening socket and its pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
-Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
+Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. At the deadline, the old process cuts any remaining requests.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
@@ -6858,7 +6895,10 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Choose a whole number from 0 to 9223372036854775807 for `--max`.
+By default the limit lasts until you change or remove it.
+Use a future ISO 8601 time with a UTC offset for `--until`.
 
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
@@ -7042,6 +7082,9 @@ original profile. The owner then cleans up and verifies with the CLI.
 
 ## Standalone compute and checkpoints
 
+The shipped guest image retains a known limitation from 0.2.0.
+Programs with very many memory areas can read incorrect data from a mapped file.
+
 For a start-to-finish example of `compute copy`, jobs, `compute each` and offline save, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 The sections below describe individual operations on a ready lease. Retirement ends that lease.
 
@@ -7212,6 +7255,8 @@ It never replaces or deletes a machine. `dot_bridge events` tells the wave as on
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
 renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
 
+Repeated portal checks reuse the existing portal keeper. They start one if it is missing.
+
 The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
 `compute proxy` reads the record at each connection, and a saved `ssh-config` file calls `compute proxy`. The door of a
 share for another PC has a port of its own, which stays the same after a restart.
@@ -7276,15 +7321,27 @@ The MCP job log returns up to 16 KiB per page. `--follow` starts at the retained
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
 
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first entry that ended. Exit code 0: it finished well. 1: it ended badly. 75: no end yet, also after 24 hours without `--timeout`. `machine answer` has the same codes, and `--json` has them as `verdict`. A line on standard error says when a machine goes away and comes back.
+Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
+Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
 
-Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
+Give a positive whole number of up to seven digits. Use seconds or add `s`, `m`, `h` or `d`.
+The default timeout is 24 hours. Standard error reports when a machine goes away or returns.
+
+Exit codes 0, 1 and 75 mean success, failure and no end yet.
+A reported worker outcome includes the corresponding `verdict` string in JSON.
+Without selectors, `dot_bridge machine wait` reports each newly ended worker once, including workers started by a lead.
+When all ends were reported and no worker runs, it returns exit code 0 and an empty `ended` list in JSON.
+
+TOKENS shows the current request size. For a LONG conversation, use `dot_bridge machine send HOST NAME next.md --handover` after the worker ends.
+The new worker uses the same folder and receives the old answer path and Git state.
 
 From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. A younger machine is not safe: others were restarted at an age of 13 hours. For long work, use `compute save` and start a fresh machine.
 
 Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel, or eight with `--add-configuration`. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
-Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
+Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies.
+
+Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 
@@ -8481,7 +8538,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
-| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Attachment decoders at once, one per processor within 2..8, valid 1..32` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2–8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |

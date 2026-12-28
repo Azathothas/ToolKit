@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=8f4c9134cb997f6ee097cb4e702a4d7ce320fc3db8f7ceac585a78d12b5df89f -->
+<!-- bridge-sha256: PinnedSha256=5070ac87624884d874d23e7a7af37183eed1d13c35ce260688e4740739b78503 -->
 
 # dot-bridge
 
@@ -995,7 +995,9 @@ dot_bridge mcp
 | `--disable-destructive-tools` | `optional` | `Disable destructive MCP mutation tools.` |
 | `--allow-danger-sandbox` | `optional` | `Allow dangerous sandbox policies on aeon_child.` |
 
-Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use names from the profile configuration. A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
+Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. Use configured names separated by commas. Here each name must resolve to a distinct home. Omit `auto` from this list.
+
+A worker keeps its account for life. Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason.
 
 Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. A definite pre-admission refusal can move that choice. It then goes to the next home. A lost admission reply pins retries to the same home.
 
@@ -1003,7 +1005,9 @@ Each profile keeps its own sign-in, worker history and artifacts. List and wait 
 
 Set `request_key` on a new lease. With that key, another entry can recover its original start receipt. That entry must serve the same homes. A replay reports the original outcome. Check current status before using the handle.
 
-A receipt can be missing. Then inspect the named profile before starting again.
+For `submission_unresolved`, the original start has no confirmed receipt. Inspect the named profile before starting again.
+
+For `compute_name_taken`, the requested lease name belongs to another profile. Select its owning profile. For `missing_home`, check that the configured profile directory exists before repeating the read.
 
 A lease stays in that account for its lifetime. Use its name or handle for later calls. That includes resume and adoption. If two profiles have the same name or handle, supply `profile`.
 

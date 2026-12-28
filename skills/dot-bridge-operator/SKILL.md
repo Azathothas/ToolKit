@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b019518f5c4c98a155f9f2088eacf0bd1ce4b49b005f8fbed99093e66cd8187c -->
+<!-- bridge-sha256: PinnedSha256=6d2f16d0bad3865f187371db375803125dcf53ce75d4f31721ba9e44456441f2 -->
 
 # dot-bridge-operator
 
@@ -253,7 +253,7 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
-If the limit comes after the first words, the stream ends without a last event. The client then asks again, and a pool answers from its next account. The access log names `dot_worker_limit`.
+If the limit comes after the first words, the stream ends without a last event. Retry with full portable history. Another eligible pool member can continue when one is available. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|
@@ -394,11 +394,11 @@ A running gateway can load new code, tokens or files. Run `dot_bridge gateway re
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
 
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
-It uses the same listening socket, so no connection is refused.
+The successor uses the existing listening socket and its pending connection queue.
 It has 30 seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
-Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
+Set `--drain-seconds SECONDS` from 0 to 86400 seconds, inclusive. At the deadline, the old process cuts any remaining requests.
 
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
@@ -422,7 +422,10 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+Use 1 to 128 ASCII letters, digits, underscores, periods or hyphens for either name.
+Choose a whole number from 0 to 9223372036854775807 for `--max`.
+By default the limit lasts until you change or remove it.
+Use a future ISO 8601 time with a UTC offset for `--until`.
 
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
@@ -734,6 +737,10 @@ dot_bridge machine run HOST NAME prompt.md
 | `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
 | `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
+Use up to 64 ASCII characters for a machine or worker name. Start with a letter or digit. Later characters may also include periods, underscores and hyphens.
+
+Save a nonempty UTF-8 prompt file on this computer. Use an absolute remote path or a path starting with `~/` for `--dir`. Omit `--model` to use the selected worker model. Omit `--effort` to use the configured worker effort.
+
 ### machine status
 
 `List workers on a registered machine.`
@@ -959,6 +966,8 @@ dot_bridge events --all-profiles --follow
 | `--since CURSOR\|DURATION` | `optional` | `Resume after a cursor or look back, e.g. 30m.` |
 | `--follow` | `optional` | `Wait for new changes until interrupted.` |
 | `--until KIND[=SUBJECT]` | `optional` | `Follow through the first matching change.` |
+
+For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. If the requested period begins before retained history, the command can still succeed. After rotation it reports the oldest retained event on standard error. Without `--since`, both `--follow` and `--until` start with new events.
 
 ### profiles
 
@@ -1475,6 +1484,10 @@ dot_bridge quota --all-profiles
 | `--breakdown` | `optional` | `Include daily token breakdown.` |
 | `--flags` | `optional` | `Include non-PII account plan flags.` |
 
+Use `dot_bridge quota --all-profiles` for measured tokens, estimated Dot usage and account windows. A worker refusal before streaming returns HTTP 400 with `dot_worker_limit`. A daily refusal returns HTTP 429 with `orbit_daily_limit`.
+
+After a credit refusal, check `full_windows` and `reset_at` in the error. Use `retry_after` for the next check. An unreadable window has no verified reset.
+
 ### project
 
 `Manage room or subagent project sessions and parallel fanout.`
@@ -1651,6 +1664,8 @@ dot_bridge doctor
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
+
+Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. Check `serve_gateways` for running listeners whose saved arguments would fail on restart. Use the reported replacement arguments when restarting that listener.
 
 ### contract
 
@@ -2754,7 +2769,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
-| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Attachment decoders at once, one per processor within 2..8, valid 1..32` | `False` |
+| `DOT_BRIDGE_MEDIA_DECODERS` | `documents` | `Concurrent attachment decoders. The default is one per processor, bounded to 2–8. Positive integers above 32 use 32. A zero or invalid value uses the default.` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
 | `DOT_BRIDGE_MSYS_ARGS` | `msys_paths, dot_bridge, events` | `Launcher marker for Windows path conversion` | `False` |
 | `DOT_BRIDGE_OAI_CLIENT_VERSION` | `backend, gateway` | `Catalog client version override` | `False` |
