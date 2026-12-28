@@ -74,9 +74,6 @@ def test_a_folder_that_the_login_cannot_read(machine, end, tmp_path, where):
     assert not ended and told("closed", saved, rows)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Known: these names count as Git's own beside worktrees. They are named, not saved."
-)
 @pytest.mark.parametrize("name", ["logs/run.txt", "info/notes.md", "modules/tool/x", "description"])
 def test_a_folder_of_the_user_with_a_name_of_git_beside_worktrees(machine, end, tmp_path, name):
     app = machine.work / "app"

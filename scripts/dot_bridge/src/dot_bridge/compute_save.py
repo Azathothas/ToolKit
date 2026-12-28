@@ -39,6 +39,66 @@ UNKNOWN_S = 10  # So long a lock can be held without a word about who has it.
 WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
 
 
+# The last look: what changed since save_collect read it. A program of its own, with the list that the save left there.
+RECHECK = """
+import hashlib, json, os, re, subprocess, sys
+path = sys.argv[1]
+with open(path, "rb") as source:
+    raw = source.read()
+digest = hashlib.sha256(raw).hexdigest()
+action = sys.argv[2] if len(sys.argv) == 3 else None
+if action not in (None, "keep", digest):
+    sys.exit(2)
+observed, directories, *more = json.loads(raw)
+looks = more[0] if more else []
+calm = more[1] if len(more) > 1 else ["(?!)", []]
+changed = set()
+for argv, known in looks:
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    found = map(os.fsdecode, filter(None, done.stdout.split(b"\\0")))
+    changed.update(name for name in found if not re.fullmatch(known, name))
+for name, old in observed.items():
+    try:
+        st = os.lstat(name)
+        if old == [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]:
+            continue
+        if name in directories and os.path.isdir(name) and not os.path.islink(name):
+            changed.update(os.path.join(name, child) for child in set(directories[name]) ^ set(os.listdir(name)))
+            if old[:3] == [st.st_dev, st.st_ino, st.st_mode]:
+                continue  # Its entries say it all.
+    except FileNotFoundError:
+        if old is None:
+            continue
+    except OSError:
+        pass
+    changed.add(name)
+jobs = calm[2] if len(calm) > 2 else "(?!)"
+quiet = sorted(  # What was never read is no log that grew. The jobs of the bridge begin new pieces of their output.
+    name
+    for name in changed
+    if re.fullmatch(jobs, name) or observed.get(name) and (re.fullmatch(calm[0], name) or name in calm[1])
+)
+changed.difference_update(quiet)
+if changed:
+    data = json.dumps(sorted(changed)).encode("ascii")
+    if action == digest and len(data) > 16384:
+        with open(path + ".changes", "wb") as out:
+            out.write(data)
+        print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
+    else:
+        print(data.decode("ascii"))
+    sys.exit(1)
+if action == "keep":
+    directory = os.path.dirname(path) + ".check"
+    os.mkdir(directory, mode=0o700)
+    os.rename(path, os.path.join(directory, "observed"))
+if action is not None:
+    print(digest)
+if quiet and action != digest:
+    print(json.dumps(quiet))
+"""
+
+
 def seconds(deadline):
     left = deadline - time.monotonic()
     require(left > 0, "Save time limit reached. Repeat the save to continue.")
@@ -181,20 +241,32 @@ def program_of(module):
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
         elif isinstance(node, ast.FunctionDef) and node.name == "search_source":
             drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
-        elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "RECHECK":
-            drop.update(range(node.lineno, node.end_lineno + 1))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             keep.update(range(node.lineno, node.end_lineno + 1))
     lines = enumerate(text.splitlines(), 1)
-    return "\n".join(
-        line for number, line in lines if number not in drop and (number in keep or not line.lstrip().startswith("#"))
+    return tight(
+        "\n".join(
+            line
+            for number, line in lines
+            if number not in drop and (number in keep or not line.lstrip().startswith("#"))
+        )
     )
+
+
+def tight(text):
+    """The same program with one space for each step of indentation, or as it was if that would change anything."""
+    lines = (re.sub("^( {4})+", lambda steps: " " * (len(steps[0]) // 4), line) for line in text.splitlines())
+    short = "\n".join(lines)
+    try:
+        return short if ast.dump(ast.parse(short)) == ast.dump(ast.parse(text)) else text
+    except SyntaxError:
+        return text
 
 
 def questions_of_the_look():
     """LOOK without its walk: a save has one of its own, and a command of Windows has a limit."""
     start, end = LOOK.index("def walk(root,omit):\n"), LOOK.index("\nwalk(work,lambda")
-    return LOOK[:start] + "def walk(root,omit): pass" + LOOK[end:]
+    return tight(LOOK[:start] + "def walk(root,omit): pass" + LOOK[end:])
 
 
 def beside(held, why, manifest):
@@ -403,7 +475,7 @@ def recheck(manager, row, path, keep, deadline):
     reply = run_in_target(
         manager,
         row,
-        ["python3", "-IB", "-c", save_collect.RECHECK, path, *(["keep"] if keep else [])],
+        ["python3", "-IB", "-c", RECHECK, path, *(["keep"] if keep else [])],
         deadline=deadline,
         timeout_ms=int(seconds(deadline) * 1000),
     )
@@ -681,7 +753,7 @@ def check_before_discard(manager, worker, row):
         reply = run_in_target(
             manager,
             row,
-            ["python3", "-IB", "-c", save_collect.RECHECK, path, digest],
+            ["python3", "-IB", "-c", RECHECK, path, digest],
             deadline=deadline,
             timeout_ms=SECONDS * 1000,
         )

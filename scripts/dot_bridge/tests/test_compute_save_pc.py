@@ -49,7 +49,7 @@ def pc(request, lease, tmp_path, monkeypatch, capsys):  # noqa: F811
             return {"exit_code": 0}
         assert argv[:3] == ["python3", "-IB", "-c"]
         script = argv[3]
-        if script == compute_save.save_collect.RECHECK:
+        if script == compute_save.RECHECK:
             state.rechecks.append(argv[4:])
             return {"exit_code": 0, "stdout": "a" * 64 if argv[-1] == "keep" else ""}
         if script == compute_checkpoint.READ_RANGE:
@@ -312,7 +312,7 @@ def test_deferred_retirement_rechecks_the_original_save(pc, lease, monkeypatch, 
         if argv[0] == "rm":
             return {"exit_code": 0}
         assert argv[3:] == [
-            compute_save.save_collect.RECHECK,
+            compute_save.RECHECK,
             "/tmp/dot-bridge-save-" + guard["token"] + ".check/observed",
             digest,
         ]
@@ -542,6 +542,17 @@ def test_a_command_that_windows_cannot_start_is_refused_in_words(windows):
             compute_checkpoint.packed_command(large, windows)
     else:
         assert compute_checkpoint.packed_command(large, windows)
+
+
+def test_a_shorter_text_is_the_same_program(pc):
+    import ast
+
+    text = 'def f(a):\n    if a:\n        return """x\n    y"""\n    return (1,\n            2)\n'
+    assert compute_save.tight(text) == text  # Four spaces inside a string are part of it.
+    text = "def f(a):\n    if a:\n        return 1\n    return (1,\n            2)\n"
+    short = compute_save.tight(text)
+    assert len(short) < len(text) and ast.dump(ast.parse(short)) == ast.dump(ast.parse(text))
+    assert compute_save.tight("    not a program (") == "    not a program ("
 
 
 def test_the_program_of_the_save_has_room(pc):

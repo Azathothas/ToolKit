@@ -1233,6 +1233,101 @@ def test_a_list_that_is_too_long_is_refused_in_words(machine, monkeypatch):
     assert not (machine.dest / "manifest.json").exists()
 
 
+def bare_clone(machine, tmp_path):
+    """`git clone --bare URL app; cd app; git worktree add fix`, used for a while: reflogs, a submodule, packed objects."""
+    source = repository(tmp_path / "source")
+    app = machine.work / "app"
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(app)], check=True)
+    git(app, "config", "core.logAllRefUpdates", "true")
+    git(app, "worktree", "add", "-q", "-b", "fix", str(app / "fix"))
+    (app / "fix/a").write_text("two")
+    git(app / "fix", "commit", "-qam", "two")
+    git(app / "fix", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub")
+    git(app / "fix", "commit", "-qm", "sub")
+    git(app, "gc", "-q")
+    git(app, "branch", "later", "fix")
+    git(app, "worktree", "lock", str(app / "fix"))
+    return app
+
+
+def test_what_git_made_in_a_bare_clone_is_no_file_of_the_user(machine, tmp_path):
+    app = bare_clone(machine, tmp_path)
+    assert (app / "worktrees/fix/modules/sub/HEAD").is_file() and (app / "logs/refs/heads/fix").is_file()
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    assert not [path for path in saved_paths(machine) if not path.startswith("patches/")]
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert {row["path"] for row in manifest["repositories"]} == {f"workspace/app{x}" for x in ("", "/fix", "/fix/sub")}
+    assert not [row for row in manifest["directories"] if row["path"].startswith("workspace/app")]
+
+
+def test_everything_else_in_a_bare_clone_is_the_users(machine, tmp_path):
+    """Names, kind and place, against a fresh repository of the same Git."""
+    app = bare_clone(machine, tmp_path)
+    mine = (
+        *("notes.md", "description", "MY_HEAD", "HEAD.txt", "info/exclude", "info/notes.md", "logs/run.txt"),
+        *(
+            "logs/refs/heads/results.csv",
+            "objects/readme",
+            "objects/ab/work",
+        ),
+        *("objects/pack/work.txt", "hooks/lib/common.sh", "hooks/mine.sample", "hooks/pre-commit.sample"),
+        *("modules/tool/x", "modules/x.csv", "worktrees/notes.md", "worktrees/other/x", "worktrees/fix/notes.md"),
+        *("worktrees/fix/logs/run.txt", "worktrees/fix/modules/sub/logs/run.txt", "branches/x", "lfs/notes"),
+    )
+    for name in mine:
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text("work of the user: " + name)
+    (app / "logs/link").symlink_to("run.txt")
+    (app / "hooks/pre-push").write_text("a hook")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    saved = {path for path in saved_paths(machine) if not path.startswith("patches/")}
+    assert saved == {f"workspace/app/{name}" for name in (*mine, "logs/link")}
+    assert "patches/workspace/app/.saved/hooks/pre-push" in saved_paths(machine)
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/app"
+    for name in mine:
+        assert (after / name).read_text() == "work of the user: " + name
+    assert git_bytes(after / "fix", "log", "--format=%s") == b"sub\ntwo\nfirst\n"
+    # Git finds fault with texts among its objects. It says the same about the machine and about what comes back.
+    codes = [subprocess.run(["git", "-C", path, "fsck"], capture_output=True).returncode for path in (app, after)]
+    assert codes[0] == codes[1]
+    git(after, "rev-list", "--objects", "--all")
+
+
+def test_a_text_among_the_refs_is_saved_and_named_by_git_itself(machine, tmp_path):
+    """Git refuses a repository with such a file. The text is in the save, and the machine stays."""
+    app = bare_clone(machine, tmp_path)
+    (app / "refs/heads/readme.txt").write_text("work of the user")
+    code, receipt = machine.save()
+    assert code == 2 and "workspace/app/refs/heads/readme.txt" in saved_paths(machine)
+    assert any(row["path"].startswith(str(app)) for row in receipt["excluded"] if row["partial"])
+
+
+def test_a_bare_clone_inside_a_repository_keeps_the_same_rule(machine, tmp_path):
+    outer = repository(machine.work / "outer")
+    store = outer / "store"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repository(tmp_path / "source")), str(store)], check=True)
+    for name in ("logs/run.txt", "info/notes.md"):
+        (store / name).parent.mkdir(exist_ok=True)
+        (store / name).write_text("work")
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"workspace/outer/store/logs/run.txt", "workspace/outer/store/info/notes.md"}
+
+
+def test_a_bare_repository_of_the_user_below_a_name_of_git(machine, tmp_path):
+    app = bare_clone(machine, tmp_path)
+    for name in ("modules/own.git", "logs/own.git"):
+        (app / name).parent.mkdir(exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--bare", str(tmp_path / "source"), str(app / name)], check=True)
+    assert machine.save()[0] == 0
+    rows = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert {"workspace/app/modules/own.git", "workspace/app/logs/own.git"} <= {row["path"] for row in rows}
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)

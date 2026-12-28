@@ -2,6 +2,7 @@
 """Collection on the lease. This module also runs as a standalone program."""
 
 import base64
+import functools
 from contextlib import contextmanager
 import hashlib
 import json
@@ -30,11 +31,14 @@ BROUGHT = (
     *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki", ".codex"),
     *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
 )
-# What Git makes in a repository without a work folder. Everything beside these is the user's.
-GIT_OWN = re.compile(
-    r"([A-Z]+_)*HEAD|objects|refs|config(\.worktree|\.lock)?|description|hooks|info|logs|index(\.lock)?|packed-refs|branches"
-    r"|worktrees|modules|shallow|COMMIT_EDITMSG|gc\.(log|pid)|lfs|reftable|commondir|gitdir"
+# The place and the name of what Git makes in a repository without a work folder: made_by_git().
+GIT_FORM = re.compile(
+    r"(([A-Z]+_)*HEAD|AUTO_MERGE|(MERGE|SQUASH|COMMIT|TAG|BISECT)_[A-Z]+|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
+    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|tmp_|pack-).*"
+    r"|info/(packs|(http-)?alternates|commit-graph(s/.+)?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/(refs|sparse-checkout)"
+    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/(objects|tmp|cache|incomplete))/.+)(\.lock)?"
 )
+GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
 CHANGED = "changed while it was read"
 SAVE, NAME, IGNORE = "save", "name", "ignore"
 BROUGHT_BY = "came with the machine"
@@ -241,6 +245,59 @@ def installed(name):
     return digest == OURS["certificate"] and found[2] in (None, digest[-32:].upper())
 
 
+def fresh_repository(folder):
+    """{place: content} of what this version of Git puts into each new repository and never changes again."""
+    made = folder / "fresh"
+    subprocess.run(["git", "init", "-q", "--bare", str(made)], stdin=subprocess.DEVNULL, capture_output=True)
+    names = [path for path in made.rglob("*") if path.is_file() and path.name not in ("HEAD", "config")]
+    found = {path.relative_to(made).as_posix(): path.read_bytes() for path in names}
+    shutil.rmtree(made, ignore_errors=True)
+    return found
+
+
+@functools.lru_cache(None)
+def store_of(folder):
+    """If this folder below `worktrees` or `modules` is what Git keeps there for a worktree or a submodule."""
+    if (folder / "gitdir").is_file() and (folder / "commondir").is_file():
+        return True
+    try:
+        parts = all((folder / name).exists() for name in ("HEAD", "objects", "refs"))
+        return parts and "worktree = " in (folder / "config").read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def made_by_git(scan, path):
+    """If Git made this file for a repository without a work folder: by its place, its name, its kind and, where people
+    use such names too, its content. All else that lies there is the user's, for example app/logs/run.txt."""
+    base = next((top for top in path.parents if top in scan["bares"]), None)
+    if not base:
+        return False
+    parts = path.relative_to(base).parts
+    while parts[0] in ("worktrees", "modules"):
+        depth = next((n for n in range(2, len(parts)) if store_of(base.joinpath(*parts[:n]))), 0)
+        if not depth:
+            return False
+        base, parts = base.joinpath(*parts[:depth]), parts[depth:]
+    name = "/".join(parts)
+    if scan["fresh"] is None:
+        scan["fresh"] = fresh_repository(scan["stage"])
+    try:
+        if path.is_symlink() or not path.is_file():
+            return parts[0] == "hooks" and len(parts) == 2 and path.is_symlink()  # Kept with the other hooks.
+        if name in scan["fresh"]:
+            return path.read_bytes() == scan["fresh"][name]
+        if name.endswith(".sample") or not GIT_FORM.fullmatch(name):
+            return False
+        if parts[0] not in ("refs", "logs") and not name.endswith("HEAD"):
+            return True
+        with path.open("rb") as stream:
+            line = stream.read(100)
+        return not line or bool(GIT_LINE.match(line))
+    except OSError:
+        return False
+
+
 def job_files():
     """What the running jobs of this lease have open for writing: that they write on is no reason to keep the machine."""
     found = set()
@@ -400,7 +457,8 @@ def survey(scan, until):
     home, observed, entries, skip = scan["home"], scan["observations"], scan["directory_entries"], scan["skip"]
     start = scan["start"] = machine_start(scan)
     places, temporary = beside_roots(scan)
-    extra, told, owned = scan["extra"], scan["told"], scan["owned"] = [], [], set()
+    extra, told, bares = scan["extra"], scan["told"], scan["bares"] = [], [], {}
+    scan["fresh"] = None
     scan["closed"] = []
     scan["temporary"] = temporary
     counts, loose, empty, left = {}, [], [], set()
@@ -478,20 +536,33 @@ def survey(scan, until):
             if not old:
                 skip(folder, exc.strerror or "unreadable", True)
             continue
-        if mode != "search" and not temp:
+        home_of = next((top for top in (folder, *folder.parents) if top in bares), None) if bares else None
+        inner = folder.relative_to(home_of).parts if home_of else ()
+        store = "objects" in inner[:1] or inner[:1] in (("worktrees",), ("modules",)) and "objects" in inner
+        if store and all(re.fullmatch("[0-9a-f]{38,62}", name) for name in names):
+            note(folder, "Git metadata", False)
+            continue
+        if mode != "search" and not temp and not store:
             observed[str(folder)], entries[str(folder)] = signature(info), names
-        bare = {"HEAD", "objects", "refs"} <= set(names)
+        bare = {"HEAD", "objects", "refs"} <= set(names) and not (inner and store_of(folder))
         if bare or ".git" in names:
             scan["check"](folder, bare)
-        if bare:  # Worktrees, notes and data can lie beside what Git makes here.
-            for name in filter(GIT_OWN.fullmatch, names):
-                owned.add(folder / name)
-                if mode != "search":
-                    note(folder / name, "Git metadata", False)
-            names = [name for name in names if not GIT_OWN.fullmatch(name)]
+        if bare:  # Worktrees, notes and data can lie beside what Git makes here, and below each of its folders.
+            bares[folder] = True
         elif ".git" in names:
             mode = "git" if mode == "save" else mode
-        if not names and not bare and mode != "search" and folder not in (*scan["roots"], *temporary):
+        ours = inner and inner[0] in (
+            "objects",
+            "refs",
+            "branches",
+            "hooks",
+            "info",
+            "logs",
+            "worktrees",
+            "modules",
+            "lfs",
+        )
+        if not names and not ours and mode != "search" and folder not in (*scan["roots"], *temporary):
             if info.st_ctime_ns > start or not (temp or below(folder, home, BROUGHT) or inside(folder, extra)):
                 empty.append(folder)
         for name in names:
@@ -510,6 +581,9 @@ def survey(scan, until):
                 continue
             if not stat.S_ISDIR(info.st_mode):
                 action = IGNORE
+                if mode != "search" and (home_of or bare) and made_by_git(scan, path):
+                    note(path, "Git metadata", False, info)
+                    continue
                 if mode == "git":
                     told.append(path)
                     action = SAVE
@@ -524,20 +598,22 @@ def survey(scan, until):
                 if stat.S_ISLNK(info.st_mode) and (action == SAVE or info.st_ctime_ns > start):
                     follow(path)
                 continue
+            if bare and mode == "search" and name == "objects":
+                continue
             if info.st_dev != device:
                 skip(path, "another file system", True)
                 continue
-            inner = mode
+            below_it = mode
             if mode != "search":
                 action, reason, top = verdict(scan, path, info)
                 if action == IGNORE:
-                    inner = "search"
+                    below_it = "search"
                     left.add(path)
                     row = counts.setdefault((top, reason), [False, 0, 0])
                     row[1:] = map(sum, zip(row[1:], total(path) or (0, 0)))
                     if reason in (LEFT, "declared output"):
                         continue
-            stack.append((path, device, inner))
+            stack.append((path, device, below_it))
     while scan["queue"]:
         scan["check"](*scan["queue"].pop())
 
@@ -656,7 +732,7 @@ class Collection:
 
     def owned(self, path):
         """If Git keeps this for a repository without a work folder, which is collected by itself."""
-        return not self.scan["owned"].isdisjoint((path, *path.parents))
+        return made_by_git(self.scan, path)
 
     def omit(self, path, reason, partial=True, size=None):
         row = dict(path=str(path), reason=reason, partial=partial)
@@ -1182,65 +1258,6 @@ class Collection:
         return self.manifest
 
 
-RECHECK = """
-import hashlib, json, os, re, subprocess, sys
-path = sys.argv[1]
-with open(path, "rb") as source:
-    raw = source.read()
-digest = hashlib.sha256(raw).hexdigest()
-action = sys.argv[2] if len(sys.argv) == 3 else None
-if action not in (None, "keep", digest):
-    sys.exit(2)
-observed, directories, *more = json.loads(raw)
-looks = more[0] if more else []
-calm = more[1] if len(more) > 1 else ["(?!)", []]
-changed = set()
-for argv, known in looks:
-    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-    found = map(os.fsdecode, filter(None, done.stdout.split(b"\\0")))
-    changed.update(name for name in found if not re.fullmatch(known, name))
-for name, old in observed.items():
-    try:
-        st = os.lstat(name)
-        if old == [st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns]:
-            continue
-        if name in directories and os.path.isdir(name) and not os.path.islink(name):
-            changed.update(os.path.join(name, child) for child in set(directories[name]) ^ set(os.listdir(name)))
-            if old[:3] == [st.st_dev, st.st_ino, st.st_mode]:
-                continue  # Its entries say it all.
-    except FileNotFoundError:
-        if old is None:
-            continue
-    except OSError:
-        pass
-    changed.add(name)
-jobs = calm[2] if len(calm) > 2 else "(?!)"
-quiet = sorted(  # What was never read is no log that grew. The jobs of the bridge begin new pieces of their output.
-    name
-    for name in changed
-    if re.fullmatch(jobs, name) or observed.get(name) and (re.fullmatch(calm[0], name) or name in calm[1])
-)
-changed.difference_update(quiet)
-if changed:
-    data = json.dumps(sorted(changed)).encode("ascii")
-    if action == digest and len(data) > 16384:
-        with open(path + ".changes", "wb") as out:
-            out.write(data)
-        print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
-    else:
-        print(data.decode("ascii"))
-    sys.exit(1)
-if action == "keep":
-    directory = os.path.dirname(path) + ".check"
-    os.mkdir(directory, mode=0o700)
-    os.rename(path, os.path.join(directory, "observed"))
-if action is not None:
-    print(digest)
-if quiet and action != digest:
-    print(json.dumps(quiet))
-"""
-
-
 def small_groups(manifest):
     sizes = {
         row["sha256"]: row["bytes"]
@@ -1275,6 +1292,7 @@ def prepare(directory, scanner, credentials):
     )
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
+    scope["stage"] = directory
     scope["began"] = directory.lstat().st_ctime_ns
     sudo = shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
     scope["sudo"] = ["sudo", "-n"] if sudo else []
