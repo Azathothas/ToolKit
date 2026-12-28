@@ -139,7 +139,7 @@ def test_yes_stops_without_a_question(box, capsys):
 def test_nothing_unsaved_needs_no_yes(box):
     box.reply = {"exit_code": 0, "stdout": json.dumps(EMPTY)}
     assert box.main() == 0 and box.main("--skip-copy") == 0
-    assert box.stopped == [("dev", {}), ("dev", {"skip_copy": True})]
+    assert box.stopped == [(HANDLE, {}), (HANDLE, {"skip_copy": True})]
 
 
 @pytest.mark.parametrize("answer,stops", [("y\n", True), ("yes\n", True), ("\n", False), ("no\n", False), ("", False)])

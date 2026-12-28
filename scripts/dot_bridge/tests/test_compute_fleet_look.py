@@ -463,11 +463,9 @@ def test_a_look_at_a_spare_machine_does_not_keep_it(ask):
 def test_list_and_top_say_what_a_spare_machine_is(ask, monkeypatch):
     ask.change(fleet="work-1", admission="admitted", grant=time.time() + 9000)
     row = ask.m.record(HANDLE)
-    lease = compute_lifecycle.projection(ask.m.home, HANDLE, row)
-    assert lease["spare_of"] == "work-1"
-    assert (
-        compute_machine.lease_row({"name": HANDLE, "state": "running", "compute": lease})[1] == "spare, will be ended"
-    )
+    seen = compute_lifecycle.projection(ask.m.home, HANDLE, row)
+    assert seen["spare_of"] == "work-1"
+    assert compute_machine.lease_row({"name": HANDLE, "state": "running", "compute": seen})[1] == "spare, will be ended"
     one = compute_top.machine(ask.m.home, "p", HANDLE, row, time.time())
     assert compute_top.cells(one)[1] == "spare, will be ended"
 
