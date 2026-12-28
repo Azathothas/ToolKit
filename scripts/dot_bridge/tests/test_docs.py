@@ -565,3 +565,9 @@ def test_pool_slot_guide_gives_minimum():
 def test_pool_guide_explains_returned_tool_results():
     assert "the call and its result" in reference.CLIENTS
     assert "the call and its result" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_share_guide_gives_maximum_and_expiry():
+    assert str(2**63 - 1) in reference.GATEWAY_RUN
+    assert "future ISO 8601" in reference.GATEWAY_RUN
+    assert "gateway share set" in (docs.BRIDGE / "NOTES-new.md").read_text()

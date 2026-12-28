@@ -1645,7 +1645,9 @@ Raw tokens and files with several entries work as before. Entries for a profile 
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
-Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+Choose a whole number from 0 to 9223372036854775807 for `--max`.
+By default the limit lasts until you change or remove it.
+Use a future ISO 8601 time with a UTC offset for `--until`.
 
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
