@@ -92,6 +92,7 @@ from .catalog import (
 from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
+from .fileio import append_shared
 from .errors import (
     GATEWAY_SIGN_IN,
     GATEWAY_SIGN_IN_FAILED,
@@ -1141,9 +1142,8 @@ class _ServerState:
                 try:
                     log_path = Path(self.config.log_file).expanduser()
                     log_path.parent.mkdir(parents=True, exist_ok=True)
-                    with log_path.open("a", encoding="utf-8") as fh:
-                        fh.write(line)
-                        fh.flush()
+                    # The process that retires after a restart, or another gateway, can write at the same moment.
+                    append_shared(log_path, line.encode("utf-8"))
                 except OSError:
                     pass
 

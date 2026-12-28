@@ -206,3 +206,29 @@ def test_a_drain_time_out_of_range_changes_nothing(tmp_path, seconds):
     with pytest.raises(ValidationError):
         request_restart(tmp_path, drain=seconds)
     assert not list(tmp_path.iterdir())
+
+
+def test_processes_that_log_to_one_file_keep_every_row(tmp_path):
+    log, go = tmp_path / "access.jsonl", tmp_path / "go"
+    script = """
+import json, sys, time
+from pathlib import Path
+from dot_bridge.fileio import append_shared
+log, go, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+while not go.exists():
+    time.sleep(0.001)
+for number in range(1000):
+    append_shared(log, (json.dumps([name, number, "x" * (number % 40)]) + chr(10)).encode())
+"""
+    writers = [subprocess.Popen([sys.executable, "-c", script, str(log), str(go), name]) for name in "abcd"]
+    try:
+        go.touch()
+        assert [writer.wait(60) for writer in writers] == [0] * 4
+    finally:
+        for writer in writers:
+            writer.kill()
+            writer.wait()
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(rows) == 4000
+    for name in "abcd":
+        assert [number for who, number, _ in rows if who == name] == list(range(1000))

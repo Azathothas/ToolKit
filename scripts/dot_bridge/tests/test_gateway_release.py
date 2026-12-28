@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -16,12 +17,24 @@ from dot_bridge import __version__, gateway
 from dot_bridge.errors import BridgeError
 
 
+@contextmanager
 def serve(home, port, *extra):
+    """`dot_bridge serve` that never outlives its test."""
     argv = [sys.executable, "-m", "dot_bridge", "--codex-home", str(home), "--json", "serve", "--port", str(port)]
     url = "http://127.0.0.1:9"
     env = {**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url}
     pipe = subprocess.PIPE
-    return subprocess.Popen([*argv, "--token", "test", *extra], stdout=pipe, stderr=pipe, text=True, env=env)
+    proc = subprocess.Popen([*argv, "--token", "test", *extra], stdout=pipe, stderr=pipe, text=True, env=env)
+    try:
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
 
 
 def health(port):
@@ -51,20 +64,16 @@ def test_an_older_release_needs_a_word_to_take_over_a_home(tmp_path, port):
     record.parent.mkdir()
     newer = {"version": "99.0.0", "started_at": "2030-01-01T00:00:00+00:00"}
     record.write_text(json.dumps(newer))
-    refused = serve(tmp_path, port)
-    text = "".join(refused.communicate(timeout=30))
+    with serve(tmp_path, port) as refused:
+        text = "".join(refused.communicate(timeout=30))
     assert refused.returncode == 1 and "older_release" in text
     assert "99.0.0" in text and "--allow-older-release" in text
     # It changed nothing, and the port is free again.
     assert json.loads(record.read_text()) == newer and gateway._port_free(port)
-    told = serve(tmp_path, port, "--allow-older-release")
-    try:
+    with serve(tmp_path, port, "--allow-older-release"):
         answer = until(lambda: health(port))
         assert answer["version"] == __version__ and answer["started_at"][:2] == "20"
         assert json.loads(record.read_text())["version"] == __version__
-    finally:
-        told.terminate()
-        told.communicate(timeout=20)
 
 
 def test_a_managed_start_and_a_token_call_respect_the_newer_release(tmp_path):
@@ -83,17 +92,13 @@ def test_a_managed_start_and_a_token_call_respect_the_newer_release(tmp_path):
 
 
 def test_a_second_start_names_the_living_gateway(tmp_path, port):
-    first = serve(tmp_path, port)
-    try:
+    with serve(tmp_path, port) as first:
         until(lambda: health(port))
-        second = serve(tmp_path, port)
-        text = "".join(second.communicate(timeout=30))
+        with serve(tmp_path, port) as second:
+            text = "".join(second.communicate(timeout=30))
         assert second.returncode == 1 and "gateway_port_in_use" in text
         assert "already runs" in text and __version__ in text and "Nothing was started or changed" in text
         assert first.poll() is None and health(port)
-    finally:
-        first.terminate()
-        first.communicate(timeout=20)
 
 
 def test_many_waiting_connections_do_not_make_a_gateway_look_dead(tmp_path):

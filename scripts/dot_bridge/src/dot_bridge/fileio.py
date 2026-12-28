@@ -68,6 +68,41 @@ def read_shared(path: Path) -> str:
     return read[0]
 
 
+def append_shared(path: Path, data: bytes) -> None:
+    """Append one row to a file that other processes append to at the same time.
+
+    Windows opens a file for "append" by going to the end and then writing. Two processes then write to the same
+    place, and one row covers the other without an error. Only a handle with nothing but the append right lets the
+    system choose the end and write in one step, as O_APPEND does elsewhere."""
+    if os.name != "nt":
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+    else:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [
+            wintypes.LPCWSTR,
+            *[wintypes.DWORD] * 2,
+            ctypes.c_void_p,
+            *[wintypes.DWORD] * 2,
+            wintypes.HANDLE,
+        ]
+        create.restype = wintypes.HANDLE
+        append, synchronize, share_all, open_always, normal = 0x4, 0x100000, 0x7, 4, 0x80
+        handle = create(str(path), append | synchronize, share_all, None, open_always, normal, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError(errno.ENOSPC, "Short append", str(path))
+    finally:
+        os.close(fd)
+
+
 def atomic_replace(
     src: Path | str,
     dst: Path | str,
