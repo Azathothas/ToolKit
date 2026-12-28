@@ -56,7 +56,14 @@ def test_repeat_after_a_lost_answer_gets_the_finished_answer(h, path, restart):
     headers = {**VERSION, "idempotency-key": "three", "thread-id": "conversation"}
     auth = {**headers, "Authorization": f"Bearer {TOKEN}"}
     with httpx.stream("POST", h.base + path, json=body, headers=auth, timeout=10) as broken:
-        assert any("Found" in line for line in broken.iter_lines())
+        # Heartbeats keep the connection busy, so the time limit of the client alone would never end this wait.
+        end = time.monotonic() + 10
+        for line in broken.iter_lines():
+            if "Found" in line:
+                break
+            assert time.monotonic() < end, "The first words never came."
+        else:
+            pytest.fail("The stream ended without the first words.")
     for event in held:
         h.asb.feed(turn.thread).put(event)
     row = rows(h, 3)[2]
