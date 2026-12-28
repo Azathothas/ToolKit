@@ -3,7 +3,7 @@
 
     python tools/ci_shards.py list --shard 1 --of 4
     python tools/ci_shards.py run --shard 1 --of 4 --out DIR
-    python tools/ci_shards.py report DIR ubuntu:4 windows:6
+    python tools/ci_shards.py report DIR ubuntu:6 windows:6
 
 `run` takes the Python of the environment that has pytest. The seconds of each file are in ci_seconds_linux.txt and
 ci_seconds_windows.txt; a file without a line counts 3 s. Each run writes times.txt in the same form.
@@ -152,6 +152,9 @@ def one_pass(name: str, selected: list[str], out: Path, work: Path, limit: float
 
 def run(shard: int, of: int, out: Path, work: Path | None = None, budget: float = BUDGET_S) -> int:
     started = time.monotonic()
+    if not WINDOWS:
+        # A shell's background job ignores Ctrl+C, and each child takes that over. The tests send it.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     work = (work or Path(PACKAGE.anchor if WINDOWS else "/tmp") / "dbt").resolve() / str(shard)
