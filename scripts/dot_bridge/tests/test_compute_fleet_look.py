@@ -561,3 +561,15 @@ def test_side_by_side_keeps_every_result_and_its_limit():
     done = look.side_by_side(call, range(20), 5)
     assert len(done) == 20 and done[4] == 8 and isinstance(done[3], ValueError) and most[0] <= 5
     assert look.side_by_side(call, [], 5) == {}
+
+
+def test_speed_comparison_preserves_measured_precision():
+    speeds = {
+        name: look.read_speed(json.dumps({"rounds": [seconds, seconds], "cpus": 1, "cpu": "cpu"}))
+        for name, seconds in zip("abcd", (0.004, 0.003, 0.002, 0.001), strict=True)
+    }
+    assert sorted(speeds, key=lambda name: speeds[name]["seconds"]) == list("dcba")
+    assert look.compare(speeds)["d"] == 0.4
+    for speed in speeds.values():
+        speed["seconds"] = 0.0  # A rounded time stored by an older version.
+    assert all(value is None for value in look.compare(speeds).values())

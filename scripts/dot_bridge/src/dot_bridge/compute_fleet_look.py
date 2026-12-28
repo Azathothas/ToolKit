@@ -201,7 +201,7 @@ def read_speed(text):
     if len(rounds) != 2 or not all(0 < value < SPEED_S for value in rounds) or not 0 < int(seen["cpus"]) < 10_000:
         raise ValueError("senseless speed")
     return {
-        "seconds": round(min(rounds), 2),  # A neighbour that was busy for a moment makes one round longer.
+        "seconds": min(rounds),  # A neighbour that was busy for a moment makes one round longer.
         "rounds": rounds,
         "cpus": int(seen["cpus"]),
         "cpu": processor(seen.get("cpu")),
@@ -259,7 +259,7 @@ def compare(speeds):
             kinds.setdefault(speed.get("cpu"), []).append(speed["seconds"])
     middle = {cpu: statistics.median(all_) for cpu, all_ in kinds.items() if cpu and len(all_) >= SLOW_FROM}
     return {
-        name: round(speed["seconds"] / middle[speed["cpu"]], 2) if speed.get("cpu") in middle else None
+        name: round(speed["seconds"] / middle[speed["cpu"]], 2) if middle.get(speed.get("cpu")) else None
         for name, speed in speeds.items()
         if speed
     }
