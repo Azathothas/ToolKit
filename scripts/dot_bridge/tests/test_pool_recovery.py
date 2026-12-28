@@ -319,7 +319,13 @@ def h(tmp_path, monkeypatch):
 
 def same_window(asb):
     """However a conversation got its worker: without the setting the service gives a new one less than a third."""
-    sizes = [(f.get("config") or f.get("prewarm") or {}).get("model_context_window") for f in asb.forks]
+    # The small test turn of the gateway has a worker of its own. It holds no conversation.
+    talked = {row["thread"] for row in asb.added if not row.get("test")}
+    sizes = [
+        (row.get("config") or row.get("prewarm") or {}).get("model_context_window")
+        for number, row in enumerate(asb.forks)
+        if talked & {f"fork-{number + 1}", f"prewarm-{number}"}
+    ]
     assert set(sizes) <= {872000}, sizes
 
 

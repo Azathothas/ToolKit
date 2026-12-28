@@ -197,7 +197,8 @@ def test_a_tool_result_moves_while_another_process_holds_its_call(two, old_proce
     old, new = gateways.restart()
     assert first and old.is_running() and new.is_running()
     if old_process != "hands over":
-        assert turn["thread"] in gateways.remote.reading(old.pid)
+        # A reader that opens its stream again is away for a moment.
+        until(lambda: turn["thread"] in gateways.remote.reading(old.pid), 30)
     gateways.limit("a")
     if old_process.endswith("killed"):
         old.kill()
