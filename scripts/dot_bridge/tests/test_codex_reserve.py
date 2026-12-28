@@ -2,12 +2,13 @@
 """A pool gives named models Codex credits: only on request, only up to a number, and never instead of Dot credits."""
 
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from test_limit_wait import PATH, clock, h, pooled  # noqa: F401
-from test_worker_plane import done, notif
+from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import cli, codex_limits, gateway
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
@@ -62,12 +63,13 @@ def reserve(h, clock, monkeypatch, tmp_path):  # noqa: F811
     h.stop()
     h.start()
 
-    def ask(thread, model=CODEX_MODEL, items=("hello",)):
+    def ask(thread, model=CODEX_MODEL, items=("hello",), tools=None):
         rows = [
             dict(type="message", role="user", content=[dict(type="input_text", text=t)]) if isinstance(t, str) else t
             for t in items
         ]
-        return h.post(PATH, dict(model=model, input=rows), {"thread-id": thread})
+        body = dict(model=model, input=rows, **({"tools": tools} if tools else {}))
+        return h.post(PATH, body, {"thread-id": thread})
 
     return SimpleNamespace(h=h, ask=ask, turns=turns, full=full, limited=limited, shares=Shares(h.home))
 
@@ -91,6 +93,28 @@ def test_three_conversations_at_a_time_over_all_accounts(reserve):
     ]
     assert reserve.ask("other", DOT_MODEL).status_code == 200  # The number is not for Dot credits.
     assert reserve.ask("worker 0", items=("hello", replies[0].json()["output"][-1], "go on")).status_code == 200
+
+
+@pytest.mark.parametrize("runs", [True, False], ids=["a command runs", "it has answered"])
+def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
+    """Five workers shared three places. Two waited a quarter of an hour for places of workers that had finished."""
+    from dot_bridge import gateway_share
+
+    reserve.shares.set(*CODEX, 1, None)
+    if runs:
+        answer = reserve.h.asb.script
+
+        def script(thread, turn, text):
+            answer(thread, turn, text)
+            return [tool_req(thread, turn, "r", "local__run", {})]
+
+        reserve.h.asb.script = script
+    tools = [dict(type="function", name="run", parameters=dict(type="object"))] if runs else None
+    assert reserve.ask("first", tools=tools).status_code == 200
+    assert reserve.ask("second").status_code == 429
+    later = time.time() + 70
+    monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: later))
+    assert reserve.ask("second").status_code == (429 if runs else 200)
 
 
 def test_neither_credits_replace_the_other(reserve):

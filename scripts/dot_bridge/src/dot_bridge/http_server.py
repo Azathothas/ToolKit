@@ -4268,7 +4268,11 @@ def create_http_server(
             with ExitStack() as claims:
                 claims.callback(log_refusal, True)
 
+                place = None
+
                 def admit_member(member, conversation):
+                    nonlocal place
+                    place = conversation
                     subjects = [("client", principal.client_name)] if principal.client_name else []
                     subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
                     shares.admit(subjects, conversation)
@@ -4328,6 +4332,9 @@ def create_http_server(
                         attempt_id=self._attempt_id(turn.member.account),
                         turn=turn,
                     )
+                    if codex and place and not ex.binding.calls:
+                        with suppress(BridgeError):  # Then it keeps the place a little longer.
+                            shares.rest(gateway_share.CODEX, place)
                     if not turn.attempt.keyed:
                         turn.attempt.request.receipt.rejected()
 

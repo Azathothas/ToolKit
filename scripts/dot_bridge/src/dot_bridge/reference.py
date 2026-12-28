@@ -1948,7 +1948,8 @@ Add `--allow-codex-credits --codex-model gpt-6.3-astra` to `dot_bridge serve` fo
 Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
 
 Every other model uses Dot credits. No request changes from one kind of credits to the other.
-A conversation holds its place for 15 minutes after its last turn began. One more gets HTTP 429 `gateway_share_limit`.
+A conversation holds its place for 15 minutes while a command of it runs, and for one minute after its answer.
+One more gets HTTP 429 `gateway_share_limit`.
 An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
 
 A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,

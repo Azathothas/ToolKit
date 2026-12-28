@@ -12,6 +12,7 @@ from .errors import BridgeError, ValidationError
 
 ACTIVE = 180
 RETURN = 900
+REST = 60
 CODEX = ("codex", "all")  # The conversations on Codex credits, over all accounts of a pool.
 
 
@@ -120,6 +121,14 @@ class Shares:
                 (kind, name, now),
             ).fetchone()
         return ShareLimit(kind, name, 0, row[0], row[0] or now + 60, now) if row else None
+
+    def rest(self, subject, conversation):
+        """Its turn ended and no command of it runs. Give its place away after a minute without a next message."""
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE visits SET seen=min(seen,?) WHERE kind=? AND name=? AND conversation=?",
+                (time.time() - RETURN + REST, *subject, conversation),
+            )
 
     def admit(self, subjects, conversation, *, now=None):
         self.admit_many(subjects, [conversation], now=now)
