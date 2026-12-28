@@ -25,3 +25,16 @@ def test_git_pack_prefix_does_not_hide_user_files(machine, tmp_path):  # noqa: F
     assert [(after / "workspace/app" / name).read_bytes() for name in paths] == [
         (app / name).read_bytes() for name in paths
     ]
+
+
+def test_hash_named_directory_in_bare_store(machine, tmp_path):  # noqa: F811
+    app = bare_clone(machine, tmp_path)
+    path = "objects/reports/" + "a" * 40 + "/notes"
+    (app / path).parent.mkdir(parents=True)
+    (app / path).write_bytes(b"only copy")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    after = tmp_path / "restore"
+    after.mkdir()
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    assert (after / "workspace/app" / path).read_bytes() == (app / path).read_bytes()

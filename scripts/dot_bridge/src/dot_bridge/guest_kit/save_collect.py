@@ -539,7 +539,13 @@ def survey(scan, until):
         home_of = next((top for top in (folder, *folder.parents) if top in bares), None) if bares else None
         inner = folder.relative_to(home_of).parts if home_of else ()
         store = "objects" in inner[:1] or inner[:1] in (("worktrees",), ("modules",)) and "objects" in inner
-        if store and all(re.fullmatch("[0-9a-f]{38,62}", name) for name in names):
+        if (
+            len(inner) == 2
+            and inner[0] == "objects"
+            and re.fullmatch("[0-9a-f]{2}", inner[1])
+            and all(re.fullmatch("[0-9a-f]{38}([0-9a-f]{24})?", name) for name in names)
+            and all(item.is_file(follow_symlinks=False) for item in os.scandir(folder))
+        ):
             note(folder, "Git metadata", False)
             continue
         if mode != "search" and not temp and not store:
