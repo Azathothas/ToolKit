@@ -176,6 +176,21 @@ def test_a_dead_successor_blocks_nobody(crew):
     assert crew("m1", "send", "m2", "part", crew.order("m1", "third"), "--handover")["name"] == "part-3"
 
 
+# Two versions between releases. Their numbers change when the history is written again, their subjects do not.
+THIRD_JOIN = "Generate the documents after the third join"
+FOURTH_JOIN = "Generate the documents after the fourth join"
+
+
+def commit_of(ref):
+    """The one commit of this history with this subject. A tag stands for itself."""
+    if " " not in ref:
+        return ref
+    argv = ["git", "log", "--format=%H", "-F", "--grep", ref, "HEAD"]
+    found = subprocess.check_output(argv, text=True, cwd=Path(__file__).parent).split()
+    assert len(found) == 1, (ref, found)
+    return found[0]
+
+
 BEFORE = """
 import json, sys, threading
 from pathlib import Path
@@ -198,13 +213,13 @@ team.close()
 """
 
 
-@pytest.mark.parametrize("ref", ["dot-bridge-v0.2.0", "117ce2c6", "ff9d61e6"])
+@pytest.mark.parametrize("ref", ["dot-bridge-v0.2.0", THIRD_JOIN, FOURTH_JOIN])
 def test_state_of_an_earlier_version_goes_on(crew, ref):
     farm = crew.farm
     top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, cwd=Path(__file__).parent).strip()
     place = farm.folder / "earlier"
     place.mkdir()
-    pack = subprocess.run(["git", "archive", ref, "scripts/dot_bridge/src"], cwd=top, capture_output=True)
+    pack = subprocess.run(["git", "archive", commit_of(ref), "scripts/dot_bridge/src"], cwd=top, capture_output=True)
     assert not pack.returncode, pack.stderr
     subprocess.run(["tar", "-x", "-C", str(place)], input=pack.stdout, check=True)
     env = dict(os.environ, PYTHONPATH=str(place / "scripts/dot_bridge/src"))

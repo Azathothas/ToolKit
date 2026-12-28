@@ -16,9 +16,9 @@ if sys.platform != "linux":
 from machine_harness import Crew, until
 from machine_harness import farm as farm
 from test_rv_crew import model_of, shim
-from test_rv_crew2 import pc_process, record
+from test_rv_crew2 import FOURTH_JOIN, commit_of, pc_process, record
 
-LEADS_BEFORE = "ff9d61e6"  # The notes of a lead had no state yet.
+LEADS_BEFORE = FOURTH_JOIN  # The notes of a lead had no state yet.
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def earlier(folder, ref):
 
 def test_the_notes_of_an_earlier_lead_are_read(crew):
     farm, who = crew.farm, model_of(crew)
-    old = earlier(farm.folder / "earlier", LEADS_BEFORE) / "src/dot_bridge"
+    old = earlier(farm.folder / "earlier", commit_of(LEADS_BEFORE)) / "src/dot_bridge"
     tools = Path(crew.program("m1")).parent
     names = ("machine_agent.py", "machine_crew.py", "machine_rules.py")
     present = {name: (tools / name).read_bytes() for name in names}
