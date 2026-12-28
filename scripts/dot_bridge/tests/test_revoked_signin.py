@@ -420,7 +420,18 @@ def test_the_quota_repeats_its_requests_only_once_for_the_whole_report(run, serv
     service.answer = (503, {}, {})
     run("quota", code=0)
     paths = [path for path, _ in service.seen]
-    assert paths.count("/wham/usage") == 1 + 4 + 1, paths
+    # One request and its four repetitions. The report uses that reading and does not ask again.
+    assert paths.count("/wham/usage") == 1 + 4, paths
+
+
+def test_the_report_names_both_services_that_failed(run, service, renewals, monkeypatch):
+    """Both parts come from the one reading. Neither may disappear with the request that was saved."""
+    monkeypatch.setattr("dot_bridge.upstream.random.uniform", lambda *a: 0.0)
+    service.answer = (503, {}, {})
+    report = json.loads(run("quota", "--json", code=0))
+    assert report["wham_usage_error"] and report["asb_rate_limits_error"], report
+    assert {"wham_usage_error", "asb_rate_limits_error"} <= set(report["partial_reasons"])
+    assert "wham_usage" not in report and "asb_rate_limits" not in report
 
 
 @pytest.mark.skipif(os.name != "nt", reason="The profile tool runs on Windows only.")
@@ -501,13 +512,13 @@ def test_a_refusal_without_a_revocation_costs_one_ladder_for_the_whole_report(bo
 
 
 def test_without_a_connection_the_second_service_is_asked_once(home, service, renewals, capsys):
-    """And once more for its own part of the report. Before, five times for the first of the two."""
+    """Its own part of the report uses the same answer. Before, five times for the first of the two."""
     closed = Service()
     closed.server_close()
     service.answer = (503, {}, {})
     urls = ["--base-url", closed.flags[1], "--asb-url", service.flags[3]]
     assert cli.main(["--codex-home", str(home), *urls, "quota", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["fault_code"] == "upstream_unreachable" and len(service.seen) == 2
+    assert json.loads(capsys.readouterr().out)["fault_code"] == "upstream_unreachable" and len(service.seen) == 1
 
 
 # --- what a client of the gateway reads ---------------------------------------------------------------------------
