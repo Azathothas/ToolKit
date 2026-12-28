@@ -319,6 +319,23 @@ func TestHoldResume(t *testing.T) {
 	}
 }
 
+// waitDelivered waits until the session has counted n bytes as written. The target has them a moment earlier, and a
+// leg cut in that moment reports the older count: the peer sends them again and onData drops them.
+func (h *harness) waitDelivered(t *testing.T, n int64) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.s.mu.Lock()
+		got := h.s.delivered
+		h.s.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("delivered %d, want %d", got, n)
+		}
+	}
+}
+
 // A cut leg is redialed with the received count; after "resumed" nothing is sent until x.rx:<m>.
 func TestCutResumedXrx(t *testing.T) {
 	h := start(t, 1<<20, 0)
@@ -332,6 +349,7 @@ func TestCutResumedXrx(t *testing.T) {
 	if _, err := ioReadFull(h.tgt, buf); err != nil || !bytes.Equal(buf, peer) {
 		t.Fatalf("target: %v", err)
 	}
+	h.waitDelivered(t, 7777)
 	w2, leg2 := newLeg(t)
 	h.next <- w2
 	h.leg.c.Close() // cut: no close frame
