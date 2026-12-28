@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from datetime import UTC, datetime
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -353,67 +354,95 @@ def test_without_the_option_a_profile_without_a_configuration_is_told_what_helps
     assert "Or let compute up --add-configuration make one." in out["detail"] and "taken" not in out["detail"]
 
 
-def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account, monkeypatch):
+@pytest.fixture
+def progress_tick(monkeypatch):
+    """Drive the real reporter thread one tick at a time."""
+    ticks = Queue()
+
+    def timer():
+        nonlocal ticks
+        ticks = Queue()
+        previous = None
+
+        def wait(interval):
+            nonlocal previous
+            if previous is not None:
+                previous.set()
+            previous = ticks.get()
+            return previous is None
+
+        return SimpleNamespace(wait=wait, set=lambda: ticks.put(None))
+
+    monkeypatch.setattr(compute_repeat, "threading", SimpleNamespace(Thread=threading.Thread, Event=timer))
+
+    def tick():
+        # The next wait acknowledges that the reporter finished this tick.
+        done = threading.Event()
+        ticks.put(done)
+        return done
+
+    return tick
+
+
+def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account, monkeypatch, progress_tick):
     """Seen live: 5 minutes for the image and 7 for the guest without one word."""
-    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
     account.publish(BASE)
     account.lease(BASE)
     account.refuse[BASE] = held(BASE)
     make, begin = configurations.cloudenv_command, account.start
+    reporters = set()
 
-    def until_said(text):
-        """One call of the service, which takes until the line is there. A busy PC can be late with it."""
-        end = time.monotonic() + 60
-        while not any(text in line for line in account.said) and time.monotonic() < end:
-            time.sleep(0.01)
+    def say(text):
+        account.said.append(text)
+        if text.startswith("Still "):
+            reporters.add(threading.current_thread())
 
     def slowly(*args, **options):
         what = (compute_record.waiting.get().get("phase") or ("",))[0]
-        if what and (what() if callable(what) else what) == "making the image":  # And not a look before it.
-            until_said("Still making the image")
+        if what and (what() if callable(what) else what) == "making the image":
+            assert progress_tick().wait(10)
         return make(*args, **options)
 
     def start(**options):
         if options["compute_config"] != BASE:
             compute_record.step("checking the portal route")
-            until_said("Still starting the machine: checking the portal route")
+            assert progress_tick().wait(10)
         return begin(**options)
 
     monkeypatch.setattr(configurations, "cloudenv_command", slowly)
     account.start = start
-    account.up("--add-configuration")
+    account.up("--add-configuration", progress=say)
     waited = [line for line in account.said if line.startswith("Still ")]
     assert waited[0] == "Still making the image, 1 min so far (usually 6 to 10)"
     assert waited[-1] == "Still starting the machine: checking the portal route, 1 min so far (usually 4 to 6)"
-    count = len(account.said)
-    time.sleep(0.2)
-    assert len(account.said) == count  # None comes after the result.
+    assert reporters and all(not thread.is_alive() for thread in reporters)
 
 
-def test_the_line_counts_the_minutes_and_needs_somebody_who_reads(monkeypatch):
-    monkeypatch.setattr(compute_repeat, "EVERY_S", 0.05)
+def test_the_line_counts_the_minutes_and_needs_somebody_who_reads(monkeypatch, progress_tick):
+    now = 0
+    monkeypatch.setattr(compute_repeat, "time", SimpleNamespace(monotonic=lambda: now))
     said = []
     with compute_repeat.minutes(said.append):
-        time.sleep(0.15)
-        assert not said  # Nothing long has begun.
+        assert progress_tick().wait(10)  # The first tick sees no phase.
+        assert not said
         compute_repeat.phase("starting the machine", admission.start_time(guest=True))
-        compute_record.waiting.get()["phase"] = (
-            "starting the machine",
-            time.monotonic() - 180,
-            admission.start_time(guest=True),
-        )
-        time.sleep(0.2)
-    assert set(said) == {"Still starting the machine, 3 min so far (usually 5 to 9)"}
-    with compute_repeat.minutes(None):  # As for a caller that shows no progress.
+        now = 180
+        assert progress_tick().wait(10)
+    assert said == ["Still starting the machine, 3 min so far (usually 5 to 9)"]
+    with compute_repeat.minutes(None):
         compute_repeat.phase("starting the machine", "7 to 10")
         assert compute_record.waiting.get() is None
 
+    heard = threading.Event()
+
     def closed(text):
+        heard.set()
         raise OSError("the terminal is gone")
 
     with compute_repeat.minutes(closed):
         compute_repeat.phase("starting the machine", "7 to 10")
-        time.sleep(0.15)
+        progress_tick()
+        assert heard.wait(10)
 
 
 @contextlib.contextmanager
