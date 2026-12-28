@@ -777,3 +777,14 @@ def test_overlapping_plans_choose_disjoint_names_before_leasing(cloud):
         out, code = cloud.up("--continue", plan.ident)
         assert code == 0 and len(out["given_out"]) == 2
     assert len(cloud.names()) == 4
+
+
+def test_a_user_taking_a_lease_during_handover_does_not_fill_the_order(cloud):
+    cloud.seconds.update({"work-1": 1, "work-2": 2})
+    cloud.at = ("give", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 130
+    compute_fleet_mark.take(cloud.manager, ["work-1"])
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-2"]
+    assert out["kept"] == ["work-1"] and not cloud.ended

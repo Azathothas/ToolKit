@@ -183,8 +183,14 @@ def mine(manager, ident):
 
 def given(manager, fleet):
     """The names that were given out. The list knows whom it meant to give out, and the record whether it happened."""
-    held = {handle for handle, _ in mine(manager, fleet.ident).values()}
-    return [name for name, handle in fleet.data["giving"].items() if handle not in held]
+    rows = manager.records()
+    delivered = []
+    for name, handle in fleet.data["giving"].items():
+        member = (rows.get(handle) or {}).get("compute") or {}
+        taken = member.get("fleet_was") or {}
+        if member.get("fleet") != fleet.ident and taken.get("list") != fleet.ident:
+            delivered.append(name)
+    return delivered
 
 
 # --- before the start -------------------------------------------------------------------------------------------------
