@@ -83,11 +83,16 @@ def check(path,bare=False):
         files=[] if bare else [item[3:] for item in run(path,*asked).split("\0") if item]
         if not bare and not saving:
             # Git omits ignored files from status. Nested repositories have their own checks.
+            parents={}
+            def nested(folder):
+                if folder==path: return False
+                if folder not in parents: parents[folder]=(folder/".git").exists() or nested(folder.parent)
+                return parents[folder]
             for name in run(path,"ls-files","-oiz","--exclude-standard").split("\0"):
                 if not name or name.endswith("/"): continue
                 item=path/name
                 if item in declared or any(root in item.parents for root in declared): continue
-                if not inside_remade(item.parent,(path,),home): files.append(name)
+                if not nested(item.parent) and not inside_remade(item.parent,(path,),home): files.append(name)
         # Files that the user told git to skip: git status never compares them.
         flags=[] if bare else [item for item in run(path,"ls-files","-v","-z").split("\0") if item]
         quiet=[item[2:] for item in flags if (item[0]=="S" or item[0].islower()) and (path/item[2:]).is_file()]
