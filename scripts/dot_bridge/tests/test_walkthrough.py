@@ -454,3 +454,13 @@ def test_setup_exit_matches_cloud_confirmation_policy(tmp_path, monkeypatch):
     assert f"| `{status}` | Local setup succeeded." in docs.exit_codes_text()
     manual = (docs.BRIDGE / "README.md").read_text(encoding="utf-8")
     assert "Only an affirmative answer or `--yes` starts the offered build." not in manual
+
+
+def test_local_link_uses_heading_being_generated():
+    from dot_bridge import docs
+    from dot_bridge.doc_examples import citations
+
+    path = docs.BRIDGE / "README.md"
+    citations(path, "[new section](#freshly-rendered-example)\n### Freshly rendered example\n")
+    with pytest.raises(ValueError, match="Missing anchor"):
+        citations(path, "[removed section](#install)\n")

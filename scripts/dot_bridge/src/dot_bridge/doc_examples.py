@@ -179,7 +179,7 @@ def citations(path, text):
                 return
             if not candidate.is_file():
                 continue
-            data = candidate.read_text(encoding="utf-8")
+            data = text if candidate == path else candidate.read_text(encoding="utf-8")
             if anchor.startswith("L") and anchor[1:2].isdigit():
                 line = anchor.replace("L", "")
             elif anchor:
