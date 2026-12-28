@@ -6,6 +6,7 @@ pacing. By default the same charges advance a virtual link clock for the regress
 
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import threading
@@ -49,6 +50,9 @@ def forward(directory, command):
         time.sleep(LOGIN)
     round_trip()
     charge(len(command.encode()))
+    # What the caller sent before there was any answer belongs to the request: ssh does not wait to send it.
+    early = sys.stdin.buffer.read1(128 * 1024) if select.select([sys.stdin], [], [], 0)[0] else b""
+    charge(len(early))
     proc = subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     answered = threading.Event()
@@ -67,6 +71,8 @@ def forward(directory, command):
 
     def upload():
         try:
+            proc.stdin.write(early)
+            proc.stdin.flush()
             pump(sys.stdin.buffer, proc.stdin)
         finally:
             proc.stdin.close()
