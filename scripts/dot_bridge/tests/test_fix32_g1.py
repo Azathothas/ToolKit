@@ -312,6 +312,9 @@ def test_new_pooled_turn_reconciles_original_member(h, monkeypatch, case):
 @pytest.mark.parametrize("status", ["completed", "interrupted", "failed", "IN_PROGRESS", "unknown"])
 def test_status_retires_only_proven_terminal_with_fence(h, monkeypatch, status):
     _, _, thread, turn = interrupt(h, monkeypatch)
+    # The response body can arrive while the writer still cleans up its receipt lock.
+    with h.server._drain:
+        assert h.server._drain.wait_for(lambda: not h.server._connections, timeout=10)
     r = pending(h)
     r.save(**(r.data | dict(created_at=time.time() - 19 * 3600)))
     h.asb.listed_turns[thread] = [dict(id=turn, status=status)]
