@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b55e743417fd6b7d686aac325024acc6a642bf7d5d1bae1927c0625d28e1a9bc -->
+<!-- bridge-sha256: PinnedSha256=d54161542e88765069c0061f02a660bf670dc50b550007ee5b90072d544ad009 -->
 
 # dot-bridge-operator
 
@@ -2848,6 +2848,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
 | `--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE` | `Tailnet` | `tailnet_worker` | `Local API token or OAuth file. Also accepts --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--token-file or probe file` | `Managed gateway, remote plan and logs` | `cli` | `Server or probe credential input` |
+| `/dev/shm/dot-bridge-copy-{uid}-{unique}/` | `Workers and cloud` | `relay_copy` | `Pairs and socket of one running copy over the relay. The copy deletes it, also after a kill` |
 | `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/profile.d/dot-bridge-cloud-worker.sh` | `Worker installation` | `install.sh` | `Root branch` |
 | `/etc/sudoers.d/90-dot-bridge-agent` | `Worker installation` | `install.sh` | `Root branch` |
@@ -3116,6 +3117,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-home}/.cache/dot-bridge/podnet-{sha256}` | `Workers and cloud` | `relay_copy` | `The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again` |
 | `{remote-home}/.local/state/dot-bridge-group/` | `Workers and cloud` | `group_door` | `On a lease in a group: its keys, the list of the others, podnet and its pair at the relay` |
 | `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-home}/.ssh/dot-bridge-group.conf` | `Workers and cloud` | `group_door` | `On a lease in a group: the names of the others for ssh, scp and rsync` |

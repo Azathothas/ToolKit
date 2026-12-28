@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ba5b70c511c79fcfdd972a48779912afa9abd6545330715842a4231525488d5b -->
+<!-- bridge-sha256: PinnedSha256=68b46d9c66a48767d03505f07c6c8488643c7d036dd3917c95844f7431da1f67 -->
 
 # dot-bridge-compute
 
@@ -749,7 +749,8 @@ dot_bridge compute copy dev:/workspace/file ./file
 | `SRC` | `required` | `source` |
 | `DST` | `required` | `destination` |
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
-| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional, default 1` | `streams` |
+| `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: 2 for each processor over the relay (at most 16), else 1.` |
 
 ### compute ssh-config
 

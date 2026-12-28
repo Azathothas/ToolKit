@@ -526,6 +526,7 @@
       "source",
       "destination",
       "--to",
+      "--via",
       "--streams"
     ],
     "compute down": [
@@ -3493,7 +3494,7 @@
     "claim worker_plane._inherited_turns": "YzhyYbrX4CqTbH1nhyqxsXEiMDbJGH//HANy/GLC2SQ=",
     "claim worker_plane._strategy_fork_full": "QtSxU+e3fg2ErZsubld08f5ffPIAMHSaG8zasBdiewM=",
     "registry.ENVIRONMENT": "zUPPiHNshGH0a49W9QGIy7vyBhIs4iGHSJyIGMAin2A=",
-    "registry.FILES": "mu319nu7PXLoKN3s0c6aYKoM4zr//hNnL9+gir8M8h0=",
+    "registry.FILES": "r9xtiaR0EF8RmVruDr6yylQ6vwwzBwYmwK3vr0iPhJk=",
     "registry.RPC_ERRORS": "6M93cpFm3qErxw0xqCz+n3c2N8s72TgNWsTVDy6BCjk=",
     "scripts/cg_profile/cg_profile.ps1 names": "51VLRdhf2FdjJd0Lu/olaPK02gjlJlMCG1q6u0rFpyw=",
     "scripts/cg_profile/cg_profile.ps1 providers": "7D7HKKkL7dT3+82gmitVM03dvlDcN1ZDtCJbKI3HF+0=",
@@ -3603,7 +3604,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint_guest.py state": "ExBnOGgzA3tZgCzx9SosfLtv5R5rMhhsb/XOF6OTeuI=",
     "scripts/dot_bridge/src/dot_bridge/compute_configurations.py errors": "Eue5vVkSoJ9HHNBhzmMYRHESMOoqbwr6Pg8B7d3OmcM=",
     "scripts/dot_bridge/src/dot_bridge/compute_configurations.py state": "0fVzBXEziQXmEssyQixwe1oE0GRwUND3yNCl7o45/UI=",
-    "scripts/dot_bridge/src/dot_bridge/compute_copy.py errors": "K9bxrxi01jE5dq4Kiq7EeoE1wana2ZyWUNle/PRbSto=",
+    "scripts/dot_bridge/src/dot_bridge/compute_copy.py errors": "phHler+PoxKHa686iW3E8Bw8Shf8IibRLx7HK7yXYHE=",
     "scripts/dot_bridge/src/dot_bridge/compute_copy.py routes": "jr7sIv6EDffzF7nqiJKDzfzVTHbC8qgrv+PLui8xaig=",
     "scripts/dot_bridge/src/dot_bridge/compute_copy.py state": "4pyldn5ZVsx7+4U4I8/O32QGwxIEpSdmfhVLjY3NhHM=",
     "scripts/dot_bridge/src/dot_bridge/compute_dial.py environment": "EiomdJ0/E4N6q/vtxXCYSgVErNpPJfrRCRGqe7LMPK8=",
@@ -3669,8 +3670,8 @@
     "scripts/dot_bridge/src/dot_bridge/contract.py routes": "7dVoyC/daXNwQuki+QvnhMTnFYm1DQbHqrNdE0icqmg=",
     "scripts/dot_bridge/src/dot_bridge/contract.py state": "c3lYEUg3/RjpsaT6SAodItQvAhA2qyHMC0lhz41d5U4=",
     "scripts/dot_bridge/src/dot_bridge/copy_files.py state": "XKH+0C1X9KWZ0yG7ePlPdGxYXwnEboruGPgs+8QBDQI=",
-    "scripts/dot_bridge/src/dot_bridge/copy_peer.py errors": "KZ46tEWaTvOhiy5RB6+llB1jmw/df4loHNK/gy3heKQ=",
-    "scripts/dot_bridge/src/dot_bridge/copy_peer.py state": "UeqUY7QHXpVy1e/lfgcLr2ORAoTsHdh+JQG3C9MGQrg=",
+    "scripts/dot_bridge/src/dot_bridge/copy_peer.py errors": "2abHHreVp3nglqrvHBXP+nw/VQ1GyPQ+Zz1jV3tkJ54=",
+    "scripts/dot_bridge/src/dot_bridge/copy_peer.py state": "/w2pE8K95Wu7bgcZHIdIC/7kwe0j+nP7SuIs8oxBwwU=",
     "scripts/dot_bridge/src/dot_bridge/credits.py errors": "WkvrGOgEel9W4OC1ZQheQPG+bXMiTXP8AOEoPFfu94o=",
     "scripts/dot_bridge/src/dot_bridge/delegate.py environment": "jRWSiWr2PwIDFN0XSb2yL0h/u+zRxOjPzJVofJGSmAY=",
     "scripts/dot_bridge/src/dot_bridge/delegate.py errors": "9jzlS93q5JBb1vi1vvY17YO+6bn7gWrRljhlBhXlgE8=",
@@ -3948,7 +3949,9 @@
     "scripts/dot_bridge/src/dot_bridge/gateway_lines.py environment": "GCHIAUGKW0KIQmVhpT77d0kXBoMYvqeYpEB/KibmFYo=",
     "scripts/dot_bridge/src/dot_bridge/gateway_lines.py state": "l1NbaQU4xCSCHbPNB/PxESSAbdwG+6ch+gTrsAmCKp0=",
     "scripts/dot_bridge/src/dot_bridge/lock_holder.py errors": "9gC8Exm8J8K/hzVR+51JtWyJBKoKTlsrXJ2phucvInU=",
-    "scripts/dot_bridge/src/dot_bridge/lock_holder.py state": "eQZ4eUam/BKZaDDSsP5fNWgjQZWYUP+vdZaF9vr47r4="
+    "scripts/dot_bridge/src/dot_bridge/lock_holder.py state": "eQZ4eUam/BKZaDDSsP5fNWgjQZWYUP+vdZaF9vr47r4=",
+    "scripts/dot_bridge/src/dot_bridge/relay_copy.py routes": "FKLwTz+zp4COvPzsD6mTjyujGZRng9pvt5v3LEdMoKQ=",
+    "scripts/dot_bridge/src/dot_bridge/relay_copy.py state": "CIdos/qblEvE6m7K+NChBl9m1x/i60HoDBEd4KJ8lm0="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
