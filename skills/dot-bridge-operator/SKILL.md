@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=810f2369c9b0debceba6dcbd83c89eb80c4e5bc55bf744db0da5300277310a70 -->
+<!-- bridge-sha256: PinnedSha256=b019518f5c4c98a155f9f2088eacf0bd1ce4b49b005f8fbed99093e66cd8187c -->
 
 # dot-bridge-operator
 
@@ -2779,7 +2779,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
 | `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE` | `True` |
 | `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
-| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Uploads that all programs of this user run at once on this PC, 8, valid 1..64` | `False` |
+| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Shared upload slots on this PC. Default 8, range 1 to 64. Uploads proceed when the slot wait expires.` | `False` |
 | `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
 | `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
 | `DOT_BRIDGE_WORKER_EFFORT` | `supervise` | `Worker override before general effort` | `False` |
@@ -3179,7 +3179,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `admission_refused` | `agent_spec` | `The server refused to start the turn. Check worker_list before retrying.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `another_run` | `compute` | `The name belongs to a newer job. Look at compute job list LEASE.` |
+| `another_run` | `compute` | `The original run was removed or replaced. Find the retained names with dot_bridge compute job list LEASE.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
 | `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call worker_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
@@ -3287,8 +3287,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `agent_spec` | `The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run dot_bridge doctor if the limit persists.` |
 | `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
-| `job_failed` | `compute` | `The machine did not answer as expected. Check it with compute status.` |
-| `job_refused` | `compute` | `Read the reason in the message.` |
+| `job_failed` | `compute` | `The machine returned an invalid job reply. Run dot_bridge compute status LEASE.` |
+| `job_refused` | `compute` | `The machine refused the request without a specific code. Check the recorded jobs with dot_bridge compute job list LEASE.` |
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
@@ -3403,7 +3403,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unknown_id` | `agent_spec` | `No worker or resource matches that name or ID. Check worker_list or the resource list.` |
 | `unknown_tool_call` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `unsafe_folder` | `compute` | `Check who owns the folder of the jobs on the lease.` |
+| `unsafe_folder` | `compute` | `Use a real job directory owned by the login user. Remove group and other write permission.` |
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Call bridge_capabilities with refresh=true for supported efforts.` |

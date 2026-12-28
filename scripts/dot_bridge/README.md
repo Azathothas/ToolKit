@@ -2826,9 +2826,9 @@ dot_bridge compute up dev --ttl 2h --json
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
-| `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
-| `--count N` | `optional` | `Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
-| `--over M` | `optional` | `With --count: lease M machines in all (default: 1.6 times N).` |
+| `--setup FILE` | `optional` | `Run a nonblank script of at most 1 MiB without NUL bytes. When the lease is ready, start job setup and wait for it.` |
+| `--count N` | `optional` | `Give out the best N machines (1 to 200), named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
+| `--over M` | `optional` | `Target N to 400 machines. Default: 1.6 times N, rounded up. Spares need free configurations.` |
 | `--cpu TEXT` | `optional, repeatable` | `With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it to allow several.` |
 | `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
@@ -3082,7 +3082,7 @@ dot_bridge compute job wait dev check
 | --- | --- | --- |
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `JOB` | `required` | `Name of the job, as compute job list shows it.` |
-| `--timeout DURATION` | `optional` | `Stop waiting after this time, for example 30m.` |
+| `--timeout DURATION` | `optional` | `Wait limit: 1 to 9,999,999, optionally followed by s, m, h or d. Bare numbers mean seconds. Default: no timeout.` |
 
 ### compute job stop
 
@@ -7224,10 +7224,13 @@ One compute configuration holds one lease, so several machines need as many conf
 dot_bridge configuration create --count 6
 ```
 
-The command chooses the free names (`dot-bridge compute 2` and so on) and makes up to eight images at a time. One image
-takes 6 to 10 minutes. `--at-once N` changes the eight. If one fails, the others go on, and the report names the command
-that finishes the rest. If the service has no room for a build, the bridge tries that one again, 5 times at most. The
-report gives the `tries` of each one, the `waited_seconds` between them and the seconds of each part in `stages`.
+Use positive integers for `--count` and `--at-once`. With `--count`, the command chooses free names and waits for completion.
+Omit `--compute-configuration` and `--no-wait` in this mode. The default concurrency is eight images. One image usually takes 6 to 10 minutes.
+
+A temporary capacity refusal allows at most 5 attempts per image, including the first.
+After two consecutive build failures, queued builds stay unstarted. Active builds finish.
+For a partial batch, use the command in `next_call` to request the missing count.
+Read `tries` for the attempt count, `waited_seconds` for retry delays and `stages` for time spent building.
 
 `dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
 starts it says how many configurations are free. A start with a guest takes 5 to 9 minutes
@@ -7264,9 +7267,11 @@ dot_bridge compute job wait dev check
 
 `compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the timeout expires
 without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
+Without a timeout, the CLI sets no time limit. For `--timeout`, use 1 to 9,999,999 without leading zeros.
+Bare numbers mean seconds. The optional suffixes are `s`, `m`, `h` and `d`.
 
-Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
-how much is left. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
+Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. A CLI page holds up to 64 KiB and reports the remaining bytes.
+The MCP job log returns up to 16 KiB per page. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
@@ -7293,7 +7298,11 @@ Placement takes machines with room first, then compares running work, load per C
 
 Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`, `-` for none and `?` for unknown.
 
-At most 8 uploads of files to machines run at once from this PC, over all programs of the user. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to change the number (1 to 64). A broken upload goes again after a pause.
+Bridge uploads share eight slots across this user's programs on this PC.
+Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to a number from 1 to 64 to change the slot count.
+An upload waits up to 120 seconds for a slot, or less under a deadline.
+It proceeds without a slot if the wait expires or the lock directory is unusable.
+Repeatable upload steps can retry after a temporary transport or service failure.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
@@ -7313,6 +7322,9 @@ offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
+A job reply with `machine_error` reports an operating system error on the lease.
+Check permissions and free space in the lease job directory, then run `dot_bridge compute job list LEASE`.
+
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
@@ -7326,8 +7338,7 @@ stays with `systemctl` or `docker run -d`. For a service launched with `setsid`,
 for the service to confirm startup before the script exits.
 
 If the machine restarts, the job does not
-start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
-ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
+start again and is called lost. Each job log rotates in 100 MiB parts. The machine keeps up to two parts per job and retains the last 50 ended jobs. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
 ### Twenty machines for an afternoon
 
@@ -7338,11 +7349,18 @@ $reply = dot_bridge compute up work --count 20 --setup ./setup.sh --keep 6h --gr
 $names = ($reply | ConvertFrom-Json).given_out
 ```
 
-1. **Lease.** It counts the free configurations first, because each one holds one lease, and starts nothing if fewer
-   than 20 are free. Then it leases 32 machines, 1.6 times as many (`--over M` sets the number), and measures all at the
-   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. Then it
-   looks at each of the others, and those with nothing on them end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
-   programs that the check asks for. Machines get the names `work-1`, `work-2` and so on, with gaps.
+1. **Lease and measure the fastest machines.**
+
+   Choose 1 to 200 machines with `--count N`. The default target rounds 1.6 times N up to a whole machine.
+   Set `--over M` to choose a target from N through 400. The example targets 32 machines.
+   With 25 free configurations, it plans 25 machines. If counting fails, it attempts the target.
+
+   Below 20 free configurations, this example stops before leasing.
+   Add `--add-configuration` to create configurations for the missing requested machines. Spares use existing free configurations.
+
+   Each machine runs two measurements. The fastest candidates run setup and checks until 20 qualify or candidates run out.
+   Use `--cpu 9V74` to select processor names containing that text. Use `--tools git,node` to check those programs.
+   Names such as `work-1` and `work-2` can have gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
    `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
@@ -7357,20 +7375,23 @@ $names = ($reply | ConvertFrom-Json).given_out
    memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
    only if all are good. After a restart by the service a machine can be on another host, so
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
-   It loads the machines for some seconds, so do not run it beside a job that you time.
+   Run measurements while timed jobs are idle.
+
+   During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
+   With `env_bad_response`, the benchmark returned unusable measurements.
+   Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 
 ```powershell
-dot_bridge compute copy ./code work-1:/workspace/code
 $first, $rest = $names
+dot_bridge compute copy ./code "${first}:/workspace/code"
 foreach ($name in $rest) {
     dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
 }
 ```
 
-   `work-1` must be one of the names that you got. What comes from the internet belongs in the setup script, so each machine
-   gets it over its own line.
+   Fetch external dependencies in the setup script so each machine downloads its own copies.
 5. **One heavy job for each machine.** Two of them share the processors, and both take longer:
 
 ```powershell
@@ -7395,6 +7416,17 @@ while ($true) {
    volumes, Git work, files outside the outputs, large new files. `dot_bridge compute down work-1 work-2` shows the same
    for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask, and it looks for at
    most 15 seconds. You can repeat the same command: a name that has ended already is said and left out.
+
+### A saved lease could not finish retirement
+
+With multiple leases, save each lease separately before running `compute down`.
+For retirement, `--include-credentials` requires `--save`.
+
+With `saved_source_changed`, files changed after the save. Retirement was cancelled. Repeat the save to capture those changes.
+With `saved_source_unverified`, the bridge could not confirm the saved files. Retirement was cancelled. Repeat the save.
+
+With `saved_discard_unconfirmed`, an earlier discard request has an unknown outcome.
+Run `dot_bridge compute status LEASE` before taking further action.
 
 ### Copy a file or directory
 
@@ -7455,8 +7487,9 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 A drive path such as `C:\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
 
-On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses 16 connections, and fewer
-for little data or on a machine with one or two processors. The other ways use one stream. `--streams` sets a value from 1 to 16.
+On other machines use Linux paths. A path without a leading slash starts in the home folder. The relay uses up to 16 connections by default, depending on data size, file count and available processors.
+Other routes default to one stream. Use `--streams` to request 1 to 16.
+The `--via pc` route caps an explicit request at 2 streams.
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
@@ -8473,7 +8506,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_TS_DERP_WS_STOCK` | `tailnet_worker` | `Stock relay mode, on` | `False` |
 | `DOT_BRIDGE_TS_OAUTH_FILE` | `tailnet_worker` | `Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE` | `True` |
 | `DOT_BRIDGE_TS_TAG` | `tailnet_worker` | `Tag selection, tag:dot-cloud-workers` | `False` |
-| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Uploads that all programs of this user run at once on this PC, 8, valid 1..64` | `False` |
+| `DOT_BRIDGE_UPLOADS_AT_ONCE` | `upload_slots` | `Shared upload slots on this PC. Default 8, range 1 to 64. Uploads proceed when the slot wait expires.` | `False` |
 | `DOT_BRIDGE_UV_ARGS` | `dot_bridge.ps1` | `Internal argument channel for the launcher` | `False` |
 | `DOT_BRIDGE_WIRE_FILE` | `wire` | `Wire override path` | `False` |
 | `DOT_BRIDGE_WORKER_EFFORT` | `supervise` | `Worker override before general effort` | `False` |
@@ -8873,7 +8906,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `admission_refused` | `agent_spec` | `The server refused to start the turn. Check worker_list before retrying.` |
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `another_run` | `compute` | `The name belongs to a newer job. Look at compute job list LEASE.` |
+| `another_run` | `compute` | `The original run was removed or replaced. Find the retained names with dot_bridge compute job list LEASE.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
 | `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call worker_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
@@ -8981,8 +9014,8 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `invalid_request_error` | `http_server` | `Correct the input or enable the required server feature.` |
 | `invalid_response` | `agent_spec` | `The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run dot_bridge doctor if the limit persists.` |
 | `invalid_tool_call` | `room_protocol` | `Check nonce, names, arguments, schema and batch size.` |
-| `job_failed` | `compute` | `The machine did not answer as expected. Check it with compute status.` |
-| `job_refused` | `compute` | `Read the reason in the message.` |
+| `job_failed` | `compute` | `The machine returned an invalid job reply. Run dot_bridge compute status LEASE.` |
+| `job_refused` | `compute` | `The machine refused the request without a specific code. Check the recorded jobs with dot_bridge compute job list LEASE.` |
 | `job_runs` | `compute` | `Stop the job that runs, or start the new one under another name.` |
 | `lease_busy` | `compute` | `Check the reported holder or timer and retry when idle.` |
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
@@ -9097,7 +9130,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unknown_id` | `agent_spec` | `No worker or resource matches that name or ID. Check worker_list or the resource list.` |
 | `unknown_tool_call` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `unknown_turn_status` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
-| `unsafe_folder` | `compute` | `Check who owns the folder of the jobs on the lease.` |
+| `unsafe_folder` | `compute` | `Use a real job directory owned by the login user. Remove group and other write permission.` |
 | `unsupported` | `worker_plane` | `Correct the input or enable the required server feature.` |
 | `unsupported_content_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `unsupported_effort` | `agent_spec` | `The model or worker cannot use that effort. Dot workers refuse ultra and persistent. Call bridge_capabilities with refresh=true for supported efforts.` |

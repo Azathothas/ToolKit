@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4050451dd7fe4507b219a1cb8d0a0d21a25e26791d862a122260a6209bd8942d -->
+<!-- bridge-sha256: PinnedSha256=f8839a043700c14cec99f581ff95acf20a68d2e730a8e4c6ff9f67938ac0a322 -->
 
 # dot-bridge-compute
 
@@ -662,9 +662,9 @@ dot_bridge compute up dev --ttl 2h --json
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
-| `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
-| `--count N` | `optional` | `Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
-| `--over M` | `optional` | `With --count: lease M machines in all (default: 1.6 times N).` |
+| `--setup FILE` | `optional` | `Run a nonblank script of at most 1 MiB without NUL bytes. When the lease is ready, start job setup and wait for it.` |
+| `--count N` | `optional` | `Give out the best N machines (1 to 200), named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
+| `--over M` | `optional` | `Target N to 400 machines. Default: 1.6 times N, rounded up. Spares need free configurations.` |
 | `--cpu TEXT` | `optional, repeatable` | `With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it to allow several.` |
 | `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
@@ -918,7 +918,7 @@ dot_bridge compute job wait dev check
 | --- | --- | --- |
 | `LEASE` | `required` | `The name or the handle of a compute lease.` |
 | `JOB` | `required` | `Name of the job, as compute job list shows it.` |
-| `--timeout DURATION` | `optional` | `Stop waiting after this time, for example 30m.` |
+| `--timeout DURATION` | `optional` | `Wait limit: 1 to 9,999,999, optionally followed by s, m, h or d. Bare numbers mean seconds. Default: no timeout.` |
 
 ### compute job stop
 
