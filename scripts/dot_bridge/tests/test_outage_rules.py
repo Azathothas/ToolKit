@@ -1,5 +1,6 @@
 """What the evening of 27 December 2026 taught: a machine that is away is not lost, and a new disk is told loudly."""
 
+import importlib
 import json
 import os
 import sys
@@ -37,6 +38,10 @@ from dot_bridge.rendezvous import rdvlib
 from dot_bridge.upstream import current_deadline
 
 KIT = str(compute_guest.KIT)
+# Some tests put a stand-in in the place of Environments. A module that is imported for the first time meanwhile would keep
+# it, and tests of other files would then fail.
+for name in ("compute_each", "compute_maintenance", "owned_compute", "worker_plane"):
+    importlib.import_module("dot_bridge." + name)
 
 
 def kinds(home):
