@@ -174,6 +174,16 @@ def no_helper_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_host_gateways(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never read the start lines of gateways that run on this computer. Their own test starts one and looks."""
+    from dot_bridge import gateway_lines, updater
+
+    monkeypatch.setattr(gateway_lines, "processes", lambda: iter(()))
+    # The update asks the interpreter of the selected release, which has no stand-in.
+    monkeypatch.setattr(updater, "serve_gateways", lambda *_: dict(version="0", gateways=[], notes=[]))
+
+
+@pytest.fixture(autouse=True)
 def no_host_claude_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the host's Claude desktop app CLI; a test that needs one passes --claude-cli or a stub."""
     from dot_bridge import hosts

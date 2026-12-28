@@ -278,6 +278,7 @@
     }
   },
   "client_entries": {},
+  "serve_gateways": [],
   "mcp_config": {
     "config_path": "profile/config.toml",
     "exists": false,

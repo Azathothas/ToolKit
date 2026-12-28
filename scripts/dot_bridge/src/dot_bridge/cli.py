@@ -2743,6 +2743,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         if (rows := [r for r in found if r["name"] not in (None, MCP_SERVER_NAME) or path not in checked])
     }
     advisories.extend(advice(checks["client_entries"]))
+    from . import gateway_lines
+
+    checks["serve_gateways"] = gateway_lines.check(homes)
+    advisories.extend(gateway_lines.advice(checks["serve_gateways"]))
     checks["mcp_config"] = mcp_status
     checks["model_provider_config"] = provider_status
     from .claude import inspect_providers

@@ -589,6 +589,9 @@ def render_cli(command, expect=0):
     argv = command.split()
     output = io.StringIO()
     with ExitStack() as stack, redirect_stdout(output):
+        # Gateways that run on this computer are no input of a fixture.
+        stack.enter_context(patch("dot_bridge.gateway_lines.processes", return_value=()))
+        stack.enter_context(patch("dot_bridge.updater.serve_gateways", return_value={"gateways": []}))
         if command == "version":
             stack.enter_context(patch("dot_bridge.distribution.CHECKOUT", {"root": "/fixture/source"}))
             launcher = SimpleNamespace(resolve=lambda: "/fixture/bin/dot_bridge")

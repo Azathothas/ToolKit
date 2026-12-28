@@ -188,6 +188,24 @@ def clients(python, homes, launcher, args, apply=False, documents=None):
     return json.loads(result.stdout)
 
 
+def serve_gateways(python, homes):
+    """Running foreground gateways whose start line the selected release would refuse. Nothing is changed."""
+    code = (
+        "import json, sys; from dot_bridge import __version__; from dot_bridge.gateway_lines import advice, check; "
+        "rows = check(sys.argv[1:]); print(json.dumps(dict(version=__version__, gateways=rows, notes=advice(rows))))"
+    )
+    try:
+        done = subprocess.run([python, "-IB", "-c", code, *homes], capture_output=True, text=True, timeout=120)
+        if done.returncode == 0:
+            return json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # This look never fails an update.
+    from .gateway_lines import advice, check
+
+    rows = check(homes)  # The other release is older and has no such look. This one says what it knows itself.
+    return dict(version=__version__, gateways=rows, notes=advice(rows))
+
+
 def _path_program(names):
     cwd = Path.cwd().resolve()
     for entry in os.get_exec_path():
@@ -584,6 +602,10 @@ def leftovers(tools, launcher):
                 print(f"The gateway of {home} still runs {version}. Restart it when no work is open:")
                 print(command_line([*prefix, "stop"]))
                 print(command_line([*prefix, "start"]))
+        from .gateway_lines import advice, check
+
+        for line in advice(check(homes)):
+            print(line)
         for pid, origin in clients_.items():
             print(f"dot_bridge process {pid}{origin} still runs the previous version. Close and reopen that program.")
         rows = repair(list(map(str, homes)), str(launcher), apply=False, force=False, unattended=False)
@@ -719,6 +741,9 @@ def update_release(args, *, ask=None):
             ):
                 raise ValueError("Worker or gateway activity prevents unattended update.")
             report["profiles"] = clients(python, homes, launcher, args, documents=documents)
+            report.pop("serve_gateways", None)
+            if (lines := serve_gateways(python, homes))["gateways"]:
+                report["serve_gateways"] = lines
             return gateways
 
         old_python = python_for(versions / active / "tools/dot-bridge" if active else root)
