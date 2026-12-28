@@ -102,7 +102,7 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         text = f"Credit limit, {opens(refusal)}. The Dot limit of this account ended the turn. {kept}"
         return "failed", LIMIT, "credit_limit", text
     said = turn.get("error") or (turn.get("log_tail") or "").strip().rsplit("\n", 1)[-1]
-    detail = f" The client said: {said[:500]}" if said else ""
+    detail = f" The client said: {said[:500].rstrip('.')}." if said else ""
     if code in TOO_LARGE:
         text = "A tool result, a picture or the conversation is too large for the service. This conversation cannot "
         return "failed", code, "too_large", f"{text}go on with it ({code}).{detail} {new}"

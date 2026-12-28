@@ -349,9 +349,20 @@ def test_only_a_lead_gets_the_tool_and_every_worker_the_command(crew):
 
 
 def test_the_two_boot_lines_are_one():
-    from dot_bridge import machine_crew
+    from dot_bridge import compute_group, group_door, machine_agent, machine_crew
 
     assert machine_crew.BOOT == machine_link.BOOT
+    # The group writes these files, and a lead reads them.
+    assert compute_group.PLACE == "~/" + machine_agent.GROUP and group_door.TOP == Path.home() / machine_agent.GROUP
+    source = Path(group_door.__file__).read_text(encoding="utf8")
+    assert 'TOP / "pairs"' in source and '("authorized_keys", "known_hosts", "name")' in source
+
+
+def test_a_machine_cannot_fill_the_records_of_the_pc(crew, monkeypatch):
+    monkeypatch.setattr(machine_workers, "LEARN_MAX", 1)
+    for name in ("a", "b"):
+        crew("m1", "run", "m2", name, crew.order("m1", "x"), *model_of(crew))
+    assert len(crew.pc("status", "m2")) == 1 and len(crew.pc("status", "m2")) == 1
 
 
 def test_run_without_a_machine_takes_the_idle_one(farm):

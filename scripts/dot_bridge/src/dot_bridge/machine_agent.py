@@ -847,9 +847,10 @@ def listed(folder, note, answer=False):
             turns.append(turn)
         if turns[-1]["state"] in FINAL:
             turns[-1]["log_tail"] = tail(path / "err.log", 1500)
-            if answer and kept.is_file():
+            if kept.is_file():
                 with open(kept, "rb") as stream:
-                    turns[-1]["answer"] = stream.read(ANSWER_CAP).decode("utf8", "replace")
+                    said = stream.read(ANSWER_CAP if answer else 200).decode("utf8", "replace")
+                turns[-1]["answer" if answer else "begins"] = said
         with contextlib.suppress(OSError), open(path / "prompt.md", encoding="utf8", errors="replace") as stream:
             row["prompt"] = stream.read(160)
     row.update({key: asked.get(key) for key in ("model", "effort", "workdir")}, turns=turns)

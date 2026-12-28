@@ -36,6 +36,8 @@ LIST_S = 5
 KEEP_S = 10
 CLOSE_S = 45
 LEARN_S = 20
+# A machine decides what it reports, this PC how much of it becomes a record here.
+LEARN_MAX = 200
 WAIT_STEP_S = 5
 MAX_OPEN_TURNS = 8
 KEPT_TURNS = 200
@@ -520,10 +522,11 @@ class MachineWorkers:
         machines.folder(self.home)
         self.root.mkdir(mode=0o700, exist_ok=True)
         known = {row["id"]: row for path in self.root.glob("*.json") if (row := _read(path))}
+        room = LEARN_MAX - sum(row["machine"] == machine and bool(row.get("by")) for row in known.values())
         for seen in machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]:
             row = known.get(seen["id"])
-            if row is None and seen["named"] and seen["by"]:
-                row = self._take_in(machine, seen)
+            if row is None and seen["named"] and seen["by"] and room > 0:
+                row, room = self._take_in(machine, seen), room - 1
             if row and not row.get("closed_at") and row["custody"] == self._custody():
                 self._take_turns(row, seen["turns"])
 
@@ -569,7 +572,7 @@ class MachineWorkers:
                 row = box["row"]
                 have = {turn["id"] for turn in row["turns"]}
                 for turn in turns:
-                    if turn["by"] and turn["id"] not in have:
+                    if turn["by"] and turn["id"] not in have and len(row["turns"]) < 2 * KEPT_TURNS:
                         number = row["turns"][-1]["turn"] + 1 if row["turns"] else 1
                         new = dict(turn=number, id=turn["id"], state="queued", status="queued", prompt="", key=None)
                         new.update(submitted_at=turn["started_at"] or time.time(), timeout_s=None, sender=None)

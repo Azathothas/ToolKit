@@ -191,6 +191,8 @@ def stopped(machine, name, turn, worker):
 
 
 def last_line(worker):
+    if (turn := current(worker))["state"] in agent.FINAL and (said := turn.get("begins") or turn.get("answer")):
+        return rules.printable(said.strip().partition("\n")[0])[:200]
     with contextlib.suppress(ValueError, AttributeError, TypeError):
         event = json.loads(worker.get("last_event") or "null")
         item = event.get("item") or {}
