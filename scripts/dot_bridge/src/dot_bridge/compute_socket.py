@@ -28,6 +28,7 @@ SILENCE_S = 60
 STALL_S = 900  # As long as podportal waits for a machine that stands still (--stall-after).
 UPLOAD = 256 << 10  # So much without an answer is an upload to a machine that stands still, and no typing.
 LOOK_S = 1
+SLEPT_S = 5  # So long without a look means that this PC slept, or that it was too busy to say anything about the peer.
 # Closed without a word about a fault: normal, or a frame without a code.
 DONE = (1000, 1005)
 FINISH_S = 1  # So soon after the other side ssh ends too, if it was at its end.
@@ -144,7 +145,7 @@ class PortalSocket:
         while True:
             await asyncio.sleep(LOOK_S)
             now = time.monotonic()
-            if now - looked > 5 * LOOK_S:
+            if now - looked > SLEPT_S:
                 ws.heard = now  # This PC slept. The peer gets the whole time again.
             looked = now
             limit = self._patience(ws)

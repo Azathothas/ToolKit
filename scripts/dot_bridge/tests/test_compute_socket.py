@@ -42,7 +42,7 @@ def quick(monkeypatch):
         dial = transport.connect
     else:
         dial = compute_socket.PortalSocket
-        for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("STALL_S", 300), ("LOOK_S", 1)):
+        for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("STALL_S", 300), ("LOOK_S", 1), ("SLEPT_S", 20)):
             monkeypatch.setattr(compute_socket, name, seconds / SPEED, raising=False)
     monkeypatch.setattr(transport, "session_cookie", lambda *a, **k: "cookie")
 
@@ -94,6 +94,25 @@ def test_a_silent_peer_is_noticed_while_a_send_is_blocked(peer, quick, pings, li
     ended, result = pumped(quick(peer(session).port), Pipe(*[bytes(1 << 20)] * 40), io.BytesIO(), 2 * limit / SPEED)
     assert ended, "a blocked send switched the keepalive off"
     assert "silent" in result[0] and time.monotonic() - begun >= limit / SPEED
+
+
+def test_a_busy_pc_still_notices_a_silent_peer(peer, quick):
+    """Its event loop stands still for a moment again and again. Each time that was taken for a sleep of the PC, and the
+    silent peer got the whole time again."""
+
+    def session(peer, sock):
+        sock.sendall(frame(9, b"alive"))
+        peer.stop.wait(40)
+
+    ws = quick(peer(session).port)
+
+    def stall():
+        time.sleep(0.3)
+        ws.loop.call_later(0.7, stall)
+
+    ws.loop.call_soon_threadsafe(stall)
+    ended, result = pumped(ws, Pipe(*[bytes(1 << 20)] * 40), io.BytesIO(), 4 * 60 / SPEED)
+    assert ended and "silent" in result[0]
 
 
 @pytest.mark.parametrize("size", [20, 1 << 20], ids=["small", "large"])
