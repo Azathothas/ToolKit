@@ -233,6 +233,13 @@ def test_a_refused_lease_in_the_middle_costs_one_spare_machine(cloud):
     assert refused["state"] == "ended" and "no room" in refused["detail"]
 
 
+def test_the_same_refusal_of_every_machine_is_said_once(cloud, capsys):
+    cloud.refuse = {f"work-{n}" for n in range(1, 6)}
+    out, code = cloud.up("work", "--count", "3")
+    assert code == 1 and out["given_out"] == [] and capsys.readouterr().err.count("no room") == 1
+    assert compute_fleet.table(out).count("no room") == 1 and "cancel_argv" not in out
+
+
 def test_a_broken_upload_goes_on_with_the_same_machine(cloud):
     cloud.broken = {"work-1": 1, "work-2": 2}
     out, code = cloud.up("work", "--count", "2", "--over", "2")

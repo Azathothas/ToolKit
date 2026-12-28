@@ -307,10 +307,12 @@ class Call:
             ready = sum(result is None for result in list(done.values()))
             self.say(f"{ready} of {len(todo)} are ready after {(time.monotonic() - self.began) / 60:.0f} min")
 
+        failed = {}
         for name, result in self.side(one, todo, STARTS_AT_ONCE, tick).items():
             if result is not None:
-                self.why[name] = "it did not start: " + ": ".join(look.failure(result).values())
-                self.say(f"{name}: {self.why[name]}")
+                failed[name] = self.why[name] = "it did not start: " + ": ".join(look.failure(result).values())
+        for line in same_words(failed):
+            self.say(line)
 
     def candidates(self):
         """The machines that can be given out, the fastest first, after a measurement of all at the same time."""
@@ -360,7 +362,7 @@ class Call:
                     self.why[name] = "; ".join(result["faults"])
                     self.say(f"{name} is not good: {self.why[name]}")
             self.fleet.save()
-            if len(batch) > 1 and all(self.checks[name].get("setup_failed") for name in batch):
+            if len(batch) > 1 and all(self.checks.get(name, {}).get("setup_failed") for name in batch):
                 self.say("The setup failed on each of them, so it is not tried on the others.")
                 break
         return sorted(good, key=self.speed_of)
@@ -477,11 +479,19 @@ def command_text(argv):
     return _display_command(argv)["action"]
 
 
+def same_words(texts):
+    """One line for all names with the same text: a wrong setting of the user fails for every machine."""
+    names = {}
+    for name, text in texts.items():
+        names.setdefault(text, []).append(name)
+    return [f"{', '.join(who)}: {text}" for text, who in names.items()]
+
+
 ORDER = ("given out", "given out, ended since", "ready, not given out", "starting", "ending", "ended", "not leased")
 
 
 def table(report):
-    rows, notes = [("NAME", "STATE", *look.SPEED_COLUMNS, "CHECK")], []
+    rows, notes = [("NAME", "STATE", *look.SPEED_COLUMNS, "CHECK")], {}
     machines = sorted(
         report["machines"], key=lambda m: (ORDER.index(m["state"]), (m.get("speed") or {}).get("seconds", math.inf))
     )
@@ -490,9 +500,9 @@ def table(report):
         verdict = "-" if check is None else "good" if check["ok"] else "NOT GOOD"
         rows.append((one["name"], one["state"], *look.speed_cells(speed, speed and speed["ratio"]), verdict))
         if text := one.get("detail"):
-            notes.append(f"{one['name']}: {printable(text)}")
+            notes[one["name"]] = printable(text)
     out, minutes = report["given_out"], report["seconds"] / 60
-    lines = [*look.aligned(rows), look.SPEED_NOTE, *notes]
+    lines = [*look.aligned(rows), look.SPEED_NOTE, *same_words(notes)]
     lines.append(f"{len(out)} of {report['wanted']} machines were given out, after {minutes:.1f} min.")
     if slow := [m["name"] for m in machines if m["name"] in out and (m.get("speed") or {}).get("slow")]:
         lines.append(f"Slow, and no faster one was left: {', '.join(slow)}.")
