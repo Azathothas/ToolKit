@@ -482,19 +482,23 @@ def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
 
 
 def base_version(root, launcher):
+    """Read the base version and its optional development commit from the verified installation."""
+    from .distribution import build_commit
+
     if root == Path(sys.prefix):
         try:
             verify_tool(str(root), str(launcher.parent))
         except SystemExit as exc:
             raise ValueError(str(exc)) from exc
-        return __version__
+        return __version__, build_commit()
     # A newer selected release can drive the update. Verify the permanent public launchers
     # with the original environment's interpreter, even when switching back to that version.
     code = (
-        "import sys; from dot_bridge import __version__; from dot_bridge.distribution import verify_tool; "
-        "verify_tool(*sys.argv[1:]); print(__version__)"
+        "import json, sys; from dot_bridge import __version__, distribution; "
+        "distribution.verify_tool(*sys.argv[1:]); "
+        "print(json.dumps([__version__, getattr(distribution, 'build_commit', lambda: None)()]))"
     )
-    return subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent], text=True).strip()
+    return tuple(json.loads(subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent])))
 
 
 def number(tag):
@@ -649,7 +653,8 @@ def update_release(args, *, ask=None):
         tag = release(args.to)
         root = install_root()
         launcher = public_launcher(root)
-        base_tag = "dot-bridge-v" + base_version(root, launcher)
+        version, base_commit = base_version(root, launcher)
+        base_tag = "dot-bridge-v" + version
         on_path = path_launcher()
         if not on_path:
             raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
@@ -669,7 +674,7 @@ def update_release(args, *, ask=None):
         if versions.resolve() != root.resolve() / VERSIONS:
             raise ValueError(f"Refusing linked version directory {versions}")
         active = selected(versions)
-        target = None if tag == base_tag else tag
+        target = None if tag == base_tag and not base_commit else tag
         folder = versions / tag
         uv = find_uv()
         command = [

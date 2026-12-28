@@ -9,6 +9,7 @@ import pytest
 
 from dot_bridge import updater, upgrade_install
 from dot_bridge.release_layout import VERSIONS, selected
+from dot_bridge.updater import base_version as real_base_version
 
 
 @pytest.fixture
@@ -105,7 +106,7 @@ def update(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(updater, "install_root", lambda: root)
     monkeypatch.setattr(updater, "public_launcher", lambda _: launcher)
-    monkeypatch.setattr(updater, "base_version", lambda *_: updater.__version__)
+    monkeypatch.setattr(updater, "base_version", lambda *_: (updater.__version__, None))
     monkeypatch.setattr(updater, "release", lambda _: tag)
     monkeypatch.setattr(updater, "release_documents", lambda _: {})
     monkeypatch.setattr(updater.shutil, "which", lambda _: str(launcher))
@@ -327,3 +328,20 @@ def test_preview_explains_each_gateway(update, monkeypatch, changes, words):
     monkeypatch.setattr(gateway, "_wired", lambda *_: changes.get("pinned", True))
     message = updater.update_release(args)["gateways"][str(home)]["preview"]
     assert words in message and not (root / VERSIONS).exists()
+
+
+def test_same_number_development_build_pins_the_published_release(update, monkeypatch):
+    """A release tag selects the public release even when a development wheel has its version number."""
+    from dot_bridge import distribution
+
+    args, root, _, _ = update
+    args.to = "dot-bridge-v" + updater.__version__
+    monkeypatch.setattr(updater, "release", lambda pin: pin)
+    monkeypatch.setattr(updater, "base_version", real_base_version)
+    monkeypatch.setattr(updater.sys, "prefix", str(root))
+    monkeypatch.setattr(updater, "verify_tool", lambda *_: None)
+    monkeypatch.setattr(distribution, "build_commit", lambda: "a" * 40)
+    report = updater.update_release(args)
+    assert "error" not in report
+    assert report["install_required"]
+    assert selected(root / VERSIONS) == args.to

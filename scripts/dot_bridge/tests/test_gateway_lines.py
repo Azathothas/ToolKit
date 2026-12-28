@@ -110,7 +110,7 @@ def test_the_update_report_and_doctor_name_it(monkeypatch, tmp_path, capsys):
         release=lambda _: "dot-bridge-v9.0.0",
         install_root=lambda: tmp_path,
         public_launcher=lambda _: launcher,
-        base_version=lambda *_: updater.__version__,
+        base_version=lambda *_: (updater.__version__, None),
         path_launcher=lambda: launcher,
         release_documents=lambda _: {},
         clients=lambda *_, **__: {},
