@@ -215,13 +215,14 @@ def shutdown(process):
 
 
 class TransferError(OSError):
-    """`moved`: file data has arrived, so a lost SSH connection (255) is a break in the middle and no refused login."""
+    """`moved`: file data has arrived, so a lost SSH connection (255) is a break in the middle and no refused login.
+    The code None is an end that still runs. It has refused nothing."""
 
     def __init__(self, reason, codes, moved=False):
         super().__init__(reason)
         self.moved = moved
         cut = all(code is None or code < 0 or code in (0, 75, 255) for code in codes) and any(codes)
-        self.retryable = (75 in codes and all(code in (0, 75) for code in codes)) or (moved and cut)
+        self.retryable = (75 in codes and all(code in (None, 0, 75) for code in codes)) or (moved and cut)
         self.unreached = UNREACHED in codes and not moved
 
 

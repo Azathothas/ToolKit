@@ -297,6 +297,20 @@ def test_the_reason_of_the_source_is_waited_for(folders, monkeypatch):  # noqa: 
     assert not caught.value.retryable
 
 
+def test_a_source_that_still_cleans_up_does_not_make_a_break_permanent(folders):  # noqa: F811
+    """The target was killed before its first word about progress, and the source needs longer than the PC waits."""
+    setup = "import sys,time; b=sys.stdin.buffer; b.read(int(b.readline())); b.readline(); print('{}', flush=True); b.readline(); "
+    commands = [[sys.executable, "-c", setup + end] for end in ("time.sleep(5)", "sys.exit(75)")]
+    ends = [copy.Endpoint("ssh", "/a"), copy.Endpoint("ssh", "/b")]
+    with pytest.raises(copy.TransferError) as caught:
+        copy.transfer(ends, commands, None, {"via": copy.RELAY, "podnet": {}}, 1)
+    assert caught.value.retryable and not caught.value.moved
+    assert (
+        not copy.TransferError("refused", [1, 75]).retryable
+        and not copy.TransferError("no login", [255, None]).retryable
+    )
+
+
 def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
     from dot_bridge import relay_copy as relay
 
