@@ -7875,8 +7875,9 @@ Your new and changed files are saved, also those that Git ignores, settings such
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
 because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
 and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
-If it is a `.log` file, or a running job of the bridge has it open for writing, it does not make the save partial. The job itself
-ends with the machine. For credentials, the name of a link counts and the whole path that it leads to.
+A growing log can allow retirement when the final check verifies that its saved bytes still form the start of the same file.
+A running bridge job may continue writing its output on the same file. The job ends with the machine, and later output can be lost.
+For credentials, the name of a link counts and the whole path that it leads to.
 
 Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
 changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
@@ -7888,8 +7889,10 @@ caches of npm, Cargo and Go. A Git repository inside them is saved if it has a c
 In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
 such as `logs` and `info`.
 
-Hooks of a repository, and settings that can run a program or that Git does not need, are kept as files to read below
-`patches/REPOSITORY/.saved`. The restore does not put them into force.
+Active hooks and additional local settings are kept for inspection below `patches/REPOSITORY/.saved`.
+A successful save can omit personal files inside a working repository's `.git` directory, including edited sample hooks and
+`info/exclude`. It can also omit Git objects that no reference or reflog reaches. If you rely on that data, keep the lease
+until you have copied and verified it separately.
 
 A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
 the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
