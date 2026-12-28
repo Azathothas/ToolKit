@@ -480,3 +480,22 @@ def test_explicit_ssh_url_remains_available():
     empty = SimpleNamespace(records=dict)
     assert endpoint("ssh://other.dbr/input", empty).kind == "ssh"
     assert endpoint("other:/input", empty).kind == "ssh"
+
+
+@pytest.mark.parametrize(("flags", "code"), [(["--json"], 0), (["--raw"], 1)])
+def test_usage_returns_next_command_without_exposing_identifiers(tmp_path, monkeypatch, capsys, flags, code):
+    import json
+    from dot_bridge import cli, runtime_env
+
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
+    for label in ("ordinary", "hidden@example.invalid"):
+        home = tmp_path / label
+        home.mkdir()
+        assert cli.main(["--codex-home", str(home), "usage", *flags]) == code
+        text = capsys.readouterr().out
+        reply = json.loads(text)
+        if label == "ordinary":
+            assert "post-install" in reply["next_command"]
+        else:
+            assert label not in text
+            assert "doctor" in reply["next_command"]

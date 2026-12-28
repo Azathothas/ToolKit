@@ -1359,6 +1359,11 @@ def collect(
             homes.append(CodexHome(prof.name, prof.codex_home))
 
     rollouts: dict[tuple[str, str], list[int]] = {}
+    # An explicit home can inherit an email address as its profile name.
+    homes = [
+        replace(h, profile=f"profile-{client_scope(h.codex_home)[:10]}") if _EMAIL_RE.search(h.profile) else h
+        for h in homes
+    ]
     origins = {home.profile: client_scope(home.codex_home) for home in homes}
     profile_counts = Counter(home.profile for home in homes)
     rollout_profiles = set()
@@ -2063,6 +2068,18 @@ def run_usage(
         for payload in (server.quota_raw, server.daily, *server.attachments.values()):
             _collect_identifiers(payload, forbidden)
 
+    next_command = None
+    if server.missing_login:
+        from .post_install import sign_in_step
+
+        profile = pctx.name
+        next_command = sign_in_step(pctx.codex_home).command
+        try:
+            assert_no_identifiers(f"{profile} {next_command}", forbidden)
+        except BridgeError:
+            # Usage reports must also be shareable when a home path includes an email.
+            profile, next_command = "this profile", "dot_bridge doctor"
+
     if args.raw:
         body: dict[str, Any] = redact_mapping(redact_server_payload(server.quota_raw or {}))
         if server.attachments:
@@ -2082,6 +2099,8 @@ def run_usage(
                 body["workspace_credits"] = workspace_credits("out_of_workspace_credits")
             body["errors"] = server.errors
             body["status"] = "partial"
+        if next_command:
+            body["next_command"] = next_command
         text = json.dumps(body, ensure_ascii=False, indent=2)
         assert_no_identifiers(text, forbidden)
         stream.write(text + "\n")
@@ -2295,15 +2314,13 @@ def run_usage(
             doc["server"] = {k: redact_mapping(redact_server_payload(v)) for k, v in server.attachments.items()}
         if args.server:
             doc["server_daily"] = redact_mapping(redact_server_payload(server.daily)) if server.daily else None
+        if next_command:
+            doc["next_command"] = next_command
         text = json.dumps(doc, ensure_ascii=False, indent=2)
         assert_no_identifiers(text, forbidden)
         stream.write(text + "\n")
         return 0
 
-    if server.missing_login:
-        from .post_install import partial_sign_in
-
-        partial_sign_in(pctx.name, pctx.codex_home, None, as_json=False, stream=stream)
     display = Display(stream, args.no_color or plain)
     style = display.style
     view = getattr(args, "view", None) or "overview"
@@ -2353,6 +2370,8 @@ def run_usage(
             parts.append(json.dumps(redact_mapping(redact_server_payload(payload)), ensure_ascii=False, indent=2))
 
     text = "\n\n".join(parts)
+    if next_command:
+        text = f"Partial result: no sign-in for {profile}\nRun `{next_command}`.\n{text}"
     assert_no_identifiers(text, forbidden)
     stream.write(text + "\n")
     return 0
