@@ -8,7 +8,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 
 import pytest
@@ -22,6 +21,7 @@ from test_machine_review import cut_start, look
 
 from dot_bridge import cli, machine_link, machine_workers, machines
 from dot_bridge.errors import BridgeError
+from dot_bridge.machine_workers import SUBMIT_S as NORMAL_SUBMIT_S
 
 FULL = f"BIG {1 << 20}"  # one answer that fills a whole reply
 
@@ -295,13 +295,28 @@ def quick(monkeypatch):
     monkeypatch.setattr(machines, "prepare", lambda home, name: original(home, name, wait=1))
 
 
-def test_a_start_waits_through_a_short_cut_of_the_tunnel(farm, quick):
+def test_a_start_waits_through_a_short_cut_of_the_tunnel(farm, quick, monkeypatch):
     farm.add("m1")
     farm.up()
     closed = farm.without_tunnel()
-    threading.Timer(4, closed.unlink).start()
+    prepare = machines.prepare
+
+    def prepare_during_cut(home, name):
+        try:
+            return prepare(home, name)
+        except BridgeError as exc:
+            if exc.code == "machine_tunnel_down" and closed.exists():
+                closed.unlink()
+                (farm.supervisor.root / f"wake-{name}").touch()
+                farm.up(name)
+            raise
+
+    monkeypatch.setattr(machines, "prepare", prepare_during_cut)
+    monkeypatch.setattr(machine_workers, "SUBMIT_S", NORMAL_SUBMIT_S)
     row = farm.spawn(prompt=farm.count("w") + "MODEL after the cut")
-    assert row["submission"] == "confirmed" and "after the cut" in farm.one()["text"] and farm.runs("w") == 1
+    assert row["submission"] in {"pending", "confirmed"}
+    assert "after the cut" in farm.one()["text"] and farm.runs("w") == 1
+    assert not closed.exists() and machine_workers._rows(farm.home)[0]["turns"][0]["confirmed"]
 
 
 def test_a_tunnel_that_never_worked_is_refused_soon(farm, quick, monkeypatch):
