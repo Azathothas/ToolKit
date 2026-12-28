@@ -12,10 +12,12 @@ import pytest
 
 from dot_bridge import cli, compute_admission, compute_autostart, compute_calls, compute_draft, compute_fleet
 from dot_bridge import compute_configurations as configurations
+from dot_bridge import compute_fleet_end, compute_fleet_mark
 from dot_bridge import compute_fleet_look as look
-from dot_bridge import compute_group, compute_job, compute_lifecycle, compute_maintenance, compute_unsaved, compute_up
+from dot_bridge import compute_group, compute_job, compute_lifecycle, compute_maintenance, compute_up
 from dot_bridge import work_placement
 from dot_bridge.env_access import Environments
+from dot_bridge.errors import BridgeError
 
 GOOD = {
     "missing": [],
@@ -41,6 +43,7 @@ class Cloud:
         self.now = self.most = self.leases = 0
         self.ended, self.resumed, self.measured, self.checked, self.groups, self.starts = [], [], [], [], [], []
         self.at, self.unsaved, self.setups, self.setup_code = None, set(), [], 0
+        self.silent, self.held, self.looked = set(), {}, []
 
     def step(self, what, name):
         """The place of a Ctrl-C. A program that ended does nothing more, but its threads live on in this test."""
@@ -121,11 +124,17 @@ def cloud(tmp_path, monkeypatch):
         self.ended.append(name)
         return {"state": "released", "reason": "lease_reconciled"}, 0
 
-    def guard(target, handle, *, yes=False, **options):
+    def remains(target, handle, *, skip_copy=False, **options):
         name = manager.record(handle)["compute"]["alias"]
-        if name in self.unsaved and not yes:
-            return {"reason": "unsaved_work", "detail": "12 files outside the outputs"}, 1
-        return None
+        assert skip_copy, "the outputs are not copied, so the look must see them"
+        self.looked.append(name)
+        if name in self.silent:
+            return {"state": "unknown", "why": "it runs but gave no answer in 45 s"}
+        data = [{"path": "/workspace/app", "files": 12, "bytes": 5_000_000}] if name in self.unsaved else []
+        found = {"looked_in": ["/workspace"], "complete": True, "repositories": [], "data": data}
+        held = {"containers": [], "volumes": [], "files": [], "large_files": 0, "missed": [], "jobs": []}
+        held.update(self.held.get(name, {}))
+        return {"state": "found" if data else "empty", "unsaved": found, "holdings": held}
 
     def setup(target, handle, name, script, show=None):
         self.setups.append(manager.record(handle)["compute"]["alias"])
@@ -153,7 +162,8 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(look, "on_machine", on_machine)
     monkeypatch.setattr(compute_calls, "run", run)
     monkeypatch.setattr(compute_lifecycle, "down", down)
-    monkeypatch.setattr(compute_unsaved, "guard", guard)
+    monkeypatch.setattr(compute_fleet_end, "remains", remains)
+    monkeypatch.setattr(compute_fleet, "AGAIN_S", 0.01)
     monkeypatch.setattr(compute_job, "setup", setup)
     monkeypatch.setattr(compute_up, "register", lambda home, say, **options: say("The lease timer is registered."))
     monkeypatch.setattr(compute_autostart, "settle_quietly", lambda home: None)
@@ -393,14 +403,105 @@ def test_one_command_cleans_up_after_a_stop(stopped):
         stopped.up("--continue", out["id"])
 
 
-def test_cancel_leaves_a_machine_with_unsaved_work(cloud):
+LEFT = {
+    "files": {},
+    "a volume": {"volumes": [["pgdata", 10**10]]},
+    "a job": {"jobs": [["job-1", False]]},
+    "a container": {"containers": ["web (nginx)"]},
+    "a large file": {"files": [["/srv/etl.tar", 10**9]], "large_files": 1},
+}
+
+
+@pytest.mark.parametrize("what", LEFT)
+def test_a_spare_machine_with_anything_on_it_is_kept_and_named(cloud, what):
+    cloud.seconds = {"work-3": 9.0}
+    cloud.held = {"work-3": LEFT[what]}
+    cloud.unsaved = {"work-3"} if what == "files" else set()
+    out, code = cloud.up("work", "--count", "2", "--over", "4")
+    assert code == 0 and len(cloud.ended) == 1 and out["kept"] == ["work-3"] and out["not_given_out"] == []
+    assert sorted(cloud.looked) == sorted([*cloud.ended, "work-3"])  # A look before every end.
+    assert cloud.names(tagged=True) == [] and "work-3" in cloud.names()
+    text = compute_fleet.table(out)
+    assert "compute down work-3 shows what is on them" in text and "something is on it" in text
+
+
+def test_a_spare_machine_that_does_not_answer_is_not_ended(cloud):
+    cloud.seconds, cloud.silent = {"work-3": 9.0}, {"work-3"}
+    out, code = cloud.up("work", "--count", "2", "--over", "3")
+    assert code == 0 and not cloud.ended and out["not_given_out"] == ["work-3"]
+    assert "gave no answer in 45 s" in out["machines"][2]["detail"]
+    cloud.silent = set()
+    out, code = cloud.up("--cancel", out["id"])  # Now it answers, and there is nothing on it.
+    assert code == 0 and cloud.ended == ["work-3"] and len(cloud.names()) == 2
+
+
+def test_the_ended_setup_of_the_call_itself_keeps_no_machine(cloud):
+    cloud.held = {f"work-{n}": {"jobs": [["setup", False], ["setup.1", False]]} for n in range(1, 4)}
+    out, code = cloud.up("work", "--count", "2", "--over", "3")
+    assert code == 0 and len(cloud.ended) == 1 and out["kept"] == []
+
+
+def test_cancel_keeps_a_machine_with_unsaved_work(cloud):
     cloud.at = ("check", None)
     out, _ = cloud.up("work", "--count", "2")
     cloud.unsaved = {"work-2"}
     out, code = cloud.up("--cancel", out["id"])
-    assert code == 1 and out["not_given_out"] == ["work-2"] == cloud.names() and out["cancel_argv"][-1] == "--yes"
-    out, code = cloud.up("--cancel", out["id"], "--yes")
-    assert code == 0 and cloud.names() == []
+    assert code == 1 and out["kept"] == ["work-2"] == cloud.names() and out["not_given_out"] == []
+    with pytest.raises(Exception, match="is cancelled"):  # It is an ordinary lease now. Only `compute down` ends it.
+        cloud.up("--cancel", out["id"])
+
+
+def test_a_machine_that_a_user_names_is_kept(cloud):
+    said = []
+    cloud.at = ("check", None)
+    out, _ = cloud.up("work", "--count", "2")
+    compute_fleet_mark.take(cloud.manager, ["work-1.dbr", "work-1", "nobody"], said.append)
+    assert len(said) == 1 and "work-1 was a spare machine" in said[0] and "work-1" not in cloud.names(tagged=True)
+    out, code = cloud.up("--cancel", out["id"])
+    assert code == 0 and cloud.names() == ["work-1"] and out["kept"] == ["work-1"]
+    assert next(one["state"] for one in out["machines"] if one["name"] == "work-1") == "kept"
+
+
+def test_a_machine_whose_end_has_begun_is_not_taken(cloud):
+    handle = cloud.lease("work-1", fleet="work-1228-1")
+    look.change(cloud.manager, handle, lambda member: member.update(fleet_ending=True))
+    with pytest.raises(Exception, match="it ends now"):
+        compute_fleet_mark.take(cloud.manager, ["work-1"])
+    assert cloud.names(tagged=True) == ["work-1"]
+
+
+def test_somebody_who_comes_during_the_look_keeps_the_machine(cloud, monkeypatch):
+    remains = compute_fleet_end.remains
+
+    def then_a_user(manager, handle, **options):
+        found = remains(manager, handle, **options)
+        compute_fleet_mark.take(manager, [handle])
+        return found
+
+    monkeypatch.setattr(compute_fleet_end, "remains", then_a_user)
+    out, code = cloud.up("work", "--count", "2", "--over", "3")
+    assert code == 0 and not cloud.ended and len(cloud.names()) == 3 and len(out["kept"]) == 1
+
+
+def test_a_failed_measurement_is_repeated_and_never_another_processor(cloud, monkeypatch):
+    measure, failed = look.measure, []
+
+    def once(manager, lease):
+        if lease not in failed:
+            failed.append(lease)
+            raise BridgeError("The service does not answer.", code="upstream_unavailable")
+        return measure(manager, lease)
+
+    monkeypatch.setattr(look, "measure", once)
+    out, code = cloud.up("work", "--count", "2", "--over", "2", "--cpu", "9V74")
+    assert code == 0 and len(out["given_out"]) == 2 and len(failed) == 2
+
+
+def test_a_fault_in_the_middle_still_prints_the_list(cloud, monkeypatch):
+    monkeypatch.setattr(compute_fleet.Call, "choose", lambda *a: 1 / 0)
+    out, code = cloud.up("work", "--count", "2", "--over", "2")
+    assert code == 1 and out["state"] == "failed" and out["not_given_out"] == ["work-1", "work-2"] == cloud.names()
+    assert out["continue_argv"] and out["cancel_argv"]
 
 
 def test_a_machine_without_the_mark_is_never_ended(cloud):
@@ -444,11 +545,11 @@ def test_wrong_words_lease_nothing(cloud, argv, words):
 
 def test_the_table_has_one_line_for_each_machine(cloud):
     cloud.seconds = {"work-3": 5.0}
-    out, _ = cloud.up("work", "--count", "2", "--over", "3")
+    out, _ = cloud.up("work", "--count", "3", "--over", "4")
     text = compute_fleet.table(out)
     lines = text.splitlines()
-    assert lines[0].split()[:3] == ["NAME", "STATE", "SPEED"] and "work-3" in lines[3] and "SLOW" in lines[3]
-    assert "2 of 2 machines were given out" in text
+    assert lines[0].split()[:3] == ["NAME", "STATE", "SPEED"] and "work-3" in lines[4] and "SLOW" in lines[4]
+    assert "3 of 3 machines were given out" in text
 
 
 def test_the_start_takes_the_mark_into_the_request(tmp_path, monkeypatch):

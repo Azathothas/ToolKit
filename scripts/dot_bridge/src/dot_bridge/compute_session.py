@@ -1163,6 +1163,11 @@ def proxy(manager, host, route="auto", *, host_plane=False):
         compute_switch.refuse(manager.home)
     with setup_notice("lease authorization"), request_deadline(deadline):
         worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
+        if not bridge_env.get(TICKET_ENV) and row["compute"].get("fleet"):  # ssh or scp of the user, by its name.
+            from .compute_fleet_mark import take
+
+            take(manager, [worker])
+            row = manager.record(worker)
 
     # A ticketed proxy runs under a foreground command which already watches the lease.
     caller_ticket = bridge_env.get(TICKET_ENV)

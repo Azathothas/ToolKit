@@ -10,7 +10,7 @@ import time
 
 from . import compute_fleet_look as fleet_look
 from . import compute_unsaved as unsaved
-from .compute_errors import printable
+from .compute_errors import NO_ACTIVE_RECORD, printable
 from .compute_unsaved import Undecided, plural, size_text
 from .errors import BridgeError, ValidationError
 
@@ -22,7 +22,7 @@ QUICK_S = 15  # For `--yes`: a machine that does not answer delays its end no lo
 # Arguments: the handle, the seconds to look. A file counts if it is newer than the first start of the lease, as in
 # compute_unsaved.LOOK. Docker can need root, and a rootless podman is asked as the user.
 HOLDINGS = r"""
-import json,os,shutil,subprocess,sys,time
+import glob,json,os,shutil,socket,subprocess,sys,time
 until=time.monotonic()+float(sys.argv[2]); home=os.path.realpath(os.path.expanduser("~"))
 since=0.0
 for key in (os.path.join(home,".local/state/dot-bridge-cloud-worker/leases",sys.argv[1],"host"),"/etc/ssh/ssh_host_ed25519_key"):
@@ -34,19 +34,35 @@ def run(*argv):
     done=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,errors="replace",timeout=left)
     if done.returncode: raise OSError(argv[0])
     return done.stdout.splitlines()
+def size(path):
+    for root in ([],["sudo","-n"]):
+        try: return int(run(*root,"du","-sk",path)[-1].split()[0])*1024
+        except (OSError,ValueError,IndexError,TimeoutError,subprocess.TimeoutExpired): pass
+def docker_runs():
+    try:
+        with socket.socket(socket.AF_UNIX) as s: s.settimeout(5); s.connect(sys.argv[3] if len(sys.argv)>3 else "/var/run/docker.sock")
+    except (FileNotFoundError,ConnectionRefusedError): return False
+    except OSError: pass
+    return True
 containers,volumes,files,missed=[],[],[],[]
 for tool in ("docker","podman"):
     if not shutil.which(tool): continue
+    # A program that nobody used yet has nothing. Asking podman would make its folder, and docker answers only if it runs.
+    if tool=="podman" and not os.path.isdir(home+"/.local/share/containers/storage"): continue
+    if tool=="docker" and not docker_runs():
+        for root in ([],["sudo","-n"]):
+            try:
+                volumes+=[[os.path.basename(p)[:120],size(p)] for p in run(*root,"find","/var/lib/docker/volumes","-mindepth","1","-maxdepth","1","-type","d")]
+                break
+            except (OSError,TimeoutError,subprocess.TimeoutExpired): pass
+        continue
     for call in ([tool],["sudo","-n",tool]) if tool=="docker" else ([tool],):
         try:
             containers+=[line[:120] for line in run(*call,"ps","--format","{{.Names}} ({{.Image}})") if line]
             names=run(*call,"volume","ls","-q")
             for line in run(*call,"volume","inspect","--format","{{.Name}}\t{{.Mountpoint}}",*names) if names else ():
-                name,_,path=line.partition("\t"); size=None
-                for root in ([],["sudo","-n"]):
-                    try: size=int(run(*root,"du","-sk",path)[-1].split()[0])*1024; break
-                    except (OSError,ValueError,IndexError,TimeoutError,subprocess.TimeoutExpired): pass
-                volumes.append([name[:120],size])
+                name,_,path=line.partition("\t")
+                volumes.append([name[:120],size(path)])
             break
         except (OSError,TimeoutError,subprocess.TimeoutExpired): pass
     else: missed.append(tool)
@@ -66,19 +82,28 @@ for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
             if info.st_mode&0o170000!=0o100000 or (info.st_dev,info.st_ino) in seen: continue
             seen.add((info.st_dev,info.st_ino)); files.append([path,min(info.st_size,info.st_blocks*512)])
 files.sort(key=lambda f:-f[1])
-out=dict(containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
+jobs=[]
+for path in glob.glob(home+"/.local/state/dot-bridge/jobs/*/job.json"):
+    try: over=os.stat(os.path.join(os.path.dirname(path),"end.json")).st_size>0
+    except OSError: over=False
+    jobs.append([os.path.basename(os.path.dirname(path))[:64],not over])
+out=dict(jobs=sorted(jobs)[:50],containers=containers[:50],volumes=volumes[:50],files=files[:20],large_files=len(files),missed=missed)
 print(json.dumps(json.loads(json.dumps(out,ensure_ascii=False).encode("utf-8","replace"))))
 """
 
 
-def holdings(manager, row):
-    """Containers, volumes and large new files, or a sentence why nobody knows."""
-    argv = ["/usr/bin/python3", "-IB", "-c", HOLDINGS, row["compute"]["generation"], str(HOLDINGS_S - 10)]
+def holdings(manager, row, limit_s=None):
+    """Jobs, containers, volumes and large new files, or a sentence why nobody knows."""
+    most = HOLDINGS_S if limit_s is None else max(1, limit_s)
+    argv = ["/usr/bin/python3", "-IB", "-c", HOLDINGS, row["compute"]["generation"], str(most * 3 / 4)]
     try:
-        reply = fleet_look.on_machine(manager, row, argv, HOLDINGS_S)
+        reply = fleet_look.on_machine(manager, row, argv, most, strict=limit_s is not None)
         if reply.get("exit_code") != 0:
             return None, "the command did not finish"
         found = unsaved.sane(json.loads(reply["stdout"]))
+        found.setdefault("jobs", [])
+        if not all(isinstance(name, str) and isinstance(running, bool) for name, running in found["jobs"]):
+            raise ValueError
         for name, size in (*found["volumes"], *found["files"]):
             if not isinstance(name, str) or not isinstance(size, (int, type(None))):
                 raise ValueError
@@ -93,7 +118,7 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
     """What only exists on one machine: {"state": found, empty, unknown or gone, "unsaved": the look, ...}."""
     from .compute_draft import other_build
 
-    worker, row = None, None
+    worker, row, began = None, None, time.monotonic()
     try:
         from .compute_session import resolve_handle
 
@@ -120,11 +145,52 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
     out = {"state": state, "handle": worker, "unsaved": found}
     if state == "unknown":
         out["why"] = "these parts could not be looked at: " + ", ".join(found.get("unfinished") or ["the rest"])
-    if not quick:
-        out["holdings"], why = holdings(manager, row)
-        if why:
-            out["holdings_unknown"] = why
+    left = QUICK_S - (time.monotonic() - began) if quick else None
+    out["holdings"], why = holdings(manager, row, left)
+    if why:
+        out["holdings_unknown"] = why
     return out
+
+
+def held(seen, *, jobs="running"):
+    """Whatever is on a machine beside the unsaved files, in words. `jobs`: only those that run, or every one but the
+    setup, whose output is on the machine alone."""
+    found = seen.get("holdings") or {}
+    out = [
+        f"{'running ' if running else ''}job {name}"
+        for name, running in found.get("jobs") or ()
+        if (running if jobs == "running" else running or name.partition(".")[0] != "setup")
+    ]
+    out += [f"running container {text}" for text in found.get("containers") or ()]
+    out += [
+        f"volume {name} {'of unknown size' if size is None else size_text(size)}"
+        for name, size in found.get("volumes") or ()
+    ]
+    roots = tuple(root.rstrip("/") + "/" for root in (seen.get("unsaved") or {}).get("looked_in") or ())
+    out += [f"{path} {size_text(size)}" for path, size in found.get("files") or () if not path.startswith(roots)]
+    return out
+
+
+def unknown(seen):
+    """What nobody knows about this machine, as the end of a sentence with `because`, or None."""
+    if seen["state"] == "unknown":
+        return seen["why"]
+    if why := seen.get("holdings_unknown"):
+        return f"its jobs, containers and volumes could not be looked at ({why})"
+    if missed := (seen.get("holdings") or {}).get("missed"):
+        return f"these parts could not be looked at: {', '.join(missed)}"
+    return None
+
+
+def everything(seen, *, jobs="running"):
+    """All that ends with this machine, in words."""
+    found = seen.get("unsaved") if seen["state"] in ("found", "unknown") else None
+    if not found:
+        return held(seen, jobs=jobs)
+    texts = data_text(found) + [unsaved.repository_line(repo) for repo in found["repositories"]]
+    if not texts and (found["data"] or found["repositories"]):
+        texts = ["some empty files"]
+    return texts + held(seen, jobs=jobs)
 
 
 def data_text(found):
@@ -143,16 +209,13 @@ def data_text(found):
 
 def lost_text(seen):
     """One sentence for the end of `compute down`: what was not saved, or that nobody knows."""
-    if seen.get("state") == "unknown":
-        return f"What was not saved is unknown, because {seen['why']}."
-    if seen.get("state") != "found":
+    if not seen.get("state") or seen["state"] == "gone":
         return None
-    found = seen["unsaved"]
-    parts = data_text(found) + [unsaved.repository_line(repo) for repo in found["repositories"]]
-    if not found["complete"]:
-        parts.append("and what could not be looked at")
-    parts = parts or ["some empty files"]
-    return f"NOT saved, and gone with the machine: {'; '.join(parts)}."
+    parts, why = everything(seen), unknown(seen)
+    texts = [f"NOT saved, and gone with the machine: {'; '.join(parts)}."] if parts else []
+    if why:
+        texts.append(f"What {'else ' if parts else ''}was not saved is unknown, because {why}.")
+    return " ".join(texts) or None
 
 
 def git_cell(found):
@@ -174,33 +237,34 @@ COLUMNS = ("NAME", "CONTAINERS", "VOLUMES", "GIT NOT PUSHED", "OUTSIDE THE OUTPU
 def cells(name, seen):
     if seen["state"] == "gone":
         return (name, "gone", "-", "-", "-", "-")
-    found, held = seen.get("unsaved"), seen.get("holdings")
+    found, there = seen.get("unsaved"), seen.get("holdings")
     volumes = "?"
-    if held:
-        size = sum(size or 0 for _, size in held["volumes"])
-        volumes = f"{len(held['volumes'])}, {size_text(size)}" if held["volumes"] else "-"
+    if there:
+        size = sum(size or 0 for _, size in there["volumes"])
+        volumes = f"{len(there['volumes'])}, {size_text(size)}" if there["volumes"] else "-"
     return (
         name,
-        "?" if held is None else str(len(held["containers"])) if held["containers"] else "-",
+        "?" if there is None else str(len(there["containers"])) if there["containers"] else "-",
         volumes,
         "?" if found is None else git_cell(found),
         "?" if found is None else size_text(sum(item["bytes"] for item in found["data"])) if found["data"] else "-",
-        "?" if held is None else str(held["large_files"]) if held["files"] else "-",
+        "?" if there is None else str(there["large_files"]) if there["files"] else "-",
     )
 
 
 def table(machines):
     lines = fleet_look.aligned([COLUMNS, *(cells(name, seen) for name, seen in machines.items())])
     for name, seen in machines.items():
-        found, held, notes = seen.get("unsaved"), seen.get("holdings"), []
-        if seen["state"] == "unknown":
-            notes.append(f"what is unsaved is unknown, because {seen['why']}")
-        if held:
-            notes += [f"runs {text}" for text in held["containers"][:5]]
-            notes += [f"volume {text} {'?' if size is None else size_text(size)}" for text, size in held["volumes"][:5]]
-            notes += [f"{path} {size_text(size)}" for path, size in held["files"][:5]]
-            if held["missed"]:
-                notes.append(f"not looked at: {', '.join(held['missed'])}")
+        found, there, notes = seen.get("unsaved"), seen.get("holdings"), []
+        if why := unknown(seen):
+            notes.append(f"what is unsaved is unknown, because {why}")
+        if there:
+            notes += [f"job {text} runs" for text, running in there.get("jobs") or () if running]
+            notes += [f"runs {text}" for text in there["containers"][:5]]
+            notes += [
+                f"volume {text} {'?' if size is None else size_text(size)}" for text, size in there["volumes"][:5]
+            ]
+            notes += [f"{path} {size_text(size)}" for path, size in there["files"][:5]]
         if found:
             notes += [unsaved.repository_line(repo) for repo in found["repositories"][:5]]
             notes += data_text(found)
@@ -208,14 +272,32 @@ def table(machines):
     return "\n".join(lines)
 
 
-def look_at(manager, names, *, skip_copy=False):
-    done = fleet_look.side_by_side(lambda name: remains(manager, name, skip_copy=skip_copy), names, AT_ONCE)
-    return {
-        name: {"state": "unknown", "why": fleet_look.failure(done[name])["detail"]}
-        if isinstance(done[name], Exception)
-        else done[name]
-        for name in names
-    }
+def handle_of(manager, lease):
+    """The handle behind a name now, or None."""
+    from .compute_session import resolve_handle
+
+    try:
+        return resolve_handle(manager, lease)
+    except BridgeError:
+        return None
+
+
+def look_at(manager, leases, *, skip_copy=False, quick=False):
+    """{name: what is on it} for {name: handle}, side by side. `quick`: one limit of QUICK_S for all of them together."""
+    options = {"quick": True} if quick else {}
+    done = fleet_look.side_by_side(
+        lambda name: remains(manager, leases[name], skip_copy=skip_copy, **options),
+        leases,
+        len(leases) if quick else AT_ONCE,
+        limit_s=QUICK_S if quick else None,
+    )
+    out = {}
+    for name in leases:
+        seen = done.get(name) or {"state": "unknown", "why": f"it gave no answer in {QUICK_S} s"}
+        if isinstance(seen, Exception):
+            seen = {"state": "unknown", "why": fleet_look.failure(seen)["detail"]}
+        out[name] = {**seen, "handle": leases[name]}
+    return out
 
 
 def command(manager, args):
@@ -224,13 +306,37 @@ def command(manager, args):
 
     errors = {}
     names = fleet_look.named(manager, args.leases) or [name for name, _ in running_leases(manager, errors)]
-    machines = look_at(manager, names)
-    code = int(bool(errors) or any(seen["state"] == "unknown" for seen in machines.values()))
+    machines = look_at(manager, {name: handle_of(manager, name) for name in names})
+    code = int(bool(errors) or any(unknown(seen) for seen in machines.values()))
     if args.as_json:
         rows = [{"name": name, **seen} for name, seen in machines.items()]
         return {"schema": "compute-unsaved/1", "machines": rows, "errors": errors}, code
     unread = [f"Could not read {what}: {why}" for what, why in errors.items()]
     return "\n".join([table(machines) if machines else "No running compute lease in this profile.", *unread]), code
+
+
+def named_leases(manager, names, say):
+    """{name: (handle, created)}. One that has ended already is said and left out, so that the same command can be
+    repeated. A command that names no lease at all is a wrong name."""
+    from .compute_session import resolve_handle
+
+    out, missing = {}, None
+    for name in dict.fromkeys(name.removesuffix(".dbr") for name in names):
+        try:
+            handle = resolve_handle(manager, name)
+            row = manager.record(handle)
+        except BridgeError as exc:
+            if exc.code != NO_ACTIVE_RECORD:
+                raise
+            row, missing = None, missing or exc
+        if row is None:
+            say(f"{name} has ended already, or never was.")
+            out[name] = None
+        elif all(handle != found[0] for found in out.values() if found):
+            out[name] = handle, row.get("created")
+    if missing and not any(out.values()):
+        raise missing
+    return out
 
 
 def down_several(manager, args, *, ask, say):
@@ -241,18 +347,17 @@ def down_several(manager, args, *, ask, say):
 
     if args.save is not None or args.include_credentials:
         raise ValidationError("--save takes one lease. Save each one with dot_bridge compute save NAME first.")
-    names = fleet_look.named(manager, [args.handle, *args.more_handles])
-    say(f"Looking for what only exists on {len(names)} machines, for at most {unsaved.ANSWER_S + HOLDINGS_S} s.")
+    named = named_leases(manager, [args.handle, *args.more_handles], say)
+    leases = {name: found for name, found in named.items() if found}
+    most = QUICK_S if args.yes else unsaved.ANSWER_S + HOLDINGS_S
+    say(f"Looking for what only exists on {len(leases)} machines, for at most {most} s{' together' * args.yes}.")
     began = time.monotonic()
-    machines = look_at(manager, names, skip_copy=args.skip_copy)
+    handles = {name: handle for name, (handle, _) in leases.items()}
+    machines = look_at(manager, handles, skip_copy=args.skip_copy, quick=args.yes)
     say(table(machines))
-    doubtful = [
-        name
-        for name, seen in machines.items()
-        if seen["state"] in ("found", "unknown") or (seen.get("holdings") or {}).get("containers")
-    ]
-    rows = [{"name": name, **seen} for name, seen in machines.items()]
-    if doubtful and not args.yes and not (ask and ask(f"Stop {len(names)} machines and lose what the table shows?")):
+    doubtful = [name for name, seen in machines.items() if everything(seen) or unknown(seen)]
+    rows = [{"name": name, **(machines.get(name) or {"state": "gone", "handle": None})} for name in named]
+    if doubtful and not args.yes and not (ask and ask(f"Stop {len(leases)} machines and lose what the table shows?")):
         why = f"Nothing was stopped, because of {', '.join(doubtful)}."
         report = {"schema": "compute-down/1", "state": "refused", "machines": rows}
         report.update(
@@ -264,11 +369,19 @@ def down_several(manager, args, *, ask, say):
     options = {"skip_copy": True} if args.skip_copy else {}
 
     def end(name):
-        tell_before_end(manager, name, say)
-        return down(manager, name, lambda text: None, **options)
+        """Exactly the lease that was looked at. By now another one can have its name."""
+        handle, created = leases[name]
+        row = manager.record(handle)
+        if row is None or row.get("created") != created:
+            return {"state": "released", "reason": NO_ACTIVE_RECORD}, 0
+        tell_before_end(manager, handle, say)
+        return down(manager, handle, lambda text: None, **options)
 
-    done, failed = fleet_look.side_by_side(end, names, ENDS_AT_ONCE), 0
+    done, failed = fleet_look.side_by_side(end, leases, ENDS_AT_ONCE), 0
     for row in rows:
+        if row["name"] not in leases:
+            row["end"] = {"state": "released", "reason": NO_ACTIVE_RECORD}
+            continue
         result = done[row["name"]]
         if isinstance(result, Exception):
             row["end"], code = {"state": "refused", **fleet_look.failure(result)}, 1

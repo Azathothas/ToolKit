@@ -6,8 +6,10 @@ the same time, measures all at the same time, sets up and checks the fastest, an
 
 The list of one call is in D/compute-fleets/ID.json, but the leases themselves say what is true: each one carries the
 ID in its record from its first moment, and giving a machine out takes the ID away in the same write that starts its
-renewals. So whatever ends this program, `--continue ID` goes on and `--cancel ID` ends what was never given out. Only
-a machine that still carries the ID can be ended here."""
+renewals. So whatever ends this program, `--continue ID` goes on and `--cancel ID` ends what was never given out.
+
+Only a machine that still carries the ID can be ended here, and only after a look that found nothing on it. In doubt
+it stays: a machine too many costs a little, and a wrong end costs somebody's work."""
 
 import json
 import math
@@ -26,6 +28,7 @@ from filelock import FileLock, Timeout
 
 from . import compute_fleet_look as look
 from .compute_errors import Outcome, printable
+from .compute_fleet_mark import unmark
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text
 
@@ -33,6 +36,7 @@ MOST = 200
 OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
 STARTS_AT_ONCE = 24
 ENDS_AT_ONCE = 8
+AGAIN_S = 10  # Before a measurement that failed is repeated.
 PAUSES = (20, 60)  # Before a start that met a fault of the moment goes on, on the same machine.
 KEEP_LISTS = 20
 LEAVE = os._exit  # After Ctrl-C the starts still wait for the service. Their records hold what the next command needs.
@@ -251,18 +255,61 @@ def hand_over(manager, fleet, handle):
     look.change(manager, handle, edit)
 
 
+class Kept(BridgeError):
+    """A machine that this call does not end."""
+
+
+# Nobody sets one of these on a machine that is only spare.
+IN_USE = {
+    "keep": "somebody renews it",
+    "shares": "it is shared",
+    "assigned_to": "it is assigned",
+    "group": "it is in a group",
+}
+
+
 def end_one(manager, fleet, handle):
-    """End a machine that this call made and never gave out. Its record is read again right before."""
+    """End a machine that this call made and never gave out, if it is proven that nothing is on it."""
+    from .compute_admission import was_admitted
+    from .compute_fleet_end import everything, remains, unknown
     from .compute_lifecycle import down
 
     row = manager.record(handle)
     if row is None:
         return
-    if (row.get("compute") or {}).get("fleet") != fleet.ident:
+    member = row.get("compute") or {}
+    if member.get("fleet") != fleet.ident:
         raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
+    if row.get("state") == "running":
+        why = next((text for key, text in IN_USE.items() if member.get(key)), None)
+        seen = {"state": "empty"}
+        # Nobody can log in to a guest before its first admission.
+        if why is None and ("guest_options" not in member or was_admitted(row)):
+            seen = remains(manager, handle, skip_copy=True)  # With the outputs: nothing copies them here.
+            why = "; ".join(everything(seen, jobs="all")) or None
+        if why:
+            keep_for_user(manager, fleet, handle, why)
+            raise Kept(f"it is kept, because something is on it: {why}. dot_bridge compute down ends it", code="kept")
+        if doubt := unknown(seen):
+            raise Kept(f"it was not ended, because {doubt}", code="unsaved_unknown")
+
+        def edit(member):
+            if member.get("fleet") != fleet.ident:
+                raise BridgeError("Somebody uses this machine now, so it was not ended.", code="conflict")
+            member["fleet_ending"] = True  # From here on nobody can take it (compute_fleet_mark.take).
+
+        look.change(manager, handle, edit)
     report, code = down(manager, handle, lambda text: None, skip_copy=True)
     if code:
         raise BridgeError(report.get("detail") or "The end is not confirmed yet.", code=report["reason"])
+
+
+def keep_for_user(manager, fleet, handle, why):
+    def edit(member):
+        if member.get("fleet") == fleet.ident:
+            unmark(member, why[:200])
+
+    look.change(manager, handle, edit)
 
 
 # --- the whole call ---------------------------------------------------------------------------------------------------
@@ -324,33 +371,50 @@ class Call:
         if not ready:
             return []
         self.say(f"measuring {len(ready)} machines at the same time, twice each")
-        done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], ready, len(ready))
-        for name, result in done.items():
-            if isinstance(result, Exception):
-                self.why[name] = "not measured: " + ": ".join(look.failure(result).values())
-            else:
-                self.speeds[name] = result
+        failed = self.measure(ready, rows)
+        if failed:
+            self.say(f"measuring {len(failed)} machines again")
+            self.stop.wait(AGAIN_S)
+            failed = self.measure(failed, rows)
+        self.why.update(failed)
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:
-            cpu = (self.speeds.get(name) or {}).get("cpu") or "unknown"
-            if not wanted or any(text in cpu.casefold() for text in wanted):
+            # Without a measurement the last look of the lease timer can have the name, too.
+            stored = (rows[name][1]["compute"].get("machine") or {}).get("cpu_model")
+            cpu = (self.speeds.get(name) or {}).get("cpu") or look.processor(stored)
+            if not wanted or cpu and any(text in cpu.casefold() for text in wanted):
                 fits.append(name)
-            else:
+            elif cpu:
                 self.why[name] = f"its processor is {cpu}"
                 self.no_use.append(name)
+            else:  # Nobody knows, so it is not given out, and that is no reason to end it.
+                self.why[name] = "its processor is not known. " + self.why.get(name, "")
         return sorted(fits, key=self.speed_of)
 
+    def measure(self, names, rows):
+        """{name: why} for those that could not be measured."""
+        done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], names, len(names))
+        self.speeds.update({name: speed for name, speed in done.items() if not isinstance(speed, Exception)})
+        return {
+            name: "not measured: " + ": ".join(look.failure(result).values())
+            for name, result in done.items()
+            if isinstance(result, Exception)
+        }
+
     def choose(self, order, wanted):
-        """Set up and check the fastest. A bad one makes room for the next. Returns the good ones."""
-        rows, good, order = mine(self.manager, self.fleet.ident), [], list(order)
+        """Set up and check the fastest, and take them from `order`. A bad one makes room for the next. Returns the
+        good ones."""
+        rows, good = mine(self.manager, self.fleet.ident), []
 
         def one(name):
+            if name not in mine(self.manager, self.fleet.ident):
+                raise BridgeError("It ended, or somebody took it.", code="conflict")
             return finish(self.manager, self.fleet, name, rows[name][0], self.script, self.note)
 
         while order and len(good) < wanted:
             size = wanted - len(good)
-            batch, order = order[:size], order[size:]
+            batch, order[:size] = order[:size], []
             self.say(f"{'setting up and ' if self.script else ''}checking {len(batch)} machines")
             for name, result in self.side(one, batch, look.AT_ONCE).items():
                 if isinstance(result, Exception):
@@ -364,12 +428,16 @@ class Call:
             self.fleet.save()
             if len(batch) > 1 and all(self.checks.get(name, {}).get("setup_failed") for name in batch):
                 self.say("The setup failed on each of them, so it is not tried on the others.")
-                break
+                order.clear()
         return sorted(good, key=self.speed_of)
 
     def give(self, names):
         """Hand out the good machines, then take them into the group of the user."""
         rows, giving = mine(self.manager, self.fleet.ident), self.fleet.data["giving"]
+        for name in names:
+            if name not in rows:
+                self.why[name] = "it ended, or somebody took it, while the others were checked"
+        names = [name for name in names if name in rows]
         giving.update({name: rows[name][0] for name in names})
         self.fleet.save()  # First the intention, then the record of each lease: `given` needs both.
         for name in names:
@@ -397,21 +465,29 @@ class Call:
         names = [name for name in names if name in rows]
         if not names:
             return
-        self.say(f"ending {len(names)} machines that were not given out")
+        self.say(f"ending {len(names)} machines that were not given out, after a look at each")
         done = self.side(lambda name: end_one(self.manager, self.fleet, rows[name][0]), names, ENDS_AT_ONCE)
         for name, result in done.items():
             self.steps[name] = "end"
-            if result is not None:
+            if isinstance(result, Kept):
+                self.why[name] = str(result)
+            elif result is not None:
                 self.why[name] = f"its end is not confirmed yet: {look.failure(result)['detail']}"
+            if result is not None:
                 self.say(f"{name}: {self.why[name]}")
 
     def run(self):
         data = self.fleet.data
-        wanted = data["count"] - len(given(self.manager, self.fleet))
-        if wanted > 0:
-            self.start_all(wanted)
-            self.give(self.choose(self.candidates(), wanted))
-        enough = len(given(self.manager, self.fleet)) >= data["count"]
+
+        def missing():
+            return data["count"] - len(given(self.manager, self.fleet))
+
+        if missing() > 0:
+            self.start_all(missing())
+            order = self.candidates()
+            while order and (wanted := missing()) > 0:  # One can end between its check and the moment it is given out.
+                self.give(self.choose(order, wanted))
+        enough = missing() <= 0
         # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
         # processor never fits.
         self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
@@ -428,6 +504,8 @@ class Call:
             return "given out" if row else "given out, ended since"
         if row is None:
             return "ended" if name in self.steps or name in self.why else "not leased"
+        if row["compute"].get("fleet") != self.fleet.ident:
+            return "kept"
         if row.get("state") not in ("starting", "running"):
             return "ending"
         return "ready, not given out" if was_admitted(row) else "starting"
@@ -435,13 +513,21 @@ class Call:
     def report(self):
         """The list, from the records of the leases."""
         from .compute_admission import prefix
+        from .compute_session import alias_of
 
         data, records = self.fleet.data, self.manager.records(errors={})
         rows, out = mine(self.manager, self.fleet.ident), given(self.manager, self.fleet)
+        kept = {}  # By a user who named it, or because of what is on it.
+        for handle, row in records.items():
+            was = (row.get("compute") or {}).get("fleet_was") if isinstance(row.get("compute"), dict) else None
+            if isinstance(was, dict) and was.get("list") == self.fleet.ident:
+                kept[alias_of(row["compute"]) or handle] = handle, was.get("why")
         machines = []
         for name in data["names"]:
-            handle = data["giving"].get(name) if name in out else rows.get(name, (None,))[0]
+            handle = data["giving"].get(name) if name in out else (rows.get(name) or kept.get(name) or (None,))[0]
             row = records.get(handle)
+            if name in kept and name not in rows and name not in out:
+                self.why.setdefault(name, f"it is kept: {kept[name][1]}")
             one = {"name": name, "handle": handle, "state": self.state_of(name, row, out)}
             if row and (speed := row["compute"].get("speed")):
                 self.speeds.setdefault(name, speed)
@@ -455,13 +541,14 @@ class Call:
         ratio = look.compare(self.speeds)
         for one in machines:
             if speed := self.speeds.get(one["name"]):
-                one["speed"] = {**speed, "ratio": ratio[one["name"]], "slow": ratio[one["name"]] > look.SLOW}
+                one["speed"] = {**speed, "ratio": ratio[one["name"]], "slow": look.is_slow(ratio[one["name"]])}
         report = {
             "schema": "compute-fleet/1",
             "id": self.fleet.ident,
             "wanted": data["count"],
             "given_out": out,
             "not_given_out": sorted(rows),
+            "kept": sorted(name for name in kept if name not in out),
             "seconds": round(time.monotonic() - self.began),
             "machines": machines,
         }
@@ -487,7 +574,16 @@ def same_words(texts):
     return [f"{', '.join(who)}: {text}" for text, who in names.items()]
 
 
-ORDER = ("given out", "given out, ended since", "ready, not given out", "starting", "ending", "ended", "not leased")
+ORDER = (
+    "given out",
+    "given out, ended since",
+    "kept",
+    "ready, not given out",
+    "starting",
+    "ending",
+    "ended",
+    "not leased",
+)
 
 
 def table(report):
@@ -506,6 +602,11 @@ def table(report):
     lines.append(f"{len(out)} of {report['wanted']} machines were given out, after {minutes:.1f} min.")
     if slow := [m["name"] for m in machines if m["name"] in out and (m.get("speed") or {}).get("slow")]:
         lines.append(f"Slow, and no faster one was left: {', '.join(slow)}.")
+    if kept := report["kept"]:
+        lines.append(
+            f"{len(kept)} machines are ordinary leases now and were not ended: {', '.join(kept)}. "
+            f"dot_bridge compute down {' '.join(kept)} shows what is on them and asks."
+        )
     if left := report["not_given_out"]:
         lines.append(
             f"{len(left)} more leases of this call are there and were not given out: {', '.join(left)}. They end by "
@@ -539,31 +640,17 @@ def interrupted(call, as_json):
 
 
 def cancel(manager, fleet, args, say):
-    """`--cancel ID`: end what was never given out. Somebody can have worked there meanwhile, so look first."""
+    """`--cancel ID`: end what was never given out and has nothing on it."""
     from .compute_autostart import settle_quietly
-    from .compute_unsaved import guard
 
     call = Call(manager, args, fleet, None, say)
-    rows = mine(manager, fleet.ident)
-
-    def one(name):
-        handle = rows[name][0]
-        if refused := guard(manager, handle, yes=args.yes):
-            raise BridgeError(refused[0].get("detail") or refused[0]["reason"], code=refused[0]["reason"])
-        end_one(manager, fleet, handle)
-
-    for name, result in call.side(one, rows, ENDS_AT_ONCE).items():
-        call.steps[name] = "end"
-        if result is not None:
-            call.why[name] = look.failure(result)["detail"]
-    left = mine(manager, fleet.ident)
+    call.end(list(mine(manager, fleet.ident)))
+    left, code = mine(manager, fleet.ident), int(bool(call.why))
     fleet.save(state="open" if left else "cancelled")
     settle_quietly(manager.home)
     report = call.report()
     report.pop("continue_argv", None)
-    if left:
-        report["cancel_argv"].append("--yes")
-    return report, int(bool(left))
+    return report, code
 
 
 def command(manager, args):
@@ -585,6 +672,7 @@ def command(manager, args):
     if args.cancel_fleet:
         fleet = Fleet.read(manager.home, args.cancel_fleet)
         with fleet.alone():
+            fleet = Fleet.read(manager.home, args.cancel_fleet)  # As it is now that nobody else works on it.
             report, code = cancel(manager, fleet, args, say)
         return (report if args.as_json else table(report)), code
     if args.continue_fleet:
@@ -597,13 +685,18 @@ def command(manager, args):
                 raise
             report = {"schema": "compute-fleet/1", "state": "refused", "reason": exc.code, "detail": str(exc)}
             return {**report, "wanted": args.count, "free": free, "given_out": [], "machines": []}, 1
-    script = setup_script(Path(fleet.data["setup"])) if fleet.data["setup"] else None
     with fleet.alone():
+        if args.continue_fleet:
+            fleet = Fleet.read(manager.home, args.continue_fleet)  # As it is now that nobody else works on it.
+        script = setup_script(Path(fleet.data["setup"])) if fleet.data["setup"] else None
         call = Call(manager, args, fleet, script, say)
         try:
             report, code = call.run()
         except KeyboardInterrupt:
             return interrupted(call, args.as_json)
+        except Exception as exc:  # noqa: BLE001 - whatever it was, the machines are there and the user needs the list
+            say(f"This call broke off: {': '.join(look.failure(exc).values())}")
+            report, code = {**call.report(), "state": "failed", **look.failure(exc)}, 1
     return (report if args.as_json else table(report)), code
 
 

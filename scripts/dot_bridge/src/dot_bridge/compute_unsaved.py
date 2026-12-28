@@ -207,6 +207,8 @@ def ask_machine(manager, row, outputs, limit=None):
     while True:
         cause = "no answer"
         options = {"timeout_ms": int(max(1, until - time.monotonic()) * 1000)}
+        if limit is not None:  # Else the service is given 30 seconds more to say that the time is over.
+            options["rpc_timeout"] = options["timeout_ms"] / 1000
         try:
             if "guest_options" in member:
                 from .compute_guest import direct
@@ -373,7 +375,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     worker = row = None
     seen = {} if seen is None else seen  # Takes what was found, for the words after the stop (lost_text).
     try:
-        worker = resolve_handle(manager, lease)
+        worker = seen["handle"] = resolve_handle(manager, lease)
         row = manager.record(worker)
     except BridgeError as exc:
         if exc.code != "invalid_registry":

@@ -42,6 +42,7 @@ from .compute_errors import (
     classify_failure,
     of_the_moment,
 )
+from .compute_fleet_mark import spare
 from .compute_record import clock_text, describe, holder, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
@@ -1182,6 +1183,8 @@ def projection(home, worker, row):
         return out
     out.update(name=alias_of(row["compute"]), condition=compute_machine.condition(row))
     out.update(lease_class="draft", observed_at=utc(time.time()))
+    if ident := spare(row["compute"]):
+        out["spare_of"] = ident  # Made by `compute up --count` and not given out: it ends soon.
     prefix = out["next_argv"][:-1]
     member = row["compute"]
     out["guest_name"] = (member.get("uml_identity") or {}).get("name") if "guest_options" in member else None

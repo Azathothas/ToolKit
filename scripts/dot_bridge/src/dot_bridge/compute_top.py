@@ -12,6 +12,7 @@ import time
 
 from . import compute_machine
 from .compute_draft import other_build
+from .compute_fleet_mark import shown, spare, unmark
 from .compute_lifecycle import expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
 from .compute_session import NEW_DISK_TEXT
@@ -50,6 +51,8 @@ def assign(home, lease, who):
             row["compute"].pop("assigned_to", None)
         else:
             row["compute"]["assigned_to"] = who.strip()
+            if spare(row["compute"]):
+                unmark(row["compute"], "assigned")
         manager._store(worker, row)
         return {"handle": worker, "assigned_to": row["compute"].get("assigned_to")}
 
@@ -210,7 +213,7 @@ def cells(row):
         ends = f"ended {row['expires_at']}"
     return (
         row["name"] or row["handle"],
-        row["state"],
+        row["state"] if row["given_out"] else shown({"fleet": True}, row["state"]),
         row["cpu_type"] or dash,
         compute_machine.speed_text(row["speed_seconds"]),
         work_text(row),
@@ -241,8 +244,6 @@ def table(answer):
         told = [found["text"] for found in row["warnings"]] + compute_machine.shared(row)
         if isinstance(who := row.get("assigned_to"), str) and who.isprintable() and len(who) <= 80:
             told.append(f"Assigned to {who}.")
-        if not row["given_out"]:
-            told.append("Not given out yet. compute up --count still checks it, or was stopped (--continue, --cancel).")
         lines += [f"{row['name'] or row['handle']}: {text}" for text in told]
     return "\n".join([*lines, *(f"Could not read {what}: {code}" for what, code in answer["errors"].items())])
 

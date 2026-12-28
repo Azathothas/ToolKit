@@ -8,6 +8,7 @@ from filelock import FileLock
 
 from . import compute_job, compute_machine, machine_rules, machines
 from .compute_draft import other_build
+from .compute_fleet_mark import spare
 from .compute_session import SUFFIX
 from .errors import BridgeError, ValidationError
 from .machine_workers import running_on, units_on
@@ -65,6 +66,7 @@ def choose(manager, worker, *, light=False, cpu=None):
                     or other_build(row)
                     or compute_machine.condition(row) != "running"
                     or row["compute"].get("quiet_until", 0) > time()
+                    or spare(row["compute"])  # It ends soon.
                     or not has_cpu((row["compute"].get("machine") or {}).get("cpu_model"), cpu)
                 ):
                     return None

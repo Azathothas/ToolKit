@@ -5,6 +5,7 @@ import http.server
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -15,7 +16,8 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_safe_stop import EMPTY, WORK, box  # noqa: F401
 
-from dot_bridge import cli, compute_calls, compute_fleet_end, compute_guest, compute_lifecycle
+from dot_bridge import cli, compute_calls, compute_fleet_end, compute_guest, compute_lifecycle, compute_machine
+from dot_bridge import compute_top
 from dot_bridge import compute_fleet_look as look
 from dot_bridge.errors import BridgeError
 
@@ -100,12 +102,23 @@ def test_the_look_before_the_end_names_containers_volumes_and_large_new_files(tm
         f"*) printf 'pgdata\\t{volume}\\n';; esac\n"
     )
     docker.chmod(0o755)
+    for name, end in (("train", ""), ("setup", '{"exit_code": 0}')):
+        job = home / ".local/state/dot-bridge/jobs" / name
+        job.mkdir(parents=True)
+        (job / "job.json").write_text("{}")
+        (job / "end.json").write_text(end)
     path = f"{bin_}:{os.environ['PATH']}"
-    found = json.loads(program(compute_fleet_end.HOLDINGS, HANDLE, "30", home=home, PATH=path))
+    ask = lambda door: json.loads(program(compute_fleet_end.HOLDINGS, HANDLE, "30", str(door), home=home, PATH=path))  # noqa: E731
+    with socket.socket(socket.AF_UNIX) as door:
+        door.bind(str(tmp_path / "d"))
+        door.listen()
+        found = ask(tmp_path / "d")
+    assert found["jobs"] == [["setup", False], ["train", True]] and found["missed"] == []
     assert "web (nginx)" in found["containers"] and ["pgdata"] == [name for name, _ in found["volumes"]][:1]
     assert found["volumes"][0][1] >= 300_000
     names = [name for name, _ in found["files"]]
     assert str(home / "etl/results.tar") in names and not any(".cache" in name for name in names)
+    assert ask(tmp_path / "nobody")["containers"] == []  # Docker is there and does not run: that is an answer, too.
 
 
 # --- how the answers are read -----------------------------------------------------------------------------------------
@@ -126,11 +139,11 @@ def test_processors_have_short_names():
     assert look.processor("UML") is None and look.processor(None) is None and "\x1b" not in look.processor("a\x1bb")
 
 
-def test_slow_is_a_word_about_the_machines_of_the_same_call():
-    speeds = {"a": {"seconds": 1.0}, "b": {"seconds": 1.1}, "c": {"seconds": 4.0}, "d": None}
-    ratio = look.compare(speeds)
-    assert ratio["c"] > look.SLOW > ratio["b"] and "d" not in ratio and look.compare({"a": None}) == {}
-    assert look.compare({"a": {"seconds": 40.0}}) == {"a": 1.0}
+def test_slow_is_a_word_about_the_machines_of_the_same_call_and_processor():
+    speeds = {n: {"seconds": s, "cpu": "EPYC"} for n, s in (("a", 1.0), ("b", 1.1), ("c", 4.0), ("e", 1.0))}
+    ratio = look.compare({**speeds, "d": None, "x": {"seconds": 40.0, "cpu": None}})
+    assert look.is_slow(ratio["c"]) and not look.is_slow(ratio["b"]) and "d" not in ratio and ratio["x"] is None
+    assert look.compare({"a": None}) == {} and look.compare({"a": speeds["a"]}) == {"a": None}
 
 
 @pytest.mark.parametrize(
@@ -183,9 +196,9 @@ def test_measure_keeps_the_speed_in_the_record(ask, capsys):
     ask.reply = {"exit_code": 0, "stdout": json.dumps(found)}
     assert ask.run("measure", "dev") == 0
     speed = ask.m.record(HANDLE)["compute"]["speed"]
-    assert (speed["seconds"], speed["boot"], speed["cpu"]) == (0.75, "b1", "AMD EPYC 9V74 80-Core")
+    assert (speed["seconds"], speed["boot"], speed["cpu"]) == (0.7, "b1", "AMD EPYC 9V74 80-Core")
     text = capsys.readouterr().out
-    assert "0.75 s x1.0" in text and "900 MB/s" in text
+    assert "0.70 s" in text and "x1.0 " not in text.splitlines()[1] and "900 MB/s" in text
     ask.reply = {"exit_code": 1, "stdout": ""}
     assert ask.run("measure", "dev", "--json") == 1
     assert json.loads(capsys.readouterr().out)["machines"][0]["reason"] == "env_command_failed"
@@ -240,7 +253,9 @@ def test_a_new_disk_that_the_timer_found_needs_no_login(ask, monkeypatch, capsys
     assert compute_fleet_end.remains(ask.m, "dev")["state"] == "gone" and not ask.asked
 
 
+NOTHING = {"containers": [], "volumes": [], "files": [], "large_files": 0, "missed": [], "jobs": []}
 HELD = {
+    "jobs": [],
     "containers": ["web (nginx)"],
     "volumes": [["pgdata", 2_000_000]],
     "files": [["/home/agent/etl.tar", 4_900_000_000]],
@@ -275,7 +290,7 @@ def test_down_says_at_the_end_what_was_not_saved(ask, capsys):
         **EMPTY,
         "data": [dict(path="/user/etl", files=12, bytes=80_000_000), dict(path="/user/n", files=1, bytes=10_000_000)],
     }
-    ask.reply = {"exit_code": 0, "stdout": json.dumps(home)}
+    ask.m.service.execute.side_effect = answers(NOTHING, home)
     assert ask.main("--yes") == 0 and ask.stopped
     out, err = capsys.readouterr()
     words = "NOT saved, and gone with the machine: 90.0 MB in /user (13 files, largest: etl 80.0 MB, n 10.0 MB)."
@@ -292,49 +307,169 @@ def test_down_says_after_a_yes_at_the_terminal_what_was_lost(ask, monkeypatch, c
 
 
 def test_down_with_nothing_left_says_nothing(ask, capsys):
-    ask.reply = {"exit_code": 0, "stdout": json.dumps(EMPTY)}
+    ask.m.service.execute.side_effect = answers(NOTHING, EMPTY)
     assert ask.main("--yes") == 0 and "not_saved" not in json.loads(capsys.readouterr().out)
+
+
+OTHER = "env-" + "b" * 32
 
 
 @pytest.fixture
 def two(ask, monkeypatch):
-    """Two machines. The ends are counted by the stand-in of `box`."""
-    monkeypatch.setattr(compute_fleet_end.fleet_look, "named", lambda manager, names: list(names))
-    ask.left = {"dev": {"state": "empty"}, "web": {"state": "empty"}}
-    monkeypatch.setattr(compute_fleet_end, "remains", lambda manager, name, **options: dict(ask.left[name]))
+    """Two leases, `dev` and `web`. The ends are counted by the stand-in of `box`."""
+    row = json.loads(json.dumps(ask.m.record(HANDLE)))
+    row["compute"].update(generation=OTHER, alias="web")
+    ask.m._store(OTHER, row)
+    nothing = {"state": "empty", "unsaved": EMPTY, "holdings": NOTHING}
+    ask.left, ask.quick = {HANDLE: nothing, OTHER: nothing}, []
+
+    def remains(manager, handle, *, skip_copy=False, quick=False):
+        ask.quick.append(quick)
+        found = ask.left[handle]
+        return found() if callable(found) else dict(found)
+
+    monkeypatch.setattr(compute_fleet_end, "remains", remains)
     monkeypatch.setattr("dot_bridge.compute_share.tell_before_end", lambda *a: None)
     return ask
 
 
 def test_down_of_several_asks_once_and_ends_none_without_an_answer(two, capsys):
-    two.left["web"] = {"state": "found", "unsaved": WORK, "holdings": HELD}
-    assert two.run("down", "dev", "web") == 1 and not two.stopped
+    two.left[OTHER] = {"state": "found", "unsaved": WORK, "holdings": HELD}
+    assert two.run("down", "dev", "web") == 1 and not two.stopped and not any(two.quick)
     out, err = capsys.readouterr()
     report = json.loads(out)
     assert report["reason"] == "unsaved_work" and "because of web" in report["detail"] and "etl.tar" in err
-    assert two.run("down", "dev", "web", "--yes") == 0 and sorted(name for name, _ in two.stopped) == ["dev", "web"]
+    assert two.run("down", "dev", "web", "--yes") == 0 and sorted(handle for handle, _ in two.stopped) == [
+        HANDLE,
+        OTHER,
+    ]
     out, err = capsys.readouterr()
     rows = {row["name"]: row for row in json.loads(out)["machines"]}
     assert "NOT saved" in rows["web"]["not_saved"] and "not_saved" not in rows["dev"] and "2 of 2 machines ended" in err
+    assert "volume pgdata 2.0 MB" in rows["web"]["not_saved"] and "for at most 15 s together" in err
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"volumes": [["pgdata", None]]},
+        {"files": [["/srv/etl.tar", 10**9]], "large_files": 1},
+        {"jobs": [["train", True]]},
+        {"missed": ["docker"]},
+        None,
+    ],
+    ids=["volume", "large file", "running job", "docker silent", "no look"],
+)
+def test_down_of_several_asks_about_all_that_it_shows(two, held):
+    two.left[OTHER] = {"state": "empty", "unsaved": EMPTY, "holdings": held and {**NOTHING, **held}}
+    if held is None:
+        two.left[OTHER]["holdings_unknown"] = "env_command_failed"
+    assert two.run("down", "dev", "web") == 1 and not two.stopped
 
 
 def test_down_of_several_needs_no_question_when_nothing_is_left(two):
+    two.left[HANDLE] = {**two.left[HANDLE], "holdings": {**NOTHING, "jobs": [["done", False]]}}
     assert two.run("down", "dev", "web", "--skip-copy") == 0
-    assert sorted(two.stopped) == [("dev", {"skip_copy": True}), ("web", {"skip_copy": True})]
+    assert sorted(two.stopped) == [(HANDLE, {"skip_copy": True}), (OTHER, {"skip_copy": True})]
 
 
 def test_one_end_that_fails_hides_no_other(two, monkeypatch, capsys):
     done = compute_lifecycle.down
 
-    def down(manager, name, progress, **options):
-        if name == "dev":
+    def down(manager, handle, progress, **options):
+        if handle == HANDLE:
             raise BridgeError("The service does not answer.", code="upstream_unavailable")
-        return done(manager, name, progress, **options)
+        return done(manager, handle, progress, **options)
 
     monkeypatch.setattr(compute_lifecycle, "down", down)
-    assert two.run("down", "dev", "web") == 1 and [name for name, _ in two.stopped] == ["web"]
+    assert two.run("down", "dev", "web") == 1 and [handle for handle, _ in two.stopped] == [OTHER]
     ends = {row["name"]: row["end"] for row in json.loads(capsys.readouterr().out)["machines"]}
     assert ends["dev"]["reason"] == "upstream_unavailable" and ends["web"]["state"] == "released"
+
+
+def test_down_of_several_says_what_has_ended_already_and_goes_on(two, capsys):
+    two.m._store(HANDLE, None)
+    assert two.run("down", "dev", "web") == 0 and [handle for handle, _ in two.stopped] == [OTHER]
+    out, err = capsys.readouterr()
+    assert "dev has ended already" in err and "2 of 2 machines ended" in err
+    two.m._store(OTHER, None)
+    assert two.run("down", "dev", "web") == 1  # None of the names is a lease: that is a wrong command.
+
+
+def test_yes_waits_15_seconds_for_all_together(two, monkeypatch, capsys):
+    monkeypatch.setattr(compute_fleet_end, "QUICK_S", 0.3)
+    silent = threading.Event()
+    two.left = {HANDLE: lambda: silent.wait(20) or {}, OTHER: lambda: silent.wait(20) or {}}
+    began = time.monotonic()
+    assert two.run("down", "dev", "web", "--yes") == 0 and len(two.stopped) == 2 and time.monotonic() - began < 5
+    silent.set()
+    assert capsys.readouterr().err.count("was not saved is unknown, because it gave no answer") == 2
+
+
+def test_down_of_one_ends_the_lease_that_it_asked_about(ask, monkeypatch):
+    """The name can belong to another lease when the user answers."""
+
+    class Keyboard(io.StringIO):
+        def isatty(self):
+            return True
+
+        def readline(self):
+            row = json.loads(json.dumps(ask.m.record(HANDLE)))
+            ask.change(alias="old")
+            row["compute"].update(generation=OTHER, alias="dev")
+            ask.m._store(OTHER, row)
+            return "y\n"
+
+    monkeypatch.setattr(sys, "stdin", Keyboard())
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    assert ask.main() == 0 and [handle for handle, _ in ask.stopped] == [HANDLE]
+
+
+# --- a spare machine of `compute up --count` ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("ssh", "dev", "--", "id"),
+        ("job", "start", "dev", "--", "id"),
+        ("copy", "./x", "dev:/workspace/x"),
+        ("keep", "dev"),
+    ],
+    ids=lambda argv: argv[0],
+)
+def test_a_spare_machine_that_a_command_names_is_kept(ask, monkeypatch, capsys, argv):
+    ask.change(fleet="work-1")
+    for where, name in (
+        ("compute_admission", "connect"),
+        ("compute_job", "command"),
+        ("compute_copy", "command"),
+        ("compute_lifecycle", "keep"),
+    ):
+        monkeypatch.setattr(f"dot_bridge.{where}.{name}", lambda *a, **k: (None, 0))
+    assert ask.run(*argv) == 0
+    member = ask.m.record(HANDLE)["compute"]
+    assert "fleet" not in member and member["fleet_was"]["list"] == "work-1"
+    assert "You use it, so it is kept" in capsys.readouterr().err
+
+
+def test_a_look_at_a_spare_machine_does_not_keep_it(ask):
+    ask.change(fleet="work-1")
+    for argv in (("check", "dev"), ("unsaved", "dev"), ("job", "list", "dev")):
+        ask.run(*argv)
+    assert ask.m.record(HANDLE)["compute"]["fleet"] == "work-1"
+
+
+def test_list_and_top_say_what_a_spare_machine_is(ask, monkeypatch):
+    ask.change(fleet="work-1", admission="admitted", grant=time.time() + 9000)
+    row = ask.m.record(HANDLE)
+    lease = compute_lifecycle.projection(ask.m.home, HANDLE, row)
+    assert lease["spare_of"] == "work-1"
+    assert (
+        compute_machine.lease_row({"name": HANDLE, "state": "running", "compute": lease})[1] == "spare, will be ended"
+    )
+    one = compute_top.machine(ask.m.home, "p", HANDLE, row, time.time())
+    assert compute_top.cells(one)[1] == "spare, will be ended"
 
 
 def test_side_by_side_keeps_every_result_and_its_limit():

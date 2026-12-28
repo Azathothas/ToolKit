@@ -752,9 +752,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--cancel",
         dest="cancel_fleet",
         metavar="LIST",
-        help="End the machines of an unfinished --count that were not given out. One with unsaved work stays.",
+        help="End the machines of an unfinished --count that were not given out. One with anything on it stays and "
+        "is named.",
     )
-    up.add_argument("--yes", action="store_true", help="With --cancel: end also those with unsaved work.")
     up.add_argument(
         "--no-autostart",
         action="store_true",
@@ -1019,8 +1019,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.add_argument(
                 "--yes",
                 action="store_true",
-                help="Stop it without a question. A look of at most 15 seconds still says at the end what was not "
-                "saved.",
+                help="Stop without a question. One look of at most 15 seconds, for all named leases together, still "
+                "says at the end what was not saved.",
             )
             action.add_argument(
                 "--skip-copy",
@@ -3104,6 +3104,28 @@ def _sign_in_line(home: Path) -> str | None:
     return str(SignInRevoked(home, mark["code"])) if mark else None
 
 
+def _used_leases(args, manager):
+    """The leases that this command names to use them. A look, such as status, check or job log, is no use."""
+    action = args.compute_action
+    if action in ("ssh", "attach", "keep", "extend", "quiet", "grow", "save", "checkpoint"):
+        return [args.handle, *(getattr(args, "more_handles", None) or ())]
+    if action == "guest" and args.guest_action not in ("status", "ident"):
+        return [args.handle]
+    if action == "share" or action == "group" and args.join:
+        return args.leases
+    if action == "job" and args.job_action == "start":
+        return [args.lease] if args.lease else []
+    if action == "copy":
+        from .compute_copy import endpoint
+
+        try:
+            ends = [endpoint(place, manager) for place in (args.source, args.destination, *(args.copy_to or ()))]
+        except (ValueError, OSError):
+            return []  # The copy itself says what is wrong.
+        return [end.host for end in ends if end.kind == "lease"]
+    return []
+
+
 @contextmanager
 def _sign_in_note(home: Path):
     """A report that goes on without the service says once, on stderr, that the sign-in was revoked."""
@@ -4114,6 +4136,10 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
+                if used := _used_leases(args, manager):
+                    from .compute_fleet_mark import take
+
+                    take(manager, used, lambda text: print(f"dot_bridge compute: {text}", file=sys.stderr, flush=True))
                 if args.compute_action == "up":
                     from .compute_up import command as up_command
 
@@ -4178,7 +4204,7 @@ def main(argv: list[str] | None = None) -> int:
                     report, code = down_several(manager, args, ask=terminal_question(), say=say)
                     settle_quietly(manager.home)
                 elif args.compute_action == "down":
-                    from .compute_fleet_end import lost_text, remains
+                    from .compute_fleet_end import handle_of, look_at, lost_text
                     from .compute_lifecycle import down
                     from .compute_unsaved import guard, terminal_question
 
@@ -4211,11 +4237,15 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         if args.include_credentials:
                             raise ValidationError("--include-credentials requires --save.")
-                        seen, ask = {}, terminal_question()
+                        # The question can stand for an hour. Only the lease that it was about ends, never another
+                        # one that has the name by then.
+                        seen, ask, worker = {}, terminal_question(), handle_of(manager, args.handle)
                         refused = guard(manager, args.handle, yes=args.yes, ask=ask, say=say, seen=seen, **options)
-                        if args.yes:
-                            seen = remains(manager, args.handle, skip_copy=args.skip_copy, quick=True)
-                        report, code = refused or down(manager, args.handle, say, **options)
+                        worker = seen.get("handle") or worker
+                        if args.yes and worker:
+                            seen = look_at(manager, {args.handle: worker}, skip_copy=args.skip_copy, quick=True)
+                            seen = seen[args.handle]
+                        report, code = refused or down(manager, worker or args.handle, say, **options)
                         if not code and (text := lost_text(seen)):
                             report["not_saved"] = text
                             say(text)

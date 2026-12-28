@@ -17,7 +17,8 @@ from .errors import BridgeError, ValidationError
 
 AT_ONCE = 16  # Logins side by side from one PC.
 SPEED_S = 120
-SLOW = 1.5  # Times the middle of the machines of the same call.
+SLOW = 1.5  # Times the middle of the machines of the same call and of the same processor.
+SLOW_FROM = 4  # Fewer of one processor have no middle that says anything.
 CHECK_MS = 90_000
 DISK_FREE = 5 * 10**9
 MEMORY_FREE = 10**9
@@ -110,9 +111,10 @@ print(json.dumps(out))
 """
 
 
-def side_by_side(call, items, at_once, *, stop=None, tick=None, tick_s=60):
+def side_by_side(call, items, at_once, *, stop=None, tick=None, tick_s=60, limit_s=None):
     """{item: result of call(item), or its exception}. Ctrl-C comes through at once, also on Windows, and starts no
-    further item: the threads are no reason for the program to stay, so what they do must survive its end."""
+    further item: the threads are no reason for the program to stay, so what they do must survive its end.
+    `limit_s`: one limit for all together. What has no answer by then is not in the results."""
     results, todo, stop = {}, deque(items), stop or threading.Event()
 
     def run():
@@ -129,12 +131,15 @@ def side_by_side(call, items, at_once, *, stop=None, tick=None, tick_s=60):
     threads = [
         threading.Thread(target=copy_context().run, args=(run,), daemon=True) for _ in range(min(at_once, len(todo)))
     ]
-    said = time.monotonic()
+    said = began = time.monotonic()
     try:
         for thread in threads:
             thread.start()
         while left := [thread for thread in threads if thread.is_alive()]:
-            left[0].join(0.2)
+            if limit_s is not None and time.monotonic() - began >= limit_s:
+                stop.set()
+                return dict(results)
+            left[0].join(0.2 if limit_s is None else 0.05)
             if tick and time.monotonic() - said >= tick_s:
                 said = time.monotonic()
                 tick(results)
@@ -144,9 +149,10 @@ def side_by_side(call, items, at_once, *, stop=None, tick=None, tick_s=60):
     return results
 
 
-def on_machine(manager, row, argv, limit_s):
-    """One command as the user of the machine, over the channel of the service: no login, no process on this PC."""
-    options = {"timeout_ms": int(limit_s * 1000)}
+def on_machine(manager, row, argv, limit_s, *, strict=False):
+    """One command as the user of the machine, over the channel of the service: no login, no process on this PC.
+    `strict`: the service gets no more time than the command."""
+    options = {"timeout_ms": int(limit_s * 1000), **({"rpc_timeout": limit_s} if strict else {})}
     if "guest_options" in row["compute"]:
         from .compute_guest import direct
 
@@ -195,7 +201,7 @@ def read_speed(text):
     if len(rounds) != 2 or not all(0 < value < SPEED_S for value in rounds) or not 0 < int(seen["cpus"]) < 10_000:
         raise ValueError("senseless speed")
     return {
-        "seconds": round(sum(rounds) / 2, 2),
+        "seconds": round(min(rounds), 2),  # A neighbour that was busy for a moment makes one round longer.
         "rounds": rounds,
         "cpus": int(seen["cpus"]),
         "cpu": processor(seen.get("cpu")),
@@ -245,10 +251,22 @@ def container_cpu(manager, row):
 
 
 def compare(speeds):
-    """{name: how many times slower than the middle of all}, for names with a speed."""
-    known = {name: speed["seconds"] for name, speed in speeds.items() if speed}
-    middle = statistics.median(known.values()) if known else None
-    return {name: round(seconds / middle, 2) for name, seconds in known.items()}
+    """{name: how many times slower than the middle of its kind}, for names with a speed. None without a middle: two
+    processors differ by half although both machines are good, and of two or three machines nobody knows the slow one."""
+    kinds = {}
+    for speed in speeds.values():
+        if speed:
+            kinds.setdefault(speed.get("cpu"), []).append(speed["seconds"])
+    middle = {cpu: statistics.median(all_) for cpu, all_ in kinds.items() if cpu and len(all_) >= SLOW_FROM}
+    return {
+        name: round(speed["seconds"] / middle[speed["cpu"]], 2) if speed.get("cpu") in middle else None
+        for name, speed in speeds.items()
+        if speed
+    }
+
+
+def is_slow(ratio):
+    return ratio is not None and ratio > SLOW
 
 
 def failure(exc):
@@ -266,7 +284,7 @@ def speed_cells(speed, ratio):
     if not speed:
         return ("-", "-", "-", "-")
     return (
-        f"{speed['seconds']:.2f} s" + ("" if ratio is None else f" x{ratio:.1f}" + (" SLOW" if ratio > SLOW else "")),
+        f"{speed['seconds']:.2f} s" + ("" if ratio is None else f" x{ratio:.1f}" + (" SLOW" if is_slow(ratio) else "")),
         speed["cpu"] or "unknown",
         str(speed["cpus"]),
         "-" if speed["disk_mb_s"] is None else f"{speed['disk_mb_s']} MB/s",
@@ -275,8 +293,8 @@ def speed_cells(speed, ratio):
 
 SPEED_COLUMNS = ("SPEED", "PROCESSOR", "CPUS", "DISK WRITE")
 SPEED_NOTE = (
-    "SPEED is the time for the same work on all processors, so less is better. x1.0 is the middle of these machines. "
-    f"SLOW is more than x{SLOW}."
+    "SPEED is the time for the same work on all processors, so less is better. With at least four machines of one "
+    f"processor, x1.0 is their middle, and SLOW is more than x{SLOW}."
 )
 
 
@@ -301,7 +319,7 @@ def measure_command(manager, args):
             rows.append({"name": name, **failure(done[name])})
         else:
             rows.append({"name": name, "handle": done[name][0], **speed, "ratio": ratio[name]})
-            rows[-1]["slow"] = ratio[name] > SLOW
+            rows[-1]["slow"] = is_slow(ratio[name])
     report = {"schema": "compute-measure/1", "machines": rows}
     code = int(any("reason" in row for row in rows))
     return (report if args.as_json else measure_table(report)), code
@@ -315,6 +333,8 @@ def measure_table(report):
             notes.append(f"{one['name']}: not measured: {one['reason']}: {one['detail']}")
         elif one["load"] > one["cpus"] / 2:
             notes.append(f"{one['name']}: it was busy (load {one['load']:.1f}), so its speed can be too low.")
+        elif max(one["rounds"]) > SLOW * min(one["rounds"]):
+            notes.append(f"{one['name']}: uneven, {' and '.join(f'{value:.2f} s' for value in one['rounds'])}.")
     return "\n".join([*aligned(rows), *notes])
 
 

@@ -319,7 +319,9 @@ def down(manager, lease, progress, *, yes=False):
     """`compute down LEASE [--yes]`: work that only exists on the machine refuses the stop without `yes`."""
     from .compute_unsaved import guard
 
-    return guard(manager, lease, yes=yes, say=progress) or compute_lifecycle.down(manager, lease, progress)
+    seen = {}  # The look takes up to a minute. Only the lease that it was about ends.
+    refused = guard(manager, lease, yes=yes, say=progress, seen=seen)
+    return refused or compute_lifecycle.down(manager, seen.get("handle") or lease, progress)
 
 
 def extend(manager, lease, ttl):

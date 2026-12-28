@@ -132,7 +132,7 @@ def test_a_file_that_claims_to_be_huge_is_still_a_file(box, capsys):
 
 def test_yes_stops_without_a_question(box, capsys):
     assert box.main("--yes") == 0
-    assert box.stopped == [("dev", {})] and len(box.asked) == 1
+    assert box.stopped == [(HANDLE, {})] and len(box.asked) == 2
     assert "[y/N]" not in capsys.readouterr().err  # What it says of the files: test_compute_fleet_look.
 
 
@@ -310,7 +310,7 @@ def test_skip_copy_names_the_outputs_that_it_leaves_behind(box, capsys):
     assert "compute save dev --include-outputs" in err
     assert "4 files that --skip-copy leaves behind" in json.loads(out)["detail"]
     assert "/workspace/outputs: 4 files, 2.0 kB, not copied because of --skip-copy" in err
-    assert box.main("--skip-copy", "--yes") == 0 and box.stopped == [("dev", {"skip_copy": True})]
+    assert box.main("--skip-copy", "--yes") == 0 and box.stopped == [(HANDLE, {"skip_copy": True})]
 
 
 def test_env_stop_asks_by_the_same_rule(box, monkeypatch, capsys):

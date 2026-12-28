@@ -545,11 +545,16 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     """The compute_* tools. Each calls the same compute_calls entry point as its CLI command."""
     write = {**destructive, "destructiveHint": False}
 
-    def target(args, ctx, field="lease"):
-        """The lease manager, and the name the action receives (checked and canonical over HTTP)."""
+    def target(args, ctx, field="lease", *, use=False):
+        """The lease manager, and the name the action receives (checked and canonical over HTTP). `use`: work goes to
+        this machine, so a spare one of `compute up --count` is kept from now on."""
         http_owner(dispatcher, ctx)
         m = environments(dispatcher, ctx)
         lease = _authorize(dispatcher, ctx, m, args[field]) if args.get(field) else args.get(field)
+        if use and lease:
+            from .compute_fleet_mark import take
+
+            take(m, [lease])
         return m, lease
 
     def draft_hint(handler, env_tool):
@@ -660,7 +665,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_status", args, ctx, report, code, lease)
 
     def h_exec(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=True)
         report, code = compute_calls.run(
             m,
             lease,
@@ -672,13 +677,13 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_exec", args, ctx, report, code, lease)
 
     def h_job(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=args.get("action") == "start")
         picked = {k: args[k] for k in ("argv", "name", "since", "timeout_s", "id") if k in args}
         report, code = compute_job.tool(m, lease, args["action"], directory=args.get("cwd"), **picked)
         return finish("compute_job", args, ctx, report, code, lease)
 
     def h_push(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=True)
         local = _local(dispatcher, "compute_push", args["local"])
         report, code = compute_calls.push(
             m, lease, local, args["remote"], route=args.get("route", "auto"), timeout_ms=args.get("timeout_ms")
@@ -686,7 +691,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_push", args, ctx, report, code, lease)
 
     def h_pull(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=True)
         local = _local(dispatcher, "compute_pull", args["local"], create=True)
         report, code = compute_calls.pull(
             m,
@@ -700,7 +705,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_pull", args, ctx, report, code, lease)
 
     def h_extend(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=True)
         if sum(bool(args.get(name)) for name in ("ttl", "keep", "disk")) != 1:
             raise ValidationError("compute_extend needs one of ttl, keep and disk.")
         if args.get("disk"):
@@ -712,7 +717,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         return finish("compute_extend", args, ctx, report, code, lease)
 
     def h_checkpoint(args, ctx):
-        m, lease = target(args, ctx)
+        m, lease = target(args, ctx, use=True)
         report, code = compute_calls.checkpoint(m, lease)
         return finish("compute_checkpoint", args, ctx, report, code, lease)
 

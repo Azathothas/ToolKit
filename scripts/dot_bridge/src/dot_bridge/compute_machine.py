@@ -10,6 +10,7 @@ import time
 
 from .compute_draft import grant_ended, reply_lost
 from .compute_errors import printable
+from .compute_fleet_mark import STATE
 from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 
 OBSERVE_S = 240
@@ -613,7 +614,9 @@ def lease_row(row):
         ends = "kept until " + lease["kept_until"].removeprefix("until ")
     return (
         lease.get("name") or row["name"],
-        lease.get("condition") or row["state"],
+        STATE
+        if lease.get("spare_of") and lease.get("condition") == "running"
+        else lease.get("condition") or row["state"],
         seen.get("size") or dash,
         seen.get("cpu_type") or dash,
         speed_text(seen.get("speed_seconds")),

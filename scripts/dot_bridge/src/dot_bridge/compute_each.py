@@ -12,7 +12,7 @@ from .env_access import Environments
 
 
 def each(context, args):
-    errors, work = {}, []
+    errors, work, spare = {}, [], []
     homes = {context.codex_home: context.name}
     if not args.this_profile:
         for profile in context.discovered:
@@ -20,7 +20,9 @@ def each(context, args):
     for place, profile in homes.items():
         rows, unread = compute_top.profile_machines(place, profile, time.time())
         errors.update(unread)
-        work.extend((place, profile, row) for row in rows)
+        # A spare machine of `compute up --count` ends soon, so nothing goes there that nobody asked for by name.
+        spare.extend(row["name"] for row in rows if not row["given_out"])
+        work.extend((place, profile, row) for row in rows if row["given_out"])
 
     def run(item):
         place, profile, row = item
@@ -46,4 +48,7 @@ def each(context, args):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(run, work))
-    return {"machines": results, "errors": errors}, int(bool(errors) or any(r.get("exit_code") != 0 for r in results))
+    left_out = {"left_out_spare": spare} if spare else {}
+    return {"machines": results, "errors": errors, **left_out}, int(
+        bool(errors) or any(r.get("exit_code") != 0 for r in results)
+    )
