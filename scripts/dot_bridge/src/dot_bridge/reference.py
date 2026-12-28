@@ -2592,7 +2592,7 @@ Quote each operand with spaces as one PowerShell argument. Use single quotes for
 | PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
 
 A PC copy uses SSH from this PC. Between two other machines, the file goes over the public relay
-relay.example, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
+of podnet, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
 command running there. The first line says which way the copy takes, and the last line says how fast it was.
 `--via` chooses the way:
 

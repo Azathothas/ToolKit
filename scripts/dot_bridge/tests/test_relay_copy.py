@@ -113,7 +113,8 @@ def test_a_tree_with_all_kinds_of_names_and_sizes_arrives_equal(hub):
     assert code == 0 and (result["via"], result["streams"], result["pairs"]) == ("relay", 8, 2)
     assert snapshot(hub.dst) == snapshot(src)
     assert (hub.dst / "sparse").stat().st_blocks * 512 < 4 * PIECE
-    assert "over the relay" in hub.said[0]
+    assert "over the public relay of podnet" in hub.said[0]
+    assert "over the relay 127.0.0.1 with 8 connections in 2 pairs" in copy.told_end(result)  # What podnet reports.
     assert hub.clean()
     again, _ = hub.run(streams=8)
     assert again["sent"] == 0 and snapshot(hub.dst) == snapshot(src)

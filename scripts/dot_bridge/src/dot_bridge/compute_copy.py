@@ -42,7 +42,7 @@ copy_peer.main()"""
 
 RELAY, RENDEZVOUS, PC = "relay", "rendezvous", "pc"
 WAYS = {
-    RELAY: "over the relay relay.example, because both ends are other machines. No file data passes this PC.",
+    RELAY: "over the public relay of podnet, because both ends are other machines. No file data passes this PC.",
     RENDEZVOUS: "over the rendezvous Worker. No file data passes this PC.",
     PC: "through this PC, which carries each byte twice. This is the slow way.",
 }
@@ -441,6 +441,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             )
         if opened:
             last.update(streams=opened["open"], pairs=opened["pairs"])
+            last["relay"] = urlsplit(ready[0]["pairs"][0].get("relay") or "").hostname  # podnet says which one it took.
         return last
 
 
@@ -634,6 +635,8 @@ def told_end(result):
     size, seconds = result["bytes"] / 1e6, result["seconds"]
     text = f"{size:.1f} MB in {seconds:.1f} s, {size / max(seconds, 0.1):.1f} MB/s"
     text += {RELAY: " over the relay", RENDEZVOUS: " over rendezvous", PC: " through this PC"}.get(result["via"], "")
+    if result.get("relay"):
+        text += " " + result["relay"]
     if result.get("pairs"):
         text += f" with {result['streams']} connections in {result['pairs']} pairs"
     if count := result.get("interruptions"):
