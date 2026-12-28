@@ -600,6 +600,12 @@ def speed_text(seconds):
     return f"{seconds:.2f}s" if isinstance(seconds, (int, float)) else "-"
 
 
+def lease_name(handle, row):
+    from .compute_session import alias_of
+
+    return alias_of(row["compute"]) or handle
+
+
 def lease_row(row):
     lease, dash = row.get("compute") or {}, "-"
     seen = lease.get("machine") or {}

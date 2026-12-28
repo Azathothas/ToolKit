@@ -166,7 +166,7 @@ def repair(manager, handle, *, apply=False, restart=False):
     that lost its internet with its direct tailnet road gets it back only with `restart`, which ends its programs."""
     from .compute_admission import prefix
     from .compute_lifecycle import LEASE_BUSY_RETRY_S, quiet_notice, result
-    from .compute_session import resolve_handle
+    from .compute_session import require_same_disk, resolve_handle
 
     out = result(manager.home, handle, state="refused", reason="environment_unverified")
     try:
@@ -180,6 +180,7 @@ def repair(manager, handle, *, apply=False, restart=False):
                 out.update(reason="lease_quiet", detail=notice)
                 return out, 1
             require(row.get("state") == "running", "Repair needs a running lease.")
+            require_same_disk(row["compute"])  # Nothing of ours goes onto a new disk by itself.
             # The same ownership and environment identity as every other operation. Only the files may differ.
             proof(manager, worker, row, running=True)
             found = inspect(manager, row)

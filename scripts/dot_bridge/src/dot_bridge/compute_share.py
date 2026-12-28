@@ -468,20 +468,24 @@ def tell_before_end(manager, lease, say):
                 say(f"{lease}: {line(view)}")
 
 
-def listing(home, rows):
+def lost(member):
+    """The door of a share is a program on the machine. On a new disk there is none."""
     from .compute_session import NewDisk, require_same_disk
 
-    found = []
-    for handle, row in rows.items():
-        if not isinstance(row.get("compute"), dict) or row.get("state") != "running":
-            continue
-        gone = {}
-        try:
-            require_same_disk(row["compute"])
-        except NewDisk as exc:  # The door was on the disk, so nobody comes in any more.
-            gone = {"state": "new disk", "sessions": 0, "detail": str(exc)}
-        machine = {"machine": row["compute"].get("alias") or handle, "handle": handle}
-        found += [{**machine, **view, **gone} for view in views(row["compute"])]
+    try:
+        require_same_disk(member)
+        return {}
+    except NewDisk as exc:
+        return {"state": "new disk", "sessions": 0, "reason": exc.code, "detail": str(exc)}
+
+
+def listing(home, rows):
+    found = [
+        {"machine": (row["compute"].get("alias") or handle), "handle": handle, **view, **lost(row["compute"])}
+        for handle, row in rows.items()
+        if isinstance(row.get("compute"), dict) and row.get("state") == "running"
+        for view in views(row["compute"])
+    ]
     return {"schema": "compute-share/1", "profile": str(home), "shares": found}
 
 

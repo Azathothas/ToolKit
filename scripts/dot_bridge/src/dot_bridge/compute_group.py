@@ -397,6 +397,8 @@ def view(member):
 
 def line(found):
     """`In the group team with box2 and box3.`"""
+    if found["state"] == "new disk":
+        return f"It is out of the group {found['name']}. {found['detail']}"
     text = {"leaving": "It leaves the group ", "joining": "It joins the group "}.get(found["state"], "In the group ")
     text += found["name"] + (f" with {', '.join(found['with'])}" if found["with"] else "")
     if (found["detail"] or "").startswith("NEW DISK"):
@@ -574,11 +576,16 @@ def only_own(manager, name, handles, by):
 
 
 def listing(home):
+    from .compute_share import lost
     from .compute_top import homes
 
     names, (rows, whole) = homes(home), leases(home)
     found = [
-        {"machine": label_of(worker, row), "handle": worker, "profile": names.get(place), **view(row["compute"])}
+        {
+            **{"machine": label_of(worker, row), "handle": worker, "profile": names.get(place)},
+            **view(row["compute"]),
+            **lost(row["compute"]),
+        }
         for place, worker, row in rows
         if row["compute"].get("group") and row.get("state") == "running"
     ]

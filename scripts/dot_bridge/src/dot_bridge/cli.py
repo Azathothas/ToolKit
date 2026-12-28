@@ -93,7 +93,7 @@ from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
 
-NEW_DISK_EXIT = 79  # Every compute command that meets a machine that came back with an empty disk.
+NEW_DISK_EXIT = 79  # Every compute command that meets a machine that came back with an empty disk (compute_new_disk).
 SAVE_WRITER_WARNING = "Stop writers before saving because work written after the final check can still be lost."
 
 
@@ -4136,7 +4136,7 @@ def main(argv: list[str] | None = None) -> int:
 
             report, code = each(pctx, args)
             _emit(report, as_json=True)
-            return code
+            return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
 
         if args.command == "compute" and args.compute_action == "top":
             from .compute_top import show
@@ -4184,6 +4184,9 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
+                from . import compute_new_disk
+
+                new_disks = compute_new_disk.before(manager, args)
                 if used := _used_leases(args, manager):
                     from .compute_fleet_mark import take
 
@@ -4393,8 +4396,11 @@ def main(argv: list[str] | None = None) -> int:
                     if getattr(args, "show_ids", False):
                         row = manager.record(report["handle"]) if report["handle"] else None
                         report["environment_id"] = (row or {}).get("environment_id")
+                code = compute_new_disk.after(
+                    new_disks, report, code, lambda text: print(text, file=sys.stderr, flush=True)
+                )
                 if code and isinstance(report, dict) and report.get("reason") == "new_disk":
-                    code = NEW_DISK_EXIT
+                    code = NEW_DISK_EXIT  # Found out by this command itself.
                 if report is not None:
                     if args.compute_action == "job" or (args.compute_action == "up" and args.setup_file):
                         _emit(report, as_json=args.as_json, ascii_only=True)
@@ -4967,7 +4973,7 @@ def main(argv: list[str] | None = None) -> int:
             from .compute_lifecycle import input_failure
 
             _emit(input_failure(raw_args, exc), as_json=True)
-            return 1
+            return NEW_DISK_EXIT if exc.code == "new_disk" else 1
         from .errors import classify_upstream
 
         # The same status classifier as the MCP tools: a 404 names the id argument, a 4xx is not retryable.
@@ -5011,7 +5017,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stderr.write(f"dot_bridge: {payload['error']}\n")
             sys.stderr.flush()
-        return 1
+        return NEW_DISK_EXIT if exc.code == "new_disk" else 1
     except Exception as exc:
         msg = redact_text(str(exc))
         if args.as_json:

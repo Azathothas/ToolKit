@@ -690,7 +690,7 @@ def quiet(manager, lease, until):
     from .compute_admission import was_admitted
     from .compute_draft import state
     from .compute_maintenance import ensure
-    from .compute_session import resolve_handle
+    from .compute_session import require_same_disk, resolve_handle
 
     out = result(manager.home)
     try:
@@ -702,6 +702,7 @@ def quiet(manager, lease, until):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Choose a running compute lease.")
             member = local(manager, worker, row)
+            require_same_disk(member)
             require(
                 was_admitted(row)
                 and not member.get("replaced")

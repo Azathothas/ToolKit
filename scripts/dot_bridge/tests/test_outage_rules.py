@@ -209,6 +209,77 @@ def test_the_exit_code_of_a_new_disk_is_its_own(live, monkeypatch, capsys):  # n
         assert "NEW DISK" in said.out + said.err
 
 
+NAMED = [
+    *("status N", "ssh N -- true", "ssh N --ssh-target container -- true", "up --resume N", "extend N --ttl 2h"),
+    *("extend N --to-most", "keep N --for 2h", "quiet N --until 2099-01-01T00:00Z", "checkpoint N", "save N DIR"),
+    *("copy FILE N:/workspace/f", "grow N 60", "share N", "share N --to bob", "measure N", "check N", "repair N"),
+    *("repair N --apply", "guest status N", "job list", "job list N", "job start N -- true", "unsaved N", "unsaved"),
+    *("check", "each -- true", "extend N OTHER --ttl 2h", "quiet N OTHER --until 2099-01-01T00:00Z"),
+]
+
+
+@pytest.mark.parametrize("words", NAMED)
+def test_each_command_that_meets_a_new_disk_says_so_and_exits_with_79(live, monkeypatch, capsys, tmp_path, words):  # noqa: F811
+    m = live.m
+    monkeypatch.setattr("dot_bridge.env_access.Environments", lambda *a: m)
+    monkeypatch.setattr(m.service, "write_file", Mock(side_effect=AssertionError("a file for a new disk")))
+    row = m.record(HANDLE)
+    row["compute"]["replaced"] = {"at": time.time(), "reason": "new_disk", "changed": ["boot_id"]}
+    if "guest" in words:
+        row["compute"]["guest_options"] = {"net": "podnet"}
+    m._store(HANDLE, row)
+    file = tmp_path / "f"
+    file.write_text("x")
+    names = {"N": HANDLE, "DIR": str(tmp_path / "saved"), "FILE": str(file)}
+    argv = [names.get(w, w.replace("N:", HANDLE + ":") if w.startswith("N:") else w) for w in words.split()]
+    code = cli.main(["--codex-home", str(m.home), "compute", *argv])
+    said = capsys.readouterr()
+    assert code == 79 and "NEW DISK" in said.out + said.err, (code, said.out[-600:], said.err[-600:])
+
+
+def test_repair_puts_nothing_on_a_new_disk(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_host
+
+    m = live.m
+    row = m.record(HANDLE)
+    row["compute"]["replaced"] = {"at": time.time(), "reason": "new_disk"}
+    m._store(HANDLE, row)
+    for name in ("inspect", "installer", "restore", "proof"):
+        monkeypatch.setattr(compute_host, name, Mock(side_effect=AssertionError(name)))
+    out, code = compute_host.repair(m, HANDLE, apply=True)
+    assert code and out["reason"] == "new_disk" and "NEW DISK" in out["detail"]
+
+
+def test_lists_and_the_idle_choice_name_a_new_disk(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_group, compute_share, compute_top, machines
+
+    m = live.m
+    row = m.record(HANDLE)
+    share = {
+        "id": "1",
+        "as": "box",
+        "way": "pc",
+        "until": time.time() + 900,
+        "key": "k",
+        "host_key": "h",
+        "folder": "f",
+    }
+    row["compute"].update(
+        alias="dev",
+        replaced={"at": time.time(), "reason": "new_disk"},
+        shares={"bob": share},
+        group={"name": "team", "client": "c", "since": 1.0},
+    )
+    m._store(HANDLE, row)
+    shown = compute_share.table(compute_share.listing(m.home, m.records()))
+    assert "share with bob does not work any more. NEW DISK" in shown
+    monkeypatch.setattr(compute_top, "homes", lambda home: {m.home: "p"})
+    assert "out of the group team. NEW DISK" in compute_group.table(compute_group.listing(m.home))
+    monkeypatch.setattr(machines, "load", lambda home: {})
+    with pytest.raises(BridgeError, match="dev: NEW DISK"):
+        work_placement.choose(m, False)
+
+
 def test_a_list_of_all_jobs_names_the_machine_whose_jobs_are_gone(live):  # noqa: F811
     from dot_bridge import compute_job
 

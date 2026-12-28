@@ -26,6 +26,10 @@ def manager_for(home, args):
         yield Environments(home, backend, asb)
 
 
+def new_disk(row):
+    return isinstance(row.get("compute"), dict) and compute_machine.condition(row) == "new disk"
+
+
 def has_cpu(model, wanted):
     return not wanted or (isinstance(model, str) and wanted.casefold() in model.casefold())
 
@@ -97,6 +101,11 @@ def choose(manager, worker, *, light=False, cpu=None):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         choices = [result for result in pool.map(inspect, candidates) if result]
+    if not choices and (lost := [compute_machine.lease_name(h, row) for h, row in rows.items() if new_disk(row)]):
+        raise ValidationError(
+            f"No available machine for this work. {', '.join(sorted(lost))}: NEW DISK, everything that was on it is gone "
+            "or cannot be found. dot_bridge compute status NAME says more."
+        )
     if not choices and cpu:
         raise ValidationError(
             f"No available machine with a processor {cpu!r}. dot_bridge compute list shows the processor of each one."

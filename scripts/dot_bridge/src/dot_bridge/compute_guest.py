@@ -325,7 +325,7 @@ def control(manager, worker, row, action, *options, **environment):
 
 def command(manager, args):
     from .compute_lifecycle import warn_during_command
-    from .compute_session import resolve_handle
+    from .compute_session import require_same_disk, resolve_handle
 
     worker = resolve_handle(manager, args.handle)
     work = operation(manager, worker, action="guest " + args.guest_action)
@@ -338,6 +338,7 @@ def command(manager, args):
             "guest_options" in member,
             f"This lease runs in plain container mode. Connect with dot_bridge compute ssh {worker}.",
         )
+        require_same_disk(member)  # `up` would put a new guest there, as if nothing had happened.
         from .compute_admission import authority_check, record_failure
         from .compute_draft import access
         from .compute_errors import ConfirmedRefusal
