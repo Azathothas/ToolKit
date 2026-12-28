@@ -2451,8 +2451,8 @@ without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat th
 Without a timeout, the CLI sets no time limit. For `--timeout`, use 1 to 9,999,999 without leading zeros.
 Bare numbers mean seconds. The optional suffixes are `s`, `m`, `h` and `d`.
 
-Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
-how much is left. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
+Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. A CLI page holds up to 64 KiB and reports the remaining bytes.
+The MCP job log returns up to 16 KiB per page. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
@@ -2516,8 +2516,7 @@ stays with `systemctl` or `docker run -d`. For a service launched with `setsid`,
 for the service to confirm startup before the script exits.
 
 If the machine restarts, the job does not
-start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
-ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
+start again and is called lost. Each job log rotates in 100 MiB parts. The machine keeps up to two parts per job and retains the last 50 ended jobs. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
 ### Twenty machines for an afternoon
 

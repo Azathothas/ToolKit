@@ -78,3 +78,11 @@ def test_setup_script_limit_appears_with_the_option():
     option = commands()["compute up"].parser._option_string_actions["--setup"]
     assert f"{SETUP_BYTES >> 20} MiB" in option.help
     assert "NUL" in option.help and "nonblank" in option.help
+
+
+def test_job_output_units_match_cli_and_tool_limits():
+    from dot_bridge import compute_job, job_remote
+
+    assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
+    assert f"{compute_job.PAGE_BYTES >> 10} KiB" in reference.COMPUTE
+    assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE
