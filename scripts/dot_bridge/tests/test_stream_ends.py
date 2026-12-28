@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: 0BSD
+"""A stream that began never ends in silence. It ends with the error event of its protocol, and its row names a code.
+
+A repeat with the same identity then reads the same turn."""
+
+import json
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+from provider_harness import TOKEN, Harness, sse_events
+from test_answer_breaks import VERSION, streamed_text
+from test_fix22_g4 import rows
+from test_fix24_turns import ANSWER, PATHS, request
+from test_fix32_g1 import setup_pool
+from test_fix41_recovery import fast as fast
+from test_worker_plane import done, notif
+
+from dot_bridge.asb import RPC_METHODS
+from dot_bridge.errors import AsbRpcError, AuthError
+from dot_bridge.provider_bridge import Exchange
+from dot_bridge.replay import Receipt
+
+HEADERS = {**VERSION, "idempotency-key": "one", "thread-id": "conversation"}
+FINAL = {"string2": "MESSAGE_PHASE_STRING2_FINAL_ANSWER"}
+
+
+@pytest.fixture
+def h(tmp_path):
+    server = Harness(tmp_path, confirm_wait_seconds=0, worker_turn_timeout_s=30)
+    server.asb.script = lambda t, u, _: [
+        notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="Found ", itemId="m")
+    ]
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+class Reader(threading.Thread):
+    """A client that reads until the connection ends, and keeps what it got."""
+
+    def __init__(self, h, path):
+        super().__init__(daemon=True)
+        self.h, self.path, self.text, self.status = h, path, "", None
+        self.begun = threading.Event()
+        self.start()
+
+    def run(self):
+        headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
+        body = request(self.path, True)
+        try:
+            with httpx.stream("POST", self.h.base + self.path, json=body, headers=headers, timeout=20) as reply:
+                self.status = reply.status_code
+                for part in reply.iter_text():
+                    self.text += part
+                    if "Found" in self.text:
+                        self.begun.set()
+        except httpx.TransportError:
+            pass
+
+    def error(self, seconds=20):
+        """The code of the last event, which must be the error event of the protocol."""
+        self.join(seconds)
+        assert not self.is_alive(), "The stream never ended."
+        last = sse_events(self.text)[-1]
+        if self.path == PATHS[0]:
+            assert last["type"] == "response.failed", last
+            return last["response"]["error"]["code"]
+        assert last.get("error"), last
+        return last["error"].get("code") or last["error"]["type"]
+
+
+def heal(h):
+    """The service answers again, and the turn has ended in the meantime."""
+    [turn] = h.asb.added
+    h.asb.listed_turns[turn["thread"]] = [{"id": turn["turn"], "status": "completed"}]
+    item = {"agentMessage": {"id": "m", "text": ANSWER, "phase": FINAL}}
+    h.asb.list_items = lambda *_, **__: {"data": {"values": [item]}}
+
+
+def repeat_reads_the_same_turn(h, path):
+    end = time.monotonic() + 15
+    while (reply := h.post(path, request(path, True), HEADERS)).status_code in (503, 529) and time.monotonic() < end:
+        time.sleep(1)
+    assert reply.status_code == 200, reply.text
+    assert streamed_text(reply, path) == ANSWER
+    assert len(h.asb.added) == 1
+
+
+def cut(h, error):
+    """The connection to the service ends, and every new one fails."""
+    [turn] = h.asb.added
+
+    def broken(*_, **__):
+        raise error()
+        yield
+
+    def unreadable(*_, **__):
+        raise error()
+
+    h.asb.saved = h.asb.attach, h.asb.list_turns
+    h.asb.attach, h.asb.list_turns = broken, unreadable
+    h.asb.feed(turn["thread"]).put(None)
+
+
+def offline():
+    return AsbRpcError("no way to the service", method=RPC_METHODS["ATTACH"], rpc_code=2, status_code=500)
+
+
+def signed_out():
+    return AuthError("signed out", code="refresh_failed")
+
+
+@pytest.mark.parametrize("pool", [False, True], ids=["one-account", "pool"])
+@pytest.mark.parametrize("path", PATHS)
+def test_member_that_falls_out(h, monkeypatch, fast, path, pool):
+    if pool:
+        setup_pool(h, monkeypatch)
+    reader = Reader(h, path)
+    assert reader.begun.wait(10)
+    cut(h, signed_out)
+    assert reader.error()
+    [row] = rows(h)
+    assert row["error_code"], row
+    h.asb.attach, h.asb.list_turns = h.asb.saved
+    heal(h)
+    repeat_reads_the_same_turn(h, path)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_no_way_back_until_the_deadline(h, fast, path):
+    h.config["worker_turn_timeout_s"] = 3
+    h.restart()
+    reader = Reader(h, path)
+    assert reader.begun.wait(10)
+    cut(h, offline)
+    assert reader.error()
+    [row] = rows(h)
+    assert row["error_code"] == "turn_timeout", row
+    h.asb.attach, h.asb.list_turns = h.asb.saved
+    heal(h)
+    repeat_reads_the_same_turn(h, path)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_gateway_that_stops(h, path):
+    reader = Reader(h, path)
+    assert reader.begun.wait(10)
+    h.stop()
+    assert reader.error()
+    [row] = rows(h)
+    assert row["error_code"], row
+    assert not h.asb.interrupts
+    h.start()
+    heal(h)
+    repeat_reads_the_same_turn(h, path)
+
+
+@pytest.mark.parametrize("fault", [PermissionError("denied"), OSError(28, "disk full"), RuntimeError("a bug")])
+@pytest.mark.parametrize("path", PATHS)
+def test_fault_of_the_gateway_itself(h, monkeypatch, path, fault):
+    """No fault of ours may look like a client that left."""
+    publish, broken = Receipt.publish, [fault]
+
+    def fail_once(self, *args, **kwargs):
+        if broken:
+            raise broken.pop()
+        return publish(self, *args, **kwargs)
+
+    monkeypatch.setattr(Receipt, "publish", fail_once)
+    reader = Reader(h, path)
+    assert reader.begun.wait(10)
+    heal(h)
+    [turn] = h.asb.added
+    h.asb.feed(turn["thread"]).put(None)
+    assert reader.error()
+    [row] = rows(h)
+    assert row["status"] != 499 and row["error_code"], row
+    repeat_reads_the_same_turn(h, path)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_stream_that_ends_without_an_end(h, monkeypatch, path):
+    stream = Exchange.stream
+
+    def short(self, wait):
+        for out in stream(self, wait):
+            yield out
+            if out.kind == "text":
+                return
+
+    monkeypatch.setattr(Exchange, "stream", short)
+    reader = Reader(h, path)
+    assert reader.error()
+    assert rows(h)[0]["error_code"] == "stream_lost"
+
+
+@pytest.mark.parametrize("finishes", [True, False], ids=["finished", "running"])
+@pytest.mark.parametrize("path", PATHS)
+def test_client_that_left_has_a_code(h, path, finishes):
+    headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with httpx.stream("POST", h.base + path, json=request(path, True), headers=headers, timeout=10) as reply:
+        for part in reply.iter_text():
+            if "Found" in part:
+                break
+    [turn] = h.asb.added
+    if finishes:
+        heal(h)
+        # Two frames: the first write to a closed connection can still succeed.
+        for word in ("two ", "files."):
+            h.asb.feed(turn["thread"]).put(
+                notif("itemAgentMessageDelta", threadId=turn["thread"], turnId=turn["turn"], delta=word, itemId="m")
+            )
+            time.sleep(0.3)
+        h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
+    end = time.monotonic() + 20
+    while not (seen := rows(h, 1)) and time.monotonic() < end:
+        time.sleep(0.2)
+    assert (seen[0]["status"], seen[0]["error_code"]) == (499, "client_disconnected"), seen
+    if finishes:
+        assert seen[0]["outcome"] == "completed"
+        repeat_reads_the_same_turn(h, path)
+
+
+def test_client_that_reads_too_slowly_is_told_at_once(h, monkeypatch):
+    """A full connection cannot carry an event. The gateway closes it and does not go on in silence."""
+    from dot_bridge import http_server
+
+    h.asb.script = lambda t, u, _: [
+        notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="Found " + "x" * 200_000, itemId="m")
+        for _ in range(100)
+    ]
+    raw = json.dumps(request(PATHS[0], True)).encode()
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": f"Bearer {TOKEN}"}.items())
+    monkeypatch.setattr(http_server, "STREAM_WRITE_S", 1.0, raising=False)
+    with socket.create_connection(h.server.server_address[:2]) as client:
+        client.sendall(
+            f"POST {PATHS[0]} HTTP/1.1\r\nHost: 127.0.0.1\r\n{head}Content-Length: {len(raw)}\r\n\r\n".encode()
+        )
+        client.sendall(raw)
+        time.sleep(4)
+        # The turn still runs. The client reads what was on its way, and then the end.
+        client.settimeout(5)
+        while client.recv(1 << 20):
+            pass
+    assert len(h.asb.added) == 1
