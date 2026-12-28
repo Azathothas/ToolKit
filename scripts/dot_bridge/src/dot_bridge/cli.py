@@ -834,7 +834,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--streams",
         type=int,
         choices=range(1, 17),
-        help="Connections at once. Without it: 2 for each processor over the relay (at most 16), else 1.",
+        help="Connections at once. Without it: up to 16 over the relay, else 1.",
     )
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",

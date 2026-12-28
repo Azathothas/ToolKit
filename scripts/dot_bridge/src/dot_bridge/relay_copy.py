@@ -45,10 +45,11 @@ def told(text):
 
 
 def connections(asked, sizes=None):
-    """As many as were asked for. Else 2 for each processor, and no more than the files need to be under way at once."""
+    """As many as were asked for. Else the most, and no more than the files need to be under way at once."""
     if asked:
         return min(MOST, asked)
-    most = min(MOST, 2 * len(os.sched_getaffinity(0)))
+    processors = len(os.sched_getaffinity(0))
+    most = MOST if processors > 2 else 2 * processors
     if sizes is None:
         return most
     return max(1, min(most, max(-(-sum(sizes) // PART), -(-len(sizes) // FILES))))

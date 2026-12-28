@@ -128,10 +128,11 @@ def test_a_small_copy_opens_only_what_it_needs(hub, monkeypatch):
     from dot_bridge import relay_copy as relay
 
     monkeypatch.setattr(relay.os, "sched_getaffinity", lambda pid: range(5))
-    assert [relay.connections(None, sizes) for sizes in ([], [300 << 20], [10] * 400, [9 << 20])] == [1, 10, 7, 3]
-    assert (relay.connections(None), relay.connections(3, [1]), relay.connections(None, [1 << 40])) == (10, 3, 10)
-    monkeypatch.setattr(relay.os, "sched_getaffinity", lambda pid: range(64))
-    assert relay.connections(None) == 16
+    assert [relay.connections(None, sizes) for sizes in ([], [300 << 20], [10] * 400, [9 << 20])] == [1, 16, 7, 3]
+    assert (relay.connections(None), relay.connections(3, [1]), relay.connections(None, [1 << 40])) == (16, 3, 16)
+    for processors, most in ((1, 2), (2, 4), (3, 16), (64, 16)):
+        monkeypatch.setattr(relay.os, "sched_getaffinity", lambda pid, processors=processors: range(processors))
+        assert relay.connections(None) == most
 
 
 def test_a_break_in_the_middle_goes_on_with_what_is_there(hub):
