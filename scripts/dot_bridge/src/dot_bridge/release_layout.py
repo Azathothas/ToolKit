@@ -85,6 +85,30 @@ def reconcile_releases(versions):
         return
 
 
+def newest_build(prefix):
+    """The tool folder that the Windows installer selected last, for a program that still runs from `prefix`."""
+    import json
+
+    from .upgrade_install import current
+
+    prefix = Path(prefix)
+    anchors = [prefix]
+    if len(prefix.parents) > 2 and GENERATION.fullmatch(prefix.parts[-3]):
+        for stage in sorted(prefix.parents[2].glob(".dot-bridge-retire-*")):
+            try:
+                anchors.append(Path(json.loads((stage / "owner.json").read_bytes())[0]))
+            except (OSError, ValueError, LookupError, TypeError):
+                continue
+    for anchor in anchors:
+        try:
+            name, folder = current(anchor)
+        except (OSError, ValueError):
+            continue
+        if name and (folder / "uv-receipt.toml").is_file():
+            return folder
+    return prefix
+
+
 def parsed(args):
     """The options as this installation knows them, or None for a command line that only a newer release knows."""
     from .cli import _build_parser

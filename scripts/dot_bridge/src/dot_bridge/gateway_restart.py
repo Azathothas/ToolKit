@@ -18,7 +18,7 @@ from filelock import FileLock
 
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_write_text
-from .release_layout import VERSIONS, install_root, reader, selected
+from .release_layout import VERSIONS, install_root, newest_build, reader, selected
 
 # For the new process to start and get ready. The old one serves meanwhile, and one that fails ends at once, so only a
 # new process that hangs costs this time. Two seconds were too few on a computer with other work.
@@ -132,7 +132,9 @@ def _python(stack, replacing):
         stack.enter_context(reader(folder))
         root = folder / "tools" / "dot-bridge"
     elif root == Path(sys.prefix):
-        return sys.executable
+        # The Windows installer puts a new build beside the running one.
+        if (root := newest_build(root)) == Path(sys.prefix):
+            return sys.executable
     return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 

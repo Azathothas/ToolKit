@@ -126,6 +126,32 @@ def test_replacement_opens_the_selected_release(tmp_path, monkeypatch):
         assert gateway_restart._python(stack, True) == selected / "tools" / "dot-bridge" / expected
 
 
+@pytest.mark.parametrize("runs_from", ["first installation", "earlier build"])
+def test_replacement_opens_the_build_that_the_installer_put_beside_it(tmp_path, monkeypatch, runs_from):
+    """The installer on Windows never changes a build that runs. A restart kept the old program for good."""
+    from contextlib import ExitStack
+    from dot_bridge import gateway_restart
+
+    tools, store, old, new = tmp_path / "uv", tmp_path / "store", "a" * 32, "b" * 32
+    first = tools / "dot-bridge"
+    first.mkdir(parents=True)
+    (tools / ".dot-bridge-store").write_text(str(store))
+    for name in (old, new):
+        (store / name / "tools/dot-bridge").mkdir(parents=True)
+        (store / name / "tools/dot-bridge/uv-receipt.toml").touch()
+    stage = store / (".dot-bridge-retire-" + old)
+    stage.mkdir()
+    (stage / "owner.json").write_text(json.dumps([str(first), str(tmp_path / "bin")]))
+    prefix = first if runs_from == "first installation" else store / old / "tools/dot-bridge"
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(gateway_restart, "install_root", lambda: prefix)
+    with ExitStack() as stack:
+        assert gateway_restart._python(stack, True) == sys.executable
+        (tools / ".dot-bridge-active").write_text(new)
+        found = gateway_restart._python(stack, True)
+        assert found.parents[1] == store / new / "tools/dot-bridge"
+
+
 @pytest.fixture
 def served(tmp_path):
     """A running foreground gateway: its address and a call that restarts it."""
