@@ -531,7 +531,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 keep_check = for_retirement and not any(item["partial"] for item in manifest["skipped"])
                 say("Rechecking the source files.")
                 digest, changed = recheck(manager, row, remote + "/observed", keep_check, deadline)
-                manifest["skipped"] += changed
+                told = {(row["path"], row["partial"]) for row in manifest["skipped"]}  # A torn file is named already.
+                manifest["skipped"] += [row for row in changed if (row["path"], row["partial"]) not in told]
                 keep_check = digest is not None
                 done("recheck")
                 partial = any(item["partial"] for item in manifest["skipped"])
