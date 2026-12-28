@@ -22,8 +22,8 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
 NEW_FILE_SECONDS = 3.0
-# For the first pass and the second one together. The job has 30 minutes, and the rest is for the setup and the upload.
-BUDGET_S = 1500
+# For the first pass and the second one together. The job has 45 minutes, and the rest is for the setup and the upload.
+BUDGET_S = 2400
 RERUN_FLOOR_S = 60
 INTERRUPT_S = 30
 WINDOWS = os.name == "nt"
