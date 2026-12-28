@@ -612,6 +612,12 @@ class HttpGatewayConfig:
     log_file: Path | None = None
     allow_unauthenticated_loopback: bool = False
 
+    def places(self, members=0):
+        """How many requests run at once, for every server that takes this configuration."""
+        if self.max_concurrent is not None:
+            return max(1, self.max_concurrent)
+        return max(DEFAULT_MAX_CONCURRENT, self.pool_slots * members)
+
 
 def drain_rejected_post(handler: BaseHTTPRequestHandler, length: int | None) -> None:
     """Deliver the error before closing. Unread upload bytes can reset TCP on Windows."""
@@ -1570,10 +1576,7 @@ def create_http_server(
         pool_config = replace(pool_config, principals=pool_config.principals | {config.principals[0].principal_id})
 
     # --pool-slots allows this many requests at once for each member. The gateway needs places for all of them.
-    places = config.max_concurrent
-    if places is None:
-        places = max(DEFAULT_MAX_CONCURRENT, config.pool_slots * len(pool_config.members) if pool_config else 0)
-    places = max(1, places)
+    places = config.places(len(pool_config.members) if pool_config else 0)
     state.concurrency_sem = threading.BoundedSemaphore(places)
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
     generation_slots = threading.BoundedSemaphore(places + 8)
