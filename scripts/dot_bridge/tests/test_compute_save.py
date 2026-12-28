@@ -1833,6 +1833,74 @@ Collection.within = contextmanager(lambda self, part: (yield))
     ) and b"+changed" in texts
 
 
+SECRETS = (
+    *("DATABASE_PASSWORD=x9s2", "export NPM_TOKEN=abcd", "api_key: abcd1234", 'client_secret = "abcd1234"'),
+    *(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
+        "machine example.invalid login me password abcd",
+        "postgres://me:pw@db/x",
+    ),
+    *(
+        "glpat-abcdefghijkl1234",
+        '{"token": "abcd1234"}',
+        "a8f5f167f44f4964e6c998dee827110c",
+        "Authorization: Basic abcd",
+    ),
+    *("//registry.example.invalid/:_authToken=abcd1234", "STRIPE_KEY=abcd", "password=abcd", "deploy_token abcd1234"),
+)
+PLAIN = (
+    *(
+        "only staged version",
+        "def f(key):\n    return cache[key]\n",
+        "token = response.json()['x']\n",
+        "# Title\n\nA text.",
+    ),
+    *(
+        "for key, value in items:\n    print(key)\n",
+        "secret = os.environ['X']\n",
+        "a,b,c\n1,2,3\n",
+        "The password is not here.",
+    ),
+)
+
+
+def test_a_dropped_file_without_a_name_is_judged_by_its_content(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    secrets = [dropped(repo, f"x{n}", text) for n, text in enumerate(SECRETS)]
+    plain = [dropped(repo, f"y{n}", text) for n, text in enumerate(PLAIN)]
+    code, receipt = machine.save()
+    (row,) = [row for row in receipt["excluded"] if row["partial"]]
+    assert code == 2 and row["files"] == len(secrets) and "without a name" in row["reason"], receipt
+    assert "--include-credentials" in receipt["next_argv"] and "without a name" in receipt["detail"]
+    for number, found in enumerate((plain, secrets + plain)):
+        after = tmp_path / f"after{number}"
+        subprocess.run([machine.dest / "restore.sh", after], check=True)
+        have = git_bytes(after / "workspace/app", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+        assert {oid for oid in secrets + plain if oid.encode() in have} == set(found)
+        assert machine.save("--include-credentials")[0] == 0
+
+
+@pytest.mark.parametrize("where", ["code", "work", "env"])
+def test_an_older_version_of_a_source_file_is_no_secret(machine, where):
+    """Its line that looks like one is in the save anyway, unless only a file has it that is left out itself."""
+    repo = repository(machine.work / "app")
+    name, line = ".env" if where == "env" else "client.py", 'API_TOKEN = "abcd1234"\n'
+    (repo / name).write_text("one = 1\n" + line)
+    if where != "work":
+        git(repo, "add", "-f", name)
+        git(repo, "commit", "-qm", "client")
+        if where == "env":  # The history is on the remote, so only the file itself counts here.
+            git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    for n in range(3):
+        (repo / name).write_text(f"n = {n}\n" + line)
+        git(repo, "add", "-f", name)
+    if where == "env":
+        dropped(repo, "other", "m = 1\n" + line)
+    code, receipt = machine.save()
+    like = [row for row in receipt["excluded"] if "without a name" in row["reason"]]
+    assert (code == 2 and like[0]["files"] >= 1) if where == "env" else (code == 0 and not like), receipt
+
+
 def test_a_history_that_only_the_machine_has_is_never_cut(machine):
     repo = repository(machine.work / "app")
     (repo / "data").write_bytes(os.urandom(400_000))

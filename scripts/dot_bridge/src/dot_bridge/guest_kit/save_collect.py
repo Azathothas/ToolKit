@@ -25,6 +25,7 @@ from .save_rules import (
     BROUGHT_BY,
     CHANGED,
     GIT_MOVES,
+    LOOKS_SECRET,
     IGNORE,
     inside,
     inside_remade,
@@ -56,6 +57,7 @@ BLOCK = 512 * 1024
 # Git objects that no name leads to: so many of them, the small ones first, and so many bytes go into a save.
 UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
 UNREACHED = "Git objects that nothing reaches"
+LIKE_SECRETS = "credential, by its content: Git objects without a name that look like one"
 CUT = "older history, which is on the remote"
 LFS_LINE = re.compile(rb"^version https://git-lfs\.github\.com/spec/v1\r?$", re.M)
 
@@ -826,10 +828,10 @@ class Collection:
         return found
 
     def credentials_in(self, git, repo, found):
-        """Which of these objects have the name of a credential in one of the folders among them, or are the same as a
-        credential that the save leaves out."""
+        """(which of these objects have the name of a credential in one of the folders among them, or are the same as a
+        credential that the save leaves out, the files that have a name there)."""
         if self.scan["credentials"]:
-            return set()
+            return set(), found
         trees = [name for name, (kind, _) in found.items() if kind == b"tree"]
         secret, inner, judged = set(), {}, {}
         out = git("cat-file", "--batch", data=b"".join(name + b"\n" for name in trees)) if trees else b""
@@ -860,7 +862,7 @@ class Collection:
                 data = path.read_bytes()
                 kind = "sha1" if len(next(iter(found))) == 40 else "sha256"
                 secret.add(hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest().encode())
-        return secret & found.keys()
+        return secret & found.keys(), {child for children in inner.values() for child in children}
 
     def keep_unreached(self):
         """What was staged and dropped, or is left of a dropped stash: no name leads there, and Git deletes it some day.
@@ -879,7 +881,7 @@ class Collection:
                     reached.update(self.git(folder, *walk, "--stdin", data=data).split())
                     sign = "^"
                 found = self.unreached(git, reached)
-                secret = self.credentials_in(git, repo, found)
+                secret, named = self.credentials_in(git, repo, found)
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(store / "objects", f"{UNREACHED}: {self.problem(exc)}", True)
                 continue
@@ -892,6 +894,17 @@ class Collection:
                 if size > UNREACHED_BYTES:
                     break
                 taken.append(name)
+            try:  # Without a name only the content can tell.
+                like = self.like_secrets(
+                    git, repo, row["head"], [x for x in taken if found[x][0] == b"blob" and x not in named]
+                )
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                self.omit(store / "objects", f"{UNREACHED}: {self.problem(exc)}", True)
+                continue
+            if like:
+                self.omit(store / "objects", LIKE_SECRETS, True, sum(found[x][1] for x in like))
+                self.scan["skipped"][-1]["files"] = len(like)
+                taken, left = ([x for x in some if x not in like] for some in (taken, left))
             if taken:
                 try:
                     pack = git("pack-objects", "--stdout", "-q", data=b"".join(name + b"\n" for name in taken))
@@ -899,6 +912,39 @@ class Collection:
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     taken = []
             self.name_unreached(store, [found[name][1] for name in left[len(taken) :]])
+
+    def like_secrets(self, git, repo, head, names):
+        """The ones with a line that looks like a secret, and that no file has which the save takes anyway: most of these
+        objects are earlier versions of a source file."""
+        suspects = {}
+        for at in range(0, len(names), 5_000):
+            out = git("cat-file", "--batch", data=b"".join(name + b"\n" for name in names[at : at + 5_000]))
+            place = 0
+            while place < len(out):
+                end = out.index(b"\n", place)
+                name, _, size = out[place:end].split()
+                place = end + 2 + int(size)
+                text = out[end + 1 : place - 1]
+                for match in LOOKS_SECRET.finditer(text):
+                    first = text.rfind(b"\n", 0, match.start() + 1) + 1
+                    last = text.find(b"\n", match.end())
+                    last = len(text) if last < 0 else last
+                    some = text[first:last].split(b"\n")
+                    if b"PRIVATE KEY" in match[0]:  # This line says nothing, but the one after it does.
+                        some += text[last + 1 :].split(b"\n", 1)[:1]
+                    suspects.setdefault(name, set()).update(line for line in some if line.strip())
+        wanted = set().union(*suspects.values())
+        if not wanted or any(b"\0" in line for line in wanted):
+            return set(suspects)
+        known = set()
+        for tree in ((), *(((head,),) if head else ())):
+            asked = ("grep", "-z", "-I", "-F", "--full-name", "-f", "-", *tree)
+            for line in git(*asked, data=b"\n".join(wanted) + b"\n", optional=True).split(b"\n"):
+                path, _, text = line.partition(b"\0")
+                path = path.removeprefix(os.fsencode("".join(tree)) + b":") if tree else path
+                if text in wanted and text not in known and not secret_path(self.scan, repo / os.fsdecode(path)):
+                    known.add(text)
+        return {name for name, some in suspects.items() if not some <= known}
 
     def name_unreached(self, store, sizes):
         if sizes:
@@ -1047,16 +1093,16 @@ class Collection:
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, "Git history: " + self.problem(exc), True)
             try:
+                for kind in ("staged", "unstaged"):
+                    if kind in row:
+                        path = "patches/" + row["path"] + "/" + kind + ".patch"
+                        self.manifest["files"].append(dict(path=path, mode=0o600, **row[kind]))
                 if not row["bare"]:
                     captured = {item["path"] for item in self.manifest["files"]}
                     for name in filter(None, self.git(repo, "ls-files", "-z", "--deduplicate").split(b"\0")):
                         path = repo / os.fsdecode(name)
                         if self.location(path) not in captured and os.path.lexists(path) and not path.is_dir():
                             self.file(path)
-                for kind in ("staged", "unstaged"):
-                    if kind in row:
-                        path = "patches/" + row["path"] + "/" + kind + ".patch"
-                        self.manifest["files"].append(dict(path=path, mode=0o600, **row[kind]))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, self.problem(exc), True)
 

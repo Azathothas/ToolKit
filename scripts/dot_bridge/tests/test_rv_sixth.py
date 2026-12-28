@@ -168,7 +168,7 @@ def test_nothing_is_put_into_force(machine, end, tmp_path):
 # --- (2) objects that nothing reaches ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("how", [fault("deleted", why="X1"), fault("changed", why="X1"), "same", "stash", "tree"])
+@pytest.mark.parametrize("how", ["deleted", "changed", "same", "stash", "tree"])
 @pytest.mark.parametrize("fmt", ["sha1", "sha256"])
 def test_a_credential_that_was_staged_by_mistake(machine, end, tmp_path, how, fmt):
     app = machine.work / "app"

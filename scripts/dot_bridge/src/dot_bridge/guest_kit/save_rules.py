@@ -91,6 +91,21 @@ SETTING = re.compile(
 SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
 
 
+# What a text looks like that holds a password, a token or a private key. Only for contents that have no name.
+_WORDS = rb"(?:pass(?:w(?:or)?d|phrase)?|token|secret|credential|bearer|pwd|(?:api|access|private|secret|auth|account)[_.-]?key)"
+LOOKS_SECRET = re.compile(
+    rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY|openssh-key-v1|PuTTY-User-Key-File|\A0[\x81\x82]|\A\xfe\xed\xfe\xed"
+    rb"|\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|sess-|npm_|hf_|AIza|AKIA|ASIA|eyJ)[\w-]{12,}"
+    rb"|://[^/\s:@\"']*:[^/\s@\"']+@|(?i:authorization\s*[:=]|bearer\s+[\w.~+/=-]{8,})"
+    rb"|^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PASSWORD|PASSWD|PWD|AUTH|CREDENTIALS?|DSN)[ \t]*=[ \t]*[\"']?[^\s\"'$({<]{2}"
+    rb"|\blogin\s+\S+\s+password\s+\S"
+    rb"|(?i:" + _WORDS + rb"[\w.-]*[\"']?[ \t]*(?::=|=>|[:=])[ \t]*[\"'][^\"'\s]{4,}[\"'])"
+    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)"
+    rb"|\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z",
+    re.M,
+)
+
+
 def secret_setting(key, value):
     """If a Git setting can hold a password or a token."""
     if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic ", value, re.I):
