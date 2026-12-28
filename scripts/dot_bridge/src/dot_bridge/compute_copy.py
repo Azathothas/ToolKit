@@ -348,6 +348,7 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
                 if end.kind != "local":
                     process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
                 send(process, cfg)
+            progress()  # A stop meanwhile must not start the other end.
         ready = []
         for end, proc in zip(ends, processes):
             word = heard(proc, progress)

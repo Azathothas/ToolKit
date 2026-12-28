@@ -873,9 +873,12 @@ def test_retry_keeps_copy_settings_and_profile(many):
     assert err.rstrip().endswith(copy.command_text(retry))
 
 
-def test_interrupt_reaps_helpers_waiting_for_setup(folders):
+@pytest.mark.parametrize("size", [None, 1 << 20])
+def test_interrupt_reaps_helpers_waiting_for_setup(folders, monkeypatch, size):
     import threading
 
+    if size:  # More than a pipe holds, so the stop comes while the first helper gets its program.
+        monkeypatch.setattr(copy, "bundle", lambda way: bytes(size))
     ends = [copy.Endpoint(kind, str(path)) for kind, path in zip(("lease", "local"), folders)]
     stop = threading.Event()
     timer = threading.Timer(0.4, stop.set)
