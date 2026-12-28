@@ -680,3 +680,10 @@ def test_guide_gives_the_confirmed_thread_failure_threshold():
 def test_upgrade_notes_explain_the_older_release_refusal():
     notes = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "older_release" in notes and "--allow-older-release" in notes
+
+
+def test_notes_give_the_upload_setting_and_range():
+    from dot_bridge.upload_slots import AT_ONCE, MOST, SETTING
+
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert SETTING in notes and f"1 to {MOST}" in notes and f"default is {AT_ONCE}" in notes

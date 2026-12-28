@@ -24,6 +24,8 @@ Write your setup commands in a local file. Then `dot_bridge compute up dev --set
 
 ### Copy files and folders
 
+Set `DOT_BRIDGE_UPLOADS_AT_ONCE` from 1 to 64 to control concurrent machine uploads across your programs. The default is 8.
+
 These examples use a local folder called `data` and ready leases called `dev`, `other` and `build`.
 
 ```sh
