@@ -25,6 +25,7 @@ NEW_FILE_SECONDS = 3.0
 # For the first pass and the second one together. The job has 30 minutes, and the rest is for the setup and the upload.
 BUDGET_S = 1500
 RERUN_FLOOR_S = 60
+INTERRUPT_S = 30
 WINDOWS = os.name == "nt"
 SYSTEM = "windows" if WINDOWS else "ubuntu"
 
@@ -82,29 +83,53 @@ def end_tree(process: subprocess.Popen) -> None:
     process.wait()
 
 
+def stop(process: subprocess.Popen) -> None:
+    """A pass over its limit. On Linux pytest is interrupted first, so that it still writes its report."""
+    if not WINDOWS:
+        os.killpg(process.pid, signal.SIGINT)
+        try:
+            process.wait(timeout=INTERRUPT_S)
+        except subprocess.TimeoutExpired:
+            pass
+    end_tree(process)
+
+
+def failing(text: str) -> list[str]:
+    """The ids in the log: the lines of `-v`, which a killed run has too, and the lines of the summary."""
+    found = re.findall(r"^(tests/\S+?::\S+?(?:\[.*?\])?) (?:FAILED|ERROR) ", text, re.MULTILINE)
+    found += re.findall(r"^(?:FAILED|ERROR) (tests/\S+?(?:\[.*?\])?)(?: - .*)?\r?$", text, re.MULTILINE)
+    return list(dict.fromkeys(found))
+
+
 def one_pass(name: str, selected: list[str], out: Path, work: Path, limit: float) -> dict:
     """One pytest over `selected`. Gives the counts, the failing ids, the seconds of each file and what broke."""
     report, log = out / f"{name}.xml", out / f"{name}.log"
     argv = [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-rfE", f"--junitxml={report}"]
+    argv += ["-o", "addopts=", "-v"]  # One line for each test: the log of a killed run says how far it came.
     argv += ["-o", "junit_family=xunit1"]
     if WINDOWS:  # A short folder, because of the limit of path lengths.
         argv += ["--basetemp", str(work / name / "b")]
     env = environment(work / name)
     with log.open("wb") as sink:
         process = subprocess.Popen(
-            [*argv, *selected], cwd=PACKAGE, env=env, stdout=sink, stderr=sink, start_new_session=not WINDOWS
+            [*argv, *selected],
+            cwd=PACKAGE,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=sink,
+            start_new_session=not WINDOWS,
         )
         try:
             code = process.wait(timeout=limit)
         except subprocess.TimeoutExpired:
-            end_tree(process)
+            stop(process)
             code = None
     text = log.read_text(encoding="utf8", errors="replace")
     sys.stdout.buffer.write(text.encode("utf8", errors="replace"))
     sys.stdout.flush()
     result = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "failed": [], "times": {}, "broken": ""}
-    found = re.findall(r"^(?:FAILED|ERROR) (tests/\S+?(?:\[.*?\])?)(?: - .*)?\r?$", text, re.MULTILINE)
-    result["failed"] = list(dict.fromkeys(found))
+    result["failed"] = failing(text)
     try:
         root = ET.parse(report).getroot()
         for suite in root.iter("testsuite"):
@@ -125,17 +150,17 @@ def one_pass(name: str, selected: list[str], out: Path, work: Path, limit: float
     return result
 
 
-def run(shard: int, of: int, out: Path, work: Path | None = None) -> int:
+def run(shard: int, of: int, out: Path, work: Path | None = None, budget: float = BUDGET_S) -> int:
     started = time.monotonic()
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     work = (work or Path(PACKAGE.anchor if WINDOWS else "/tmp") / "dbt").resolve() / str(shard)
     files = split(test_files(), seconds(), of)[shard - 1]
-    first = one_pass("first", files, out, work, BUDGET_S)
+    first = one_pass("first", files, out, work, budget)
     alone = None
     if first["failed"]:
         print(f"-- second run of {len(first['failed'])} failing test(s) alone", flush=True)
-        left = max(RERUN_FLOOR_S, BUDGET_S - (time.monotonic() - started))
+        left = max(RERUN_FLOOR_S, budget - (time.monotonic() - started))
         alone = one_pass("alone", first["failed"], out, work, left)
     red = bool(first["failed"] or first["broken"] or first["failures"] or first["errors"])
     again = [] if alone is None else alone["failed"] if not alone["broken"] else first["failed"]
@@ -206,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--of", type=int, required=True)
     commands.choices["run"].add_argument("--out", type=Path, required=True)
     commands.choices["run"].add_argument("--work", type=Path, help="Short folder for the homes of the tests")
+    commands.choices["run"].add_argument("--budget", type=float, default=BUDGET_S, help="Seconds for both passes")
     sub = commands.add_parser("report")
     sub.add_argument("folder", type=Path)
     sub.add_argument("expected", nargs="+", metavar="SYSTEM:SHARDS")
@@ -217,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         print("\n".join(split(test_files(), seconds(), args.of)[args.shard - 1]))
         return 0
-    return run(args.shard, args.of, args.out, args.work)
+    return run(args.shard, args.of, args.out, args.work, args.budget)
 
 
 if __name__ == "__main__":

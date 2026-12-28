@@ -36,3 +36,13 @@ def test_a_shard_that_is_red_or_silent_makes_the_result_red(tmp_path, capsys, mo
     write(2, status="red", green_alone=["tests/test_x.py::test_y"])
     assert ci_shards.report(tmp_path, ["ubuntu:2"]) == 1
     assert "failed in the run, green alone: tests/test_x.py::test_y" in capsys.readouterr().out
+
+
+def test_a_killed_run_still_names_what_failed():
+    log = (
+        "tests/test_x.py::test_a PASSED [ 1%]\n"
+        "tests/test_x.py::test_b[a b] FAILED [ 2%]\n"
+        "tests/test_y.py::Test::test_c ERROR [ 3%]\n"
+        "FAILED tests/test_x.py::test_b[a b] - boom\n"
+    )
+    assert ci_shards.failing(log) == ["tests/test_x.py::test_b[a b]", "tests/test_y.py::Test::test_c"]
