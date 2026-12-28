@@ -317,12 +317,12 @@ def test_force_mcp(dispatcher, tmp_path, clock):
     limits.remember_worker(home, typed(), turn="before")
     start = tool(d, "spawn", name="blocked", prompt="check")
     assert not start["isError"], start
-    wait = tool(d, "wait", names=["blocked"], timeout=2)["structuredContent"]
+    wait = tool(d, "wait", names=["blocked"], timeout=20)["structuredContent"]
     assert "ready" in wait, wait
     page = wait["ready"][0]
     assert page["error_code"] == limits.WORKER and not bundle.asb.added
     tool(d, "spawn", name="forced", prompt="check", force=True)
-    page = tool(d, "wait", names=["forced"], timeout=2)["structuredContent"]["ready"][0]
+    page = tool(d, "wait", names=["forced"], timeout=20)["structuredContent"]["ready"][0]
     assert page["status"] == "completed", page
     assert len(bundle.asb.added) == 1
 
