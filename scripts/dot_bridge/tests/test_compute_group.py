@@ -432,7 +432,7 @@ def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
     row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
     owner.m._store(HANDLE, row)
     report = owner.run("group")[0]
-    assert report["members"][0]["state"] == "not ready"
+    assert report["members"][0]["state"] == "new disk"
     text = compute_group.table(report)
     assert "In the group team. NEW DISK: everything that was on it is gone" in text and "tries it again" not in text
 
