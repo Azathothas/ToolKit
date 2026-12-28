@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from ports import free_port
 
 from dot_bridge.cloud_worker_env import SOURCE_DIR
 
@@ -31,12 +32,6 @@ def test_both_kinds_of_machine_look_for_dead_clients(machine):
     lines = settings(machine)
     assert "PasswordAuthentication no" in lines, "the settings were not found"
     assert "ClientAliveInterval 15" in lines and "ClientAliveCountMax 2" in lines
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def listens(port):

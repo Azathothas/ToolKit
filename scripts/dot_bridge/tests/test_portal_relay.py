@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from ports import free_port
 
 from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import compute_session as session
@@ -57,12 +58,6 @@ while True:
     c, _ = listener.accept()
     c.sendall(open(targets[next(iter(targets))], "rb").read()); c.close()
 """
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def until(state, seconds=15):

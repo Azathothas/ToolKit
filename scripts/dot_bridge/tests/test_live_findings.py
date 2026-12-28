@@ -18,6 +18,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from conftest import write_auth_json
+from ports import free_port
 from provider_harness import CATALOG, TOKEN, Harness
 from test_attach_circuit_cancel import FakeAsb as RpcClient
 from test_cloud_env import EnvAsb
@@ -295,12 +296,6 @@ def test_show_reads_an_unfinished_publication(tmp_path):
 
 
 # --- C2 to C4: a server that the user started with `dot_bridge serve` ---
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @pytest.fixture

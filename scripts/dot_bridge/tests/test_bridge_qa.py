@@ -7,6 +7,7 @@ from threading import Event
 from unittest.mock import Mock
 
 import pytest
+from ports import free_port
 from test_phase3_sessions_analytics import _FakeBroadcastAsbState, _make_auth_home, _make_mock_backend
 
 from dot_bridge.auth import AuthManager
@@ -203,7 +204,6 @@ def test_socket_cannot_hide_a_reply_already_in_room(monkeypatch):
 
 
 def test_gateway_owned_lifecycle(tmp_path):
-    import socket
 
     from dot_bridge.gateway import manage
     from dot_bridge.install_mcp import update_codex_provider_config
@@ -215,9 +215,7 @@ def test_gateway_owned_lifecycle(tmp_path):
         assert status == info
 
     home = _make_auth_home(tmp_path)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     with pytest.raises(BridgeError):
         manage(home, "start", "dots-only", port)
     update_codex_provider_config(home, base_url=f"http://127.0.0.1:{port}/v1", set_default=True)

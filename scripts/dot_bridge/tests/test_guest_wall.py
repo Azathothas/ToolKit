@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ports import free_port
 from test_podnet_warp import ARGV, RUN
 
 from dot_bridge import compute_admission as admission
@@ -228,9 +229,7 @@ def test_the_question_itself_against_a_real_listener(tmp_path):
         speaks = listen(b"SSH-2.0-OpenSSH_10.0\r\n")
         assert ask(speaks) == ["127.0.0.1", "asked"]
         assert ask(listen(b"HTTP/1.1 400\r\n")) == ["asked"]
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            closed = free.getsockname()[1]
-        assert ask(closed) == ["asked"]
+        assert ask(free_port()) == ["asked"]
         trie.write_text("     |-- 127.0.0.1\n        /32 host LOCAL\n")
         assert ask(speaks) == ["asked"]  # The guest has this address itself.
     finally:

@@ -20,6 +20,7 @@ import httpx
 import pytest
 from conftest import write_auth_json
 from portal_peer import Peer, frame, read_frame
+from ports import free_port as closed_port
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
 from dot_bridge import (
@@ -296,12 +297,6 @@ def test_the_short_way_leaves_everything_else_to_the_complete_command_line():
 
 
 # --- faults of the network ----------------------------------------------------------------------------------------
-
-
-def closed_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def raw_server(answer):

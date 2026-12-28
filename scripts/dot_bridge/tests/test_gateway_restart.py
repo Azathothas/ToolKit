@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
+from ports import free_port
 
 from dot_bridge import gateway
 
@@ -20,9 +21,7 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
 
     root = tmp_path / ".dot_bridge"
     root.mkdir()
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = free_port()
     url = f"http://127.0.0.1:{port}"
     env = {**os.environ, "NO_PROXY": "*", "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url}
     tokens = tmp_path / "client.token"
@@ -132,9 +131,7 @@ def served(tmp_path):
     """A running foreground gateway: its address and a call that restarts it."""
     from dot_bridge.gateway_restart import request_restart
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = free_port()
     url = f"http://127.0.0.1:{port}"
     home = str(tmp_path)
     command = [sys.executable, "-m", "dot_bridge", "--codex-home", home, "serve", "--port", str(port)]

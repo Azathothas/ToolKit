@@ -3,7 +3,6 @@
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -11,6 +10,7 @@ from contextlib import contextmanager
 
 import httpx
 import pytest
+from ports import free_port
 from provider_harness import Harness
 
 from dot_bridge import __version__, gateway
@@ -54,9 +54,7 @@ def until(check, seconds=20):
 
 @pytest.fixture
 def port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    return free_port()
 
 
 def test_an_older_release_needs_a_word_to_take_over_a_home(tmp_path, port):

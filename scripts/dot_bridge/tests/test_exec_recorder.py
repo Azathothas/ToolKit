@@ -8,7 +8,6 @@ import base64
 import io
 import json
 import os
-import socket
 import threading
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any
 
 import pytest
 from conftest import write_auth_json
+from ports import free_port
 from websockets.asyncio.client import connect as ws_connect
 from websockets.asyncio.server import serve as ws_serve
 
@@ -382,10 +382,7 @@ def test_ws_proxy_loopback_validation_forwarding_policy_and_connect_error(tmp_pa
     assert any(e.get("kind") == "denied" for e in all_evs)
 
     # Connect-error logging when upstream port is closed.
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    closed_port = sock.getsockname()[1]
-    sock.close()
+    closed_port = free_port()
     err_log_dir = tmp_path / "err_logs"
     bad_proxy = ExecWsProxy(
         upstream_url=f"ws://127.0.0.1:{closed_port}",
