@@ -92,7 +92,7 @@ def run() -> None:
 
             if (result := quick(args)) is not None:
                 raise SystemExit(result)
-        from .cli import _build_parser, main
+        from .cli import _build_parser, main, supervised_serve
         from .errors import ValidationError
         from .msys_paths import maybe_convert
     except Exception:
@@ -119,7 +119,8 @@ def run() -> None:
         from .faults import entry
 
         raise SystemExit(entry(args, _build_parser(), main))
-    raise SystemExit(main(supervise_serve=True))
+    with supervised_serve():
+        raise SystemExit(main())
 
 
 if __name__ == "__main__":

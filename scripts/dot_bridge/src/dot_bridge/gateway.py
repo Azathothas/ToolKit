@@ -688,7 +688,7 @@ def _listen(crashes, argv):
 
     threading.Thread(target=watch_stop, daemon=True).start()
     threading.Thread(target=watch_lease, daemon=True).start()
-    from .cli import main
+    from .cli import main, supervised_serve
 
     os.environ["DOT_BRIDGE_MANAGED_INSTANCE"] = instance
     from .recovery import start_checks
@@ -696,7 +696,8 @@ def _listen(crashes, argv):
     stopping = threading.Event()
     start_checks(home, stopping, instance)
     try:
-        return main(["--codex-home", str(home), "serve", *argv[split + 1 :]], supervise_serve=True)
+        with supervised_serve():
+            return main(["--codex-home", str(home), "serve", *argv[split + 1 :]])
     except KeyboardInterrupt:
         return 0
     finally:

@@ -17,6 +17,7 @@ import re
 import sys
 import tomllib
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
+from contextvars import ContextVar
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -3002,8 +3003,22 @@ def _sign_in_note(home: Path):
         sys.stderr.flush()
 
 
+# Set by the entry points of a process. Code that calls main itself keeps `serve` in its own process.
+_SUPERVISED = ContextVar("dot_bridge_supervise_serve", default=False)
+
+
+@contextmanager
+def supervised_serve():
+    """`serve` below this runs in a child that a graceful restart can replace."""
+    token = _SUPERVISED.set(True)
+    try:
+        yield
+    finally:
+        _SUPERVISED.reset(token)
+
+
 @client_context("dot_bridge")
-def main(argv: list[str] | None = None, *, supervise_serve=False) -> int:
+def main(argv: list[str] | None = None) -> int:
     # Direct argv[0] dispatch when invoked via a `dot_executor` / `dot-executor` symlink or shim.
     if argv is None and Path(sys.argv[0]).stem.lower() in ("dot_executor", "dot-executor"):
         try:
@@ -3727,7 +3742,7 @@ def main(argv: list[str] | None = None, *, supervise_serve=False) -> int:
             for flag, plane in (("--default-plane", args.default_plane), ("--force-plane", args.force_plane)):
                 if plane == "subagent":
                     require_codex_credits(args.allow_codex_credits, f"{flag} subagent")
-            if supervise_serve:
+            if _SUPERVISED.get():
                 from .gateway_restart import supervise
 
                 from .gateway import clean_stop
