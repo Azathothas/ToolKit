@@ -57,7 +57,7 @@ def command(manager, args):
         from .compute_fleet import command as fleet_command
 
         return fleet_command(manager, args)
-    if alone := [flag for flag in ("over", "cpu", "tools") if getattr(args, flag)]:
+    if alone := [flag for flag in ("over", "cpu", "tools") if getattr(args, flag) is not None]:
         raise ValidationError(f"--{alone[0]} belongs to compute up --count, --continue or --cancel.")
     script = compute_job.setup_script(args.setup_file) if args.setup_file else None
     if not args.more_names:

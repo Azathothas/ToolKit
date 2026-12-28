@@ -616,3 +616,15 @@ def test_the_start_takes_the_mark_into_the_request(tmp_path, monkeypatch):
     args.fleet = "work-1"
     compute_admission.launch(manager, args)
     assert asked[0]["fleet"] == "work-1"
+
+
+def test_zero_over_without_a_fleet_is_refused_before_start(monkeypatch):
+    import pytest
+    from dot_bridge import compute_up
+    from dot_bridge.cli import _build_parser
+    from dot_bridge.errors import ValidationError
+
+    args = _build_parser().parse_args(["compute", "up", "work", "--over", "0", "--json"])
+    monkeypatch.setattr(compute_up, "start", lambda *unused: ({"state": "ready"}, 0))
+    with pytest.raises(ValidationError, match="--over"):
+        compute_up.command(None, args)
