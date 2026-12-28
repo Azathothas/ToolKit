@@ -1139,20 +1139,20 @@ def release_install(known):
         "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
         "For running Windows leases, prefer `dot_bridge update` or `install.ps1`. "
         "Before a forced uv reinstall, close clients. "
-        "Stop each home’s timer for this installation. "
+        "Stop each home's timer for this installation. "
         "Replace PATH_TO_HOME with its full profile directory. "
         '`dot_bridge --codex-home "PATH_TO_HOME" compute autostart stop`. '
         "On `lease_busy`, inspect the timer before retrying.\n\n"
         "A broken launcher may report `ModuleNotFoundError` or `Connection closed`. "
         "List the timers in PowerShell. "
         f"`{LIST_TIMERS}`. "
-        "Find the damaged installation’s executable. "
+        "Find the damaged installation's executable. "
         "Match its final argument to the full profile directory.\n\n"
-        "Enter that row’s process ID. "
+        "Enter that row's process ID. "
         "`$timerProcessId = [int](Read-Host 'Timer process ID')`. "
         f"Run `{END_TIMER}`. Repeat for each affected home.\n\n"
         f'Reinstall with `uv tool install --force --python 3.13 "{url}"`. '
-        "Restart each affected home’s timer. "
+        "Restart each affected home's timer. "
         '`dot_bridge --codex-home "PATH_TO_HOME" compute autostart check`.'
     )
 

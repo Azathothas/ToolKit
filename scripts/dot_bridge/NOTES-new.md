@@ -73,7 +73,7 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 - Long conversations can keep using pictures. The limit is 32 in one new worker message. Repeated pictures can reuse a verified decode.
 - After two confirmed failed turns, the gateway can start a replacement thread from complete history. An unresolved tool call stays on its worker.
-- A service policy refusal ends the turn. The gateway reports it once, ends any parallel first-output attempt and counts the refusal in quota and doctor.
+- A service policy refusal ends the turn. The gateway reports it once, ends any parallel first-output try and counts the refusal in quota and doctor.
 - Leases show platform uptime after a restart. A home checks up to four machines at once while due renewals run independently.
 
 ## Repaired
@@ -85,7 +85,7 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 - A replacement lease keeps its checkpoint and remaining grant when the final copy fails. The operator can retry while the grant lasts.
 - A new compute configuration checks account inventory before creation and stays reserved for the first start. A slot refusal tells you when to wait.
 - On Windows, quoted paths and Linux command arguments survive the trip through Git Bash. Remote setup preserves paths with spaces.
-- Repeated portal checks reuse the guest’s running keeper. They no longer leave an ended process behind on each visit.
+- Repeated portal checks reuse the guest's running keeper. They no longer leave an ended process behind on each visit.
 
 ## Before you upgrade
 

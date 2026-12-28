@@ -2459,7 +2459,7 @@ the last 200 logs read. Concurrent readers update offsets under `job-cursors.loc
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
 `/workspace/.dot-bridge-setup/{sha256}/{filename}`. The digest identifies the uploaded script. The job name is `setup`.
 
-`dot_bridge compute job list` shows jobs on the selected profile’s running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
+`dot_bridge compute job list` shows jobs on the selected profile's running leases, excluding replaced machines. Unreadable records and unreachable leases appear as errors. `dot_bridge compute job stop dev check` ends
 a job and the processes in its group. A program that makes a session of its own, such as a server that detaches, stays.
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that

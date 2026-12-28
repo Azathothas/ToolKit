@@ -772,11 +772,11 @@ def test_job_output_keeps_text_and_filters_terminal_controls():
 
     stream = Terminal()
     show = compute_job._printer(stream)
-    data = "snow ☃\b\x1b\x07\u009b\n".encode()
+    data = "snow \u2603\b\x1b\x07\u009b\n".encode()
     for b in data:
         show(bytes([b]), 0)
     show(b"", 0)
-    assert stream.getvalue().decode() == "snow ☃????\n"
+    assert stream.getvalue().decode() == "snow \u2603????\n"
     bad = {"name": "test", "reason": "cut", "detail": "a\bb"}
     assert "\b" not in compute_job.table([bad])
     assert "\b" not in compute_job.verdict(dict(JOB, state="lost", reason="a\bb"))

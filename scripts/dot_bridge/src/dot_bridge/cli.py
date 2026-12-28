@@ -842,7 +842,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or LEASE.dbr. Once is "
         "enough: later leases need no new stanza.",
     )
-    ssh_config_parser.add_argument("name", nargs="?", metavar="NAME", help="Print only this lease’s SSH stanza.")
+    ssh_config_parser.add_argument("name", nargs="?", metavar="NAME", help="Print only this lease's SSH stanza.")
     ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
