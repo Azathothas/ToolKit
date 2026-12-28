@@ -650,3 +650,10 @@ def test_decoder_registry_matches_setting_behavior():
 
 def test_restart_guide_describes_the_accept_queue():
     assert "pending connection queue" in reference.GATEWAY_RUN
+
+
+def test_doctor_guide_explains_running_gateway_checks():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### doctor\n")[1].split("### ")[0]
+    assert "serve_gateways" in section and "--local-only" in section

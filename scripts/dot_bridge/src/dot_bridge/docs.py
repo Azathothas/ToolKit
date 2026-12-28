@@ -357,6 +357,12 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "doctor":
+            out.append(
+                "Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. "
+                "Check `serve_gateways` for running listeners whose saved arguments would fail on restart. "
+                "Use the reported replacement arguments when restarting that listener."
+            )
         if key == "machine run":
             out.append(
                 "Save a nonempty UTF-8 prompt file on this computer. "

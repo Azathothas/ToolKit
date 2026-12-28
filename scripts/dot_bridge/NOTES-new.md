@@ -116,6 +116,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Before you upgrade
 
+- Inspect `serve_gateways` in `dot_bridge doctor --local-only --json` for running listeners that need different arguments on restart.
+
 - Run `dot_bridge update --dry-run` to preview client repairs and gateway restarts. Custom entry names are supported.
 - If your first installation predates 0.2.0, run `dot_bridge doctor` for the replacement command when configuration updates are refused.
 
