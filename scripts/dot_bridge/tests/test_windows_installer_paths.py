@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""The Windows installer with a user name outside ASCII."""
+"""The Windows installer with a user name outside ASCII, and after a direct uv installation over its generations."""
 
 import json
 import os
@@ -7,10 +7,50 @@ import subprocess
 import sys
 
 import pytest
-from test_install_layout import ROOT, ask, windows
+import test_h6_update
+from test_install_layout import ROOT, ask, folders, install, update, windows
 
+from dot_bridge import upgrade_install
+from dot_bridge.release_layout import newest_build
+
+layout = test_h6_update.layout
 # The first name is in the code page of Western Europe, but not at the same place in the one of the console.
 NAMES = ["J\u00fcrgen M\u00fcller", "\u0141ukasz \u5c71\u7530"]
+
+
+def uv_installs(root, bins, content):
+    """What `uv tool install --force` writes: its own folder again, and the public commands."""
+    (root / "Scripts").mkdir(exist_ok=True)
+    (root / "Scripts/dot_bridge.exe").write_bytes(content)
+    for name in upgrade_install.NAMES:
+        (bins / name).unlink()
+        (bins / name).write_bytes(content)
+
+
+def test_a_direct_uv_installation_wins_over_the_generations(layout, tmp_path, monkeypatch):
+    root, bins = layout
+    (tmp_path / "local").mkdir()
+    monkeypatch.setattr(upgrade_install, "folder_busy", lambda *_: [])
+    uv_installs(root, bins, b"first")
+    update(root, bins, install, lambda *_: None)
+    name, folder = upgrade_install.current(root)
+    assert name
+    uv_installs(root, bins, b"by uv")
+    assert upgrade_install.current(root) == ("", root)
+    assert newest_build(folder) == root  # The gateway and the lease timer look here for the version after them.
+
+    upgrade_install.adopt(root, bins)
+    upgrade_install.adopt(root, bins)
+    assert not (root.parent / ".dot-bridge-active").exists()
+    # The generations retire after their grace period, and never the folder that uv has filled again.
+    assert upgrade_install.retire(root, bins) and folder.exists()
+    for marker in upgrade_install.store(root).glob(".dot-bridge-retire-*/inactive-since"):
+        marker.write_text("1")
+    assert upgrade_install.retire(root, bins) == []
+    assert (root / "Lib/held").read_bytes() == b"working" and not folder.exists()
+    assert folders(upgrade_install.store(root)) == []
+    update(root, bins, install, lambda *_: None)
+    assert upgrade_install.current(root)[0] not in ("", name)
 
 
 @pytest.fixture
@@ -55,3 +95,18 @@ def test_the_installer_reads_a_folder_outside_ascii(user):
     assert (home / "tools/.dot-bridge-active").is_file()
     assert (home / "tools/dot-bridge/uv-receipt.toml").read_bytes() == base
     assert json.loads(run(bridge, "version", "--json"))["launcher"] == str(bridge)
+
+
+@windows
+@pytest.mark.parametrize("user", ["user"], indirect=True)
+def test_the_installer_goes_on_after_a_direct_uv_installation(user):
+    home, run = user
+    direct = ["uv", "tool", "install", "--force", "--python", sys.executable, ROOT]
+    run(*direct)
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    pointer = home / "tools/.dot-bridge-active"
+    first = pointer.read_text()
+    run(*direct)
+    run(*installer("-Source", ROOT), expected=(0, 10))
+    assert pointer.read_text() != first
+    assert json.loads(run(home / "bin/dot_bridge.exe", "version", "--json"))["version"]

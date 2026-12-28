@@ -173,10 +173,22 @@ def generation(root, name):
     return path
 
 
+def uv_replaced(root):
+    """After `uv tool install --force` the public command starts uv's own folder, whatever the pointer still says."""
+    try:
+        rows = tomllib.loads((root / "uv-receipt.toml").read_text(encoding="utf-8"))["tool"]["entrypoints"]
+        (public,) = (p for p in (Path(row["install-path"]) for row in rows) if p.name == "dot_bridge.exe")
+        return filecmp.cmp(public, root / "Scripts/dot_bridge.exe", shallow=False)
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
+
+
 def current(root):
     try:
         name = (root.parent / ".dot-bridge-active").read_text().strip()
     except FileNotFoundError:
+        return "", root
+    if uv_replaced(root):
         return "", root
     return name, generation(root, name) / "tools/dot-bridge"
 
@@ -461,6 +473,27 @@ def retire(root, bins):
     return kept
 
 
+def adopt(root, bins):
+    """Go on from uv's own folder after a direct uv installation, and let the generations before it retire."""
+    pointer = root.parent / ".dot-bridge-active"
+    if not pointer.exists() or current(root)[0]:
+        return
+    base = store(root)
+    for stage in base.glob(".dot-bridge-retire-*"):
+        if check_stage(stage, root, bins) and not json.loads((stage / "plan.json").read_bytes())["old"]:
+            # It waits to delete uv's own folder, which holds the new installation. Its generation goes instead.
+            (stage / "committed").unlink(missing_ok=True)
+    name = uuid.uuid4().hex
+    draft = base / (".dot-bridge-adopt-" + name)
+    draft.mkdir()
+    atomic_text(draft / "owner.json", json.dumps([str(root), str(bins)]))
+    atomic_text(draft / "plan.json", json.dumps({"old": pointer.read_text().strip(), "new": name}))
+    atomic_text(draft / "inactive-since", str(time.time()))
+    (draft / "committed").touch()
+    rename(draft, base / (".dot-bridge-retire-" + name))
+    pointer.unlink()
+
+
 def programs(pids):
     """The names that a person sees in the Task Manager."""
     listed = subprocess.run(["tasklist.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
@@ -709,6 +742,7 @@ def main(uv, tools, bin_dir, source, data):
     with install_lock(root):
         open_store(root, bins, data)
         recover(root, bins)
+        adopt(root, bins)
         if source == "--recover":
             for reason, users, file in retire(root, bins):
                 found = programs(users or (holders(file) if file else []))
