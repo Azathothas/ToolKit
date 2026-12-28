@@ -31,7 +31,7 @@ DEADLINE = 4  # seconds that an open tool call may wait for its result
 class Gateways:
     """`dot_bridge serve` on one home and port, started as an operator starts it."""
 
-    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE):
+    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE, codex=False):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.remote, port = host()
@@ -59,14 +59,16 @@ class Gateways:
         monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
         monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
         monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(deadline))
-        self.proc = None
+        self.proc, self.codex = None, codex
         self.start()
 
     def start(self):
         marker = self.home / f".dot_bridge/restart-{self.port}.json"
         marker.unlink(missing_ok=True)
         words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
-        words += " --limit-wait 600 --allow-codex-credits --codex-model gpt-6.3-astra"
+        words += " --limit-wait 600"
+        if self.codex:
+            words += " --allow-codex-credits --codex-model gpt-6.3-astra"
         command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
         with open(self.root / "gateway.log", "ab") as log:
             self.proc = subprocess.Popen(command, stdout=log, stderr=log)
@@ -352,7 +354,7 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
 @pytest.mark.parametrize("at", ["a tool call", "an answer", "a running turn"])
 @pytest.mark.parametrize("way", ["graceful", "stop and start"])
 def test_a_conversation_on_codex_credits_survives_a_restart(two, way, at):
-    gateways = two(deadline=900)
+    gateways = two(deadline=900, codex=True)
     gateways.shares.set(*CODEX, 1, None)
     one = client(gateways, 1)
     one.body["model"] = "gpt-6.3-astra"
