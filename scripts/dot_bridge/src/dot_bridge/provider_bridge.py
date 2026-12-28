@@ -108,9 +108,9 @@ CLOUD_ENV_ERRORS: dict[str, type[BridgeError]] = {
     "cloud_env_expired": CloudEnvExpiredError,
     "cloud_env_offline": CloudEnvOfflineError,
 }
-# Item fields that differ between two serialisations of the same item.
 # The Messages API turns a second result of a call into a user message. The mark names its call and status.
 LATER_RESULT = "later_result"
+# Item fields that differ between two serialisations of the same item.
 VOLATILE_ITEM_KEYS = frozenset({"id", "status", "encrypted_content", LATER_RESULT})
 OUTPUT_TYPES = frozenset({"function_call_output", "custom_tool_call_output"})
 CALL_TYPES = frozenset({"function_call", "custom_tool_call"})
@@ -129,6 +129,11 @@ MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
 PAUSE_WAIT_S = 5.0
+# The service usually confirms a tool result within a second. Without a reply after this time, and a second more for
+# each 100 KB, the outcome is unknown. The time stays below UNCERTAIN_S, so that a repeat of the request can still
+# find the open call and send the result again. After 60 s, the limit of other requests, repeats got a new thread.
+TOOL_REPLY_S = 15.0
+TOOL_REPLY_BYTES_S = 100_000
 # An unproven outcome of a tool result may block its conversation this long. Then the gateway rebuilds it.
 UNCERTAIN_S = replay.MAX_UNCERTAIN_S
 # One request waits so long for the open call of a known turn whose result may not have arrived.
@@ -4253,6 +4258,8 @@ class WorkerBridge:
         prepared=None,
         targets=None,
     ) -> None:
+        from .upstream import request_deadline
+
         calls = binding.paused["calls"] if targets is not None else binding.calls
         if prepared is None:
             prepared = WorkerBridge._prepare_replies(calls, delta, update)
@@ -4267,8 +4274,10 @@ class WorkerBridge:
                 attempted = set(receipt.data.get("attempted", receipt.data.get("submitted", ())))
                 if calls[call_id] not in attempted:
                     receipt.save(**(receipt.data | {"attempted": sorted(attempted | {calls[call_id]})}))
+            wait = TOOL_REPLY_S + _reply_bytes(output) / TOOL_REPLY_BYTES_S
             try:
-                live.submit_tool_output((targets or calls)[call_id], output, success=success)
+                with request_deadline(time.monotonic() + wait):
+                    live.submit_tool_output((targets or calls)[call_id], output, success=success)
             except PolicyRefusal:
                 raise
             except AsbRpcError as exc:
@@ -4311,6 +4320,13 @@ class WorkerBridge:
         binding.leading_text = None
         binding.calls = {}
         binding.paused = {}
+
+
+def _reply_bytes(output: WorkerInput) -> int:
+    """About the size on the wire. An image counts as base64."""
+    if isinstance(output, str):
+        return len(output)
+    return sum(len(p.text) if p.kind == "text" else p.size * 4 // 3 for p in output)
 
 
 def _oversize_note(exc: AsbRpcError, result: WorkerInput) -> str | None:
