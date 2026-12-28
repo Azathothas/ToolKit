@@ -285,6 +285,10 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
 _WORKER_QUOTA_CODES = {dot_limits.WORKER, "pool_limited"}
 # A Codex limit keeps HTTP 429 and its own code.
 _CODEX_QUOTA_CODES = {"usage_limit_exceeded", "insufficient_quota", "out_of_workspace_credits"}
+# These limits end the coding client at once, with the text. A Dot worker limit may repeat: a pool can have a free account.
+_SHOWN_LIMITS = {*_CODEX_QUOTA_CODES, dot_limits.DAILY}
+# The notice of the service has no typed reset, and its words are private.
+DAILY_TEXT = dot_limits.DAILY_MESSAGE + " The service gave no reset time."
 
 
 def _quota_message(fields):
@@ -416,7 +420,7 @@ def _worker_failure(ex, code, message, headers, *, pooled=False):
     rpc = _rpc_fields(cause)
     suffix = " " + _rpc_summary(rpc) if rpc else ""
     if code == dot_limits.DAILY:
-        return dot_limits.DAILY_MESSAGE + suffix, {"source": "server_notice"}
+        return DAILY_TEXT + suffix, {"source": "server_notice"}
     if code == dot_limits.WORKER:
         fields = _limit_fields(cause, headers)
         return _quota_message(fields), fields
@@ -1745,7 +1749,7 @@ def create_http_server(
                 "code": err_code or err_type,
                 **(limit_fields or {}),
             }
-            if err_code in _CODEX_QUOTA_CODES and self._responses_wire:
+            if err_code in _SHOWN_LIMITS and self._responses_wire:
                 # The coding client shows a 429 only with this type, and then it ends at the first request. With any
                 # other type it hides the text, and it sleeps for the whole Retry-After. It shows the header too.
                 err_obj["type"] = "usage_limit_reached"
@@ -1756,7 +1760,7 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
-                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code, *_CODEX_QUOTA_CODES):
+                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code, *_SHOWN_LIMITS):
                     body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
@@ -1913,7 +1917,7 @@ def create_http_server(
             elif status == 429 and exc.code == dot_limits.DAILY:
                 self._send_error(
                     429,
-                    dot_limits.DAILY_MESSAGE,
+                    DAILY_TEXT,
                     err_type="rate_limit_error",
                     err_code=exc.code,
                     extra_headers=extra,
@@ -3483,6 +3487,8 @@ def create_http_server(
                 fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
                 fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
                 message = _quota_message(fields)
+            if code == dot_limits.DAILY:
+                message, fields = DAILY_TEXT, {"source": "server_notice"}
             if code == PolicyRefusal.code:
                 fields.update(reason=code, retryable=False)
             wire_code = "invalid_prompt" if code == PolicyRefusal.code else code
@@ -3492,7 +3498,7 @@ def create_http_server(
                 self._write_sse(json.dumps(body), event="error")
             elif self._held_writer:
                 # Preserve the quota code for a reconnect. Other permanent failures stop the client.
-                final = permanent_client_status(status)
+                final = permanent_client_status(status) or code in _SHOWN_LIMITS
                 events, result = self._held_encoder.failed(
                     "invalid_prompt" if final and code != dot_limits.WORKER else code, message
                 )
@@ -4905,9 +4911,9 @@ def create_http_server(
                         code, message, fields = self._turn_failure(ex, code, out.message, hdrs)
                         failed = (code, message)
                         # The coding client repeats most codes of a failed response. This one ends it with the text.
-                        final = code == PolicyRefusal.code or code in _CODEX_QUOTA_CODES
+                        final = code == PolicyRefusal.code or code in _SHOWN_LIMITS
                         terminal_code = "invalid_prompt" if final else code
-                        if code in _CODEX_QUOTA_CODES:
+                        if code in _SHOWN_LIMITS:
                             fields = {**fields, "reason": code}
                         events, result = enc.failed(terminal_code, message, provider_usage(usage))
                         result["error"].update(fields)
@@ -4921,8 +4927,8 @@ def create_http_server(
                     self._send_error(
                         _failure_status(failed[0]),
                         failed[1],
-                        err_type="rate_limit_error" if failed[0] in _CODEX_QUOTA_CODES else "api_error",
-                        retryable=False if failed[0] in _CODEX_QUOTA_CODES else None,
+                        err_type="rate_limit_error" if failed[0] in _SHOWN_LIMITS else "api_error",
+                        retryable=False if failed[0] in _SHOWN_LIMITS else None,
                         err_code=failed[0],
                         extra_headers=hdrs,
                         limit_fields=fields,
@@ -4976,6 +4982,8 @@ def create_http_server(
                         event["error"].update(message=message, **fields)
                         if enc.error_code == dot_limits.WORKER:
                             event["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
+                        else:
+                            event["error"].update(type="rate_limit_error", code=dot_limits.DAILY)
                     elif event["type"] == "error" and enc.error_code in _CODEX_QUOTA_CODES:
                         event["error"].update(type="rate_limit_error", code=enc.error_code)
                     if req.stream:
@@ -5007,9 +5015,9 @@ def create_http_server(
                         status = 400
                         hdrs["X-Should-Retry"] = "false"
                         enc.error["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
-                    if enc.error_code in _CODEX_QUOTA_CODES:
+                    if enc.error_code in _SHOWN_LIMITS:
                         hdrs["X-Should-Retry"] = "false"
-                    elif status in (429, 529) and enc.error_code != dot_limits.DAILY:
+                    elif status in (429, 529):
                         hdrs.setdefault("Retry-After", "2")
                     send(self._send_json, status, enc.error, hdrs)
                 else:
@@ -5090,8 +5098,8 @@ def create_http_server(
                 self._send_error(
                     _failure_status(failed[0]),
                     failed[1],
-                    err_type="rate_limit_error" if failed[0] in _CODEX_QUOTA_CODES else "api_error",
-                    retryable=False if failed[0] in _CODEX_QUOTA_CODES else None,
+                    err_type="rate_limit_error" if failed[0] in _SHOWN_LIMITS else "api_error",
+                    retryable=False if failed[0] in _SHOWN_LIMITS else None,
                     err_code=failed[0],
                     extra_headers=hdrs,
                     limit_fields=fields,
@@ -5431,6 +5439,8 @@ def create_http_server(
                 fields = {}
                 if code in _CODEX_QUOTA_CODES and self._codex_quota is not None:
                     code, message, fields = self._codex_refusal(code, exc)
+                if code == dot_limits.DAILY:
+                    message, fields = DAILY_TEXT, {"source": "server_notice"}
                 if code == dot_limits.WORKER:
                     fields = _limit_fields(exc, hdrs)
                     message = _quota_message(fields)
@@ -5439,7 +5449,7 @@ def create_http_server(
                     code, fields = "invalid_prompt", {"reason": exc.code, "retryable": False}
                 try:
                     if req.wire == "responses":
-                        if code in _CODEX_QUOTA_CODES:
+                        if code in _SHOWN_LIMITS:
                             code, fields = "invalid_prompt", {**fields, "reason": code}
                         events, result = enc.failed(code, message)
                         result["error"].update(fields)

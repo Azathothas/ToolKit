@@ -10,6 +10,7 @@ import httpx
 import pytest
 from conftest import write_auth_json
 from provider_harness import TOKEN, Harness, sse_events
+from test_worker_plane import notif
 
 from dot_bridge import dot_limits
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
@@ -221,3 +222,29 @@ def test_a_reading_from_before_the_refusal_is_read_again(tmp_path):
     assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2
     # A reading that shows the full window serves the next refusals.
     assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("wire", WIRES)
+@pytest.mark.parametrize("plane", ["room", "worker"])
+def test_the_daily_limit_is_shown_and_ends_the_client(gateway, plane, wire, stream):
+    def script(thread, turn, text):
+        ended = {"id": turn, "status": "TURN_STATUS_COMPLETED", "server_notice": dot_limits.DAILY}
+        return [notif("turnCompleted", threadId=thread, turn=ended)]
+
+    h = gateway(plane, force_plane=plane)
+    h.bundle.delegates.delegate.return_value = {
+        "status": "completed",
+        "server_notice": dot_limits.DAILY,
+        "text": "Private",
+    }
+    h.asb.script = script
+    reply = ask(h, wire, stream=stream)
+    error = error_of(reply)
+    assert code_of(error) == dot_limits.DAILY and error["source"] == "server_notice", reply.text
+    assert "daily limit" in error["message"] and "gave no reset time" in error["message"]
+    assert "Private" not in reply.text and "retry-after" not in reply.headers and "resets_at" not in error
+    if reply.status_code != 200:
+        check_429(reply, wire)
+    else:
+        assert stream and (error["code"] == "invalid_prompt") == (wire == "responses")

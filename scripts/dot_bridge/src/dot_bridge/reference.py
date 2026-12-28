@@ -183,13 +183,16 @@ Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. 
 |---|---|---|
 | Dot worker | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
 | Dot room | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
-| Dot room, daily | HTTP 429 `orbit_daily_limit` | The error event has `orbit_daily_limit`. |
+| Dot, daily | HTTP 429 `orbit_daily_limit` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
 | Codex credits | HTTP 429 `usage_limit_exceeded` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
 
 After a Codex refusal, the gateway reads the usage windows again. Check `full_windows`, `windows`, `reset_at` and
 `retry_after` in the error. `service_code` keeps the code of the service, which can be `out_of_workspace_credits`
 for a full window. If no window is full or readable, that code is the public code and the message says so.
-For Responses, HTTP 429 has the type `usage_limit_reached`, so Codex CLI stops and shows the window and its reset.
+For these two limits, HTTP 429 on Responses has the type `usage_limit_reached`, so Codex CLI stops and shows the text.
+The daily notice has no reset time, and the message says so.
+An unclassified refusal while a worker takes a tool result keeps HTTP 429 `usage_limit_exceeded`: the turn is still open,
+and the same request can deliver the result again.
 
 A reset clock of the present minute, or up to 5 minutes before it, means now. The bridge checks again after 45 seconds.
 
