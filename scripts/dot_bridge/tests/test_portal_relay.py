@@ -1,5 +1,6 @@
 """The relay behind the owner portal: which program serves it, what it is told, and what brings it back."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -56,7 +57,10 @@ def control():
 threading.Thread(target=control, daemon=True).start()
 while True:
     c, _ = listener.accept()
-    c.sendall(open(targets[next(iter(targets))], "rb").read()); c.close()
+    with c:
+        payload = open(targets[next(iter(targets))], "rb").read()
+        try: c.sendall(payload)
+        except ConnectionError: pass  # A readiness probe may already have closed.
 """
 
 
@@ -146,11 +150,23 @@ class Machine:
         return json.loads((self.root / f"portal-{target}.json").read_bytes())
 
     def close(self):
-        pid = self.record.get("pid")
-        (self.root / "guest-portal.json").unlink(missing_ok=True)  # The keeper ends with it.
-        time.sleep(1.2)
-        if pid:
-            os.kill(pid, signal.SIGKILL)
+        import fcntl
+
+        # The keeper checks the record under this lock before replacing a dead relay.
+        with open(self.root / "portal.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            record = self.record
+            (self.root / "guest-portal.json").unlink(missing_ok=True)
+            if pid := record.get("pid"):
+                with contextlib.suppress(ProcessLookupError, FileNotFoundError):
+                    fd = os.pidfd_open(pid)
+                    try:
+                        if birth(pid) == record["birth"]:
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    finally:
+                        os.close(fd)
+        with open(self.root / "portal-keeper.lock", "a") as keeper:
+            fcntl.flock(keeper, fcntl.LOCK_EX)
 
 
 @pytest.fixture
