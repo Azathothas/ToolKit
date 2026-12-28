@@ -299,9 +299,14 @@ def end_one(manager, fleet, handle):
             member["fleet_ending"] = True  # From here on nobody can take it (compute_fleet_mark.take).
 
         look.change(manager, handle, edit)
-    report, code = down(manager, handle, lambda text: None, skip_copy=True)
-    if code:
-        raise BridgeError(report.get("detail") or "The end is not confirmed yet.", code=report["reason"])
+    try:
+        report, code = down(manager, handle, lambda text: None, skip_copy=True)
+        if code:
+            raise BridgeError(report.get("detail") or "The end is not confirmed yet.", code=report["reason"])
+    except Exception:
+        with suppress(BridgeError, Timeout, OSError):  # Only while it runs. An end that has begun goes on by itself.
+            look.change(manager, handle, lambda member: member.pop("fleet_ending", None))
+        raise
 
 
 def keep_for_user(manager, fleet, handle, why):
