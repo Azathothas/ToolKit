@@ -9,6 +9,11 @@ use the credits of your Dot, not your Codex credits.
 **You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
 Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
+**New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
+A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
+A lease is a temporary cloud computer. Before copying from a lease, check its name with
+`dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
+
 | I want to ... | Type this |
 | --- | --- |
 | Set up a client after installation | `dot_bridge post-install` |
@@ -20,7 +25,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
-| Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
+| Bring a file back from a lease | `dot_bridge compute copy dev.dbr:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev --name check -- uname -s` |
 | See lease health and assignments | `dot_bridge compute top` |
@@ -39,6 +44,10 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to preview an update.
 
+For a first lease, [prepare the compute configuration](#standalone-compute-and-checkpoints).
+The default needs a tailnet credential. Use `--ephemeral-tailnet` if joining that private network is optional.
+For a larger job, see [Twenty machines for an afternoon](#twenty-machines-for-an-afternoon).
+
 ### First success in five steps
 
 1. Install it.
@@ -46,6 +55,8 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    ```sh
    uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"
    ```
+
+   To install this checkout instead, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the repository root.
 
    If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
 
@@ -55,8 +66,9 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
    dot_bridge post-install
    ```
 
-3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command. Run that command.
-4. Check it. A list of models means that the sign-in works. Without a sign-in, this prints the command for it.
+3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command.
+   Run it on this computer, then repeat `dot_bridge post-install`.
+4. Check it. Look for a successful catalog check. A default model marked `unverified` does not confirm sign-in.
 
    ```sh
    dot_bridge models --workers
@@ -66,7 +78,9 @@ Use `dot_bridge profiles` to list profiles and `dot_bridge update --dry-run` to 
 
    > Start a Dot worker named hello and let it say what it can do.
 
-The answer takes 10 to 30 seconds and uses Dot credits.
+The answer takes 10 to 30 seconds and uses [Dot credits](#credit-rule).
+If the worker stays silent, ask the client to check `worker_list` before sending the task again.
+See [worker failure diagnostics](#worker-failure-diagnostics).
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
@@ -2924,7 +2938,7 @@ dot_bridge compute known-host LEASE.dbr
 `Copy a file or tree over concurrent verified streams.`
 
 ```sh
-dot_bridge compute copy dev:/workspace/file ./file
+dot_bridge compute copy dev.dbr:/workspace/file ./file
 ```
 
 | Usage | Requirement and default | Purpose |
