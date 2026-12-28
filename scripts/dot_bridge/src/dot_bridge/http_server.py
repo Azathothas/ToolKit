@@ -4824,16 +4824,20 @@ def create_http_server(
                     if partial_quota and self._portable_worker(req):
                         # An unfinished answer adds no items to the request history on retry.
                         self._output_items = ()
+                    # A refusal of the other credits ends a turn in the same way, and the next account can go on.
+                    spent = self._codex_route() and ex.error_code in _CODEX_QUOTA_CODES
                     turn.finish(
                         response_id=response_id if req.store else None,
                         pending=tuple(ex.binding.calls),
                         output_items=()
-                        if (ex.error_code == dot_limits.WORKER or self._retrying_pool) and not ex._output_seen
+                        if (ex.error_code == dot_limits.WORKER or spent or self._retrying_pool) and not ex._output_seen
                         else self._output_items
                         if status == 200
                         else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
                         repeatable=self._retrying_pool
+                        or spent
+                        and self._portable_worker(req)
                         or ex.error_code == dot_limits.WORKER
                         and (self._continuable(req) or partial_quota and self._portable_worker(req)),
                     )

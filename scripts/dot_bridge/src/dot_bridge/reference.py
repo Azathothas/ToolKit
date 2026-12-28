@@ -1925,7 +1925,7 @@ For new conversations the listener prefers the eligible member with room whose e
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
 
-It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
+It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
 Use `dot_bridge quota --all-profiles` to see each profile's measured tokens and estimated usage.
 For an immediate limit refusal on a streaming request, send the HTTP header `X-Dot-Bridge-Limit-Wait: 0`.
@@ -1942,6 +1942,14 @@ If some members share a workspace and others do not, set `member_key` to `user`.
 
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
+
+A model that you name can use the Codex credits of the members, up to a number of conversations over all accounts.
+Add `--allow-codex-credits --codex-model gpt-6.3-astra` to `dot_bridge serve` for the pool. The model stays closed at first.
+Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
+
+Every other model uses Dot credits. No request changes from one kind of credits to the other.
+A conversation holds its place for 15 minutes after its last turn began. One more gets HTTP 429 `gateway_share_limit`.
+An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
 
 A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its

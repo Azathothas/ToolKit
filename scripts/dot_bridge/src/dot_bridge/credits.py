@@ -8,6 +8,9 @@ Codex credits pay for the subagent plane: fresh ASB Prewarm threads (`origin="pr
 subagent`, project sessions with `plane=subagent`, MCP `worker_spawn backend=codex` and the gateway plane
 `subagent`. They are never a default and never a fallback. They run only when the operator starts the
 process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCodexCredits: true`).
+
+A pool needs two more steps: `serve --codex-model MODEL` names the models that may spend them, and `gateway share set
+--codex --max N` the number of conversations. Only a request for such a model uses them, and it never uses Dot credits.
 """
 
 from __future__ import annotations
