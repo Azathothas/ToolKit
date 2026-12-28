@@ -2,6 +2,9 @@
 """What a client reads at a usage limit: a Codex limit and a Dot worker limit, on each protocol."""
 
 import json
+import time
+from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -9,7 +12,10 @@ from conftest import write_auth_json
 from provider_harness import TOKEN, Harness, sse_events
 
 from dot_bridge import dot_limits
+from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.errors import BackendError
+from dot_bridge.quota_cache import codex_limit, full_windows
 
 LIMIT = {"codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}, "message": "Limit."}
 CREDITS = {"code": 429, "message": "Your workspace is out of credits. Add credits to continue."}
@@ -101,3 +107,99 @@ def test_a_dot_worker_limit_keeps_400_and_one_code(gateway, wire, stream):
     error = error_of(reply)
     assert error["code"] == dot_limits.WORKER and "no reset time" in error["message"], reply.text
     assert reply.status_code == (200 if stream and reply.headers["content-type"].startswith("text/event") else 400)
+
+
+NOW = time.time()
+# The measured case: the service named the workspace credits, and only the short window was full.
+MEASURED = {
+    "primary_window": {"used_percent": 100, "limit_window_seconds": 18000, "reset_at": NOW + 7200},
+    "secondary_window": {"used_percent": 16, "limit_window_seconds": 604800, "reset_at": NOW + 300000},
+}
+
+
+def windows(h, limits):
+    """Give the gateway a real quota reader over a stand-in for the usage service."""
+    backend, asb = Mock(), Mock()
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    if isinstance(limits, Exception):
+        backend.get_usage.side_effect = asb.read_account_rate_limits.side_effect = limits
+    else:
+        backend.get_usage.return_value = {"rate_limit": limits}
+    h.bundle.quota = QuotaInspector(backend, asb, AnalyticsLedger(h.home))
+    return backend
+
+
+def stamp(seconds):
+    return datetime.fromtimestamp(int(seconds), UTC)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("wire", WIRES)
+@pytest.mark.parametrize("when", ["submission", "turn"])
+@pytest.mark.parametrize("code", CODES)
+def test_a_full_window_has_one_form_whatever_the_service_calls_it(gateway, code, when, wire, stream):
+    h = gateway("subagent")
+    windows(h, MEASURED)
+    refuse(h, code, when)
+    reply = ask(h, wire, stream=stream)
+    error = error_of(reply)
+    reset = stamp(NOW + 7200)
+    assert error["code"] == "usage_limit_exceeded" and error["service_code"] == code, reply.text
+    assert error["full_windows"] == ["five_hour"]
+    assert error["windows"]["weekly"]["used_percent"] == 16
+    assert abs(datetime.fromisoformat(error["reset_at"]) - reset) <= timedelta(seconds=1)
+    assert error["retry_after"] == error["reset_at"]
+    assert "Full: 5-hour window (used: 5-hour 100%, weekly 16%)" in error["message"]
+    assert f"{datetime.fromisoformat(error['reset_at']):%Y-%m-%d %H:%M} UTC" in error["message"]
+    assert "out of credits" not in error["message"] and "Upstream" not in error["message"]
+    if reply.status_code != 200:
+        assert reply.status_code == 429 and 7000 < int(reply.headers["retry-after"]) <= 7200
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_unreadable_windows_are_named_and_never_guessed(gateway, code):
+    h = gateway("subagent")
+    windows(h, BackendError("down", status_code=503))
+    refuse(h, code, "submission")
+    reply = ask(h, "responses")
+    error = reply.json()["error"]
+    assert reply.status_code == 429 and error["code"] == code
+    assert "could not be read" in error["message"] and "dot_bridge quota" in error["message"]
+    assert error["full_windows"] == [] and error["windows"] is error["reset_at"] is error["retry_after"] is None
+    assert "retry-after" not in reply.headers
+
+
+def test_credits_without_a_full_window_stay_credits():
+    limits = {"five_hour_window": {"used_percent": 94, "reset_at": None}}
+    code, message, fields = codex_limit(limits, "out_of_workspace_credits")
+    assert code == "out_of_workspace_credits" and "workspace is out of credits" in message
+    assert fields["full_windows"] == [] and fields["reset_at"] is None
+
+
+def test_two_full_windows_end_with_the_later_reset_and_an_old_reset_is_not_full():
+    now = datetime(2026, 12, 28, 12, tzinfo=UTC)
+
+    def window(hours, used=100):
+        return {"used_percent": used, "reset_at": (now + timedelta(hours=hours)).isoformat()}
+
+    snapshot = {"five_hour_window": window(1), "weekly_window": window(50)}
+    _, message, fields = codex_limit(snapshot, "usage_limit_exceeded", now=now)
+    assert fields["full_windows"] == ["five_hour", "weekly"] and "2026-12-30 14:00 UTC" in message
+    snapshot["weekly_window"] = {"used_percent": 100, "reset_at": None}
+    _, message, fields = codex_limit(snapshot, "usage_limit_exceeded", now=now, retry_after=60)
+    assert fields["reset_at"] is None and "gave no reset time" in message
+    assert fields["retry_after"] == "2026-12-28T12:01:00+00:00"
+    snapshot = {"five_hour_window": window(-1), "weekly_window": window(50, 16)}
+    assert codex_limit(snapshot, "usage_limit_exceeded", now=now)[2]["full_windows"] == []
+
+
+def test_a_reading_from_before_the_refusal_is_read_again(tmp_path):
+    open_window = {"primary_window": {"used_percent": 97, "limit_window_seconds": 18000, "reset_at": NOW + 7200}}
+    h = Mock(home=tmp_path)
+    backend = windows(h, open_window)
+    quota = h.bundle.quota
+    quota.preflight()
+    backend.get_usage.return_value = {"rate_limit": MEASURED}
+    assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2
+    # A reading that shows the full window serves the next refusals.
+    assert full_windows(quota.after_refusal())[1] == ["five_hour"] and backend.get_usage.call_count == 2

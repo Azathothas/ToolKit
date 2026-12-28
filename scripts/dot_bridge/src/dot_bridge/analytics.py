@@ -2333,6 +2333,16 @@ class QuotaInspector:
                     self._flight = None
             done.set()
 
+    def after_refusal(self) -> dict[str, Any]:
+        """The windows right after a refusal. An older reading counts only if it already shows a full window."""
+        from .quota_cache import full_windows
+
+        with self._lock:
+            cached = self._cached_preflight if time.monotonic() - self._cached_at < self.cache_ttl else None
+        if cached is not None and full_windows(cached)[1]:
+            return dict(cached)
+        return self.preflight(use_cache=False)
+
     def _fetch_preflight(self, now: float, report: dict[str, Any] | None = None) -> dict[str, Any]:
         from .upstream import ask_once
 

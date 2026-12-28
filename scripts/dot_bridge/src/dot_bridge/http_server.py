@@ -62,6 +62,7 @@ from . import (
     hedge,
     limit_wait,
     pool,
+    quota_cache,
     replay,
     room_protocol,
     wire,
@@ -154,7 +155,7 @@ from .routes import DISPATCH, TEMPLATES
 from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
 from .slot_holders import scoped_quota
-from .upstream import circuits, current_deadline, request_deadline
+from .upstream import ask_once, circuits, current_deadline, request_deadline
 from .usage_sources import DOT_LEDGER_PLANES as DOT_LEDGER_PLANES
 from .usage_sources import month_bounds
 from .worker_plane import WorkerUnavailable, record_queue_wait, short_hash, worker_timings
@@ -186,6 +187,8 @@ DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
 # A recent capacity refusal puts new worker starts through the FIFO. It never disables Send.
 DOT_LIMIT_HOLD_S = 2.0
 SPEND_CACHE_S = 60.0
+# A refused client waits this long at most for the usage windows.
+CODEX_WINDOWS_S = 5.0
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -1765,7 +1768,41 @@ def create_http_server(
                 headers = {**(headers or {}), **hedge.queue_headers(attempts[-1][1])}
             self._send_classified_error(shown, headers)
 
+        def _codex_refusal(self, code, cause=None, headers=None):
+            """A Codex limit in its one form, from the windows that the service shows now."""
+            snapshot = None
+            try:
+                with ask_once(), request_deadline(time.monotonic() + CODEX_WINDOWS_S):
+                    snapshot = self._codex_quota.after_refusal()
+            except (BridgeError, OSError, ValueError):
+                pass  # The message says that the windows could not be read.
+            code, message, fields = quota_cache.codex_limit(
+                snapshot, code, retry_after=getattr(cause, "retry_after", None)
+            )
+            if headers is not None and fields["retry_after"]:
+                left = dt.datetime.fromisoformat(fields["retry_after"]).timestamp() - time.time()
+                headers["Retry-After"] = str(max(1, math.ceil(left)))
+            return code, message, fields
+
+        def _turn_failure(self, ex, code, message, headers):
+            if code in _CODEX_QUOTA_CODES and self._codex_quota is not None:
+                return self._codex_refusal(code, getattr(ex.handle, "upstream_error", None), headers)
+            return code, *_worker_failure(ex, code, message, headers, pooled=bool(state.dot_pool))
+
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
+            if exc.code in _CODEX_QUOTA_CODES and self._codex_quota is not None and not self._held_writer:
+                headers = dict(headers or {})
+                code, message, fields = self._codex_refusal(exc.code, exc, headers)
+                self._send_error(
+                    429,
+                    message,
+                    err_type="rate_limit_error",
+                    err_code=code,
+                    extra_headers=headers,
+                    retryable=False,
+                    limit_fields=fields,
+                )
+                return
             self._pool_error = exc
             if exc.code == PolicyRefusal.code:
                 if self._refusals and not getattr(exc, "replayed", False):
@@ -2288,6 +2325,7 @@ def create_http_server(
             self._pool_error = None
             self._rpc = None
             self._output_items = None
+            self._codex_quota = None
             self._artifact_account = None
             self._stream_started = False
             self._held_writer = None
@@ -4245,6 +4283,7 @@ def create_http_server(
             if req.receipt:
                 response_id = (not self._limit and req.receipt.data.get("response_id")) or response_id
                 req.receipt.response_id = response_id
+            self._codex_quota = getattr(bundle, "quota", None) if plane == "subagent" else None
             attempt_id = (req.receipt.data.get("attempt_id") if req.receipt else None) or self._attempt_id("primary")
             meta = dict(account=account, surface=req.wire, attempt_id=attempt_id, winner=True)
             if not reattaching:
@@ -4831,7 +4870,7 @@ def create_http_server(
                         code = _client_error_code(out.code)
                         if code in ("dot_worker_limit", "upstream_unavailable"):
                             hdrs.setdefault("Retry-After", "2")
-                        message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
+                        code, message, fields = self._turn_failure(ex, code, out.message, hdrs)
                         failed = (code, message)
                         terminal_code = "invalid_prompt" if code == PolicyRefusal.code else code
                         events, result = enc.failed(terminal_code, message, provider_usage(usage))
@@ -4891,6 +4930,9 @@ def create_http_server(
                             event["error"].update(type="invalid_request_error", code=enc.error_code, retryable=False)
                         elif enc.error_code in GATEWAY_SIGN_IN_TEXT:
                             event["error"]["message"] = GATEWAY_SIGN_IN_TEXT[enc.error_code]
+                        elif enc.error_code in _CODEX_QUOTA_CODES:
+                            enc.error_code, message, fields = self._turn_failure(ex, enc.error_code, None, hdrs)
+                            event["error"].update(message=message, **fields)
                         elif rpc := _rpc_fields(getattr(ex.handle, "upstream_error", None)):
                             event["error"]["message"] = _rpc_message(rpc)
                     if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):
@@ -4981,7 +5023,7 @@ def create_http_server(
                         code = _client_error_code(out.code)
                         if code in ("dot_worker_limit", "upstream_unavailable", "rate_limit_exceeded"):
                             hdrs.setdefault("Retry-After", "2")
-                        message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
+                        code, message, fields = self._turn_failure(ex, code, out.message, hdrs)
                         failed = (code, message)
                 if req.stream:
                     for chunk in chunks:
@@ -5048,6 +5090,8 @@ def create_http_server(
             pctx = self._resolve_principal_profile(principal)
             bundle = state.dispatcher._get_clients(pctx)
             self.server.check_admission()
+            if project_id and log.get("plane") == "subagent":
+                self._codex_quota = getattr(bundle, "quota", None)
             dot_target = state.config.default_dot
             if req.model.startswith("dot:"):
                 dot_target = req.model[4:].strip() or dot_target
@@ -5130,6 +5174,7 @@ def create_http_server(
             log.update(route=route, plane="subagent" if project_id and log.get("plane") == "subagent" else "room")
             billing = "codex" if project_id and log.get("plane") == "subagent" else "dot"
             log.update(billing=billing)
+            self._codex_quota = None
             hdrs = {"x-dot-bridge-route": route, "x-dot-bridge-billing": billing, "x-dot-bridge-usage": "pending"}
             if fallback:
                 hdrs["x-dot-bridge-fallback-from"] = fallback["fallback_from"]
@@ -5348,6 +5393,8 @@ def create_http_server(
                 )
                 code = _client_error_code(exc.code)
                 fields = {}
+                if code in _CODEX_QUOTA_CODES and self._codex_quota is not None:
+                    code, message, fields = self._codex_refusal(code, exc)
                 if code == dot_limits.WORKER:
                     fields = _limit_fields(exc, hdrs)
                     message = _quota_message(fields)
