@@ -202,10 +202,13 @@ def noted(self, worker, row):
             stores.append([(row or {}).get("state"), False])
     except Timeout:
         stores.append([(row or {}).get("state"), True])
-    out = store(self, worker, row)
+    return store(self, worker, row)
+create = e.Environments._create
+def begin(self, *a):
     if stage == "before":
         hold()
-    return out
+    return create(self, *a)
+e.Environments._create = begin
 e.Environments._store, e.Environments._wait = noted, wait
 try:
     from dot_bridge import found_container
@@ -220,7 +223,7 @@ print(json.dumps([worker, stores]))"""
 
 @pytest.mark.parametrize("release", OLD)
 @pytest.mark.parametrize("killed", ["no", "before", "unanswered", "made"])
-def test_a_start_that_is_still_under_way_is_never_taken(tmp_path, releases, release, killed):
+def test_a_start_that_is_still_under_way_is_never_taken(request, tmp_path, releases, release, killed):
     """`killed`: the stage in which the old process ends. It has not asked for a machine yet, it has no answer, or it
     has its machine. Each start is held in its stage, so a slow computer does not choose another one."""
     folder, home, go = releases(release), tmp_path / "home", tmp_path / "go"
@@ -230,6 +233,7 @@ def test_a_start_that_is_still_under_way_is_never_taken(tmp_path, releases, rele
     asb = Listed(offer)
     manager = env_access.Environments(home, FakeBackend(), asb)
     proc = process(folder, START, folder / "src", home, go, killed)
+    request.addfinalizer(proc.kill)
     proc.stdin.write(json.dumps([offer]) + "\n")
     proc.stdin.flush()
     looks, end = 0, time.monotonic() + 120
