@@ -125,3 +125,11 @@ def test_first_page_setup_and_lease_prerequisites():
     assert "repeat `dot_bridge post-install`" in text
     assert "compute list --offline" in text
     assert "SSH" in text.split("compute copy", 1)[0]
+
+
+@pytest.mark.parametrize("action", ["status", "reset", "archive"])
+def test_unknown_project_points_to_cli(tmp_path, capsys, action):
+    from dot_bridge import cli
+
+    assert cli.main(["--codex-home", str(tmp_path), "project", action, "missing"]) == 1
+    assert "dot_bridge project list" in capsys.readouterr().err

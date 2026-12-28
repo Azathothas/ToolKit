@@ -4834,6 +4834,7 @@ def main(argv: list[str] | None = None) -> int:
                     profile_name=pctx.name,
                     ledger=ledger,
                     quota=quota,
+                    list_hint="Run `dot_bridge project list`.",
                     # Only run and fanout take the opt-in; the other project verbs start no turn.
                     allow_codex_credits=getattr(args, "allow_codex_credits", False),
                 )
