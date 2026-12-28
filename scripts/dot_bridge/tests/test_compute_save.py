@@ -1949,6 +1949,24 @@ def test_the_message_of_a_refused_commit_is_saved_and_that_of_a_commit_is_not(ma
     assert code == 0 and [path for path in saved_paths(machine) if path.endswith("COMMIT_EDITMSG")], receipt
 
 
+def test_a_work_folder_inside_the_folder_of_git_comes_back(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    inner = repo / ".git/wt/fix"
+    git(repo, "worktree", "add", "-q", "-b", "fix", str(inner))
+    (inner / "a").write_text("changed")
+    (inner / "note").write_text("new")
+    git(repo, "config", "alias.st", "status")
+    (repo / ".git/git-config").write_text("mine")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    after = tmp_path / "after"
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    there = Path(f"{after}/external{inner}".replace("/.git/", "/dot.git/"))
+    assert git_bytes(there, "status", "--porcelain") == b" M a\n?? note\n" and (there / "a").read_text() == "changed"
+    kept = after / "patches/workspace/app/.saved"
+    assert (kept / "git-config").read_text() == "mine" and "alias.st" in (kept / "git-config-settings").read_text()
+
+
 def test_a_history_that_only_the_machine_has_is_never_cut(machine):
     repo = repository(machine.work / "app")
     (repo / "data").write_bytes(os.urandom(400_000))

@@ -386,6 +386,9 @@ class Collection:
         return 3 if below(path, self.scan["home"], BROUGHT) else 1
 
     def location(self, path):
+        if ".git" in (parts := path.parts):  # A work folder in there. No restore writes below that name.
+            parts = ("dot.git" if part == ".git" else part for part in parts[1:])
+            return str(Path("external", *parts))
         for root, label in zip((self.scan["work"], self.scan["home"], self.scan["shm"]), ("workspace", "home", "shm")):
             if path.is_relative_to(root):
                 return str(Path(label) / path.relative_to(root))
@@ -733,6 +736,8 @@ class Collection:
         }
         if not source.is_file():
             return
+        while os.path.lexists(source.parent / name.rpartition("/")[2]):
+            name += "-settings"  # The user has a file of that name there.
         others = []
         for entry in filter(None, self.git(repo, "config", "--file", str(source), "--list", "-z").split(b"\0")):
             key, _, value = os.fsdecode(entry).partition("\n")
@@ -768,6 +773,10 @@ class Collection:
             if "modules" in parts and {"HEAD", "objects", "refs"} <= set(names):
                 self.stores.append((repo, folder, under + "/".join(parts) + "/"))
                 continue
+            if ".git" in names and folder != store:
+                if not any(found["path"] == str(folder) for found in self.scan["lost"]):
+                    self.omit(folder, "a repository inside the folder of Git", True)
+                continue  # Collected by itself.
             self.scan["observations"].setdefault(str(folder), signature(info))
             self.scan["directory_entries"].setdefault(str(folder), names)
             for name in names:

@@ -114,7 +114,6 @@ def test_a_comment_in_the_config(machine, end, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["git-config", "git-config-worktree"])
-@pytest.mark.xfail(strict=True, reason="known fault X4")
 def test_a_file_of_the_user_named_like_one_of_the_save(machine, end, name):
     app = pushed(machine.work / "app")
     git(app, "config", "alias.st", "status")
@@ -124,7 +123,6 @@ def test_a_file_of_the_user_named_like_one_of_the_save(machine, end, name):
     assert saved["repositories"], "nothing was saved"
 
 
-@pytest.mark.xfail(strict=True, reason="known fault X4")
 def test_a_worktree_inside_the_folder_of_git(machine, end):
     app = pushed(machine.work / "app")
     git(app, "worktree", "add", "-q", "-b", "fix", str(app / ".git/wt/fix"))
