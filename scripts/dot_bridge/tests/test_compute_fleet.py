@@ -713,3 +713,18 @@ def test_configuration_addition_is_only_requested_for_fresh_leases(cloud, monkey
         out, code = cloud.up("--continue", out["id"])
     assert code == 0 and out["given_out"] == ["work-1"]
     assert calls == [(False, True), (True, False)]
+
+
+@pytest.mark.parametrize("damage", ["bad-json", "state", "giving", "names", "count", "options"])
+def test_a_damaged_open_list_is_refused_before_touching_leases(cloud, damage):
+    cloud.at = ("give", "work-1")
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
+    data = fleet.data
+    if damage != "bad-json":
+        data[damage] = {"state": "future", "giving": [], "names": "work-1", "count": 0, "options": {}}[damage]
+    fleet.path.write_text("{" if damage == "bad-json" else json.dumps(data))
+    for flag in ("--continue", "--cancel"):
+        with pytest.raises(BridgeError, match="restore a verified copy"):
+            cloud.up(flag, fleet.ident)
+    assert cloud.names(tagged=True) == ["work-1"] and not cloud.ended

@@ -31,7 +31,7 @@ from .compute_errors import Outcome, printable
 from .compute_fleet_mark import unmark
 from .compute_unsaved import plural
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text, read_shared
+from .fileio import atomic_write_text, read_shared, read_shared_bytes
 
 MOST = 200
 OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
@@ -78,17 +78,54 @@ class Fleet:
                     old.unlink()
         return fleet
 
+    @staticmethod
+    def valid_open(data):
+        from .compute_session import valid_alias
+
+        names, giving, options = (data.get(key) for key in ("names", "giving", "options"))
+        return (
+            type(data.get("count")) is int
+            and type(data.get("total")) is int
+            and 1 <= data["count"] <= MOST
+            and data["count"] <= data["total"] <= 2 * MOST
+            and isinstance(names, list)
+            and len(names) == data["total"]
+            and all(valid_alias(n) for n in names)
+            and len(set(names)) == len(names)
+            and isinstance(giving, dict)
+            and giving.keys() <= set(names)
+            and all(isinstance(h, str) and re.fullmatch(r"env-[0-9a-f]{32}", h) for h in giving.values())
+            and len(set(giving.values())) == len(giving)
+            and isinstance(options, dict)
+            and {"keep", "group", "ttl", "plain", "persistent_tailnet", "tailscale_credential_file"} <= options.keys()
+            and isinstance(data.get("setup_done"), dict)
+            and "setup" in data
+            and (data["setup"] is None or isinstance(data["setup"], str))
+            and all(
+                isinstance(data.get(key), list) and all(isinstance(s, str) for s in data[key])
+                for key in ("cpu", "tools")
+            )
+        )
+
     @classmethod
     def read(cls, home, ident):
         """An unfinished list."""
         try:
             if not re.fullmatch(r"[a-z][a-z0-9-]{0,80}", ident):
                 raise ValueError
-            data = json.loads(read_shared(folder(home) / f"{ident}.json"))
-            state = data["state"]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            text = read_shared_bytes(folder(home) / f"{ident}.json")
+        except (FileNotFoundError, ValueError, TypeError) as exc:
             known = ", ".join(open_lists(home)) or "none"
             raise ValidationError(f"There is no list {printable(ident)} in this profile. Unfinished: {known}.") from exc
+        try:
+            data = json.loads(text)
+            state = data["state"]
+            if state not in ("open", "cancelled", "done") or state == "open" and not cls.valid_open(data):
+                raise ValueError
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValidationError(
+                f"The list {ident} is damaged or unsupported. Preserve it and restore a verified copy."
+            ) from exc
         if state != "open":
             raise ValidationError(
                 f"The list {ident} is {state}. Its machines were given out or ended. To end one that was given out, "
