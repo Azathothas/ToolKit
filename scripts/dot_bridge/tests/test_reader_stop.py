@@ -264,3 +264,28 @@ def test_sweep_preserves_a_successor_index(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, "Receipt", replaced)
     replay.expire_readers(tmp_path, Mock())
     assert marker.read_text() == "b" * 64
+
+
+@pytest.mark.parametrize("damage", ["deep", "overflow", "infinite"])
+def test_bad_receipt_does_not_end_the_sweep(tmp_path, damage):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    key = "a" * 64
+    marker.write_text(key)
+    receipt = replay.Receipt(root / (key + ".json"))
+    if damage == "deep":
+        receipt.path.write_text("[" * 100000)
+    else:
+        receipt.save(
+            state="active",
+            phase="admitted",
+            turn_id="turn",
+            abandoned=True,
+            key="binding",
+            reader_account="account",
+            reader_since=-(10**500) if damage == "overflow" else float("-inf"),
+        )
+    connect = Mock()
+    replay.expire_readers(tmp_path, connect)
+    connect.assert_not_called()

@@ -673,7 +673,7 @@ class Receipt:
                 raise ValueError
         except FileNotFoundError:
             pass
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             raise BridgeError(
                 "Damaged turn receipt. Check the prior result before resubmitting.", code="invalid_binding"
             ) from exc
@@ -814,6 +814,11 @@ class Receipt:
     def reader_age(self):
         # Monotonic time is shared across processes on the same boot. Keep the
         # wall timestamp for older receipts and a clock reset after a reboot.
+        for name in ("reader_since", "reader_monotonic"):
+            if name in self.data:
+                stamp = self.data[name]
+                if type(stamp) not in (int, float) or not 0 <= stamp < math.inf:
+                    raise BridgeError("Invalid reader time. Check the prior result.", code="invalid_binding")
         since = self.data.get("reader_monotonic")
         if since is not None and (elapsed := time.monotonic() - since) >= 0:
             return elapsed
@@ -1280,7 +1285,7 @@ def expire_readers(home, connect):
                     receipt.stop_detached(home, asb, expired=True)
         except (FileNotFoundError, Timeout):
             continue
-        except (OSError, BridgeError, KeyError, ValueError, TypeError) as exc:
+        except (OSError, BridgeError, KeyError, ValueError, TypeError, OverflowError) as exc:
             # Leave the marker for a later pass. An attempted interrupt proves nothing.
             logging.getLogger(__name__).warning("Unread turn cleanup pending: %s", type(exc).__name__)
 
