@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=a924ee3bd081e76536aa230c0366da83ebdcb52535889a139cbb629247361f88 -->
+<!-- bridge-sha256: PinnedSha256=2a205a394aa181ecda2cf1e9524d2bd8b6cb0d0e675526fa077b7a083a2ce38c -->
 
 # dot-bridge-operator
 
@@ -230,7 +230,7 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
-During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
 
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
@@ -243,8 +243,8 @@ Zero gives the refusal at once.
 A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
 
-After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
-Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
+After the wait, a Responses stream ends with `response.failed` and code `dot_worker_limit`.
+Check `reset_at` for a service reset and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
 The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 

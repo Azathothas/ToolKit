@@ -6538,42 +6538,6 @@ Every 45 seconds without an event, the worker checks the original turn.
 A running turn continues. The worker reconnects a lost attachment and delivers confirmed results or errors.
 Three consecutive missing or unreadable checks trigger recovery. A running result or turn event resets the count.
 
-To reload the code of a running managed gateway or foreground `serve`, run
-`dot_bridge gateway restart --graceful` from another terminal using the same profile.
-Add `--port PORT` to choose among several listeners. The replacement starts with the
-original arguments and shares the listening socket. Queued connections stay on the port.
-The replacement has two seconds to become ready. If preparation fails, the old process keeps serving.
-The previous process has 30 seconds to finish accepted connections. Work still running at
-the deadline can be interrupted. A gateway launched by an older release needs one ordinary restart first.
-An open HTTP keep-alive connection can still reach the retiring process. MCP session IDs
-belong to the process that initialized them. If a new connection receives HTTP 404
-with `session_not_found`, initialize a new session and check the outcome of any pending
-tool call before sending it again.
-
-A background tool can report progress and later report completion using the same call ID.
-Send the later output in the conversation as usual. The first result answers the tool call.
-The worker sees later output, including an error or an attachment, as additional context.
-The Messages API also accepts a later `tool_result` for a tool use already answered in the history.
-
-Give each client a separate bearer in a single-entry token file with a unique filename.
-For example, `serve --token-file client.token` names the authenticated bearer `client`.
-Repeat `--token-file` for additional clients. A managed gateway uses `managed-token`.
-Raw tokens, multi-entry files and existing profile-to-token mappings still authenticate as before.
-
-Run `dot_bridge gateway share set --client NAME --max N` in the gateway profile.
-For a pool member, use `--account PROFILE` in place of `--client NAME`.
-An optional `--until 2027-01-31T18:00:00Z` makes the rule expire automatically.
-Use `dot_bridge gateway share list` to view current rules and
-`dot_bridge gateway share remove --client NAME` or `--account PROFILE` to lift one.
-These changes apply to the next provider turn and survive a gateway restart.
-For MCP tool calls, each session counts as a conversation for its named client.
-
-Each conversation active in the past three minutes occupies a place. Its authenticated
-owner can return within fifteen minutes of its last admission, even if the limit has
-since fallen to zero. Set zero to let existing conversations finish. A new conversation
-that exceeds the limit gets HTTP 429 with the subject, maximum, expiry and retry time.
-An open-ended zero limit asks clients to check again in one minute.
-
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
 Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
@@ -8819,10 +8783,12 @@ In a named pool entry in `.dot_bridge/dot-pools.json`, add an optional routing t
 Replace the model and member names below with entries from your pool and worker catalogs.
 
 ```json
-"model_routes": {
-  "requested-model": {
-    "first_choice": "primary",
-    "instead": {"model": "substitute-model", "effort": "high"}
+{
+  "model_routes": {
+    "requested-model": {
+      "first_choice": "primary",
+      "instead": {"model": "substitute-model", "effort": "high"}
+    }
   }
 }
 ```
