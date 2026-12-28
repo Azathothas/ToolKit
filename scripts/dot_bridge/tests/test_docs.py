@@ -714,3 +714,7 @@ def test_quota_reference_names_recovery_fields():
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### quota\n")[1].split("### ")[0]
     for key in ("full_windows", "reset_at", "retry_after", "orbit_daily_limit", "dot_worker_limit"):
         assert key in section
+
+
+def test_operator_guide_explains_partial_stream_retry():
+    assert "Retry with full portable history" in reference.GATEWAY_GUIDE

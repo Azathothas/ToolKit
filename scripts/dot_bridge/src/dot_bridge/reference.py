@@ -179,7 +179,7 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
-If the limit comes after the first words, the stream ends without a last event. The client then asks again, and a pool answers from its next account. The access log names `dot_worker_limit`.
+If the limit comes after the first words, the stream ends without a last event. Retry with full portable history. Another eligible pool member can continue when one is available. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|
