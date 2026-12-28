@@ -956,7 +956,9 @@ def main(uv, tools, bin_dir, source, data):
             subprocess.run([uv, "tool", "install", "--python", "3.13", source], check=True)
 
         def verify(candidate, private_bin):
-            result = subprocess.check_output([private_bin / "dot_bridge.exe", "version", "--json"], text=True)
+            # The program writes UTF-8 with the letters of its folder.
+            version_json = [private_bin / "dot_bridge.exe", "version", "--json"]
+            result = subprocess.check_output(version_json, encoding="utf-8")
             version = json.loads(result)["version"]
             if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
                 raise ValueError("Installed version differs from the requested tag.")

@@ -242,7 +242,7 @@ def launcher_info(launcher, timeout=30):
             raise ValueError("PowerShell is required to verify the PATH wrapper.")
         argv = [shell, "-NoProfile", "-NonInteractive", "-File", *argv]
     # 30 s as in 0.1.15: a fresh launcher can take seconds on a cold start (rev-h10 Minor 1).
-    info = json.loads(subprocess.check_output(argv, text=True, timeout=timeout, shell=False))
+    info = json.loads(subprocess.check_output(argv, encoding="utf-8", timeout=timeout, shell=False))
     if not isinstance(info, dict):
         raise ValueError(f"{launcher} returned an invalid version report.")
     return info
