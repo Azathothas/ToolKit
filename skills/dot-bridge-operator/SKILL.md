@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=be2e5fbc5a6954794a4f6a9d9f98504f11f926cc52d0534be7ca4e3a634597ba -->
+<!-- bridge-sha256: PinnedSha256=c9f676cac13d6951b17fbda2367c2fa5e00354fa66dde4868a84e581a0bfe882 -->
 
 # dot-bridge-operator
 
@@ -124,6 +124,8 @@ Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, 
 Inside its turn the lead has the same machine commands (run, status, wait, answer, send, kill and list) for the
 machines of the group. Its first order shows them. This PC shows the same workers in `machine status`.
 Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
+After a start without an answer the state is unknown, because the worker can be running. `dot_bridge machine status`
+settles it, and the same command again starts nothing twice. The workers of one handover never run in one folder together.
 Each machine keeps its own token and its own tunnel to the gateway on this PC.
 The machines of a group trust each other: a lead has a shell on every one.
 
