@@ -332,4 +332,8 @@ def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=15)
-    assert foreground_gateway(root) is None
+    # The serving process notices the end of its supervisor by itself, a moment later.
+    end = time.monotonic() + 15
+    while foreground_gateway(root):
+        assert time.monotonic() < end
+        time.sleep(0.1)
