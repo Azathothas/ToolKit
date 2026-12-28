@@ -1517,7 +1517,7 @@ def create_http_server(
     if not config.principals and not config.allow_unauthenticated_loopback:
         raise ValidationError(
             "Refusing to start HTTP gateway without bearer tokens. "
-            "See “Your first gateway” in the README for --token-file."
+            "See “Your first gateway” in the README for --token-file. Other options are --token-sha256, --token and DOT_BRIDGE_HTTP_TOKEN."
         )
     if config.allow_unauthenticated_loopback and config.host not in LOOPBACK_HOSTS:
         raise ValidationError("Unauthenticated mode is strictly restricted to loopback hosts.")
