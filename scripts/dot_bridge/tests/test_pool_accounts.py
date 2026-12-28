@@ -10,6 +10,8 @@ from unittest.mock import Mock
 
 import pytest
 from test_limit_wait import CAP, PATH, clients, clock, completed, h, held, person, pooled, until, waits  # noqa: F401
+from test_provider_bridge import EXEC_INPUT, follow_up
+from test_worker_plane import tool_req
 
 from dot_bridge import auth, dot_limits
 from dot_bridge.gateway_share import Shares
@@ -87,6 +89,34 @@ def test_a_conversation_that_lost_its_place_goes_on_elsewhere(h, clock, monkeypa
     headers = json.loads(json.dumps(person(1)).replace('"turn_id": "', '"turn_id": "next-'))
     assert completed(h.post(PATH, body, headers))["output_text"] == "DONE"
     assert [s[0] for s in served] == ["a", "b"]
+
+
+@pytest.mark.parametrize("others", ["open", "open later"])
+def test_a_tool_result_for_a_limited_account_goes_on_elsewhere(h, clock, monkeypatch, tmp_path, others):  # noqa: F811
+    """The limit came while a worker ran a command. It then waited a day, although another account was free."""
+    clock.return_value = now = time.time()
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    shares, answer = Shares(h.home), h.asb.script
+
+    def script(thread, turn, text):
+        events = answer(thread, turn, text)
+        if served[-1] != ("a", "turn", False):
+            return events
+        return [tool_req(thread, turn, f"r-{turn}", "exec", {"input": EXEC_INPUT}, ns="local__functions")]
+
+    h.asb.script = script
+    shares.set("account", "b", 0, None)
+    call = completed(h.post(PATH, CAP["body"], person(1)))["output"][-1]
+    limited["a"] = True
+    a = tmp_path / "a"
+    dot_limits._record(a, dot_limits.WORKER, dot_limits.scope(a), now, source="worker")
+    shares.remove("account", "b")
+    if others == "open later":
+        shares.set("account", "b", 0, time.time() + 2)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, follow_up(CAP["body"], call, "result"), person(1))
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert [s for s in served if s[1] == "turn"] == [("a", "turn", False), ("b", "turn", False)]
 
 
 def test_the_gateway_has_a_place_for_each_slot(h, clock, monkeypatch, tmp_path):  # noqa: F811

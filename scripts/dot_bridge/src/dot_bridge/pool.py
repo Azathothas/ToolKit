@@ -775,6 +775,20 @@ class DotPool:
                     ):
                         owner = ""
                     evidence = dot_limits.health(current.profile.codex_home)
+                    if (
+                        dot_limits.blocked(evidence)
+                        and route.pending
+                        and not advancing
+                        and not dropped
+                        and anew
+                        and artifact_account is None
+                        and conv.prefix in tips
+                        and _portable(req)
+                        and any(m.account != owner and self._open_now(m) for m in self.config.members)
+                    ):
+                        # Its turn waits for this tool result, and the account takes none for hours. The history holds
+                        # the call and the result, so another account goes on with them.
+                        raise _Restart(None, "dropped")
                     testable = evidence.get("probe_due") or evidence.get("probe_owner")
                     if testable and (refusal := self._closed_member(current)):
                         # The operator closed this account. A test turn would open its window too.
@@ -979,6 +993,11 @@ class DotPool:
                         raise
                     yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
                     return
+
+    def _open_now(self, member: Member) -> bool:
+        """This account takes new conversations, as far as anybody knows."""
+        evidence = dot_limits.member_evidence(member.profile.codex_home)
+        return bool(evidence) and not dot_limits.blocked(evidence) and not self._closed_member(member)
 
     @staticmethod
     def _signed_in(member: Member) -> bool:
