@@ -2264,14 +2264,14 @@ class Exchange:
         phase = status.get("phase") or "unknown"
         return self._progress(f"Container {phase} ({status.get('status')}).\n")
 
-    def abandon(self):
+    def abandon(self, elapsed=0):
         if self.handle.status in TERMINAL_TURN_STATES:
             return
         self.error_code = "stream_lost"
         receipt = self.req.receipt
         if receipt and receipt.data:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
-            receipt.leave_reader()
+            receipt.leave_reader(self.req.account_scope, elapsed)
             self.handle._driver.detach()
         else:
             _stop_reader(self.handle)
@@ -2982,6 +2982,11 @@ class WorkerBridge:
             saved = {}
         whole_history = _whole_history(req)
         detached = receipt and receipt.detached()
+        if detached and "reader_since" in saved:
+            # A repeat arrived. It owns the receipt until it publishes or loses its reader again.
+            saved["reader_since"] = time.time()
+            receipt.save(**saved)
+            saved = receipt.data
         if receipt:
             receipt.safe = (
                 not detached

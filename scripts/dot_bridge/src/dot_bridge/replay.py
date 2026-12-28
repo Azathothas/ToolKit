@@ -4,6 +4,7 @@
 import errno
 import hashlib
 import json
+import logging
 import math
 import re
 import shlex
@@ -40,6 +41,8 @@ PRIOR_WAIT_S = 8
 TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
 _CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
+# Tunnels usually return within 13 seconds, a disconnected machine within three minutes.
+READER_TIMEOUT_S = 5 * 60
 # One write to a client that does not read may take this long. Then the gateway closes that connection.
 STREAM_WRITE_S = 20.0
 SILENCE_S = 45
@@ -808,14 +811,24 @@ class Receipt:
             and not self.data.get("stalled")
         )
 
-    def leave_reader(self):
+    def leave_reader(self, account, elapsed):
         """Index the admitted receipt by conversation while it has no reader."""
-        self.save(**(self.data | {"abandoned": bool(self.data.get("turn_id")), "safe": False}))
+        self.save(
+            **(
+                self.data
+                | dict(
+                    abandoned=bool(self.data.get("turn_id")),
+                    safe=False,
+                    reader_account=_digest(account),
+                    reader_since=time.time() - elapsed,
+                )
+            )
+        )
         if self.detached():
             marker = self.path.parent / "detached" / _digest(self.data["key"])
             atomic_write_text(marker, self.path.stem, private=True)
 
-    def stop_detached(self, home, asb):
+    def stop_detached(self, home, asb, *, expired=False):
         """Under the receipt lock, stop exactly this turn before another can start."""
         from .upstream import request_deadline
 
@@ -835,7 +848,13 @@ class Receipt:
             except (BridgeError, OSError) as exc:
                 raise self.unresolved(schedule=False) from exc
             result = Lookup("admitted", "interrupted", saved["turn_id"])
-        self.retire(result, require_proof=True)
+        if expired and not interrupted:
+            # It finished before the deadline. Its answer still belongs to a repeat.
+            self.save(**(saved | {"abandoned": False}))
+        else:
+            if expired:
+                saved["reader_timeout"] = READER_TIMEOUT_S
+            self.retire(result, require_proof=True)
         return interrupted
 
     def delivery_blocked(self, result):
@@ -970,6 +989,8 @@ class Receipt:
             previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
             undelivered=undelivered,
         )
+        if "reader_timeout" in saved:
+            fence["reader_timeout"] = saved["reader_timeout"]
         if phase == "expired":
             # The replay window closed offline. Keep only the lookup identity until
             # a later pool request can positively settle the outstanding intent.
@@ -1182,6 +1203,12 @@ def claim(home, key, *, expire=True):
         if expire and receipt.data.get("phase") == "not_admitted":
             # Settled as never submitted, so the request may still run.
             receipt.rejected()
+        if expire and (seconds := receipt.data.get("reader_timeout")):
+            raise BridgeError(
+                f"The gateway stopped this turn after {seconds / 60:g} minutes without a reader. "
+                "Send a new message in this conversation to continue.",
+                code="reader_timeout",
+            )
         if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
             closed = BridgeError(
                 "The recovery window expired. Check the prior result before starting a new conversation.",
@@ -1196,6 +1223,31 @@ def claim(home, key, *, expire=True):
         ):
             receipt.rejected()
         yield receipt
+
+
+def expire_readers(home, connect):
+    """A repeat owns its receipt throughout recovery. Skip it even across processes."""
+    root = home / ".dot_bridge" / "replay"
+    for marker in (root / "detached").glob("*"):
+        try:
+            key = marker.read_text(encoding="utf8")
+            if not re.fullmatch("[a-f0-9]{64}", key):
+                continue
+            with owned(root, key):
+                receipt = Receipt(root / (key + ".json"))
+                saved = receipt.data
+                if (
+                    receipt.detached()
+                    and marker.name == _digest(saved["key"])
+                    and time.time() - saved["reader_since"] >= READER_TIMEOUT_S
+                ):
+                    asb = connect(saved["reader_account"])
+                    receipt.stop_detached(home, asb, expired=True)
+        except (FileNotFoundError, Timeout):
+            continue
+        except (OSError, BridgeError, KeyError, ValueError, TypeError) as exc:
+            # Leave the marker for a later pass. An attempted interrupt proves nothing.
+            logging.getLogger(__name__).warning("Unread turn cleanup pending: %s", type(exc).__name__)
 
 
 @contextmanager

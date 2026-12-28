@@ -335,6 +335,7 @@ _ENVIRONMENT_FAILURE_STATUS = {
     # A lost turn stays lost. A repeat of the same request cannot bring it back.
     "thread_not_found": 404,
     "turn_finished": 409,
+    "reader_timeout": 410,
     "conversation_conflict": 409,
     "reauth_required": 401,
     "forbidden": 403,
@@ -797,6 +798,7 @@ class _ServerState:
     health_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     cancel_slot: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(1), init=False)
     concurrency_sem: threading.BoundedSemaphore
+    reader_profiles: dict = field(default_factory=dict)
     allowed_host_set: frozenset[str] = field(default_factory=frozenset)
     log_lock: threading.Lock = field(default_factory=threading.Lock)
     # Client labels are advisory only. Scope by bearer principal as well as MCP session.
@@ -872,7 +874,19 @@ class _ServerState:
             self.mcp_ending.add(scope)
         return True
 
+    def expire_readers(self):
+        for home, (ctx, member) in self.reader_profiles.items():
+
+            def connect(account):
+                bundle = self.dispatcher._get_clients(ctx)
+                if replay._digest(_account_id(bundle, member)) != account:
+                    raise ProfileIsolationError("Account changed before reader cleanup.")
+                return self.bridge.state(ctx, bundle).pool.asb
+
+            replay.expire_readers(home, connect)
+
     def expire_sessions(self) -> None:
+        self.expire_readers()
         with self.mcp_lock:
             cutoff = time.monotonic() - _MCP_SESSION_IDLE_S
             self.mcp_ending.update(scope for scope, since in self.mcp_idle.items() if since <= cutoff)
@@ -1378,7 +1392,10 @@ class GatewayServer(BridgeHTTPServer):
                 due = self.state.mcp_ending or any(
                     now - since >= _MCP_SESSION_IDLE_S for since in self.state.mcp_idle.values()
                 )
-            if due:
+            if due or any(
+                next((home / ".dot_bridge" / "replay" / "detached").glob("*"), None)
+                for home in self.state.reader_profiles
+            ):
                 # Pool shutdown may involve remote work. Keep the accept loop available.
                 self._reaper = threading.Thread(target=self.state.expire_sessions, daemon=True)
                 self._reaper.start()
@@ -2256,7 +2273,8 @@ def create_http_server(
                 retryable=True,
             )
 
-        def _resolve_principal_profile(self, principal: TokenPrincipal) -> ProfileContext:
+        @staticmethod
+        def _resolve_principal_profile(principal: TokenPrincipal) -> ProfileContext:
             base_ctx = state.dispatcher.profile_ctx
             if not principal.profile:
                 return base_ctx
@@ -5013,12 +5031,20 @@ def create_http_server(
             for out in ex.stream(min(interval, replay.POLL_S)):
                 if ex.binding.fenced:
                     raise ConnectionAbortedError
+                if self._live:
+                    abandoned = self._abandoned()
+                    # Do not publish an unread pause and leave a tool call running without a deadline.
+                    while out.kind == "tool_call" and self._live.gone_at is not None and not abandoned:
+                        if self.server.closing.wait(replay.POLL_S):
+                            break
+                        abandoned = self._abandoned()
+                    if abandoned or (self.server.closing.is_set() and self._live.gone_at is not None):
+                        ex.recovery = "reader_timeout"
+                        now = time.monotonic()
+                        ex.abandon(now - (self._live.gone_at or now))
+                        raise ConnectionAbortedError
                 if self.server.closing.is_set() and out.kind != "end":
                     raise _gateway_stops()
-                if self._live and self._abandoned():
-                    ex.recovery = "reader_timeout"
-                    ex.abandon()
-                    raise ConnectionAbortedError
                 if delivered and self._stream_started and out.kind == "end" and out.code in _WORKER_QUOTA_CODES:
                     # The one stream that ends without its last event, on purpose. A client asks again after such an
                     # end, and behind a pool the next account answers. A named limit would end its work for good.
@@ -5895,6 +5921,19 @@ def create_http_server(
         targets = (
             [(m.profile, m.account) for m in pool_config.members] if pool_config else [(dispatcher.profile_ctx, None)]
         )
+        if pool_config:
+            state.reader_profiles = {m.profile.codex_home: (m.profile, m) for m in pool_config.members}
+        else:
+            for principal in config.principals:
+                try:
+                    ctx = GatewayHandler._resolve_principal_profile(principal)
+                except BridgeError:
+                    # A missing profile remains a request-scoped error.
+                    continue
+                if isinstance(ctx.codex_home, Path):
+                    state.reader_profiles[ctx.codex_home] = ctx, None
+            if not config.principals and isinstance(dispatcher.profile_ctx.codex_home, Path):
+                state.reader_profiles[dispatcher.profile_ctx.codex_home] = dispatcher.profile_ctx, None
         for home in {ctx.codex_home for ctx, _ in [*targets, (dispatcher.profile_ctx, None)]}:
             if isinstance(home, Path):
                 hedge.RefusalMarkers(home / ".dot_bridge" / "hedge-refusals", state.unsaved_hedge_refusals).prune()

@@ -77,11 +77,12 @@ def test_next_message_stops_first(gateway, state, age, monkeypatch):
     pending = set()
     h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS" if running else "completed")]
     feed = h.asb.feed(thread)
-    if age != 2:
+    if age == 2:
+        time.sleep(0.02)
+    else:
         assert rows(h)[0]["status"] == 499
         clock = Mock(wraps=time)
         clock.time.side_effect = lambda: time.time() + age
-        monkeypatch.setattr(replay, "time", clock)
     if state == "tool":
         pending.add("call")
         feed.put(tool_req(thread, turn, "call", "inspect", {"part": 0}))
@@ -103,6 +104,8 @@ def test_next_message_stops_first(gateway, state, age, monkeypatch):
         return [delta(t, u, "next"), done(t, u)]
 
     h.asb.interrupt_turn, h.asb.script = stop, start
+    if age != 2:
+        monkeypatch.setattr(replay, "time", clock)
     started = time.monotonic()
     reply = next_message(h)
     assert reply.status_code == 200, reply.text
@@ -110,3 +113,58 @@ def test_next_message_stops_first(gateway, state, age, monkeypatch):
     assert time.monotonic() - started < 3
     assert order == (["interrupt", "start"] if running else ["start"])
     assert not pending and len(h.asb.added) == 2
+
+
+def wait_until(check, seconds=3):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "The gateway never stopped the unread turn"
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_unread_turn_expires_without_another_request(gateway, restart, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+    if restart:
+        h.stop()
+    clock = Mock(wraps=time)
+    offset = 290
+    clock.time.side_effect = lambda: time.time() + offset
+    monkeypatch.setattr(replay, "time", clock)
+    if restart:
+        h.start()
+    time.sleep(0.1)
+    assert not h.asb.interrupts
+    offset = 301
+    h.server._next_sweep = 0
+    wait_until(lambda: h.asb.interrupts)
+    assert h.asb.interrupts == [turn]
+    for _ in range(2):
+        retry = h.post(PATH, request(PATH, True), HEADERS)
+        assert retry.status_code == 410, retry.text
+        error = retry.json()["error"]
+        assert error["code"] == "reader_timeout" and "5 minutes" in error["message"]
+        assert "new message" in error["message"] and retry.headers["x-should-retry"] == "false"
+    assert len(h.asb.added) == 1
+    h.asb.script = lambda t, u, _: [delta(t, u, "next"), done(t, u)]
+    assert streamed_text(next_message(h), PATH) == "next"
+    assert len(h.asb.added) == 2 and h.asb.interrupts == [turn]
+
+
+def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):
+    h = gateway
+    thread, turn = cut(h)
+    assert rows(h)[0]["status"] == 499
+    item = {"agentMessage": {"id": "m", "text": "finished"}}
+    h.asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[item])]
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: time.time() + 301
+    monkeypatch.setattr(replay, "time", clock)
+    h.server.state.expire_readers()
+    assert not list((h.home / ".dot_bridge" / "replay" / "detached").iterdir())
+    reply = h.post(PATH, request(PATH, True), HEADERS)
+    assert streamed_text(reply, PATH) == "finished"
+    assert not h.asb.interrupts and len(h.asb.added) == 1

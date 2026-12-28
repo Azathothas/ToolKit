@@ -1051,7 +1051,7 @@ class DotPool:
         try:
             return reattach(attempt)
         except (BridgeError, OSError) as exc:
-            if getattr(exc, "code", None) == "cyber_policy":
+            if getattr(exc, "code", None) in ("cyber_policy", "reader_timeout"):
                 raise
             if how := closed_turn(exc):
                 raise _Restart(exc, how) from None
