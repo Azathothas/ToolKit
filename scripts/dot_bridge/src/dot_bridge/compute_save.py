@@ -33,6 +33,7 @@ from .fileio import atomic_replace, restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
+PROVEN_S = 60  # So long the first check of the lease stands for the second one.
 UNKNOWN_S = 10  # So long a lock can be held without a word about who has it.
 WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
 
@@ -368,6 +369,26 @@ def save_operation(manager, worker):
         lock.release()
 
 
+def still_proven(manager, worker, row, asked):
+    """If the check of the lease at the start of this save stands for the one at its end.
+
+    It is young, the record has the same running machine, and nobody saw it replaced or restarted since. Another machine
+    could not pass the last look anyway: that needs the list which this save wrote there under a random name, and each
+    file with its inode and times. The end of a machine proves it once more by itself."""
+    mono, wall = (now - then for now, then in zip((time.monotonic(), time.time()), asked, strict=True))
+    if not (0 <= mono < PROVEN_S and 0 <= wall < PROVEN_S):  # The two differ if this PC slept.
+        return False
+    now = manager.record(worker) or {}
+    if now.get("state") != "running" or now.get("environment_id") != row.get("environment_id"):
+        return False
+    before, member = row["compute"], now.get("compute") or {}
+    if member.get("replaced") or member.get("restart"):
+        return False
+    if any(member.get(key) != before.get(key) for key in ("generation", "admission", "admission_revision")):
+        return False
+    return (member.get("ssh") or {}) == (before.get("ssh") or {})  # Boot, host key and server of the lease.
+
+
 def recheck(manager, row, path, keep, deadline):
     """(digest or None, rows for what changed since it was read) by one last look at the machine."""
     from .errors import BridgeError
@@ -445,6 +466,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 private_history.touch(mode=0o600, exist_ok=True)
             done("waiting")
             say("Checking the lease.")
+            asked = time.monotonic(), time.time()  # From before the check, so that its own time counts.
             check_machine(manager, worker, row)
             done("lease check")
             objects = dest / "objects"
@@ -530,7 +552,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         f"Local Git verification failed (exit {exc.returncode}). Check the source repository with git fsck and the Git version on this PC."
                     ) from exc
                 done("transfer")
-                check_machine(manager, worker, row)
+                if not still_proven(manager, worker, row, asked):
+                    check_machine(manager, worker, row)
                 done("second lease check")
                 deadline = time.monotonic() + SECONDS
                 keep_check = for_retirement and not any(item["partial"] for item in manifest["skipped"])

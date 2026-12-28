@@ -405,6 +405,94 @@ def test_save_waits_through_a_timer_lock_timeout(pc, monkeypatch, capsys):
     assert code == 0, report
 
 
+def change_member(manager, **fields):
+    row = manager.record(HANDLE)
+    row["compute"].update(fields)
+    manager._store(HANDLE, row)
+
+
+def older(clock, name, seconds):
+    """This clock of the PC goes on by so much after the first check of the lease."""
+    return SimpleNamespace(
+        monotonic=lambda: clock.monotonic() + (seconds if name == "monotonic" else 0),
+        time=lambda: clock.time() + (seconds if name == "time" else 0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "checks"),
+    [
+        ("nothing", 1),
+        ("a login stored its proof", 1),
+        ("a minute by the monotonic clock", 2),
+        ("a minute by the wall clock", 2),
+        ("the wall clock was set back", 2),
+        ("not running", 2),
+        ("no record", 2),
+        ("another environment", 2),
+        ("another generation", 2),
+        ("replaced", 2),
+        ("restarted", 2),
+        ("admitted again", 2),
+        ("another boot", 2),
+    ],
+)
+def test_the_first_check_of_the_lease_stands_only_for_the_same_machine(pc, monkeypatch, change, checks):
+    seen, verify, real = [], compute_save.verify_repos, compute_save.time
+    record = pc.manager.record
+    monkeypatch.setattr(compute_save, "check_machine", lambda *args: seen.append(change))
+
+    def meanwhile(*args):
+        """Between the two checks."""
+        row = record(HANDLE)
+        other = {**row, "compute": {**row["compute"]}}
+        if "monotonic" in change:
+            monkeypatch.setattr(compute_save, "time", older(real, "monotonic", 60))
+        elif "wall clock" in change:
+            monkeypatch.setattr(compute_save, "time", older(real, "time", -5 if "back" in change else 60))
+        elif change == "a login stored its proof":
+            change_member(pc.manager, proof={"wall": real.time()})
+        elif change == "no record":
+            other = None
+        elif change == "not running":
+            other["state"] = "cleanup_pending"
+        elif change == "another environment":
+            other["environment_id"] = "other"
+        elif change != "nothing":
+            other["compute"].update(
+                {
+                    "another generation": {"generation": "env-" + "9" * 32},
+                    "replaced": {"replaced": {"at": 1}},
+                    "restarted": {"restart": {"at": 1}},
+                    "admitted again": {"admission_revision": 99},
+                    "another boot": {"ssh": {"boot_id": "other"}},
+                }[change]
+            )
+        if change != "nothing" and "clock" not in change and "login" not in change:
+            answers = [other]  # Only the one question of this rule gets it.
+            monkeypatch.setattr(pc.manager, "record", lambda *a, **kw: answers.pop() if answers else record(*a, **kw))
+        return verify(*args)
+
+    monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
+    report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
+    assert code == 0 and len(seen) == checks, report
+
+
+def test_a_second_check_that_refuses_ends_the_save(pc, monkeypatch):
+    from dot_bridge.errors import BridgeError
+
+    monkeypatch.setattr(compute_save, "PROVEN_S", 0)
+    answers = [None, BridgeError("Another machine.", code="environment_unverified")]
+
+    def check(*args):
+        if answer := answers.pop(0):
+            raise answer
+
+    monkeypatch.setattr(compute_save, "check_machine", check)
+    report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
+    assert code == 1 and "Another machine" in report["detail"] and not (pc.dest / "manifest.json").exists()
+
+
 def test_a_holder_without_a_note_is_waited_for(pc, monkeypatch):
     """The note is written after the lock is taken and goes before it is given back. In between nobody can tell."""
     from dot_bridge.compute_record import LeaseBusy
