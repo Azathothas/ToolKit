@@ -3143,10 +3143,13 @@ command. Until then `compute list` and `compute status` say since when it waits.
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
 
-Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
-outside the declared outputs. It searches /workspace, the home directory, /dev/shm and each worktree
-of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
-the outputs count as unsaved too.
+For one lease, ordinary `compute down` checks /workspace, the home directory and /dev/shm.
+It checks worktrees, uncommitted changes, local commits, stashes and recent loose files outside declared outputs.
+It compares commits with local remote-tracking references. It never contacts the remote to check for missing commits.
+With `--skip-copy`, the outputs count as unsaved too.
+
+It skips home directories such as `.local` and `.config`, platform state and loose files with credential-like names.
+For containers, volumes and large files, run `dot_bridge compute unsaved` before ending a single lease.
 
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
@@ -3204,7 +3207,7 @@ counts stopped containers. Changes in `/etc` and installed system packages are n
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
-them the small files first. What a limit drops makes the save partial.
+them the small files first. Exceeding these general limits makes the save partial.
 Of a repository's own settings, the user, remotes and branches are restored. Remote addresses that contain a login are only
 named.
 
@@ -3222,8 +3225,7 @@ If work would be lost, `compute down` lists it and asks whether to continue. Wit
 `unsaved_unknown` gives the cause. Fix it and retry while the lease is available.
 
 To keep the work, stop writers and run `dot_bridge compute down dev --save`, using your lease name in place of dev.
-Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. This skips
-the unsaved-work check. The same check applies to `env stop` on a compute lease.
+Use `--yes` on ordinary retirement only when you have saved what you need or intend to discard it. `env stop` checks compute leases too. Its `--yes` skips that check entirely.
 
 If the request for a machine gets no answer, one may exist that nobody can find. No read of the service names it, and no
 record extends it. It ends by itself with its first grant, at most about 6 hours after the start. The start, `compute

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: 0BSD
+"""Regression checks for operator decisions that option tables alone cannot explain."""
+
+from types import SimpleNamespace
+
+from dot_bridge import doc_spec, docs, reference
+
+
+def command_text(name):
+    commands = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
+    return commands.split(f"### {name}\n", 1)[1].split("### ", 1)[0]
+
+
+def test_save_recovery_order():
+    from dot_bridge.guest_kit.save_collect import UNREACHED_BYTES, UNREACHED_COUNT
+
+    guide = command_text("compute save")
+    assert "patches/REPOSITORY/.saved" in guide
+    assert f"{UNREACHED_COUNT:,}" in guide and f"{UNREACHED_BYTES // 2**20} MiB" in guide
+    assert "before blobs" in guide and "git fsck --unreachable" in reference.COMPUTE
+
+
+def test_retirement_scan_scope():
+    from dot_bridge.compute_fleet_end import QUICK_S
+    from dot_bridge.compute_unsaved import LOOK_S
+
+    guide = command_text("compute down")
+    assert f"{LOOK_S} seconds" in guide and f"{QUICK_S} seconds" in guide
+    assert "unmarked" in guide and "dependency" in guide and "`.git`" in guide
+    assert "This skips\nthe unsaved-work check" not in reference.COMPUTE

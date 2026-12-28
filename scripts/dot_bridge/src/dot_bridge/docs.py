@@ -412,6 +412,23 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "compute save":
+            out.append(
+                "After restore, inspect custom hooks and other private Git files under `patches/REPOSITORY/.saved`. "
+                "Restore leaves those hooks inactive.\n\n"
+                "Save also tries to recover unreachable Git objects, up to 20,000 objects and 16 MiB uncompressed per store. "
+                "It takes commits, trees and tags before blobs, smallest first within each group. "
+                "Check the receipt before retirement. Excess objects alone leave the save complete."
+            )
+        if key == "compute down":
+            out.append(
+                "The single-lease scan allows 30 seconds for searching and 45 seconds for a reply. "
+                "It checks unmarked disks and searches dependency folders for nested repositories. "
+                "A confirmed empty replacement disk needs no scan.\n\n"
+                "A clean scan can miss ignored files, private `.git` files and unreachable objects. "
+                "Stop writers and use `--save` for one lease at a time. "
+                "Without `--save`, `--yes` allows 15 seconds for a report across all named leases and proceeds without confirmation."
+            )
         if key == "quota":
             out.append(
                 "Use `dot_bridge quota --all-profiles` for measured tokens, estimated Dot usage and account windows. "
