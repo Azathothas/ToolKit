@@ -75,6 +75,7 @@ def open_shared(path: Path) -> int:
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = wintypes.HANDLE
+    sys.audit("open", str(path), None, os.O_RDONLY)  # As os.open does: a hook that watches files sees this one too.
     # GENERIC_READ; read, write and delete sharing; OPEN_EXISTING.
     handle = kernel.CreateFileW(str(path), wintypes.DWORD(0x80000000), 7, None, 3, 0, None)
     if handle == wintypes.HANDLE(-1).value:
