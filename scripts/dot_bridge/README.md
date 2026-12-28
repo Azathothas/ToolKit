@@ -7885,6 +7885,9 @@ saved files. Those are never saved, not even with changes that you made in them 
 requirements file, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `~/.cache` and the
 caches of npm, Cargo and Go. A Git repository inside them is saved if it has a commit, stash or file of its own.
 
+In a bare clone with worktrees beside it, only what Git itself made there is left to Git. Your own files are saved, also below names
+such as `logs` and `info`.
+
 Hooks of a repository, and settings that can run a program or that Git does not need, are kept as files to read below
 `patches/REPOSITORY/.saved`. The restore does not put them into force.
 
