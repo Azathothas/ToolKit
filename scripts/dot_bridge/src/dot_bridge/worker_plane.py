@@ -2733,15 +2733,17 @@ class WorkerPool:
         if row is None:
             return "ours"
         if (
-            row.get("status") not in ACTIVE_STATES
+            row.get("status") in ("archived", "released", "archive_failed", "archiving")
             or row.get("thread_id") != session.thread_id
             or row.get("generation", 1) != session.generation
         ):
             return "replaced"
         owner = row.get("owner")
         if owner == self.owner:
-            return "ours"
-        return "elsewhere" if self._owner_alive(owner) else "free"
+            return "ours"  # Also a lost worker. Its retirement still owes the container slot.
+        if self._owner_alive(owner):
+            return "elsewhere"
+        return "free" if row.get("status") in ACTIVE_STATES else "replaced"
 
     def _keep_custody(self, session) -> bool:
         """Whether this pool can go on with its cached session. A row without a living owner is taken back."""
