@@ -372,6 +372,7 @@ def test_every_offline_json_command_prints_one_object(tmp_path, capsys, codex_wo
     monkeypatch.setattr("dot_bridge.gateway._spawn_child", lambda *a, **kw: pytest.fail("unexpected background task"))
     home = tmp_path / "home"
     home.mkdir()
+    monkeypatch.setattr("dot_bridge.remote_mcp._port_free", lambda port: True)
     cases = _offline_cases(home, tmp_path)
     parser = _build_parser()
     commands = next(a for a in parser._actions if a.dest == "command").choices
