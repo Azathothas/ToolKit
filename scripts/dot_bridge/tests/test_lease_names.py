@@ -1,10 +1,13 @@
 """One name for a lease, plain or guest, in every command that takes a lease."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -227,6 +230,47 @@ def test_windows_up_announces_copy_spelling_before_allocation(tmp_path, monkeypa
     monkeypatch.setattr(admission.sys, "platform", "win32")
     admission.launch(manager, args)
     assert any("a.dbr:/path" in note for note in notes[: notes.index("allocation")])
+
+
+STARTS = """
+import random, sys, time
+from pathlib import Path
+from dot_bridge import compute_admission, fileio
+from dot_bridge.env_access import Environments
+home, mine = Path(sys.argv[1]), int(sys.argv[2])
+write = fileio.atomic_write_bytes
+def slow(path, *args, **options):  # A busy disk between the read and the write of the names.
+    if Path(path).name == "names.conf":
+        time.sleep(random.uniform(0, 0.1))
+    return write(path, *args, **options)
+fileio.atomic_write_bytes = slow
+manager = Environments(home, None, None)
+def together(what):
+    (home / f"{what}-{mine}").touch()
+    while len(list(home.glob(what + "-*"))) < 8:
+        time.sleep(0.005)
+for n in range(10):
+    together(f"start{n}")
+    row = dict(mode="draft", state="running", created=1.0, compute={"schema": 2, "alias": f"m{mine}-{n}"})
+    manager._store(f"env-{mine:016x}{n:016x}", row)
+    compute_admission.publish_names(manager)
+    together(f"wrote{n}")
+    if f"Host m{mine}-{n}.dbr" not in (home / ".dot_bridge/compute-ssh/names.conf").read_text():
+        print(f"m{mine}-{n}")  # Everybody has written, and this name is not there.
+    together(f"looked{n}")
+"""
+
+
+def test_eight_starts_at_once_lose_no_name(tmp_path):
+    """Each start stores its lease and then writes the names of all of them for ssh."""
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    env = {**os.environ, "PYTHONPATH": str(Path(session.__file__).parents[1])}
+    argv = [sys.executable, "-c", STARTS, str(tmp_path)]
+    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    starts = [subprocess.Popen([*argv, str(n)], env=env, **pipes) for n in range(8)]
+    said = [one.communicate(timeout=120) for one in starts]
+    assert not any(one.returncode for one in starts), said
+    assert not (lost := [name for out, _ in said for name in out.split()]), lost
 
 
 def test_ssh_config_name_prints_one_self_contained_host(live, capsys):  # noqa: F811

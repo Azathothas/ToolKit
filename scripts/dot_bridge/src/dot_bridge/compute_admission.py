@@ -1958,7 +1958,7 @@ def new_name(manager, args):
 def publish_names(manager):
     """Tell stock ssh which key belongs to which name. A failure costs only that convenience."""
     try:
-        compute_session.write_ssh_names(manager.home, manager.records(errors={}))
+        compute_session.write_ssh_names(manager.home, lambda: manager.records(errors={}))
     except FAILURES:
         pass
 

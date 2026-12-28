@@ -13,6 +13,7 @@ import time
 import warnings
 from contextlib import contextmanager, suppress
 
+from filelock import FileLock
 from websockets.exceptions import InvalidProxy
 
 from . import compute_ask, compute_keys, compute_platform, compute_transport
@@ -1354,17 +1355,30 @@ def ssh_names(home, rows):
     return "\n".join([*lines, ""])
 
 
-def write_ssh_names(home, rows):
-    """Bring the names that `compute ssh-config` includes up to date, so that its output never has to be made again."""
-    from .fileio import atomic_write_bytes
+NAMES_WAIT_S = 30
 
-    path, data = names_file(home), ssh_names(home, rows).encode()
-    try:
-        before = path.read_bytes()
-    except FileNotFoundError:
-        before = None
-    if data != before and (before is not None or guest_aliases(rows)):
-        atomic_write_bytes(path, data, require_private=True)
+
+def write_ssh_names(home, read):
+    """Bring the names that `compute ssh-config` includes up to date, so that its output never has to be made again.
+
+    `read` gives the records. It runs under the lock: of several starts at once, the last one to write has then read what
+    the others stored. With records from before the lock it took their names out again."""
+    from .fileio import _ensure_private_dir, atomic_write_bytes
+
+    path = names_file(home)
+    if not path.exists() and not guest_aliases(read()):
+        return  # Nobody has a name, so nothing is made for it.
+    _ensure_private_dir(path.parent.parent)
+    _ensure_private_dir(path.parent)
+    with FileLock(str(path) + ".lock", timeout=NAMES_WAIT_S):
+        rows = read()
+        data = ssh_names(home, rows).encode()
+        try:
+            before = path.read_bytes()
+        except FileNotFoundError:
+            before = None
+        if data != before and (before is not None or guest_aliases(rows)):
+            atomic_write_bytes(path, data, require_private=True)
 
 
 def ssh_config(home, route="auto", *, host=None, worker=None):

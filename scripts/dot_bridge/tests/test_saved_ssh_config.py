@@ -292,7 +292,7 @@ def test_openssh_finds_the_key_in_every_home(tmp_path, monkeypatch, name):
     argv = [binary("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-f", str(client)]
     subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, timeout=30)
     monkeypatch.setattr(session, "guest_aliases", lambda rows: {"box": handle})
-    session.write_ssh_names(home, {})
+    session.write_ssh_names(home, dict)
     saved = tmp_path / "saved.conf"
     saved.write_text(session.ssh_config(home), encoding="utf-8")
     ends = "ProxyCommand=" + session.command_text([sys.executable, "-c", "pass"])

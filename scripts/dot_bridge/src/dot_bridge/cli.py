@@ -4366,7 +4366,7 @@ def main(argv: list[str] | None = None) -> int:
                     config = ssh_config(pctx.codex_home, route=args.route, host=host, worker=worker)
                     try:
                         if host is None:
-                            write_ssh_names(pctx.codex_home, manager.records())
+                            write_ssh_names(pctx.codex_home, manager.records)
                         if args.output is not None:
                             atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
                     except OSError as exc:

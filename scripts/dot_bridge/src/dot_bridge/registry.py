@@ -1174,6 +1174,9 @@ FILES = {
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),
+    "D/compute-ssh/names.conf.lock": FileFamily(
+        "D/compute-ssh/names.conf.lock", "Workers and cloud", "compute_session", "One writer of names.conf at a time"
+    ),
     "D/compute-ssh/names.conf": FileFamily(
         "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"
     ),

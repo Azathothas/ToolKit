@@ -472,7 +472,7 @@ def routes(manager):
     """What reaches the ends: `argv(end)` starts the program there, `forward` carries a local end into a lease."""
     with tempfile.TemporaryDirectory() as directory:
         conf = Path(directory) / "config"
-        compute_session.write_ssh_names(manager.home, manager.records())
+        compute_session.write_ssh_names(manager.home, manager.records)
         conf.write_text(compute_session.ssh_config(manager.home), encoding="utf-8")
         ssh = compute_keys.binary("ssh")
         forward = [ssh, "-F", str(conf), "-T", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
