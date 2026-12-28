@@ -1612,29 +1612,29 @@ FEATURES = [
 # In the manual and in the operator skill.
 GATEWAY_RUN = """### Restart a gateway without a pause
 
-Run `dot_bridge gateway restart --graceful` to load new code, tokens or files into a running gateway.
+A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
-With several listeners, choose one with `--port PORT`. The new process starts with the original arguments
-on the same listening socket, so no connection is refused.
+With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
+It uses the same listening socket, so no connection is refused.
 It has two seconds to get ready. If it does not, the old process keeps serving.
 
-The old process finishes the requests that it accepted. It ends when they have ended, after 4 hours at the latest.
+The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
 Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
-It gives each conversation to the new process as soon as no request uses it. The worker stays the same.
+It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
 
 An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
-Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
+Initialize a new session, as the MCP rules say. Before you send a pending tool call again, check its outcome.
 After the old process ends, take its unfinished workers with `worker_adopt`.
-A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+Some gateways were started by releases up to 0.2.0. Such a gateway needs one ordinary restart first.
 The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
 
 ### Limit the conversations of one client
 
-Give each client a bearer of its own, alone in a token file with its own name.
+Give each client a bearer of its own. Put it alone in a token file with its own name.
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
 The bearer of a managed gateway has the name `managed-token`.
-Raw tokens, files with several entries and entries for a profile work as before, without a name.
+Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
@@ -1643,10 +1643,10 @@ See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
-A conversation takes a place for three minutes after its last turn began.
-It can return within fifteen minutes, even if the limit is zero by then. So `--max 0` lets open work finish.
-A new conversation over the limit gets HTTP 429 with the name, the maximum, the end and the time to retry.
-With an open end and a maximum of zero, that time is one minute.
+A conversation takes a place for three minutes. The time starts when its last turn began.
+It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
+Take an open end and a maximum of zero. That time is then one minute.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -1655,13 +1655,13 @@ A gateway takes its port before it opens any record. A second one that does not 
 It names the process, version and start of the living gateway. A supervisor can leave that one running.
 `/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
 
-Two gateways can use one profile on two ports, also this release beside 0.1.20 or 0.2.0.
-Send each conversation to one of them. After its gateway ends, the other one goes on with the same worker.
-A request whose worker is idle in the other gateway waits three seconds.
+Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
+Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
+A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
 
-An older release refuses to start on a profile that a newer one served last, with the code `older_release`.
+Take a profile that a newer release served last. An older one refuses to start with code `older_release`.
 To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`."""
 
 CLIENTS = """## Images, documents and generated files
@@ -2081,7 +2081,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Put each output directory under `outputs`, the default checkpoint path. Or declare it at allocation.
    - Choose one owner for the shared lease. After all windows finish, the owner checkpoints and closes it.
 2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as LEASE
-   immediately, including on partial setup. In commands below replace LEASE with that handle, or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
+   immediately, including on partial setup. Replace LEASE in the commands below with that handle. Or use the name dev. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    - For a stale publication, use `dot_bridge configuration verify --compute-configuration "dot-bridge compute"` to get
    the current
@@ -2119,9 +2119,11 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
 
 ### Try a lease from PowerShell
 
-Use this as a separate walkthrough in an empty local working directory. It uses a new plain Linux lease,
-the currently selected signed-in profile and Windows OpenSSH. Use the configuration creation step above once
-if the profile lacks its private compute configuration. Choose an unused lease name and use it throughout.
+Treat this as a separate walkthrough. Work in an empty local directory. It uses a new plain Linux lease
+and Windows OpenSSH. It uses the currently selected signed-in profile. The profile may lack its private
+compute configuration. Then use the creation step above once.
+
+Choose an unused lease name and use it throughout.
 Run one command at a time. Keep the handle if any step fails.
 
 ```powershell
@@ -2130,8 +2132,10 @@ $receipt = $reply | ConvertFrom-Json
 $receipt | Select-Object state,handle,reason,detail,next_argv
 ```
 
-Continue when the receipt says `ready`. The following commands create an input on the PC, upload it,
-read it in a job, and copy it back. Both copies should contain the same line. All commands run from
+Continue when the receipt says `ready`. The following commands create an input on the PC.
+They upload it and read it in a job. Then they copy it back.
+
+Both copies should contain the same line. All commands run from
 PowerShell. Paths starting with `/workspace` belong to Linux.
 
 ```powershell
@@ -2146,9 +2150,11 @@ Get-Content -LiteralPath './returned note.txt'
 dot_bridge compute each --this-profile -- uptime
 ```
 
-Wait should return 0. In the last response, inspect `machines` for the lease and its exit code, and
-`errors` for unreadable registries. Without `--this-profile`, each includes leases of other profiles.
-To pass a Linux shell expression, quote it on the PC, for example
+Wait should return 0. In the last response, inspect `machines` and `errors`.
+`machines` shows the lease and its exit code. `errors` shows unreadable registries.
+Without `--this-profile`, each includes leases of other profiles.
+
+Quote a Linux shell expression on the PC. An example is
 `dot_bridge compute each --this-profile -- sh -c 'echo $PWD'`.
 
 ```powershell
@@ -2158,13 +2164,13 @@ $save = $reply | ConvertFrom-Json
 $save | Select-Object state,path,excluded,detail,recovery
 ```
 
-Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2 inspect the
-partial receipt and copy anything else you need while the lease is running. With exit 1 correct the
+Read `$saveExit`. A zero exit means a completed save. Inspect exclusions before retirement. With exit 2, inspect the
+partial receipt. While the lease runs, copy anything else you need. With exit 1 correct the
 reported cause before trying again.
 
-To test the offline snapshot on Windows, use a WSL Linux distribution with Git, tar, sh and sha256sum.
-Keep the entire save directory together. The following commands convert its Windows script path and
-restore into a newly created directory in your Linux home. The last command should print the original line.
+You can test the offline snapshot on Windows. Use a WSL Linux distribution with Git, tar, sh and sha256sum.
+Keep the entire save directory together. The following commands convert its Windows script path.
+They restore into a new directory in your Linux home. The last command should print the original line.
 
 ```powershell
 $scriptPath = wsl.exe --exec wslpath -a ($save.restore_argv[0])
@@ -2173,9 +2179,11 @@ wsl.exe --cd '~' --exec sh $scriptPath $target ($save.restore_argv[2])
 wsl.exe --cd '~' --exec cat "$target/workspace/lease-note.txt"
 ```
 
-After verifying the files, run `dot_bridge compute down dev --json`. If it lists unsaved files,
-answer no while anything you need is missing. Once you have verified every needed file, confirm at the prompt or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile
-and check that the successful, complete inventory no longer contains the handle.
+After verifying the files, run `dot_bridge compute down dev --json`. It may list unsaved files.
+Answer no while anything you need is missing.
+
+Verify every needed file first. Then confirm at the prompt, or repeat with `dot_bridge compute down dev --yes --json`. Use `dot_bridge compute list --json` in the same profile.
+Check that the successful, complete inventory lacks the handle.
 
 ### MCP from a native subagent
 
@@ -2183,8 +2191,8 @@ Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Us
 
 1. Call `compute_up(ttl="2h")`, replace LEASE with the returned handle and check `compute_status(lease="LEASE")`.
 2. Once ready, call `compute_exec(lease="LEASE", argv=["uname", "-a"])` and check `exit_code`.
-3. In the MCP server's configured file root, create input.txt first (in PowerShell, run
-   `Set-Content -LiteralPath ./input.txt -Value hello`). Use paths relative to that root. Try
+3. Create input.txt first. Put it in the configured file root of the MCP server. In PowerShell, run
+   `Set-Content -LiteralPath ./input.txt -Value hello`. Use paths relative to that root. Try
    `compute_push(lease="LEASE", local="input.txt", remote="/tmp/input.txt")`
    and `compute_pull(lease="LEASE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 4. Use `compute_extend(lease="LEASE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
