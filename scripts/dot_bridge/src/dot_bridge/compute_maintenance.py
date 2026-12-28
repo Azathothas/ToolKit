@@ -395,7 +395,8 @@ class Visits:
                     self.started[worker] = elapsed
                     note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
                 continue
-            if row["compute"].get("quiet_until", 0) > now or available <= 0:
+            quiet_until = row["compute"].get("quiet_until")
+            if available <= 0 or (isinstance(quiet_until, (int, float)) and quiet_until > now):
                 continue
             timer = row["compute"].get("timer")
             planned = timer.get("next_due") if isinstance(timer, dict) else None

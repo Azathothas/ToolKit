@@ -2210,3 +2210,19 @@ def test_guest_visit_does_not_repeat_a_renewal_already_in_flight(running, monkey
             thread.join(5)
     assert dispatches == [now[0]]
     assert manager.record(HANDLE)["compute"]["grant"] == now[0] + 21600
+
+
+@pytest.mark.parametrize("quiet", [None, "damaged"])
+def test_damaged_quiet_time_does_not_stop_neighbor_visits(tmp_path, quiet):
+    rows = {
+        "first": {"state": "running", "compute": {"quiet_until": quiet}},
+        "next": {"state": "running", "compute": {}},
+    }
+    visits = maintenance.Visits(lambda: SimpleNamespace(home=tmp_path))
+    visits.leases = lambda: rows
+    checked = []
+    visits.visit = lambda worker, *args: checked.append(worker)
+    assert visits.look()
+    for thread in visits.threads.values():
+        thread.join()
+    assert "next" in checked
