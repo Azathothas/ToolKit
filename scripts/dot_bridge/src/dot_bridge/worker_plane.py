@@ -2815,6 +2815,18 @@ class WorkerPool:
             # The in-memory session stays authoritative for this process; the row is healed on next write.
             session.confirmed.setdefault("registry_error", type(exc).__name__)
 
+    def requested_window(self, key: str) -> int | None:
+        """The context window that the worker of this key was made with, also if it is archived."""
+        with self._lock:
+            session = self._sessions.get(key)
+        if session is not None:
+            return session.requested.get("context_window")
+        try:
+            row = self._row(key_hash(key)) or {}
+        except (BridgeError, Timeout, OSError):
+            return None
+        return (row.get("requested") or {}).get("context_window")
+
     def leave_turn(self, key: str, turn_id: str | None) -> None:
         """End a paused turn whose tool result goes on at another account.
 

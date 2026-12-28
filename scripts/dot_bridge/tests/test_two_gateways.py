@@ -19,7 +19,7 @@ from ports import free_port
 from provider_harness import TOKEN
 from shared_service import STEPS, host
 from test_limit_wait import until
-from test_pool_recovery import Client
+from test_pool_recovery import Client, same_window
 
 from dot_bridge import dot_limits
 from dot_bridge.gateway_restart import request_restart
@@ -92,10 +92,10 @@ class Gateways:
         serving = [(born, child) for child, born, _ in found.values() if child.pid not in launchers]
         return [child for _, child in sorted(serving, key=lambda row: row[0])]
 
-    def restart(self):
+    def restart(self, **options):
         """A graceful restart. Returns the old process and the new one."""
         [old] = self.workers()
-        assert request_restart(self.home, self.port)["restarted"]
+        assert request_restart(self.home, self.port, **options)["restarted"]
         new = next(w for w in self.workers() if w.pid != old.pid)
         return old, new
 
@@ -109,6 +109,11 @@ class Gateways:
                     child.kill()
                 self.proc.kill()
                 self.proc.wait()
+
+    def reopen(self, name):
+        self.service.limited.discard(name)
+        home = self.root / name
+        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), success=True, source="worker")
 
     def limit(self, name):
         self.service.limited.add(name)
@@ -140,6 +145,7 @@ def two(tmp_path, monkeypatch):
     yield make
     for gateways in started:
         gateways.stop()
+        same_window(gateways.remote.asb)
 
 
 def client(gateways, number):
@@ -281,6 +287,61 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
     assert len(gateways.turns("b")) == 13
     if killed:
         assert all(c.failures for c in clients[:6]) and not any(c.failures for c in clients[6:])
+
+
+@pytest.mark.parametrize("opens", ["first account", "other account"])
+@pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
+def test_waiting_conversations_survive_a_restart(two, way, opens):
+    """The account of all conversations is at its limit, and the other one is closed until later."""
+    gateways = two()
+    gateways.shares.set("account", "b", 0, None)
+    clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
+    for one in clients:
+        one.patience = 200
+        assert one.take(one.send(30))
+    for one in clients[3:]:  # These three have their answer and a new message. The others send a tool result.
+        assert not one.take(one.send(30))
+        one.say()
+    first = len(gateways.remote.asb.forks)
+    gateways.limit("a")
+    gateways.shares.set("account", "b", 0, time.time() + 500)
+
+    def work(one):
+        try:
+            answers[one.number] = one.work(200)
+        except BaseException as exc:  # noqa: BLE001
+            failed.append((one.number, repr(exc)))
+
+    for one in clients:
+        threading.Thread(target=work, args=(one,), daemon=True).start()
+    log = gateways.root / "home/.dot_bridge/gateway-access.jsonl"
+    time.sleep(4)
+    assert not answers and not failed, log.read_text()[-3000:]
+    if way == "stop and start":
+        gateways.stop()
+        gateways.start()
+    else:
+        old, _ = gateways.restart(**({"drain": 2} if "short" in way else {}))
+        if "short" in way:
+            old.wait(60)
+        else:
+            assert old.is_running()
+    time.sleep(3)
+    assert not answers and not failed
+    if opens == "first account":
+        gateways.reopen("a")
+    else:
+        gateways.shares.remove("account", "b")
+    until(lambda: failed or len(answers) == 6, 90)
+    assert not failed
+    assert set(answers.values()) == {"finished after 1"}
+    assert all(max(one.ran.count(step) for step in one.ran) == 1 for one in clients)
+    repeats = {one.number: len(one.failures) for one in clients}
+    assert (not any(repeats.values())) == (way == "graceful"), repeats
+    made = len(gateways.remote.asb.forks) - first
+    # The first workers go on where they were. At another account each conversation needs a new one.
+    assert made == (0 if opens == "first account" else 6), made
+    assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
 
 
 def test_a_request_that_does_not_wait_overtakes_nobody(two):

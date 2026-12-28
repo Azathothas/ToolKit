@@ -314,6 +314,13 @@ def h(tmp_path, monkeypatch):
         yield server
     finally:
         server.stop()
+    same_window(server.asb)
+
+
+def same_window(asb):
+    """However a conversation got its worker: without the setting the service gives a new one less than a third."""
+    sizes = [(f.get("config") or f.get("prewarm") or {}).get("model_context_window") for f in asb.forks]
+    assert set(sizes) <= {872000}, sizes
 
 
 def user(text):
@@ -1284,6 +1291,43 @@ def test_replaced_worker_gets_the_whole_history(h):
     h.start()
     assert client.say().work() == "finished after 4"
     assert whole(h) and max(Counter(client.ran).values()) == 1
+
+
+def test_a_rebuilt_worker_keeps_the_window_of_the_first(h):
+    """Generation 1 had 828,400 tokens, and generation 2, after a cut, 258,400."""
+    client = Client(h).say()
+    assert client.work() == "finished after 1"
+    lost(h, client.say())
+    h.service.unlisted = False
+    assert client.work() == "finished after 1"
+    lost(h, client.say())
+    h.stop()  # A new process knows only the records on the disk.
+    h.start()
+    assert client.work() == "finished after 1"
+    assert len(h.asb.forks) == 3
+
+
+@pytest.mark.parametrize("size, fits", [(600_000, True), (700_000, False)])
+def test_a_large_history_moves_whole_or_not_at_all(h, size, fits):
+    """Four results of `size` characters. 2.4 million characters are about 600,000 tokens."""
+    h.service.steps = 4
+    client = Client(h).say()
+    client.patience, client.padding = 60, "x" * size
+    assert client.work(60) == "finished after 4"
+    [first] = set(h.where())
+    h.service.limited.add(first)
+    client.padding = ""
+    client.say()
+    if fits:
+        assert client.work(90) == "finished after 4"
+        assert h.where()[-1] != first
+        text = next(r["text"] for r in reversed(h.asb.added) if "conversation_transcript" in r["text"])
+        assert text.count("x" * size) == 4 and "omitted" not in text
+    else:
+        for _ in range(3):
+            client.post()
+        assert (400, "invalid_request") in {f[:2] for f in client.failures}, client.failures
+        assert "does not fit" in client.message and set(h.where()) == {first}
 
 
 def test_history_above_the_window_is_one_named_failure(h):

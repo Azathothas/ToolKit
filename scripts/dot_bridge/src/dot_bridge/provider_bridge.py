@@ -631,6 +631,13 @@ def transcript_budget_chars(window_tokens: int | None, *, share: float = DEFAULT
     return max(TRANSCRIPT_MIN_CHARS, int(effective * float(share) * TRANSCRIPT_CHARS_PER_TOKEN))
 
 
+def move_budget_chars(window_tokens: int | None) -> int:
+    """Characters that a conversation may have which moves to another account. It never leaves a part behind, so it
+    may fill the window. The old worker could have grown as large."""
+    window = window_tokens if isinstance(window_tokens, int) and window_tokens > 0 else max_context_window()
+    return window * TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT // 100 * TRANSCRIPT_CHARS_PER_TOKEN
+
+
 def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = None) -> WorkerInput:
     """Keep the newest suffix within the existing text budget, extending across tool pairs.
 
@@ -766,6 +773,8 @@ class ProviderRequest:
     full_history: bool = False
     # A lost turn starts anew: this history is all that is left, so it is sent whole or not at all.
     untrimmed: bool = False
+    # The window that a new worker gets when the request names none. Asked only when one is made.
+    new_window: Callable[[], int | None] | None = None
     admit_binding: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -3923,12 +3932,16 @@ class WorkerBridge:
         others = _turn_items(delta)
 
         def bootstrap(reason, window):
-            if req.untrimmed:
-                return render_transcript(turn_items, reason=reason, max_chars=1 << 40)
-            text = render_transcript(turn_items, reason=reason, max_chars=bootstrap_chars(window))
-            if req.full_history and text != render_transcript(turn_items, reason=reason, max_chars=1 << 31):
-                raise ValidationError("The full history does not fit this member's replay budget.")
-            return text
+            # The gateway has checked the size of a history that moves.
+            whole = req.untrimmed or req.full_history
+            return render_transcript(turn_items, reason=reason, max_chars=1 << 40 if whole else bootstrap_chars(window))
+
+        window = req.context_window
+        if window is None:
+            # A repeat of an open request comes without it. Every later worker of a conversation has that of the first.
+            window = st.pool.requested_window(binding.worker_key or binding.key) or (
+                req.new_window and req.new_window()
+            )
 
         if state == "matched" and others:
             mode, text = "new_turn", render_turn(others)
@@ -3947,7 +3960,7 @@ class WorkerBridge:
             mode, text = "new_turn", render_turn(turn_items, prune_history=True)
         else:
             mode = "bootstrap"
-            text = bootstrap("new_generation" if state == "mismatch" else "history", req.context_window)
+            text = bootstrap("new_generation" if state == "mismatch" else "history", window)
 
         if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
@@ -4001,7 +4014,7 @@ class WorkerBridge:
                 binding.worker_key or binding.key,
                 model=req.model,
                 effort=req.effort,
-                context_window=req.context_window,
+                context_window=window,
                 tools=req.tools,
                 developer_instructions=instructions,
                 fresh=fresh,
@@ -4056,8 +4069,8 @@ class WorkerBridge:
             raise _conflict("Worker replaced. Resend the full conversation without previous_response_id.", "no_history")
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
-            window = session.confirmed.get("context_window") or req.context_window
-            mode, text = "bootstrap", bootstrap("worker_replaced", window if isinstance(window, int) else None)
+            size = session.confirmed.get("context_window") or window
+            mode, text = "bootstrap", bootstrap("worker_replaced", size if isinstance(size, int) else None)
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
