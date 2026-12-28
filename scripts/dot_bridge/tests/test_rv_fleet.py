@@ -301,4 +301,8 @@ def test_the_line_holds_when_its_waiters_are_killed(tmp_path):
         else:
             assert inside == pid
             inside = None
+    with compute_repeat.take(
+        path, 5
+    ):  # One that was killed can have been the last in the line. The next one removes it.
+        pass
     assert not list(path.with_suffix(".queue").glob("*.ticket"))
