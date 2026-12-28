@@ -2007,11 +2007,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         add_confirm_wait_argument,
         add_idle_refresh_argument,
         add_limit_wait_argument,
+        add_older_release_argument,
     )
 
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
     add_limit_wait_argument(p_serve, default=DEFAULT_LIMIT_WAIT)
+    add_older_release_argument(p_serve)
     p_serve.add_argument("--pool-slots", type=int, default=8, help="Concurrent requests per Dot pool member.")
     pool_source = p_serve.add_mutually_exclusive_group()
     pool_source.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
@@ -3933,13 +3935,17 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
-            from .gateway import clean_stop, listener_started, serving
+            from .gateway import already_serving, claim_release, clean_stop, listener_started, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
                 stack.enter_context(clean_stop())
-                listener = GatewayServer((cfg.host, cfg.port), None)
+                try:
+                    listener = GatewayServer((cfg.host, cfg.port), None)
+                except BridgeError as exc:
+                    raise already_serving(pctx.codex_home, cfg.port, exc) from exc
                 stack.callback(listener.socket.close)
+                claim_release(pctx.codex_home, allow_older=args.allow_older_release)
                 dispatcher = McpDispatcher(
                     pctx,
                     allow_direct_refresh=args.allow_direct_refresh,

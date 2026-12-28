@@ -1197,6 +1197,8 @@ class _Route(Enum):
 
 
 class BridgeHTTPServer(ThreadingHTTPServer):
+    # With 5, the default, many clients at once make a living gateway look dead for a moment.
+    request_queue_size = 128
     if sys.platform == "win32":
         allow_reuse_address = False
 
@@ -2442,6 +2444,10 @@ def create_http_server(
             path = self._path
             if path == TEMPLATES["health"]:
                 health: dict[str, Any] = {"status": "ok"}
+                if self.client_address[0] in LOOPBACK_HOSTS:
+                    from .gateway import STARTED_AT
+
+                    health.update(version=__version__, started_at=STARTED_AT)
                 if instance:
                     health["instance"] = instance
                 if instance:

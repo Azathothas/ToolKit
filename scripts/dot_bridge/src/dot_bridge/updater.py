@@ -446,6 +446,8 @@ def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
     stop = manage(home, "stop", if_idle=5, maintenance="stop", expected_instance=previous["instance"])
     if not stop.get("stopped"):
         return dict(stop, restart_pending=True, command=command, then=start)
+    # The user chose this release, also when it is an older one.
+    (Path(home) / ".dot_bridge" / "gateway-release.json").unlink(missing_ok=True)
     start_checked(python or sys.executable, home)
     health = gateway_info(home, launcher)
     if not health.get("healthy") or not health.get("owned"):

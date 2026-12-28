@@ -37,6 +37,7 @@ import urllib.parse
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -588,6 +589,7 @@ def _child(argv: list[str]) -> int:
 
 
 SUPERVISOR_MAX_DELAY = 30.0
+STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def listener_started(home, port, *, managed):
@@ -818,6 +820,7 @@ def _probe(port: int, token: str | None, instance: str | None = None) -> dict[st
     """None means the listener was busy. Only a failed proof permits replacement."""
     if not token:
         return False
+    refused = 0
     with httpx.Client(trust_env=False, timeout=1) as client:
         for attempt in range(3):
             if attempt:
@@ -842,9 +845,12 @@ def _probe(port: int, token: str | None, instance: str | None = None) -> dict[st
                 return True
             except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError):
                 continue
+            except httpx.ConnectError:
+                refused += 1
             except (httpx.HTTPError, ValueError, TypeError):
                 return False
-    return None
+    # Windows refuses a connection when the queue of a living listener is full. Look who holds the port.
+    return False if refused == 3 and _listener_pid(port) is None else None
 
 
 def require_dot_settings(settings: dict[str, Any]) -> None:
@@ -970,6 +976,50 @@ def _answers_healthz(port: int) -> bool:
         return False
 
 
+def served_release(port: int) -> dict[str, str]:
+    """What the server on this port says about its release. A gateway up to 0.2.0 says nothing."""
+    try:
+        with httpx.Client(trust_env=False, timeout=1) as client:
+            health = client.get(f"http://127.0.0.1:{port}/healthz").json()
+    except (httpx.HTTPError, ValueError):
+        return {}
+    if not isinstance(health, dict):
+        return {}
+    keys = {"version": r"[0-9][0-9A-Za-z.+-]{0,63}", "started_at": r"[0-9TZ:.+-]{1,40}"}
+    return {
+        k: health[k] for k, form in keys.items() if isinstance(health.get(k), str) and re.fullmatch(form, health[k])
+    }
+
+
+def _release_number(version: Any) -> tuple[int, ...]:
+    match = re.match(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})", version) if isinstance(version, str) else None
+    return tuple(map(int, match.groups())) if match else ()
+
+
+def newer_release(home: Path) -> dict[str, Any] | None:
+    """The record of the last gateway on this home, if its release was newer than this one."""
+    try:
+        row = json.loads((home / ".dot_bridge" / "gateway-release.json").read_text(encoding="utf8"))
+        return row if _release_number(row["version"]) > _release_number(__version__) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def claim_release(home: Path, *, allow_older: bool = False) -> None:
+    """Record the release that serves this home. An older one must not end the rules of a newer one unnoticed."""
+    if (row := newer_release(home)) and not allow_older:
+        raise BridgeError(
+            f"dot_bridge {row['version']} served this home last (started {row.get('started_at', 'at an unknown time')}). "
+            f"This is the older {__version__}. It would ignore the settings and limits that only the newer one knows. "
+            "Start the newer one. To go back on purpose, add --allow-older-release once.",
+            code="older_release",
+            details={"home_version": str(row["version"]), "version": __version__},
+        )
+    row = dict(version=__version__, started_at=STARTED_AT)
+    _ensure_private_dir(home / ".dot_bridge")
+    atomic_write_text(home / ".dot_bridge" / "gateway-release.json", json.dumps(row), private=True)
+
+
 def _port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -1082,7 +1132,7 @@ def _serve_record(home: Path, port: int) -> Path:
 def serving(home: Path, port: int, *, config=None, token_files=()):
     """Identify this foreground listener. A single-profile worker endpoint can also serve registered machines."""
     path = _serve_record(home, port)
-    row = dict(pid=os.getpid())
+    row = dict(pid=os.getpid(), version=__version__, started_at=STARTED_AT)
     if (
         config
         and config.host in ("127.0.0.1", "localhost")
@@ -1158,14 +1208,40 @@ def _own_serve(home: Path | None, port: int, pid: int | None) -> bool:
         return False
 
 
+def already_serving(home: Path, port: int, refusal: BridgeError) -> BridgeError:
+    """A second gateway for a port that this home already serves is no fault to repair. Say who lives there."""
+    if refusal.code != "gateway_port_in_use" or not _own_serve(home, port, pid := _listener_pid(port)):
+        return refusal
+    release = served_release(port)
+    state = (
+        f"It answers{' as ' + release['version'] if release.get('version') else ''}."
+        if release or _answers_healthz(port)
+        else "It lives and is busy. Wait and ask it again before you stop it."
+    )
+    return BridgeError(
+        f"This profile's gateway already runs on port {port} (PID {pid}). {state} Nothing was started or changed.",
+        code=refusal.code,
+        details={"pid": pid, "already_serving": True, **release},
+    )
+
+
 def _occupied(port: int, home: Path | None = None) -> dict[str, Any]:
     pid = _listener_pid(port)
     if _own_serve(home, port, pid):
+        release = served_release(port)
+        named = f" of {release['version']}" if release.get("version") else ""
         message = (
-            f"This profile's own dot_bridge serve runs on port {port} (PID {pid}). The managed gateway does not run. "
-            "Stop serve with Ctrl-C in its window. Connect a client to serve with install-provider --env-key NAME."
+            f"This profile's own dot_bridge serve{named} runs on port {port} (PID {pid}). The managed gateway does not "
+            "run. Stop serve with Ctrl-C in its window. Connect a client to serve with install-provider --env-key NAME."
         )
-        return {"pid": pid, "process": "dot_bridge serve", "port": port, "message": message, "own_serve": True}
+        return {
+            "pid": pid,
+            "process": "dot_bridge serve",
+            "port": port,
+            "message": message,
+            "own_serve": True,
+            **release,
+        }
     name = _process_name(pid) if pid else None
     owner = f"{name or 'unknown process'} (PID {pid})" if pid else "an unidentified listener or port reservation"
     message = (
@@ -1787,6 +1863,7 @@ def manage(
     machine_start: bool = False,
     maintenance: str | None = None,
     expected_instance: str | None = None,
+    allow_older_release: bool = False,
     **options: Any,
 ) -> dict[str, Any]:
     """Serialize lifecycle and token reads under the same per-home lock."""
@@ -2111,7 +2188,8 @@ def manage(
                 if not token_only:
                     _save_settings(root, settings)
                     return out
-                if not out["update_pending"] or not _request_update(pending, proof):
+                # An older installation never replaces a newer gateway that runs.
+                if not out["update_pending"] or newer_release(home) or not _request_update(pending, proof):
                     return {"token": token}
         if _clean_stale(root):
             out["stale_cleaned"] = True
@@ -2126,6 +2204,7 @@ def manage(
             raise _port_in_use(settings.port, home)
         if not wired and not machine_start:
             raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
+        claim_release(home, allow_older=allow_older_release)
         try:
             refresh_codex, source = locate_refresh_codex(settings.codex_bin)
             token_refresh: dict[str, Any] = {"available": True, "source": source}
@@ -2274,6 +2353,14 @@ def add_limit_wait_argument(parser: argparse.ArgumentParser, *, default: float |
     )
 
 
+def add_older_release_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-older-release",
+        action="store_true",
+        help="Start although a newer dot_bridge served this home last. Its newer settings and limits then do not apply.",
+    )
+
+
 def _positive_days(value: str) -> int:
     days = int(value)
     if days <= 0:
@@ -2385,6 +2472,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="start: mint a new managed token (the gateway must be stopped).",
     )
+    add_older_release_argument(parser)
     parser.add_argument(
         "--worker-strategy",
         action="append",
@@ -2465,6 +2553,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         return registration(home, args.registration, dry_run=args.dry_run)
     if getattr(args, "registration", None) or getattr(args, "dry_run", False):
         raise ValidationError("Registration options require gateway autostart.")
+    older = getattr(args, "allow_older_release", False)
+    if older and args.action != "start":
+        raise ValidationError("--allow-older-release applies to gateway start only.")
     pool = getattr(args, "dot_pool", None)
     disable = getattr(args, "no_dot_pool", False)
     if (pool is not None or disable) and args.action != "configure":
@@ -2514,6 +2605,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         **({"worker_turn_timeout_s": limit} if limit is not None else {}),
         **({"idle_refresh_days": days} if days is not None else {}),
         **({"expected_owner": expected} if expected is not None else {}),
+        **({"allow_older_release": True} if older else {}),
         worker_strategy=args.worker_strategy,
         worker_max=args.worker_max,
         worker_environment=args.worker_environment,

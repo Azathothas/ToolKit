@@ -631,6 +631,12 @@ FILES = {
         "gateway",
         "Checksummed settings for verified repair",
     ),
+    "D/gateway-release.json": FileFamily(
+        "D/gateway-release.json",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Release and start time of the last gateway on this home",
+    ),
     "D/gateway-shares.sqlite3": FileFamily(
         "D/gateway-shares.sqlite3",
         "Managed gateway, remote plan and logs",
@@ -1598,6 +1604,9 @@ FAILURES = {
         "other", "gateway_share", "Continue an existing conversation or retry a new one after Retry-After."
     ),
     "gateway_busy": Failure("other", "gateway", "The gateway is busy. Retry gateway status before sending work."),
+    "older_release": Failure(
+        "other", "gateway", "Start the newer release, or add --allow-older-release once to go back on purpose."
+    ),
     "gateway_record_invalid": Failure("other", "gateway", "Check ownership and the managed record before repair."),
     "gateway_running": Failure(
         "other", "gateway", "Check the lease and active requests before changing gateway settings."
