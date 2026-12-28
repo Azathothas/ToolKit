@@ -2360,6 +2360,65 @@ for the service to confirm startup before the script exits. If the machine resta
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
+### Twenty machines for an afternoon
+
+One command leases them, and only good ones reach you:
+
+```powershell
+$reply = dot_bridge compute up work --count 20 --setup ./setup.sh --keep 6h --group team --json
+$names = ($reply | ConvertFrom-Json).given_out
+```
+
+1. **Lease.** It counts the free configurations first, because each one holds one lease, and starts nothing if fewer
+   than 20 are free. Then it leases 32 machines, 1.6 times as many (`--over M` sets the number), and measures all at the
+   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. The others
+   end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
+   programs that the check asks for. Machines get the names `work-1`, `work-2` and so on, with gaps.
+2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
+   `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
+   `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
+   given out, or one from before. Machines that nobody takes end with their `--ttl`.
+3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
+   memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
+   only if all are good. After a restart by the service a machine can be on another host, so
+   `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
+   It loads the machines for some seconds, so do not run it beside a job that you time.
+4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
+   machine send it on. The group gives it the names and the keys:
+
+```powershell
+dot_bridge compute copy ./code work-1:/workspace/code
+$first, $rest = $names
+foreach ($name in $rest) {
+    dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
+}
+```
+
+   `work-1` must be one of the names that you got. What comes from the internet belongs in the setup script, so each machine
+   gets it over its own line.
+5. **One heavy job for each machine.** Two of them share the processors, and both take longer:
+
+```powershell
+foreach ($name in $names) {
+    dot_bridge compute job start $name --name run -- sh /workspace/code/run.sh
+}
+```
+
+6. **Bring results off the machines every 10 minutes.** The service can restart a machine or give it an empty disk at
+   any time. Let the job write finished files to `/workspace/results`:
+
+```powershell
+while ($true) {
+    foreach ($name in $names) {
+        dot_bridge compute copy "${name}:/workspace/results" "./results/$name"
+    }
+    Start-Sleep 600
+}
+```
+
+7. **End them.** `dot_bridge compute unsaved` shows in one table what only exists on the machines: containers that run,
+   volumes, Git work, files outside the outputs, large new files. `dot_bridge compute down work-1 work-2` shows the same
+   for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask.
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
