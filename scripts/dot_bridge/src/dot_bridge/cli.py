@@ -723,7 +723,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         dest="setup_file",
         type=Path,
         metavar="FILE",
-        help="Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.",
+        help="Run a nonblank script of at most 1 MiB without NUL bytes. When the lease is ready, start job setup and wait for it.",
     )
     up.add_argument(
         "--count",
