@@ -1088,3 +1088,166 @@ def test_large_file_digest_table_is_allocated_once(monkeypatch):
     for offset in (0, copy_files.PIECE, size - copy_files.PIECE):
         sums.put(0, offset, bytes(32))
     assert sum(allocated) <= 32 * (size // copy_files.PIECE)
+
+
+def test_empty_legacy_lock_reports_recovery(folders, capsys):
+    from dot_bridge import copy_files
+
+    source, target = (folder / "item" for folder in folders)
+    source.write_bytes(b"complete")
+    stage = target.parent / copy_files.staging_name(target.name)
+    stage.mkdir(mode=0o700)
+    (stage / "lock").touch(mode=0o600)
+    with relay() as (_, grant):
+        result = run_pair(source, target, grant)
+    assert "Recovered an empty copy lock" in capsys.readouterr().err
+    assert result["bytes"] == 8 and target.read_bytes() == b"complete"
+    assert not list(stage.glob("*"))
+
+
+@pytest.mark.parametrize("content,data", [(b"mine", None), (b"", b"keep")])
+def test_unrecognized_lock_is_preserved_with_path(tmp_path, content, data):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "target"
+    folder = tmp_path / copy_files.staging_name(target.name)
+    folder.mkdir(mode=0o700)
+    guard = folder / "lock"
+    guard.write_bytes(content)
+    if data is not None:
+        (folder / "data").write_bytes(data)
+    with pytest.raises(OSError) as failure, copy_files.staging(target):
+        pytest.fail("unexpected takeover")
+    assert str(guard) in str(failure.value)
+    assert guard.read_bytes() == content
+    if data is not None:
+        assert (folder / "data").read_bytes() == data
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process signals")
+@pytest.mark.parametrize("step", ["create", "write", "flush", "publish", "unlink", "data"])
+def test_kill_during_marker_publication(tmp_path, step):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "result"
+    target.write_bytes(b"old")
+    script = """
+import os, signal, sys
+from pathlib import Path
+from dot_bridge import copy_files as f
+def stop(step):
+    if step == sys.argv[2]:
+        os.kill(os.getpid(), signal.SIGKILL)
+original_open = f.Directory.open
+def open_entry(self, name, flags, **kw):
+    fd = original_open(self, name, flags, **kw)
+    if name.startswith('.marker-'):
+        stop('create')
+    if name == 'data':
+        stop('data')
+    return fd
+f.Directory.open = open_entry
+original_fsync = os.fsync
+def flush(fd):
+    stop('write')
+    original_fsync(fd)
+    stop('flush')
+os.fsync = flush
+original_link = os.link
+def link(*args, **kw):
+    original_link(*args, **kw)
+    stop('publish')
+os.link = link
+original_unlink = f.Directory.unlink
+def unlink(self, name):
+    original_unlink(self, name)
+    if name.startswith('.marker-'):
+        stop('unlink')
+f.Directory.unlink = unlink
+with f.staging(Path(sys.argv[1])) as output:
+    output.write(b'new')
+"""
+    import signal
+
+    proc = subprocess.run([sys.executable, "-IBc", script, target, step])
+    assert proc.returncode == -signal.SIGKILL
+    stage = tmp_path / copy_files.staging_name(target.name)
+    guard = stage / "lock"
+    if guard.exists():
+        assert guard.read_bytes() == b"dot_bridge compute copy v1\nresult"
+    assert target.read_bytes() == b"old"
+    with copy_files.staging(target) as output:
+        output.write(b"new")
+    assert target.read_bytes() == b"new" and not list(stage.glob("*"))
+
+
+@pytest.mark.parametrize("phase", ["legacy", "pending", "published"])
+def test_receiver_respects_a_live_marker_owner(tmp_path, phase):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "target"
+    stage = tmp_path / copy_files.staging_name(target.name)
+    if phase == "legacy":
+        stage.mkdir(mode=0o700)
+    script = """
+import os, sys
+from pathlib import Path
+from dot_bridge import copy_files as f
+target, phase = Path(sys.argv[1]), sys.argv[2]
+def pause():
+    print('held', flush=True)
+    assert sys.stdin.buffer.read(1) == b'x'
+if phase == 'legacy':
+    path = target.parent / f.staging_name(target.name) / 'lock'
+    with path.open('x+b') as file:
+        f.lock(file)
+        pause()
+else:
+    if phase == 'pending':
+        flush = os.fsync
+        def pause_after_flush(fd):
+            os.fsync = flush
+            flush(fd)
+            pause()
+        os.fsync = pause_after_flush
+    with f.staging(target) as output:
+        if phase == 'published':
+            pause()
+        output.write(b'first')
+"""
+    with subprocess.Popen(
+        [sys.executable, "-IBc", script, target, phase], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as first:
+        try:
+            assert first.stdout.readline() == b"held\n"
+            with pytest.raises(OSError), copy_files.staging(target):
+                pytest.fail("two simultaneous receivers")
+            assert not target.exists()
+        finally:
+            first.stdin.write(b"x")
+            first.stdin.flush()
+        assert first.wait(timeout=10) == 0
+    if phase != "legacy":
+        assert target.read_bytes() == b"first"
+    with copy_files.staging(target) as output:
+        output.write(b"next")
+    assert target.read_bytes() == b"next"
+
+
+def test_legacy_lock_with_another_owner_or_link_is_preserved(tmp_path, monkeypatch):
+    from dot_bridge import copy_files
+
+    target = tmp_path / "target"
+    folder = tmp_path / copy_files.staging_name(target.name)
+    folder.mkdir(mode=0o700)
+    guard = folder / "lock"
+    guard.touch()
+    with monkeypatch.context() as patch:
+        patch.setattr(copy_files, "owned", lambda file: False)
+        with pytest.raises(OSError) as failure, copy_files.staging(target):
+            pass
+        assert str(guard) in str(failure.value) and guard.read_bytes() == b""
+    os.link(guard, tmp_path / "other")
+    with pytest.raises(OSError) as failure, copy_files.staging(target):
+        pass
+    assert str(guard) in str(failure.value) and guard.samefile(tmp_path / "other")
