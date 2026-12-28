@@ -1969,6 +1969,7 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
         for i in range(30)
     }
     release, four = threading.Event(), threading.Event()
+    gap = maintenance.CALM_GAP_S  # They all are due in the same second, hours before their end, and go one by one.
     checked, attempts = [], {worker: [] for worker in rows}
 
     def check(worker, row, **kwargs):
@@ -1980,15 +1981,12 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
     # Stand in for the ownership proof and service. The timer still dispatches Resume, rereads
     # the service grant and commits the observed deadline through the normal renewal path.
     grants = dict.fromkeys(rows, original)
-    dispatched = threading.Event()
 
     def unary(method, request, **kwargs):
         assert method.endswith("/ResumeManagedEnvironment")
         worker = request["environment_id"]
         attempts[worker].append(clock[0])
-        if all(attempts.values()):
-            dispatched.set()
-        assert dispatched.wait(5)  # One slow service reply must not hold another request back.
+
         if outage and clock[0] < start + 3600:
             raise httpx.ConnectError("service unavailable")
         grants[worker] = clock[0] + 6 * 3600
@@ -2021,17 +2019,20 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
     try:
         visits.look()
         assert four.wait(5) and not any(attempts.values())
-        clock[0] += maintenance.PASS_S
-        visits.look()
-        settle_renewals()
-        assert all(times == [clock[0]] for times in attempts.values())
-        if outage:
-            assert all(row["compute"]["grant"] == original for row in rows.values())
-            # A failed renewal waits before retrying, including on leases still waiting for a check.
+        begun = clock[0]
+        while not all(attempts.values()) and clock[0] < begun + 31 * gap:
             clock[0] += maintenance.PASS_S
             visits.look()
             settle_renewals()
-            assert all(len(times) == 1 for times in attempts.values())
+        assert (
+            sorted(times[0] for times in attempts.values()) == [begun + maintenance.PASS_S + n * gap for n in range(30)]
+            or outage
+            and all(attempts.values())
+        )
+        if outage:
+            assert all(row["compute"]["grant"] == original for row in rows.values())
+            # A failed renewal waits before retrying, including on leases still waiting for a check.
+            assert all(b - a >= 10 for times in attempts.values() for a, b in itertools.pairwise(times))
             # Look on every timer tick for the full outage. No lease loses its turn or hammers the service.
             while clock[0] < start + 3600:
                 clock[0] += maintenance.PASS_S
@@ -2039,7 +2040,8 @@ def test_renewals_continue_during_two_hours_of_blocked_repairs(tmp_path, monkeyp
                 settle_renewals()
             assert all(3 < len(times) < 30 for times in attempts.values())
             while (
-                any(grant == original for grant in grants.values()) and clock[0] < start + 3600 + maintenance.BACKOFF_S
+                any(grant == original for grant in grants.values())
+                and clock[0] < start + 3600 + maintenance.BACKOFF_S + 30 * gap
             ):
                 clock[0] += maintenance.PASS_S
                 visits.look()

@@ -1107,6 +1107,12 @@ FILES = {
     "D/env/env-{handle}.stop": FileFamily(
         "D/env/env-{handle}.stop", "Workers and cloud", "env_access", "A stop that met another operation of the lease"
     ),
+    "D/env/env-{handle}.look": FileFamily(
+        "D/env/env-{handle}.look",
+        "Workers and cloud",
+        "compute_maintenance",
+        "A connection that broke: the timer looks now",
+    ),
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
     ),

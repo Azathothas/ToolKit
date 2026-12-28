@@ -472,18 +472,20 @@ def start_publication(receipt, config):
     return started
 
 
-def proof(manager, worker, row, *, running=False, ending=None):
+def proof(manager, worker, row, *, running=False, ending=None, renewing=False):
     """Prove that the machine of this lease is ours. Returns the draft revision, or None, and the machine's status.
 
     The machine is what the start made: its own draft names the published version that it was made from. What the
     configuration holds today says nothing about it, because another computer can publish a new revision at any time.
     `ending`, the rule unless the machine has to be `running`: the lease is only brought to its end. For that the
     original draft, its machine and the owner are proof enough, so that its owner can always stop it. The revision is
-    None if the draft is gone, or if the configuration was deleted under a machine that still runs."""
+    None if the draft is gone, or if the configuration was deleted under a machine that still runs.
+    `renewing`: the same proof of a machine that may be away. The service renews the grant of an offline machine
+    (seen 2026-12-27), and an outage of an hour must not cost the lease."""
     from .cloud_worker_env import SHARE_PRIVATE, ConfigService
     from .env_access import _verified_computers
 
-    ending = not running if ending is None else ending
+    ending = not (running or renewing) if ending is None else ending
     receipt = local(manager, worker, row, retiring=not running)
     draft, env = identities(row)
     config = row["environment_config_id"]
@@ -508,6 +510,7 @@ def proof(manager, worker, row, *, running=False, ending=None):
         if status["phase"] == "deleted":
             # Onboarding may time out after status has already confirmed deletion.
             record_deleted(manager, worker, row)
+            require(not renewing, "The service deleted the machine of this lease.", "machine_deleted")
     req = {"environment_config_id": config, "draft_id": draft}
     try:
         reply = service._call("READ_ONBOARDING", req)
@@ -682,10 +685,10 @@ def draft_ended(manager, row, status):
 
 def stop(manager, worker, row):
     from .compute_admission import authority_check
+    from .compute_session import has_new_disk
     from .env_access import lifecycle
     from .found_container import confirm, text
 
-    from .compute_session import has_new_disk
     settle_lost_create(manager, worker, row)
     if undispatched(row):
         slot = manager._reservation(row)

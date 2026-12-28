@@ -32,10 +32,19 @@ from .compute_draft import (
     undispatched,
     unseen_text,
 )
-from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
+from .compute_errors import (
+    ABSENT_RPC,
+    DENIED_RPC,
+    NO_ACTIVE_RECORD,
+    InventoryReadError,
+    Outcome,
+    RenewalRefused,
+    classify_failure,
+    of_the_moment,
+)
 from .compute_record import clock_text, describe, holder, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
-from .errors import BridgeError, redact_text
+from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
 from .runtime_env import server_clock_offset
 
 CLOCK_CHECK_SCOPE = (
@@ -203,6 +212,13 @@ KEEP_RETRY_S = 600
 FOREVER = float("inf")
 
 
+def another_machine(member):
+    """Nobody renews a machine that is not ours any more. One with a new disk is ours, and its owner decides."""
+    from .compute_session import has_new_disk
+
+    return bool(member.get("replaced")) and not has_new_disk(member)
+
+
 def kept_until(row):
     """The end of a requested keep: a timestamp, FOREVER, or None for a lease that nobody asked to keep."""
     keep = (row.get("compute") or {}).get("keep") or {}
@@ -212,13 +228,6 @@ def kept_until(row):
 
 
 def is_kept(row, now):
-def another_machine(member):
-    """Nobody renews a machine that is not ours any more. One with a new disk is ours, and its owner decides."""
-    from .compute_session import has_new_disk
-
-    return bool(member.get("replaced")) and not has_new_disk(member)
-
-
     until = kept_until(row)
     return until is not None and until > now
 
@@ -340,6 +349,34 @@ def must_renew_first(manager, worker, work_s):
     return max(LAST_COPY_S, checkpoint_margin(row)) < row["compute"]["grant"] - service_time() <= work_s
 
 
+def passes(exc, grant):
+    """Nobody is told of a refusal of the moment, unless the lease ends soon."""
+    return of_the_moment(exc) and grant - service_time() > WARN_LEAD_S
+
+
+def ask_to_renew(manager, row, grant):
+    """The request itself, right after the proof that the machine is ours. So a refusal that names neither the account
+    nor the machine is one of the moment (RenewalRefused): the lease goes on, and the next try decides."""
+    try:
+        manager.asb.unary(
+            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+        )
+    except AsbRpcError as exc:
+        rpc = str(exc.rpc_code or "").upper()
+        named = rpc in DENIED_RPC or rpc in ABSENT_RPC or exc.status_code in (401, 403, 404, 410)
+        if (
+            named
+            or isinstance(exc, (AuthError, CloudEnvExpiredError))
+            or classify_failure(exc) == Outcome.TRANSIENT
+            or getattr(exc, "code", None) == "cyber_policy"
+        ):
+            raise
+        raise RenewalRefused(
+            f"The service refused to renew this lease for the moment. The lease is not lost: it runs until {utc(grant)}. "
+            "Such a refusal passes in about 2 minutes."
+        ) from exc
+
+
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, automatic_ahead=None):
     from .compute_admission import FAILURES, authority_check, unavailable
 
@@ -348,7 +385,7 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
     try:
         with authority_check(manager, worker, row):
-            proof(manager, worker, row, running=True)
+            proof(manager, worker, row, renewing=True)
         local(manager, worker, row)
         # Ownership requests can supply the first corrected service date after a PC clock change.
         if automatic_ahead is not None and not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead):
@@ -359,13 +396,13 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
         member["renewal"] = attempt
         manager._store(worker, row)
         with authority_check(manager, worker, row):
-            manager.asb.unary(
-                "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
-            )
+            ask_to_renew(manager, row, grant)
             observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__, "unanswered": unavailable(exc)}
+        if passes(exc, grant):
+            member["renewal"]["passing"] = True
         if getattr(exc, "code", None) == "reauth_required":
             member["renewal"]["reauth_required"] = True
         manager._store(worker, row)
@@ -420,6 +457,9 @@ def _refused(out, exc):
 def compute_extend(manager, lease, ttl=None):
     """Request at least ttl from this call. Return the compute/1 report and CLI exit code.
 
+    Without a ttl it asks for the most that the service grants now, whatever is left. In the quiet time of a lease it
+    asks only the service and not the machine.
+
     Runs beside a repair or certification: it needs the service's word about the lease, not the work lock."""
     from .cloud_worker_env import require_compute_config
     from .compute_admission import CLOCK_SKEW_S, AdmissionEvidence, authority_check, seconds
@@ -431,7 +471,7 @@ def compute_extend(manager, lease, ttl=None):
     started = time.time()
     start_tick = time.monotonic()
     try:
-        duration = seconds(ttl)
+        duration = None if ttl is None else seconds(ttl)
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
         row = manager.record(worker)
@@ -491,7 +531,7 @@ def compute_extend(manager, lease, ttl=None):
             grant = evidence.grant
         else:
             with authority_check(manager, worker, row):
-                proof(manager, worker, row, running=True)
+                proof(manager, worker, row, renewing=True)
                 grant = grant_deadline(manager, row)
             evidence = AdmissionEvidence.partial(member, grant)
         # Honor a shorter observed grant immediately, even if the local clock later blocks renewal.
@@ -511,6 +551,8 @@ def compute_extend(manager, lease, ttl=None):
         AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
         check_time(grant)
         member["ttl_seconds"] = max(requested_ttl, member["ttl_seconds"])
+        if duration is None:  # The end of the grant is what was asked for.
+            member["ttl_seconds"] = max(member["ttl_seconds"], math.floor(grant - allocated))
         manager._store(worker, row)
         out = projection(manager.home, worker, row)
         out.update(clock_check_scope=CLOCK_CHECK_SCOPE, previous_expires_at=utc(previous))
@@ -532,64 +574,15 @@ def compute_extend(manager, lease, ttl=None):
         return out, 0
     except LeaseRowChanged:
         raise
-    except Exception as exc:
-        return _refused(out, exc), 1
-
-
-def parse_until(value):
-    """An absolute end: ISO 8601. Without an offset it is the local time of this PC."""
-    try:
-        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        return moment.timestamp()
-    except (ValueError, OverflowError, OSError) as exc:
-        raise BridgeError(
-            "Use a time such as 2026-12-31T18:00 (local time) or 2026-12-31T18:00Z.", code="invalid_input"
-        ) from exc
-
-
-def keep_request(duration=None, until=None, off=False, now=None):
-    from .compute_admission import seconds
-
-    now = time.time() if now is None else now
-    if off:
-        return {"off": True, "set_at": now}
-    end = None if duration is None else now + seconds(duration)
-    if until is not None:
-        end = parse_until(until)
-        if end <= now:
-            raise BridgeError("The --until time is in the past.", code="invalid_input")
-        if duration is None:  # The end of the grant is what was asked for.
-            member["ttl_seconds"] = max(member["ttl_seconds"], math.floor(grant - allocated))
-    return {"until": end, "set_at": now}
-
-
-def quiet_notice(row):
-    until = ((row or {}).get("compute") or {}).get("quiet_until", 0)
-    if until > time.time():
-        return f"Quiet until {utc(until)}. Machine visits pause and lease renewal continues."
-    return None
-
-
-def quiet(manager, lease, until):
-    from .compute_admission import was_admitted
-    from .compute_draft import state
-    from .compute_maintenance import ensure
-    from .compute_session import resolve_handle
-
-    out = result(manager.home)
-    try:
-        worker = resolve_handle(manager, lease)
-        out["handle"] = worker
-        # Drain a visit already doing work. Later visits re-read the window under this same lock.
     except RenewalRefused as exc:
         _refused(out, exc).update(state="pending", retry_after_s=exc.details["retry_after_s"])
         wish = ["--to-most"] if ttl is None else ["--ttl", ttl]
         out["next_argv"] = [*out["next_argv"][:-1], "extend", worker, *wish]
         return out, 1
-        with operation(manager, worker, action="quiet"), state(manager, worker):
-            end = keep_request(until=until)["until"]
-            row = manager.record(worker)
-            require(row and row.get("state") == "running", "Choose a running compute lease.")
+    except Exception as exc:
+        return _refused(out, exc), 1
+
+
 def for_each(manager, names, call):
     """`call(manager, name)` for several leases, four at a time: one report with a row for each of them."""
     from concurrent.futures import ThreadPoolExecutor
@@ -631,6 +624,53 @@ def ends_table(report):
     return "\n".join([*lines, *(f"{r['name']}: {r['detail']}" for r in report["machines"] if r.get("detail"))])
 
 
+def parse_until(value):
+    """An absolute end: ISO 8601. Without an offset it is the local time of this PC."""
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError) as exc:
+        raise BridgeError(
+            "Use a time such as 2026-12-31T18:00 (local time) or 2026-12-31T18:00Z.", code="invalid_input"
+        ) from exc
+
+
+def keep_request(duration=None, until=None, off=False, now=None):
+    from .compute_admission import seconds
+
+    now = time.time() if now is None else now
+    if off:
+        return {"off": True, "set_at": now}
+    end = None if duration is None else now + seconds(duration)
+    if until is not None:
+        end = parse_until(until)
+        if end <= now:
+            raise BridgeError("The --until time is in the past.", code="invalid_input")
+    return {"until": end, "set_at": now}
+
+
+def quiet_notice(row):
+    until = ((row or {}).get("compute") or {}).get("quiet_until", 0)
+    if until > time.time():
+        return f"Quiet until {utc(until)}. Machine visits pause and lease renewal continues."
+    return None
+
+
+def quiet(manager, lease, until):
+    from .compute_admission import was_admitted
+    from .compute_draft import state
+    from .compute_maintenance import ensure
+    from .compute_session import resolve_handle
+
+    out = result(manager.home)
+    try:
+        worker = resolve_handle(manager, lease)
+        out["handle"] = worker
+        # Drain a visit already doing work. Later visits re-read the window under this same lock.
+        with operation(manager, worker, action="quiet"), state(manager, worker):
+            end = keep_request(until=until)["until"]
+            row = manager.record(worker)
+            require(row and row.get("state") == "running", "Choose a running compute lease.")
             member = local(manager, worker, row)
             require(
                 was_admitted(row)
@@ -790,6 +830,46 @@ def busy_tick(manager, worker, row):
         pass
 
 
+PROOF_S = 120
+UNSETTLED_S = 1800
+
+
+def proof_due(member, now, closely=False):
+    """The next visit proves the machine again. In the half hour after a restart it does so at each second visit: on
+    27 December 2026 most machines went away again 16 to 22 minutes after a good repair."""
+    age = now - (member.get("proof") or {}).get("wall", 0)
+    back = now - (member.get("restarted") or {}).get("at", 0)
+    limit = 0 if closely else PROOF_S / 2 if 0 <= back < UNSETTLED_S else PROOF_S
+    return not 0 <= age < limit  # A proof of the future: the clock of this PC went back.
+
+
+def out_of_reach(exc):
+    """The machine is away for now: the service says that it stopped or connects, or there is no way to it. A list of
+    computers that came in part says nothing about it."""
+    from .compute_admission import unavailable
+    from .compute_draft import CONTAINER_STOPPED
+    from .compute_errors import reason_of
+
+    return (unavailable(exc) or reason_of(exc) == CONTAINER_STOPPED) and not of_the_moment(exc)
+
+
+def another_life(manager, worker, row):
+    """While the next admission of a guest waits: the guest ended or started again since the last one."""
+    from . import compute_guest
+    from .compute_errors import reason_of
+
+    try:
+        observed = compute_guest.seen(manager, worker, row)
+    except BridgeError as exc:
+        if reason_of(exc) != "guest_unavailable":
+            raise
+        return True
+    listener = row["compute"].get("ssh") or {}
+    return any(observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")) and not compute_guest.router_only(
+        listener, observed
+    )
+
+
 def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
@@ -819,16 +899,28 @@ def maintain(manager, worker, row, *, now=None):
         if not urgent:
             grant = guest_deadline(manager, worker, row, grant, clock)
         now = clock()
+    away = False
     if "admission" in member:
         if repeats_guest_admission(manager, member, now):
             member["guest_repair_pending"] = True
-        proof_wall = (member.get("proof") or {}).get("wall", 0)
+        elif waits_for_admission(member) and proof_due(member, now):
+            # The pause after an incomplete pass is for the life that failed. Another restart does not wait.
+            step("checking the machine")
+            try:
+                proof(manager, worker, row, running=True)
+                if another_life(manager, worker, row):
+                    member["guest_repair_pending"] = True
+            except FAILURES as exc:
+                record_failure(manager, worker, row, exc)
+                if out_of_reach(exc):
+                    busy_tick(manager, worker, row)
+                raise
         if (
             now < grant
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
             and (
-                not 0 <= now - proof_wall < 120  # A proof of the future: the clock of this PC went back.
+                proof_due(member, now, getattr(manager, "look_closely", False) is True)
                 or (member.get("relay_due") and not member.get("guest_stopped"))
                 or (member.get("restart") and "guest_options" not in member)
             )
@@ -886,6 +978,7 @@ def maintain(manager, worker, row, *, now=None):
                 if not time_for_repair():
                     return False
                 readmit(manager, worker, row)
+            away = evidence.failure is not None and out_of_reach(evidence.failure)
         elif grant != member.get("grant"):
             AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
     # The requested lifetime only says how long the timer renews. The service alone ends a machine.
@@ -925,7 +1018,8 @@ def maintain(manager, worker, row, *, now=None):
             return False
         member = row["compute"]
     if member.get("admission") == "admitted":
-        compute_machine.observe(manager, worker, row)
+        # A machine that is away is looked at in each visit, so that two misses say it within 1 to 2 minutes.
+        compute_machine.observe(manager, worker, row, **({"at_once": True} if away else {}))
         if member.get("direct_tailnet"):
             from .direct_tailnet import observe as observe_road
 
@@ -968,18 +1062,23 @@ def maintain(manager, worker, row, *, now=None):
     return False
 
 
-def repeats_guest_admission(manager, member, now):
-    """A pass after a restart of the guest ended incomplete. The timer repeats it later and later, as it does for a
-    container without a guest."""
-    from .compute_admission import awaiting_commit
-
+def waits_for_admission(member):
+    """The first pass after a restart of the guest ended incomplete."""
     return (
         "guest_options" in member
         and bool(member.get("restart") and member.get("admitted_at"))
         and member["admission"] in ("incomplete", "certifying")
-        and not any(member.get(key) for key in ("guest_stopped", "guest_repair_pending", "recovery_certifying"))
-        and not awaiting_commit(manager, member, now)
+        and not any(
+            member.get(key) for key in ("guest_stopped", "guest_repair_pending", "recovery_certifying", "replaced")
+        )
     )
+
+
+def repeats_guest_admission(manager, member, now):
+    """The timer repeats such a pass later and later, as it does for a container without a guest."""
+    from .compute_admission import awaiting_commit
+
+    return waits_for_admission(member) and not awaiting_commit(manager, member, now)
 
 
 KEEP_PASS_S = 600
@@ -1142,6 +1241,10 @@ def projection(home, worker, row):
 
         out["direct_tailnet"] = road_report(row)
     out["routes"] = shown_routes(member)
+    if member.get("replaced") and compute_machine.condition(row) == "new disk":
+        from .compute_admission import replaced_error
+
+        out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     if compute_switch.is_off(home):
         out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
     if text := held(home, row, out["name"] or worker) or unfinished(row, out["name"] or worker):
@@ -1167,22 +1270,32 @@ def projection(home, worker, row):
     return out
 
 
-def status_observation(manager, worker, row):
+NEIGHBOUR = (
+    "The list of the computers of this account came in part, for example because another machine of the account "
+    "restarts. That is no fault of this machine."
+)
+
+
+def status_observation(manager, worker, row, notes=None):
+    """`notes` gets what is worth knowing and no fault of this machine."""
     from . import compute_session
     from .compute_admission import (
         FAILURES,
         AdmissionEvidence,
         observation_failure,
+        recent,
     )
 
     member = row["compute"]
     failures = []
-    grant = None
+    grant = partial = None
     try:
         proof(manager, worker, row, running=True)
+    except InventoryReadError as exc:
+        partial = exc
     except FAILURES as exc:
         failures.append(exc)
-    else:
+    if not failures:
         try:
             grant = grant_deadline(manager, row)
         except FAILURES as exc:
@@ -1193,6 +1306,13 @@ def status_observation(manager, worker, row):
             except FAILURES as exc:
                 failures.append(exc)
     failure = observation_failure(failures)
+    if partial and failure is None:
+        # The machine itself answered. Its last whole proof stands for the list, as long as it does for a login.
+        if of_the_moment(partial) and recent(member, worker, time.time(), time.monotonic()):
+            if notes is not None:
+                notes.append(NEIGHBOUR)
+        else:
+            failure = partial
     evidence = AdmissionEvidence.partial(member, grant, failure)
     current, _ = evidence.commit_read(manager, worker, row)
     if failure and not current["compute"].get("replaced"):
@@ -1204,7 +1324,10 @@ def admission_status(manager, worker, row):
     from .compute_admission import derive
     from .compute_host import observe_processes
 
-    out = derive(manager, worker, status_observation(manager, worker, row))
+    notes = []
+    out = derive(manager, worker, status_observation(manager, worker, row, notes))
+    if notes:
+        out["warning"] = " ".join(filter(None, (out.get("warning"), *notes)))
     observe_processes(manager, row, out)
     return out
 
@@ -1231,6 +1354,7 @@ COPY_LOSS = {
     "environment_deleted": "the service had already deleted the machine",
     "environment_stopped": "the service had already stopped the machine",
     "environment_replaced": "the platform replaced the machine and its files could not be read",
+    "new_disk": "the machine came back with a new, empty disk",
     "lease_workspace_empty": "the platform replaced the machine and its workspace is empty",
     "skipped_by_user": "you asked for no copy",
 }
@@ -1241,10 +1365,6 @@ def copy_loss_text(receipt):
     reason = receipt.get("reason")
     kept = (receipt.get("last_verified") or {}).get("path")
     text = f"No final copy of the outputs: {COPY_LOSS.get(reason, reason)}."
-    if member.get("replaced") and compute_machine.condition(row) == "new disk":
-        from .compute_admission import replaced_error
-
-        out["warning"] = " ".join(filter(None, (str(replaced_error(member)), out.get("warning"))))
     return text + (f" The last verified copy is {kept}." if kept else " No earlier copy exists.")
 
 
@@ -1354,7 +1474,6 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                     return out, 0
                 out.update(state="pending", recovery_argv=out["next_argv"][:-2] + ["reap", worker])
                 out["next_argv"] = out["recovery_argv"]
-    "new_disk": "the machine came back with a new, empty disk",
             if dry_run:
                 out["reason"] = "would_recheck"
                 return out, 0
@@ -1470,7 +1589,10 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
 
 
 def request_retirement(manager, worker, skip_copy, *, saved_source=None):
+    """The owner ends this lease. From now on others read `closing` in list and top, and the feed says it once."""
     from .compute_draft import state
+    from .compute_session import alias_of
+    from .events import publish
 
     with state(manager, worker):
         row = manager.record(worker)
@@ -1483,6 +1605,7 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
                 "Another retirement is in progress.",
             )
             row["compute"]["saved_source"] = saved_source
+        told = row.get("state") != "running" and "closing" in row["compute"]
         if row.get("state") == "running":
             local(manager, worker, row)
             if "admission" not in row["compute"]:
@@ -1490,7 +1613,11 @@ def request_retirement(manager, worker, skip_copy, *, saved_source=None):
             row["state"] = "cleanup_pending"
         if skip_copy:
             row["compute"]["skip_final_copy"] = True
+        if not told:
+            row["compute"]["closing"] = {"at": time.time()}
         manager._store(worker, row)
+        if not told:
+            publish(manager.home, "lease.closing", alias_of(row["compute"]) or worker)
 
 
 def copy_failed(manager, worker):
@@ -1553,9 +1680,3 @@ def down(manager, worker, progress, *, skip_copy=False, saved_source=None):
 
         ensure_for_leases(manager)  # It completes a retirement that could not end now.
     return report, code
-    """The owner ends this lease. From now on others read `closing` in list and top, and the feed says it once."""
-        told = row.get("state") != "running" and "closing" in row["compute"]
-        if not told:
-            row["compute"]["closing"] = {"at": time.time()}
-        if not told:
-            publish(manager.home, "lease.closing", alias_of(row["compute"]) or worker)

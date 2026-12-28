@@ -76,6 +76,7 @@ PASSING = frozenset(
     {
         "admission_running",
         "check_unfinished",
+        "computer_inventory_incomplete",
         "connections_off",
         "container_stopped",
         "guest_unavailable",
@@ -86,6 +87,7 @@ PASSING = frozenset(
         "platform_unreachable",
         "portal_unavailable",
         "renewal_due",
+        "renewal_refused",
         "unreadable_answer",
     }
 )
@@ -111,6 +113,32 @@ class InventoryReadError(BridgeError):
 
     def __init__(self, message, *, reason="computer_inventory_incomplete"):
         super().__init__(message, code="environment_unverified", details={"reason": reason})
+
+
+class RenewalRefused(BridgeError):
+    """The service refused to renew a grant although the machine is ours and is there. Seen for one of 70 renewals
+    (2026-12-27): "environment registry rejected the acquisition request", and two minutes later it was accepted."""
+
+    def __init__(self, message):
+        details = {"reason": "renewal_refused", "retry_after_s": RENEWAL_REFUSED_S}
+        super().__init__(message, code="renewal_refused", details=details)
+
+
+RENEWAL_REFUSED_S = 120
+
+
+def of_the_moment(exc):
+    """A refusal that says nothing about this lease and ends by itself. Nobody is told that a renewal failed for it."""
+    return isinstance(exc, RenewalRefused) or (isinstance(exc, InventoryReadError) and exc.__cause__ is None)
+
+
+# The service hands these calls on to its program on the machine. Without that program it answers 404, for example in the
+# first minutes after a restart. That says nothing about the machine: its status and its draft do.
+ON_MACHINE = {"ExecuteCommand", "ReadFile", "WriteFile", "ReadDirectory", "ReadEnvironmentInfo"}
+
+
+def no_way_there(exc, status, rpc):
+    return status == 404 and not rpc and str(getattr(exc, "method", "") or "").rpartition("/")[2] in ON_MACHINE
 
 
 DENIED_RPC = {"7", "16", "PERMISSION_DENIED", "UNAUTHENTICATED"}
@@ -154,6 +182,8 @@ def classify_failure(exc, *, scope="proof"):
             return classify_failure(exc.__context__, scope=scope)
     if isinstance(exc, InventoryReadError) and exc.__cause__ is not None:
         return classify_failure(exc.__cause__, scope=scope)
+    if of_the_moment(exc):  # The list came in part, for example while another machine of the account restarts.
+        return Outcome.TRANSIENT
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(exc, int):
         status = exc
@@ -165,6 +195,8 @@ def classify_failure(exc, *, scope="proof"):
         return Outcome.TRANSIENT
     if isinstance(exc, (AuthError, CloudEnvExpiredError)) or rpc in DENIED_RPC or status in (401, 403):
         return Outcome.REFUSED
+    if scope != "file" and no_way_there(exc, status, rpc):
+        return Outcome.TRANSIENT
     if rpc in ABSENT_RPC or status in (404, 410):
         return Outcome.UNKNOWN if scope == "file" else Outcome.REFUSED
     if rpc in REJECTED_RPC:

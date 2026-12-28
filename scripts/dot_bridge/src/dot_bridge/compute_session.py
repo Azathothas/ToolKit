@@ -380,15 +380,16 @@ def same_machine(member, seen):
         # The host key was compared above. The workspace name proves that the files are the same ones too.
         if seen.get("workspace") == member["workspace_id"]:
             raise Restarted(
-                "The machine restarted with its environment and host key. Its programs ended. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. "
-                "It is admitted again before the next login.",
+                "The machine restarted with its environment and host key. Its programs ended. Its disk is the same one. "
+                "Files written in the last minute may be lost or empty. Run sync or fsync important files before an "
+                "outage. It is admitted again before the next login.",
                 code="lease_restarted",
                 details={"reason": "restarted", "changed": changed},
             )
         changed.append("workspace")
-    if changed:
     if {"boot_id", "host_key"} <= set(changed) and seen.get("workspace") != member.get("workspace_id"):
         raise NewDisk([*changed, "workspace"], alias_of(member) or "NAME")
+    if changed:
         raise Replaced(
             "The lease machine or its SSH daemon was replaced.",
             code="environment_replaced",
@@ -549,12 +550,24 @@ def mark_workspace(manager, row):
         row["compute"]["workspace_id"] = name
 
 
+SERIES_S = 7200
+
+
 def count_restart(member, at, reason=None, container=False):
     """A restart of the machine, or of the bridge's SSH server on it (reason LISTENER_ENDED). `container`: that of a
     guest, which ends the guest, too."""
     field = "server_restarted" if reason == LISTENER_ENDED else "restarted"
     before = member.get(field) or {}
-    member[field] = {"at": at, "count": before.get("count", 0) + 1, **({"container": True} if container else {})}
+    # Restarts that follow each other within SERIES_S are one fault of the service (compute_machine.restarts).
+    series = before.get("series") or {"since": before.get("at"), "count": 1}
+    series = (
+        {"since": series["since"], "count": series["count"] + 1}
+        if before and 0 <= at - before.get("at", 0) <= SERIES_S
+        else {"since": at, "count": 1}
+    )
+    member[field] = {"at": at, "count": before.get("count", 0) + 1, "series": series}
+    if container:
+        member[field]["container"] = True
     if not container and (outer := before["at"] if before.get("container") else before.get("container_at")):
         member[field]["container_at"] = outer  # Only the guest started again. Its container runs since then.
 
@@ -1255,6 +1268,10 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     if not lost:
         return 0
     import sys
+
+    from .compute_maintenance import look_soon
+
+    look_soon(manager.home, worker)
 
     print(f"dot_bridge compute proxy: connection_lost: {lost}. Try again.", file=sys.stderr)
     return RETRY

@@ -554,6 +554,8 @@ def lease_timer_check(manager, worker, row):
     if r8["reason"] == "timer_stale":
         work = manager.work_holder(worker)
         r8 = timer_check(row["compute"], row, leases=timer_leases(manager), work=work)
+    if r8["reason"] == "timer_unobserved":
+        r8["detail"] = f"timer_unobserved: {compute_maintenance.lock_holder(manager.home)}"
     if r8["reason"] in ("timer_unobserved", "timer_stale") and compute_maintenance.held(manager.home, row, worker):
         r8["detail"] = f"{r8['reason']}: {compute_maintenance.HELD}"  # What helps is the warning of the report.
     return r8
@@ -642,7 +644,7 @@ def derive(manager, worker, row):
     )
     out["advice"] = advice(member, checks)
     if "guest_options" in member:
-        out["guest_end"] = member.get("guest_end")
+        out["guest_end"] = compute_machine.guest_end(member)
         plan = member.get("guest_allocation") or {}
         out["allocation"] = {key: plan[key] for key in ("cpus", "mem_mib", "disk_bytes") if key in plan} or None
         if "disk_bytes" in plan:  # The plan is that of the first start, and compute grow can have made it longer.
@@ -650,11 +652,11 @@ def derive(manager, worker, row):
             out["allocation"]["disk_bytes"] = max(plan["disk_bytes"], now)
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
-        return out
-    if "grant" not in member:
         if compute_session.has_new_disk(member):
             out.update(state=compute_session.NEW_DISK, reason=compute_session.NEW_DISK)
             out["detail"] = str(replaced_error(member))
+        return out
+    if "grant" not in member:
         out.update(state="pending", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
         return out
     out.update(compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], member["grant"], time.time()))
@@ -798,12 +800,12 @@ def valid_ticket(member, token):
 
 
 def replaced_error(member):
-    return compute_session.Replaced(
-        "The lease machine or its SSH daemon was replaced.",
     if compute_session.has_new_disk(member):
         return compute_session.NewDisk(
             member["replaced"].get("changed", ()), compute_session.alias_of(member) or "NAME"
         )
+    return compute_session.Replaced(
+        "The lease machine or its SSH daemon was replaced.",
         code="environment_replaced",
         details={"reason": "replaced", "changed": (member.get("replaced") or {}).get("changed", [])},
     )

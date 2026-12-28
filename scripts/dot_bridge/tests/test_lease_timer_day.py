@@ -165,8 +165,12 @@ def test_day_of_thirty_renewable_leases(tmp_path, monkeypatch, jump, record_prop
         assert row["compute"]["grant"] == grants[worker]
         assert {"offline", "signed out"} == {reason for reason, _ in refusals[worker]}
         assert 1 < sum(reason == "offline" for reason, _ in refusals[worker]) < 50
-        assert signed_in in successful[worker], successful[worker]
-        assert sleep_at + 2 * hour in successful[worker]
+        # At once with a new sign-in or after a sleep, one after the other: 30 leases take 5 minutes.
+        for moment in (signed_in, sleep_at + 2 * hour):
+            assert any(0 <= at - moment <= 30 * compute_maintenance.CALM_GAP_S for at in successful[worker]), (
+                moment,
+                successful[worker],
+            )
         assert len(successful[worker]) >= 6
         expected.update(
             {

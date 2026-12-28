@@ -1,6 +1,7 @@
 """One local maintenance process for the profile's compute leases, exiting with the last lease or with its home.
 
-The timer renews each due grant independently, including while the lease is being repaired. Up to four visits
+The timer renews each due grant independently, including while the lease is being repaired. The renewals of many leases
+go one after the other, the most urgent first. Up to four visits
 check, repair, copy or retire leases under their work locks. A
 visit that finds the lock taken waits some seconds and then writes down who held it.
 
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -35,6 +36,11 @@ VISIT_BUDGET_S = 300
 REPAIR_BUDGET_S = 2700
 VISIT_WORK_S = 2 * REPAIR_BUDGET_S  # One visit can repair the machine and copy its outputs.
 BACKOFF_S = 300
+LOST_S = 90  # A machine that is away is looked at again within 1 to 2 minutes, however long it stays away.
+# The renewals of many leases go one after the other, the most urgent first. Another tool did 71 in half an hour, at
+# most 22 in two minutes, without a refusal. {less time left than this: (how many a pass begins, how many run)}.
+RENEWAL_PACE = {600: (10, 100), 3600: (2, 12)}
+CALM_GAP_S = 10  # With more time left: one after this pause, so 100 leases of one minute take 17 minutes.
 UNREADABLE_S = 600
 GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
 EMPTY_LOOKS = 2  # So many looks in a row have to find no lease before the timer ends.
@@ -96,6 +102,19 @@ def held(home, row, name):
         f"{HELD}, probably the timer of an older or another installation. Nothing renews the machine or copies its "
         f"outputs. {who} End that process, then run dot_bridge compute up --resume {name}."
     )
+
+
+def lock_holder(home):
+    """Who holds compute-timer.lock, for a lease that the timer has not visited."""
+    if not alive(home):
+        return (
+            "No process holds compute-timer.lock, so no lease timer runs. dot_bridge compute up --resume NAME starts it"
+        )
+    note = holder(timer_lock(home).lock_file)
+    if not note:
+        find = FIND_TIMER.get(sys.platform, "pgrep -af dot_bridge.compute_maintenance")
+        return f"A process without a note holds compute-timer.lock. This command shows it: {find}"
+    return f"Process {note['pid']} holds compute-timer.lock since {clock_text(note['since'])} and has not visited this lease yet"
 
 
 def ensure(home):
@@ -169,6 +188,21 @@ def start_installed(home):
         pass  # The caller looks whether it runs.
 
 
+LOOK_AGAIN_S = 60
+
+
+def look_file(home, worker):
+    return home / ".dot_bridge" / "env" / (worker + ".look")
+
+
+def look_soon(home, worker):
+    """A connection to this machine ended by itself. Ask the lease timer to look at it now. Never fails its caller."""
+    with suppress(OSError):
+        path = look_file(home, worker)
+        if path.parent.is_dir():
+            path.touch()
+
+
 def note(manager, worker, **fields):
     """Store why a visit did not finish, beside whatever holds the lease."""
     from .compute_draft import other_build, state
@@ -210,8 +244,9 @@ class Renewal(threading.Thread):
 
     def run(self):
         from .compute_admission import unavailable
-        from .compute_lifecycle import renew
+        from .compute_lifecycle import passes, renew
         from .compute_draft import service_time
+        from .compute_errors import RENEWAL_REFUSED_S, RenewalRefused
 
         manager = self.manager()
         self.sign_in = auth_stamp(manager.home)
@@ -220,8 +255,11 @@ class Renewal(threading.Thread):
                 renew(manager, self.worker, None, VISIT_WORK_S)
         except Exception as exc:  # noqa: BLE001 - retry this lease independently of its check
             self.failed = dict(step="renewal", **Visits.reason(exc))
-            self.unavailable = unavailable(exc)
-            delay = retry_delay(self.row, self.count)
+            refused = isinstance(exc, RenewalRefused)
+            self.unavailable = unavailable(exc) and not refused
+            delay = RENEWAL_REFUSED_S if refused else retry_delay(self.row, self.count)
+            if passes(exc, self.row["compute"].get("grant") or 0):
+                self.failed["passing"] = True
             if self.failed["reason"] == "reauth_required":
                 delay = BACKOFF_S
                 if mark := revoked_sign_in(manager.home, asking=True):
@@ -250,53 +288,15 @@ class Visits:
     def leases(self):
         from .compute_draft import other_build
 
+        manager = self.manager()
+        self.home = manager.home
         return {
             worker: row
-            for worker, row in self.manager().records(errors={}).items()
+            for worker, row in manager.records(errors={}).items()
             if isinstance(row.get("compute"), dict) and "admission" in row["compute"] and not other_build(row)
         }
 
     def renewal(self, worker, row, now):
-        from .compute_lifecycle import timer_renewal_due
-
-        previous = self.renewals.get(worker)
-        if previous and previous.is_alive():
-            return previous
-        # A malformed lease must fail inside its own attempt, never end this profile's timer.
-        try:
-            due = timer_renewal_due(row, now, VISIT_WORK_S)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            due = True
-        if not due:
-            self.renewals.pop(worker, None)
-            return None
-        if previous and now < previous.retry_at <= now + BACKOFF_S:
-            if previous.failed["reason"] != "reauth_required" or auth_stamp(self.manager().home) == previous.sign_in:
-                return previous
-        count = previous.count + 1 if previous and previous.failed else 1
-        attempt = self.renewals[worker] = Renewal(self.manager, worker, row, count)
-        attempt.start()
-        return attempt
-
-    def active(self):
-        return any(t.is_alive() for group in (self.threads, self.renewals) for t in group.values())
-
-    def look(self):
-        """Start due visits in least recently visited order. False: no lease is left."""
-        leases = self.leases()
-        now, elapsed = time.time(), time.monotonic()
-        for worker, refused in tuple(self.signed_out.items()):
-            if auth_stamp(self.manager().home) != refused:
-                del self.signed_out[worker]
-                self.due.pop(worker, None)
-        # Launch every due grant before considering work slots, including grants of leases already under repair.
-        for worker, row in leases.items():
-            self.renewal(worker, row, now)
-        available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
-        for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
-            row = leases[worker]
-            thread = self.threads.get(worker)
-            if thread is not None and thread.is_alive():
         """The attempt of this lease that runs, or that has just begun, or its last failed one."""
         if self.renewal_wanted(worker, row, now):
             self.renew(worker, row)
@@ -337,6 +337,45 @@ class Visits:
             begun, run = begun + 1, run + 1
 
     def renewal_wanted(self, worker, row, now):
+        from .compute_lifecycle import timer_renewal_due
+
+        previous = self.renewals.get(worker)
+        if previous and previous.is_alive():
+            return False
+        # A malformed lease must fail inside its own attempt, never end this profile's timer.
+        try:
+            due = timer_renewal_due(row, now, VISIT_WORK_S)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            due = True
+        if not due:
+            self.renewals.pop(worker, None)
+            return False
+        if previous and now < previous.retry_at <= now + BACKOFF_S:
+            return (
+                previous.failed["reason"] == "reauth_required" and auth_stamp(self.manager().home) != previous.sign_in
+            )
+        return True
+
+    def active(self):
+        return any(t.is_alive() for group in (self.threads, self.renewals) for t in group.values())
+
+    def look(self):
+        """Start due visits in least recently visited order. False: no lease is left."""
+        leases = self.leases()
+        now, elapsed = time.time(), time.monotonic()
+        for worker, refused in tuple(self.signed_out.items()):
+            if auth_stamp(self.manager().home) != refused:
+                del self.signed_out[worker]
+                self.due.pop(worker, None)
+        self.requests(leases)
+        self.tell_outage(leases, now)
+        # Renewals come before the work slots, also those of leases under repair.
+        self.begin_renewals(leases, now)
+        available = MAX_VISITS - sum(thread.is_alive() for thread in self.threads.values())
+        for worker in sorted(leases, key=lambda key: self.started.get(key, float("-inf"))):
+            row = leases[worker]
+            thread = self.threads.get(worker)
+            if thread is not None and thread.is_alive():
                 late = elapsed - self.started[worker]
                 if late > REPAIR_BUDGET_S + LOCK_WAIT_S:
                     self.started[worker] = elapsed
@@ -348,7 +387,8 @@ class Visits:
             planned = timer.get("next_due") if isinstance(timer, dict) else None
             # A visit that is planned later than any pause can be: the clock of this PC went back.
             if now < self.due.get(worker, 0) <= now + BACKOFF_S or (
-                row.get("state") == "running"
+                worker not in self.asked
+                and row.get("state") == "running"
                 and not self.failures.get(worker)
                 and isinstance(planned, (int, float))
                 and now < planned <= now + 30
@@ -365,16 +405,65 @@ class Visits:
             available -= 1
         for worker in (self.threads.keys() | self.renewals.keys()) - leases.keys():
             if not any(group[worker].is_alive() for group in (self.threads, self.renewals) if worker in group):
-                for record in (self.threads, self.renewals, self.started, self.due, self.failures, self.signed_out):
+                self.asked.discard(worker)
+                with suppress(OSError):
+                    look_file(self.home, worker).unlink()
+                for record in (
+                    *(self.threads, self.renewals, self.started, self.due, self.failures, self.signed_out),
+                    self.looked,
+                ):
                     record.pop(worker, None)
         return bool(leases) or self.active()
 
+    def requests(self, leases):
+        """A connection to a machine broke (look_soon). Look at once, and once more after a minute, so that the feed says
+        within 2 minutes that contact is lost."""
+        for worker in leases if self.home else ():
+            with suppress(OSError):
+                path = look_file(self.home, worker)
+                broke = path.stat().st_mtime
+                again = time.time() - broke
+                if 0 <= again < LOOK_AGAIN_S and self.looked.get(worker) == broke:
+                    continue
+                thread = self.threads.get(worker)
+                if thread is not None and thread.is_alive():
+                    continue
+                if self.looked.get(worker) == broke or not 0 <= again < LOOK_AGAIN_S:
+                    path.unlink()
+                self.looked[worker] = broke
+                self.asked.add(worker)
+                self.due.pop(worker, None)
+
+    def tell_outage(self, leases, now):
+        """One event for all machines that the service restarts in one wave, beside the ones of each machine."""
+        from datetime import UTC, datetime
+
+        from .compute_machine import OUTAGE_MACHINES, restarted_together
+        from .events import publish
+
+        hit = restarted_together(leases, now)
+        if self.outage is None and len(hit) < OUTAGE_MACHINES:
+            return
+        home = self.home
+        if hit:
+            started = min(since for since, _ in hit.values())
+            if self.outage is None:
+                start = datetime.fromtimestamp(started, UTC).isoformat()
+                publish(home, "service.outage", "machines", len(hit), since=start)
+            self.outage = min(started, self.outage or started)
+        else:
+            start = datetime.fromtimestamp(self.outage, UTC).isoformat()
+            publish(home, "service.outage_ended", "machines", since=start)
+            self.outage = None
+
     def visit(self, worker, row, renewal):
-        from .compute_admission import unavailable
         from .compute_draft import CONTAINER_STOPPED
-        from .compute_lifecycle import must_renew_first
+        from .compute_lifecycle import must_renew_first, out_of_reach
 
         manager = self.manager()
+        if worker in self.asked:
+            self.asked.discard(worker)
+            manager.look_closely = True
         failed, waiting, put_off = None, False, False
         sign_in = auth_stamp(manager.home)
         try:
@@ -407,8 +496,11 @@ class Visits:
         except Exception as exc:  # noqa: BLE001 - one lease never ends the timer
             failed = dict(step="check", **self.reason(exc))
             waiting = (getattr(exc, "details", None) or {}).get("reason") == CONTAINER_STOPPED
-            if waiting or unavailable(exc):
+            if out_of_reach(exc):
                 failed["contact_lost"] = True
+                # The service itself says so. Without its word it can be the network of this PC.
+                if waiting or failed["reason"] == "cloud_env_offline":
+                    failed["stopped"] = True
         if failed is None:
             self.failures.pop(worker, None)
             self.due.pop(worker, None)
@@ -429,7 +521,8 @@ class Visits:
             self.due[worker] = time.time() + RECHECK_S
             return
         count = self.failures[worker] = self.failures.get(worker, 0) + 1
-        self.due[worker] = time.time() + retry_delay(row, count)
+        delay = retry_delay(row, count)
+        self.due[worker] = time.time() + (min(delay, LOST_S) if failed.get("contact_lost") else delay)
 
     @staticmethod
     def reason(exc):

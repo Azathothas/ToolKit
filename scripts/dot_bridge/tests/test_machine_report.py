@@ -299,8 +299,12 @@ def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch,
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     cli.main(argv)
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE"]
-    assert lines[1].split()[:5] == ["dev", "running", "8v32g100d", "95%", "0%"] and "kept until turned off" in lines[1]
+    columns = ["NAME", "STATE", "SIZE", "PROCESSOR", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE"]
+    assert lines[0].split() == columns
+    assert (
+        lines[1].split()[:6] == ["dev", "running", "8v32g100d", "-", "95%", "0%"]
+        and "kept until turned off" in lines[1]
+    )
     assert "6.12.8" in lines[1] and any(line.startswith("dev: The disk is 95 percent full") for line in lines)
     cli.main([*argv, "--json"])
     assert json.loads(capsys.readouterr().out)["resources"]

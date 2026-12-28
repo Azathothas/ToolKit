@@ -56,14 +56,15 @@ def lease_changes(worker, old, new, now):
         "failure_type" in renewal or {"verified_grant", "observed_grant"} <= renewal.keys()
     ):
         failed = "failure_type" in renewal or renewal["verified_grant"] <= renewal["observed_grant"]
-        if failed and not state.get("renewal_failed"):
+        if failed and not renewal.get("passing") and not state.get("renewal_failed"):
             add("lease.renewal_failed")
             state["renewal_failed"] = True
         elif not failed:
             state.pop("renewal_failed", None)
     failure = (new.get("timer") or {}).get("failed") or {}
     new_failure = failure != (old.get("timer") or {}).get("failed")
-    if new_failure and failure.get("step") == "renewal" and not state.get("renewal_failed"):
+    failed = failure.get("step") == "renewal" and not failure.get("passing")
+    if new_failure and failed and not state.get("renewal_failed"):
         add("lease.renewal_failed")
         state["renewal_failed"] = True
     if grant and old.get("grant") and grant > old["grant"]:

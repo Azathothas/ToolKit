@@ -912,11 +912,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
             action.add_argument("--name", help="Name of the job (default: job-1, job-2 and so on).")
             action.add_argument(
-            action.add_argument(
                 "--cpu",
                 metavar="TEXT",
                 help="Without LEASE: choose only among machines whose processor has this text, for example 9V74.",
             )
+            action.add_argument(
                 "--dir",
                 dest="machine_folder",
                 metavar="DIR",
@@ -1126,8 +1126,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "quiet", parents=[sub_globals], help="Pause machine visits and keep renewing the lease until TIME."
     )
     quiet.add_argument("handle", help=lease_help)
-    quiet.add_argument(
     quiet.add_argument("more_handles", nargs="*", metavar="LEASE", help="More leases for the same quiet period.")
+    quiet.add_argument(
         "--until", required=True, metavar="TIME", help="End of the quiet period, in local time or with a UTC offset."
     )
     keep = compute_actions.add_parser(

@@ -211,7 +211,7 @@ def compare(facts, last):
     facts.update(earlier=before, **({"newer": newer} if newer else {}))
 
 
-def observe(manager, worker, row, *, read_only=False):
+def observe(manager, worker, row, *, read_only=False, at_once=False):
     """Part of a timer visit whose lease was proven. A machine that does not answer this keeps its last observation."""
     from .compute_draft import local
     from .compute_maintenance import time_for_repair
@@ -219,7 +219,9 @@ def observe(manager, worker, row, *, read_only=False):
     member = row["compute"]
     last = member.get("machine") or {}
     pause = CLOSE_S if last and findings(report(member, time.time())) else OBSERVE_S
-    if member.get("guest_stopped") or 0 <= time.time() - last.get("at", 0) < pause or not time_for_repair():
+    if member.get("guest_stopped") or not time_for_repair():
+        return
+    if not at_once and 0 <= time.time() - last.get("at", 0) < pause:
         return
     if read_only:
         from .compute_admission import authority_check
@@ -289,10 +291,10 @@ def report(member, now):
     used = facts.get("memory_used_bytes")
     missed = facts.get("missed") or {}
     known = {
-        "load": facts.get("load"),
-        "cpu_percent": facts.get("cpu_percent"),
         "cpu_model": facts.get("cpu_model"),
         "cpu_type": chip(facts.get("cpu_model")),
+        "load": facts.get("load"),
+        "cpu_percent": facts.get("cpu_percent"),
         "memory_used_percent": None if used is None else percent(used, facts["memory_bytes"], up=1),
         "memory_largest": facts.get("memory_largest"),
         "disk_free_bytes": free,
@@ -426,7 +428,7 @@ def warnings(seen, name="NAME"):
 def restarts(member):
     """The last restart by the platform for the report, with what it kept and what it ended, or None."""
     from .compute_lifecycle import utc
-    from .compute_session import LISTENER_ENDED
+    from .compute_session import LISTENER_ENDED, SERIES_S
 
     last, pending = member.get("restarted") or {}, member.get("restart") or {}
     at, count = last.get("at"), last.get("count", 0)
@@ -442,12 +444,66 @@ def restarts(member):
         what = "The platform restarted the machine"
         ended = "Running programs, background jobs and /dev/shm are gone"
     often = f" (restart {count} of this lease)" if count > 1 else ""
-    kept = "its SSH key and lease remain. Files written in the last minute may be lost or empty unless flushed with sync or fsync"
+    series = last.get("series") or {}
+    together = series.get("count", 0) + bool(pending and at != last.get("at"))
+    if together > 1 and at - last.get("at", 0) <= SERIES_S:
+        often = f" (restart {count} of this lease, {together} since {utc(series['since'])})"
+    # A restart is counted only after the marks on the disk were compared (compute_session.same_machine).
+    kept = (
+        "its SSH key, its lease and its disk are the same. Files written in the last minute may be lost or empty "
+        "unless flushed with sync or fsync"
+    )
     return {
         "at": utc(at),
         "count": count,
         "detail": f"{what} at {utc(at)}{often}. {ended}; {kept}.",
     }
+
+
+def guest_end(member):
+    """How the last life of the guest ended, from its kit, with what only this side knows."""
+    from .compute_guest import BY_CONTAINER, NO_EVIDENCE
+
+    end = member.get("guest_end")
+    if not isinstance(end, dict):
+        return None
+    last = member.get("restart") or member.get("restarted") or {}
+    if last.get("container") and end.get("evidence") in (None, "", NO_EVIDENCE):
+        return {**end, "cause": BY_CONTAINER}
+    return end
+
+
+OUTAGE_MACHINES = 3
+OUTAGE_S = 1800
+
+
+def restarted_together(rows, now):
+    """{worker: (first, last)} of the machines that the service stopped or restarted in the last half hour. Only its own
+    word counts: a machine without an answer can also mean that the network of this PC is down."""
+    from .compute_session import LISTENER_ENDED
+
+    def times(member):
+        guest = "guest_options" in member
+        last, pending = member.get("restarted") or {}, member.get("restart") or {}
+        failed = (member.get("timer") or {}).get("failed") or {}
+        if last and (last.get("container") or not guest):
+            yield (last.get("series") or {}).get("since") or last["at"], last["at"]
+        if pending and pending.get("reason") != LISTENER_ENDED and (pending.get("container") or not guest):
+            yield pending["at"], pending["at"]
+        if since := member.get("stopped_since"):
+            yield since, now
+        if failed.get("stopped"):
+            yield failed["at"], failed["at"]
+
+    found = {}
+    for worker, row in rows.items():
+        try:
+            seen = [(first, at) for first, at in times(row["compute"]) if 0 <= now - at < OUTAGE_S]
+        except (AttributeError, KeyError, TypeError):
+            continue  # A damaged record says nothing here, and never stops the timer.
+        if seen and row.get("state") == "running":
+            found[worker] = min(first for first, _ in seen), max(at for _, at in seen)
+    return found
 
 
 def platform_start(row):
@@ -551,6 +607,7 @@ def lease_row(row):
         lease.get("name") or row["name"],
         lease.get("condition") or row["state"],
         seen.get("size") or dash,
+        seen.get("cpu_type") or dash,
         share("disk_used_percent"),
         share("process_percent"),
         dash if seen.get("observed_seconds_ago") is None else span(seen["observed_seconds_ago"]) + " ago",
@@ -611,7 +668,6 @@ def table(report):
         lines.append(f"{others} other entries (environments, slots, configurations, workers): compute list --json")
     return "\n".join(lines)
 
-        seen.get("cpu_type") or dash,
 
 def wants_table(args):
     """A person at a terminal reads a table. Programs keep the JSON report, with or without --json."""

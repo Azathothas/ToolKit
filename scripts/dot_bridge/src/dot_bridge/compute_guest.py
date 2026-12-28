@@ -38,10 +38,11 @@ FILES = (
 
 # One kit is all of its files together (kit_digest). A guest runs with the whole kit that started it, never with a mix.
 # After a change of a kit file run `python tools/kit_pins.py settle`. It writes these values.
-KIT_DIGEST = "8a5d910c586343dedb6b6cdf93e6a6bcbcf08bfd7916b07dbc0b48d8af4f0e79"  # PinnedSha256
+KIT_DIGEST = "7097f70005a453fb4c019a80549b72e9a79dd5bd204246259e529aa79cc861f2"  # PinnedSha256
 STAGE_DIGEST = "300bb96618baff647686bce28987bf5598fc041c2a53be69883c535fd382e042"  # PinnedSha256
 # Kits of machines that can still run, each with the commit that had it. A guest keeps its kit until its next start.
 PREVIOUS_KITS = (
+    "8a5d910c586343dedb6b6cdf93e6a6bcbcf08bfd7916b07dbc0b48d8af4f0e79",  # PinnedSha256, 5e11eadb
     "86c5d521775f494e585efdd520eb9d4297308face470f555783f438b2911a168",  # PinnedSha256, c9ff446a
     "0d08e074ccb7daf3dd06e336207829a3e4d0c021eefc804b3d280745b09924dd",  # PinnedSha256, f455e0c9
     "139a00beeac4f0a99bf4712d59beb48d8210e3ba5d021b92079e95abf0efc184",  # PinnedSha256, release 0.2.0
@@ -314,8 +315,6 @@ def control(manager, worker, row, action, *options, **environment):
     require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
     if data.get("error") == "guest_capacity_changed":
-        from .errors import BridgeError
-
         raise BridgeError(
             "Recorded guest CPU, memory or task affinity changed. Check capacity before restarting.",
             code="environment_unverified",
@@ -604,19 +603,22 @@ def seen(manager, worker, row, action="ident", *options, **environment):
     return {**data, "host_fingerprint": fingerprint, "boot_id": observed["machine_id"]}
 
 
+# The kit writes a file for an end that it sees. Nobody inside sees the end of the container around the guest.
+NO_EVIDENCE = "none: the guest was ended from outside, or it ended by itself in order"
+BY_CONTAINER = "the service restarted the container around the guest, and that ended the guest"
+
+
 def guest_end(end):
     """The kit's record of how the guest's last life ended, bounded again on this side."""
     if not isinstance(end, dict) or not isinstance(end.get("cause"), str):
         return None
     lived = end.get("lived_s")
-    return {
-        **{
-            k: stderr_detail(end[k])[:300]
-            for k in ("at", "cause", "console", "evidence")
-            if isinstance(end.get(k), str)
-        },
-        "lived_s": lived if type(lived) is int else None,
-    }
+    told = {k: stderr_detail(end[k])[:300] for k in ("cause", "console", "evidence") if isinstance(end.get(k), str)}
+    if isinstance(end.get("at"), str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", end["at"]):
+        told["at"] = end["at"]  # A kit of before 0.2.1 cuts the time to "2026-12-27T05[redact". That says nothing.
+    if not told.get("evidence"):
+        told["evidence"] = NO_EVIDENCE
+    return {**told, "lived_s": lived if type(lived) is int else None}
 
 
 def setup(manager, worker, row, platform_key):

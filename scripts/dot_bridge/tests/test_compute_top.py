@@ -40,6 +40,8 @@ KEYS = [
     "observed_seconds_ago",
     "old",
     "cpus",
+    "cpu_model",
+    "cpu_type",
     "cpu_percent",
     "load_1m",
     "load_5m",
@@ -124,7 +126,7 @@ def test_two_looks_of_the_timer_give_the_use_between_them(machine, monkeypatch, 
     capsys.readouterr()
     assert top(machine.m) == 0
     shown = capsys.readouterr().out.splitlines()
-    assert shown[0].split()[:6] == ["NAME", "STATE", "CPU", "LOAD", "MEMORY", "DISK"]
+    assert shown[0].split()[:6] == ["NAME", "STATE", "PROCESSOR", "CPU", "LOAD", "MEMORY"]
     assert "6.2/8" in shown[1] and "25% of 32G" in shown[1] and "50% of 100G" in shown[1] and "2.0MB / 0B" in shown[1]
 
 
