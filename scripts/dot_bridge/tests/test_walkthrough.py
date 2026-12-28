@@ -286,3 +286,29 @@ def test_compute_up_sign_in_before_enrollment(tmp_path, monkeypatch, capsys, ins
     result = json.loads(capsys.readouterr().out)
     assert result["schema"] == "compute/1" and result["reason"] == "auth_error"
     assert result["next_argv"] == step.argv and step.command in result["detail"]
+
+
+def test_unknown_profile_lists_command(tmp_path, capsys):
+    from dot_bridge import cli
+
+    assert cli.main(["--profile", "typo", "dot", "read"]) == 1
+    assert "dot_bridge profiles lists them" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", ["flag", "env", "profile"])
+def test_missing_home_has_exact_setup(tmp_path, source, monkeypatch, capsys):
+    from dot_bridge import cli
+    from dot_bridge.post_install import _shell_path
+
+    home = tmp_path / "missing home"
+    opts = []
+    if source == "env":
+        monkeypatch.setenv("CODEX_HOME", str(home))
+    elif source == "profile":
+        opts = ["--profile", "default"]
+        home = tmp_path / ".codex"
+    else:
+        opts = ["--codex-home", str(home)]
+    assert cli.main([*opts, "dot", "read"]) == 1
+    assert f"dot_bridge --codex-home {_shell_path(home)} post-install" in capsys.readouterr().err
+    assert not home.exists()
