@@ -17,6 +17,7 @@ from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, ot
 from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
+from .guest_kit.save_collect import search_source
 
 LOOK_S = 30  # The program stops looking after this time and says what it did not reach.
 ANSWER_S = LOOK_S + 15
@@ -43,7 +44,6 @@ def secret(name):
 def exclusion(name):
     name=name.lower()
     if name.startswith((".dot-bridge", ".leasekit")) or name in (".dw",".codex",".config",".docker","compute-guest-in",".dot_bridge",".dot-bridge-cloud-worker","dot-bridge-cloud-worker"): return "platform state"
-    if name in (".cache",".cargo",".rustup",".venv","node_modules","__pycache__","target","build","out","dist","rootfs"): return "build or cache"
     return secret(name)
 def path_exclusion(path):
     return next((reason for part in path.parts if (reason:=exclusion(part))),None)
@@ -120,7 +120,6 @@ def check(path,bare=False):
             queue.extend((Path(line),False) for line in found)
     except subprocess.TimeoutExpired: row["problem"]="no time left"; missed(path,"no time left")
     except (OSError,ValueError) as exc: row["problem"]=str(exc)[:200]
-def inside(path,entry): return entry in ("node_modules","__pycache__") or path==home/"go/pkg"
 def walk(root,omit):
     if saving: return  # guest_kit/save_collect.py has a walk of its own.
     try: device=root.stat().st_dev
@@ -154,21 +153,16 @@ def walk(root,omit):
             why=exclusion(entry.name)
             if why=="credential" and count and not (folder==home and entry.name.startswith(".")):
                 top=str(root/path.relative_to(root).parts[0]); item=data.setdefault(top,[0,0]); item[0]+=1
-            if why or folder==root and omit(entry.name):
+            if (folder==root and omit(entry.name)) or (why=="platform state" and not searched(folder,roots,home)):
                 skip(path,why or "home or platform exclusion")
-                # Keep discovering embedded repositories even in dependency trees, as down always did.
-                if why=="build or cache" and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
-                    stack.append((path,False))
                 continue
             try:
                 folder_too=entry.is_dir(follow_symlinks=False)
-                if not count and not folder_too: continue
+                if not folder_too and (why or not count): continue
                 info=os.lstat(path)
                 if folder_too:
                     if info.st_dev!=device: missed(path,"another file system")
-                    else:
-                        if inside(path,entry.name): skip(path,"dependency cache")
-                        stack.append((path,count and not inside(path,entry.name)))
+                    else: stack.append((path,count and not why and not searched(path,roots,home)))
                     continue
             except FileNotFoundError: missed(path,"disappeared during scan"); continue
             except OSError as exc: missed(path,exc.strerror or "unreadable"); continue
@@ -177,6 +171,7 @@ def walk(root,omit):
             if saving: loose.append(path)
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
+# Shared search rules
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
@@ -187,14 +182,13 @@ while queue:
         for pending,_ in queue: missed(pending,"no time left")
         break
     check(*queue.pop())
-lost=[r for r in repos if r.get("problem") or r["uncommitted"] or r["unpushed"] or r["stashes"]]
-if saving: lost=repos
+lost=repos if saving else [r for r in repos if own_work(r)]
 rows=[dict(path=p,files=n,bytes=b) for p,(n,b) in sorted(data.items(),key=lambda i:(-i[1][1],i[0]))]
 found=dict(looked_in=list(map(str,roots)),complete=not unfinished,unfinished=unfinished[:10],
     repositories=lost[:50],repositories_checked=len(repos),data=rows[:50],data_entries=len(rows))
 # A file name need not be UTF-8, but the report is.
 if not saving: print(json.dumps(json.loads(json.dumps(found,ensure_ascii=False).encode("utf-8","replace"))))
-"""
+""".replace("# Shared search rules", search_source())
 
 
 class NoAnswer(Exception):

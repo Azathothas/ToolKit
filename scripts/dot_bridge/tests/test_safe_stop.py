@@ -459,6 +459,7 @@ def test_files_outside_the_outputs_count_only_if_they_are_newer_than_the_machine
     found = work.look()
     assert [(row["path"], row["files"], row["bytes"]) for row in found["data"]] == [
         (str(work.folder / "data"), 1, 100),
+        (str(work.folder / "node_modules"), 1, 100),  # No package manifest can reproduce it.
         (str(work.folder / "old"), 1, 100),
         (str(work.folder / "notes.txt"), 1, 10),
     ]
@@ -503,6 +504,32 @@ def test_another_repository_in_an_ignored_folder_is_found(work, tmp_path):
         repository(app / name / "tool")
     rows = by_path(work.look())
     assert {row["unpushed"] for row in rows.values()} == {1} and len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    "tree,markers,home",
+    [
+        (".venv", (".venv/pyvenv.cfg", "pyproject.toml"), False),
+        ("node_modules", ("package.json",), False),
+        (".cargo/registry", (), True),
+    ],
+)
+def test_down_finds_only_repositories_with_work_inside_dependency_trees(work, tree, markers, home):
+    root = work.home if home else work.folder
+    deps = root / tree
+    deps.mkdir(parents=True)
+    for marker in markers:
+        (root / marker).touch()
+    (deps / "generated").write_text("installed")
+    nested = deps / ".config"
+    nested.mkdir()
+    dirty = repository(nested / "auth-lib")
+    clean = repository(deps / "other")
+    git(clean, "update-ref", "refs/remotes/origin/main", "HEAD")
+    found = work.look()
+    assert found["complete"] and found["repositories_checked"] == 2
+    assert list(by_path(found)) == [str(dirty)] and by_path(found)[str(dirty)]["unpushed"] == 1
+    assert {item["path"] for item in found["data"]} == {str(root / name) for name in markers if "/" not in name}
 
 
 def test_a_worktree_outside_the_searched_folders_is_found(work, tmp_path):
