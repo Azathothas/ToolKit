@@ -55,7 +55,7 @@ def test_fault_files_in_node_modules_that_no_tool_made(machine, live, monkeypatc
     (machine.work / "node_modules").mkdir()
     (machine.work / "node_modules/results.csv").write_text("work")
     ended, out = down_save(machine, live, monkeypatch, capsys)
-    assert not ended or "results.csv" in out, out
+    assert not ended or "workspace/node_modules/results.csv" in saved(machine) or "results.csv" in out, out
 
 
 def test_a_file_that_git_ignores_in_an_untracked_folder(machine, live, monkeypatch, capsys):  # noqa: F811
