@@ -161,3 +161,18 @@ def test_recorder_restores_backup_setting(tmp_path, monkeypatch, words):
         assert keep_backups.get() == 17
     finally:
         keep_backups.reset(token)
+
+
+def test_intro_copy_targets_a_lease_even_before_setup():
+    import shlex
+    from types import SimpleNamespace
+
+    from dot_bridge.compute_copy import endpoint
+    from dot_bridge.docs import people_text
+    from dot_bridge.recipes import OWNERS
+
+    first = people_text({"bridge.tag": "release"}).split("`dot_bridge compute copy ", 1)[1].split("`", 1)[0]
+    recipe = OWNERS["dot-bridge-compute"]["examples"]["compute copy"]
+    empty = SimpleNamespace(records=lambda: {})
+    for source in [shlex.split(first)[0], shlex.split(recipe)[2]]:
+        assert endpoint(source, empty).kind == "lease"

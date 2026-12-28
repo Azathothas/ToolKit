@@ -1358,7 +1358,7 @@ Linux, [uv](https://docs.astral.sh/uv/) and Git.
 **New here?** Start with [First success in five steps](#first-success-in-five-steps). The table lists separate tasks.
 A profile keeps one sign-in and its settings. A gateway lets other programs connect to the bridge.
 A lease is a temporary cloud computer. Before copying from a lease, check its name with
-`dot_bridge compute list --offline`. If the name is missing, the copy command can try it as an SSH host.
+`dot_bridge compute list --offline`. Use the `.dbr` suffix to require a lease. Without it, an unknown name can select an SSH host.
 
 | I want to ... | Type this |
 | --- | --- |
@@ -1371,7 +1371,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
-| Bring a file back from a lease | `dot_bridge compute copy dev:/workspace/result.txt ./result.txt` |
+| Bring a file back from a lease | `dot_bridge compute copy dev.dbr:/workspace/result.txt ./result.txt` |
 | Run a shell command on every lease | `dot_bridge compute each -- uptime` |
 | [Run a long job on a lease](#run-a-long-job-on-a-lease) | `dot_bridge compute job start dev --name check -- uname -s` |
 | See lease health and assignments | `dot_bridge compute top` |
