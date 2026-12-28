@@ -1986,6 +1986,11 @@ MCP ownership stays separate. Environments, unanswered calls and scoped files st
 A continuation can move when its member is blocked and another has room.
 Send the complete portable history, including the call and its result.
 
+A conversation keeps the context window that it began with. A member that offers the model with a smaller window
+is passed over while another one can serve. If only smaller ones are free, a history that fits goes on there. The
+header `x-dot-bridge-context-window-reduced` then names both sizes, for example `872000-to-272000`, and so does
+`context_window_reduced` in the access log. A longer history waits for its own account, as `--limit-wait` allows.
+
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.
 Once answer content has streamed, a quota refusal closes that stream. Retry with full history.
