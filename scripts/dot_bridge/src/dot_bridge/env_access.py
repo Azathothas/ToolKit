@@ -1581,7 +1581,8 @@ class Environments:
                 from .lock_holder import refusal
 
                 raise BridgeError(
-                    f"Another command stores the first lease of this profile. {refusal(self.lock.lock_file)}",
+                    "This profile has no lease list, and another command works on it now. It can be the first lease. "
+                    + refusal(self.lock.lock_file),
                     code="busy",
                 ) from None
             except (ValueError, OSError) as exc:

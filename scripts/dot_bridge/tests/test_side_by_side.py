@@ -394,9 +394,11 @@ def test_a_lease_map_that_is_missing_for_a_moment_is_not_empty(tmp_path, monkeyp
         manager.path.rename(away)
         assert manager.records() == {HANDLE: row} and len(waits) == 2
         manager.path.rename(away)
+        # It stays away. Whether there are leases is unknown then, and that is never an empty list.
+        monkeypatch.setattr(env_access, "FIRST_STORE_S", 0)
         with pytest.raises(BridgeError) as unknown:
             manager.records()
-        assert unknown.value.code == "invalid_registry"
+        assert unknown.value.code == "busy" and "no lease list" in str(unknown.value)
     waits.clear()
     assert manager.records() == {} and not waits  # Nobody writes, so the file is really gone.
 
