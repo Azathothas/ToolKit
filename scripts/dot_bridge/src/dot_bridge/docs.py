@@ -472,7 +472,7 @@ def cli_text(spec, owner=None):
         if key == "mcp":
             out.append(
                 "Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. "
-                "Use names from the profile configuration. A worker keeps its account for life. "
+                "Use configured names separated by commas. Here each name must resolve to a distinct home. Omit `auto` from this list. A worker keeps its account for life. "
                 "Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason."
                 "\n\n"
                 "Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. "

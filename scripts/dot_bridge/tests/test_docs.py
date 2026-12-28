@@ -718,3 +718,10 @@ def test_quota_reference_names_recovery_fields():
 
 def test_operator_guide_explains_partial_stream_retry():
     assert "Retry with full portable history" in reference.GATEWAY_GUIDE
+
+
+def test_combined_server_guide_explains_distinct_homes():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### mcp\n")[1].split("### ")[0]
+    assert "each name must resolve to a distinct home" in section
