@@ -1150,6 +1150,32 @@ def test_an_ordinary_file_behind_a_link_is_saved(machine, tmp_path):
     assert machine.save()[0] == 0 and saved_paths(machine) == {f"external{tmp_path}/data/results.csv"}
 
 
+@pytest.mark.parametrize(
+    ("name", "ends"),
+    [("results.log", False), ("run.log/results.csv", False), ("job", True), ("known.log", True)],
+)
+def test_what_appears_during_the_save_was_never_read(machine, monkeypatch, name, ends):
+    """A log that grows is no reason to keep the machine. One that begins after the look is in no save."""
+    jobs = machine.home / ".local/state/dot-bridge/jobs/build"
+    jobs.mkdir(parents=True)
+    (machine.work / "known.log").write_text("begun")
+    target = jobs / "log-000000000000000001" if name == "job" else machine.work / name
+    check = compute_save.verify_repos
+
+    def meanwhile(*args):
+        target.parent.mkdir(exist_ok=True)
+        with target.open("a") as out:
+            out.write("all of it is new")
+        return check(*args)
+
+    monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
+    code, receipt = machine.save()
+    rows = {row["path"]: row for row in receipt["excluded"] if "new after the look" in row["reason"]}
+    (path,) = rows
+    assert Path(path) in (target, target.parent) and rows[path]["partial"] is not ends
+    assert code == (0 if ends else 2), receipt
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)
@@ -1637,7 +1663,7 @@ def test_change_during_download_blocks_retirement(machine, live, monkeypatch, ca
     monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
     assert cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]) == 2
     receipt = json.loads(capsys.readouterr().out)
-    lost = {row["path"] for row in receipt["excluded"] if row["reason"] == "changed after it was read"}
+    lost = {row["path"] for row in receipt["excluded"] if row["reason"] == "changed or new after the look"}
     assert lost == {str(note), str(machine.work / "new draft")} and str(note) in receipt["detail"]
     assert receipt["next_argv"][-4:] == ["down", "work", "--save", str(machine.dest)]
     # What was read is published all the same.
@@ -1656,7 +1682,7 @@ def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
 
     monkeypatch.setattr(compute_save, "run_in_target", commit)
     code, receipt = machine.save()
-    assert code == 2 and "changed after it was read" in receipt["detail"]
+    assert code == 2 and "changed or new after the look" in receipt["detail"]
     assert any("/.git/" in row["path"] for row in receipt["excluded"] if row["partial"])
 
 

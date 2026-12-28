@@ -598,7 +598,7 @@ def survey(scan, until):
         del scan["looks"][1]
     if not places:
         del scan["looks"][0]
-    scan["calm"] = [rf".*\.log(\.\d+)?|{re.escape(str(home / JOBS))}/.*", job_files()]
+    scan["calm"] = [r".*\.log(\.\d+)?", job_files(), rf"{re.escape(str(home / JOBS))}/.*"]
 
 
 class Collection:
@@ -646,8 +646,8 @@ class Collection:
 
     def calm(self, path):
         """A log, or a file of a running job: it is saved as it was, and what is added later is no lost work."""
-        pattern, names = self.scan["calm"]
-        return bool(re.fullmatch(pattern, str(path))) or str(path) in names
+        pattern, names, jobs = self.scan["calm"]
+        return bool(re.fullmatch(rf"{pattern}|{jobs}", str(path))) or str(path) in names
 
     def owned(self, path):
         """If Git keeps this for a repository without a work folder, which is collected by itself."""
@@ -1209,7 +1209,12 @@ for name, old in observed.items():
     except OSError:
         pass
     changed.add(name)
-quiet = sorted(name for name in changed if re.fullmatch(calm[0], name) or name in calm[1])
+jobs = calm[2] if len(calm) > 2 else "(?!)"
+quiet = sorted(  # What was never read is no log that grew. The jobs of the bridge begin new pieces of their output.
+    name
+    for name in changed
+    if re.fullmatch(jobs, name) or observed.get(name) and (re.fullmatch(calm[0], name) or name in calm[1])
+)
 changed.difference_update(quiet)
 if changed:
     data = json.dumps(sorted(changed)).encode("ascii")

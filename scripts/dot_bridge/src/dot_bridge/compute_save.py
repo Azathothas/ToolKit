@@ -409,8 +409,7 @@ def recheck(manager, row, path, keep, deadline):
         require(digest is None or DIGEST.fullmatch(digest), "")
     except (BridgeError, ValueError, IndexError) as exc:
         raise ValueError("The source files could not be rechecked. Repeat the save.") from exc
-    reason = "changed after it was read" if code else save_collect.CHANGED
-    return digest, [dict(path=name, reason=reason, partial=bool(code)) for name in names]
+    return digest, [dict(path=name, reason="changed or new after the look", partial=bool(code)) for name in names]
 
 
 def compute_route(row, route):
