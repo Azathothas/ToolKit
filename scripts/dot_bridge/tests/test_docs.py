@@ -706,3 +706,11 @@ def test_update_guide_describes_saved_home_coverage():
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### update\n")[1].split("### ")[0]
     assert "0.1.20 and 0.2.0" in section and "update --to dot-bridge-v0.2.0" in section
+
+
+def test_quota_reference_names_recovery_fields():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### quota\n")[1].split("### ")[0]
+    for key in ("full_windows", "reset_at", "retry_after", "orbit_daily_limit", "dot_worker_limit"):
+        assert key in section

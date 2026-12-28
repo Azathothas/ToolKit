@@ -357,6 +357,14 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "quota":
+            out.append(
+                "Use `dot_bridge quota --all-profiles` for measured tokens, estimated Dot usage and account windows. "
+                "A worker refusal before streaming returns HTTP 400 with `dot_worker_limit`. "
+                "A daily refusal returns HTTP 429 with `orbit_daily_limit`.\n\n"
+                "After a credit refusal, check `full_windows` and `reset_at` in the error. "
+                "Use `retry_after` for the next check. An unreadable window has no verified reset."
+            )
         if key == "doctor":
             out.append(
                 "Run `dot_bridge doctor --local-only --json` to inspect local client and gateway configuration. "
