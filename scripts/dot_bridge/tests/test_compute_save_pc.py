@@ -556,6 +556,7 @@ def test_a_shorter_text_is_the_same_program(pc):
 
 
 def test_the_program_of_the_save_has_room(pc):
+    assert "def search_source(" not in compute_save.program_of(compute_save.save_collect)
     look = compute_save.questions_of_the_look()
     compile(look, "look", "exec")
     assert "os.scandir" not in look and "def check(" in look and "while queue:" in look

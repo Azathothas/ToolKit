@@ -267,11 +267,11 @@ def program_of(module):
     text = Path(module.__file__).read_text(encoding="utf-8")
     drop, keep = set(), set()
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
+        if isinstance(node, ast.FunctionDef) and node.name == "search_source":
+            drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
+        elif isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
             if len(node.body) > 1:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
-        elif isinstance(node, ast.FunctionDef) and node.name == "search_source":
-            drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             keep.update(range(node.lineno, node.end_lineno + 1))
     lines = enumerate(text.splitlines(), 1)
