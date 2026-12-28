@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from conftest import write_auth_json
+from ports import free_port as _free_port
 from provider_harness import TOKEN, Harness
 
 from dot_bridge import gateway as gw
@@ -24,12 +25,6 @@ from dot_bridge.cli import main
 from dot_bridge.errors import BridgeError, ValidationError
 from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
 from dot_bridge.install_mcp import update_codex_provider_config
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _wired_home(tmp_path: Path, port: int) -> Path:
