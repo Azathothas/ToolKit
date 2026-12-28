@@ -91,3 +91,8 @@ def test_job_output_units_match_cli_and_tool_limits():
 def test_measurement_errors_have_a_lease_diagnostic():
     for code in ("env_command_failed", "env_bad_response"):
         assert f"`{code}`" in reference.COMPUTE.split("**Look again later.**", 1)[1]
+
+
+def test_job_machine_error_has_a_directory_check():
+    guide = reference.COMPUTE.split("`machine_error`", 1)
+    assert len(guide) == 2 and "free space" in guide[1][:140]

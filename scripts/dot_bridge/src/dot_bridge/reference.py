@@ -2503,6 +2503,9 @@ offset) and, after a stop request, a `stop` marker. Temporary dot-prefixed files
 The keeper checks Linux boot and process identities before reporting a job as running. Deleting these
 records can lose output and the ability to stop a job by name.
 
+A job reply with `machine_error` reports an operating system error on the lease.
+Check permissions and free space in the lease job directory, then run `dot_bridge compute job list LEASE`.
+
 On the PC, `.dot_bridge/job-cursors.json` under the selected profile home holds byte offsets by run ID for
 the last 200 logs read. Concurrent readers update offsets under `job-cursors.lock`. A missing cursor starts `--since-last` at byte zero of that run, subject to log rotation.
 For `compute up --setup FILE`, the PC stages a temporary copy and uploads the script to
