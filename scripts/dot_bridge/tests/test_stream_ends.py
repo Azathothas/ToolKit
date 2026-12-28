@@ -224,7 +224,8 @@ def test_client_that_left_has_a_code(h, path, finishes):
     end = time.monotonic() + 20
     while not (seen := rows(h, 1)) and time.monotonic() < end:
         time.sleep(0.2)
-    assert (seen[0]["status"], seen[0]["error_code"]) == (499, "client_disconnected"), seen
+    # A turn that nobody comes back for is given up after a while. Its row has a code of its own.
+    assert (seen[0]["status"], seen[0]["error_code"]) == (499, "client_disconnected" if finishes else "stream_lost")
     if finishes:
         assert seen[0]["outcome"] == "completed"
         repeat_reads_the_same_turn(h, path)
@@ -232,7 +233,7 @@ def test_client_that_left_has_a_code(h, path, finishes):
 
 def test_client_that_reads_too_slowly_is_told_at_once(h, monkeypatch):
     """A full connection cannot carry an event. The gateway closes it and does not go on in silence."""
-    from dot_bridge import http_server
+    from dot_bridge import replay
 
     h.asb.script = lambda t, u, _: [
         notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="Found " + "x" * 200_000, itemId="m")
@@ -240,7 +241,7 @@ def test_client_that_reads_too_slowly_is_told_at_once(h, monkeypatch):
     ]
     raw = json.dumps(request(PATHS[0], True)).encode()
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": f"Bearer {TOKEN}"}.items())
-    monkeypatch.setattr(http_server, "STREAM_WRITE_S", 1.0, raising=False)
+    monkeypatch.setattr(replay, "STREAM_WRITE_S", 1.0, raising=False)
     with socket.create_connection(h.server.server_address[:2]) as client:
         client.sendall(
             f"POST {PATHS[0]} HTTP/1.1\r\nHost: 127.0.0.1\r\n{head}Content-Length: {len(raw)}\r\n\r\n".encode()

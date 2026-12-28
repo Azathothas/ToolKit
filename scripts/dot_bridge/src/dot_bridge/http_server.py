@@ -42,7 +42,7 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
@@ -184,6 +184,8 @@ WORKER_TURN_TIMEOUT_S = DEFAULT_TURN_TIMEOUT_S
 DEFAULT_MAX_CONCURRENT = 32
 DEFAULT_SOCKET_TIMEOUT = 15.0
 SSE_SOCKET_TIMEOUT = 300.0
+# A server that stops waits this long for the last events of its open answers. They look every replay.POLL_S.
+ANSWER_END_S = 2.0
 DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
 # A recent capacity refusal puts new worker starts through the FIFO. It never disables Send.
 DOT_LIMIT_HOLD_S = 2.0
@@ -250,6 +252,15 @@ class _GenerationFailed(BridgeError):
 
 class _GenerationCancelled(_GenerationFailed):
     code = "cancelled"
+
+
+def _gateway_stops():
+    error = BridgeError(
+        "The gateway stops. Send the same request again when it is back: it then reads the same turn.",
+        code="stream_lost",
+    )
+    error.reason = "gateway_closing"
+    return error
 
 
 class _GenerationTimeout(_GenerationFailed):
@@ -1239,6 +1250,8 @@ class GatewayServer(BridgeHTTPServer):
         self.closing = threading.Event()
         self._drain = threading.Condition()
         self._connections = set()
+        # Connections whose handler looks at `closing` and ends its answer with an error event.
+        self.answering = set()
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
@@ -1256,12 +1269,18 @@ class GatewayServer(BridgeHTTPServer):
                 self._connections.discard(request)
             raise
 
+    def answered(self, connection):
+        with self._drain:
+            self.answering.discard(connection)
+            self._drain.notify_all()
+
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
             with self._drain:
                 self._connections.discard(request)
+                self.answering.discard(request)
                 self._drain.notify_all()
 
     def server_bind(self):
@@ -1294,7 +1313,11 @@ class GatewayServer(BridgeHTTPServer):
 
     def _fence(self):
         with self._drain:
+            first = not self.closing.is_set()
             self.closing.set()
+            if first:
+                # A connection that is cut here ends in silence. Each open answer gets its last event before.
+                self._drain.wait_for(lambda: not self.answering, timeout=ANSWER_END_S)
             connections = tuple(self._connections)
         if self.bridge is not None:
             self.bridge.begin_shutdown()
@@ -1576,6 +1599,7 @@ def create_http_server(
         _access_path: str | None = None
         _picture_scope: str | None = None
         _sending_json = False
+        _write_failed = False
         _held_writer = None
         _live = None
         _rpc = None
@@ -1984,7 +2008,7 @@ def create_http_server(
             self._last_frame = time.monotonic()
             if self._live:
                 self._live.start(extra_headers)
-            self.request.settimeout(3.0 if self._live else SSE_SOCKET_TIMEOUT)
+            self.request.settimeout(replay.STREAM_WRITE_S if self._live else SSE_SOCKET_TIMEOUT)
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -2018,9 +2042,14 @@ def create_http_server(
                     self.wfile.write(raw)
                     self.wfile.flush()
             except OSError:
+                self._write_failed = True
                 if self._live is None:
                     raise
                 self._live.owner_gone = True
+                # Part of a frame may be out, so no event can follow. A client that still reads must see the end
+                # now and not when the turn is over: its repeat joins the turn.
+                with suppress(OSError):
+                    self.connection.shutdown(socket.SHUT_RDWR)
 
         def _write_sse_comment(self, comment: str = "keep-alive") -> None:
             if not self._live or not self._live.owner_gone:
@@ -3451,11 +3480,15 @@ def create_http_server(
                     pass
             else:
                 self.close_connection = True
+                if self.server.closing.is_set():
+                    with suppress(OSError):
+                        self._write_held_error(_gateway_stops())
                 self._log_generation(log, wait.started, status=499, outcome=outcome, reason="worker_limit_wait")
             return False
 
         def _open_held(self, wait, req, wire, exc):
             """Open the stream, or go on with the open one. Return the sign of life of this protocol."""
+            self.server.answering.add(self.connection)
             if not self._stream_started:
                 fields = _limit_fields(exc, {})
                 self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(fields.get("retry_after"))})
@@ -3851,6 +3884,7 @@ def create_http_server(
         def _hold_reconciliation(self, req, reopen):
             """Keep one receipt owner. Only this request thread may reopen the pinned turn."""
             receipt = req.receipt
+            self.server.answering.add(self.connection)
             if self._held_writer:
                 enc, writer = self._held_encoder, self._held_writer
                 receipt.send(self._start_sse)
@@ -3879,11 +3913,9 @@ def create_http_server(
                 while True:
                     retry = min(time.monotonic() + replay.OUTAGE_RETRY_S, end)
                     while True:
-                        if (
-                            cancelled.is_set()
-                            or self.server.closing.is_set()
-                            or (self._disconnected() and not (self._live and self._live.readers))
-                        ):
+                        if self.server.closing.is_set():
+                            raise _gateway_stops()
+                        if cancelled.is_set() or (self._disconnected() and not (self._live and self._live.readers)):
                             raise _GenerationCancelled("Client disconnected.")
                         remaining = retry - time.monotonic()
                         if remaining <= 0:
@@ -4514,6 +4546,10 @@ def create_http_server(
             except (OSError, ValueError):
                 return True
 
+        def _client_left(self, exc):
+            """Whether this error comes from the connection to the client, and not from a file of ours."""
+            return self._write_failed or self._sending_json or isinstance(exc, ConnectionError) or self._disconnected()
+
         def _abandoned(self):
             gone = self._disconnected()
             return self._live.abandoned(gone) if self._live else gone
@@ -4658,14 +4694,26 @@ def create_http_server(
                     usage = self._respond_responses(ex, req, hdrs)
             except _PartialQuota:
                 partial_quota = True
-            except OSError:
-                client_gone, status = True, 499
-            except BridgeError as exc:
+            except (_RetryPoolMember, limit_wait.Held):
+                raise
+            except Exception as exc:
+                if isinstance(exc, OSError) and self._client_left(exc):
+                    client_gone, status = True, 499
+                    return
+                ours = not isinstance(exc, BridgeError)
+                if ours:
+                    logging.getLogger(__name__).error("answer failed in the gateway: %s", type(exc).__name__)
+                    exc = BridgeError(
+                        "The gateway could not finish this answer. Send the same request again.", code="internal_error"
+                    )
                 self._rpc = _rpc_fields(exc)
                 log["reason"] = refusal_reason(exc)
                 failure = _for_client(exc)
                 status = self._wire_status(_status_for(failure), failure)
                 client_gone = failure.code not in ("model_unavailable", PolicyRefusal.code)
+                if req.receipt and (ours or exc.reason == "gateway_closing"):
+                    # The turn is well. Leave it to the repeat of this request.
+                    client_gone = False
                 if candidate := unrun_alternative(exc):
                     return candidate
                 if self._stream_started and failure.code == PolicyRefusal.code:
@@ -4675,6 +4723,12 @@ def create_http_server(
                     self._write_held_error(failure)
                 elif not self._stream_started or self._limit:
                     self._send_classified_error(failure, extra)
+                elif self._opened:
+                    enc, writer = self._opened
+                    writer.receipt = None
+                    message = _rpc_message(self._rpc) if self._rpc else redact_text(str(failure))
+                    for kind, data in enc.failed(failure.code, message)[0]:
+                        writer.emit(kind, data)
                 elif req.wire == "messages":
                     message = _rpc_message(self._rpc) if self._rpc else "Message interrupted. Check the prior result."
                     self._write_sse(json.dumps(anthropic.error_response(status, message)), event="error")
@@ -4704,6 +4758,7 @@ def create_http_server(
                     fields = _limit_fields(getattr(ex.handle, "upstream_error", None), {})
                     req.receipt.save(**(req.receipt.data | {"terminal_limit": fields, "partial_quota": partial_quota}))
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
+                self.server.answered(self.connection)
                 if turn and not published:
                     if partial_quota and self._portable_worker(req):
                         # An unfinished answer adds no items to the request history on retry.
@@ -4751,8 +4806,12 @@ def create_http_server(
                 usage = ex.pause_estimate
             if status == 200 and not req.stream and ex.error_code:
                 status = _failure_status(_client_error_code(ex.error_code))
+            code = ex.error_code
+            if status == 499 or self._live and self._live.owner_gone:
+                # The outcome says how the turn ended. The client did not get all of it.
+                status, code = 499, code or "client_disconnected"
             self._log_generation(
-                log, started, status=status, outcome=ex.final_status or "unknown", error_code=ex.error_code, **fields
+                log, started, status=status, outcome=ex.final_status or "unknown", error_code=code, **fields
             )
             self._record_ledger(
                 pctx,
@@ -4782,9 +4841,12 @@ def create_http_server(
             opened = time.monotonic()
             interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
             delivered = False
+            self.server.answering.add(self.connection)
             for out in ex.stream(min(interval, replay.POLL_S)):
                 if ex.binding.fenced:
                     raise ConnectionAbortedError
+                if self.server.closing.is_set() and out.kind != "end":
+                    raise _gateway_stops()
                 if self._live and self._abandoned():
                     ex.recovery = "reader_timeout"
                     ex.abandon()

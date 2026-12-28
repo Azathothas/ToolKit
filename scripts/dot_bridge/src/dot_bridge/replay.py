@@ -40,6 +40,8 @@ PRIOR_WAIT_S = 8
 TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
 _CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
+# One write to a client that does not read may take this long. Then the gateway closes that connection.
+STREAM_WRITE_S = 20.0
 SILENCE_S = 45
 POLL_S = 1
 HEARTBEAT_S = 10
@@ -1221,6 +1223,20 @@ class LiveStream:
             )
             self.changed.notify_all()
 
+    def _failure(self, code):
+        """The last event for a reader whose producer left without one, in the protocol of the stream."""
+        error = {"message": "Stream producer stopped sending events. Retry the same request.", "code": code}
+        kind, data = self.frames[-1] if self.frames else (None, "")
+        if kind and kind.startswith("response."):
+            last = json.loads(data)
+            base = next((json.loads(d)["response"] for k, d in self.frames if k == "response.created"), {})
+            failed = {**base, "status": "failed", "error": error}
+            number = last.get("sequence_number", 0) + 1
+            return "response.failed", json.dumps(
+                {"type": "response.failed", "sequence_number": number, "response": failed}
+            )
+        return "error", json.dumps({"type": "error", "error": {**error, "retryable": True}})
+
     def follow(self, handler):
         index = 0
         started = False
@@ -1255,26 +1271,14 @@ class LiveStream:
                     elif self.closed or stalled:
                         if self.terminal:
                             return True
-                        frame = (
-                            "error",
-                            json.dumps(
-                                {
-                                    "type": "error",
-                                    "error": {
-                                        "message": "Stream producer stopped sending events. Retry the same request.",
-                                        "code": "upstream_unavailable" if stalled else "stream_lost",
-                                        "retryable": True,
-                                    },
-                                }
-                            ),
-                        )
+                        frame = self._failure("upstream_unavailable" if stalled else "stream_lost")
                     else:
                         self.changed.wait(POLL_S)
                         continue
                 last_progress = time.monotonic()
                 if not started:
                     handler._start_sse({**self.headers, "x-dot-bridge-replayed": "true"})
-                    handler.request.settimeout(3.0)
+                    handler.request.settimeout(STREAM_WRITE_S)
                     started = True
                 else:
                     handler._write_sse(frame[1], event=frame[0])
