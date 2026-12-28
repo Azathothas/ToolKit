@@ -3842,7 +3842,15 @@ def create_http_server(
                         )
                     ):
                         exc = cause
-                    self._generation_error(exc, log, started)
+                    headers = None
+                    if (
+                        self._codex_route()
+                        and isinstance(exc, (gateway_share.ShareLimit, codex_limits.RecordedLimit))
+                        and not log.get("_attempts")
+                    ):
+                        log["route"] = "local"
+                        headers = {"x-dot-bridge-billing": "none"}
+                    self._generation_error(exc, log, started, headers)
                 return
             try:
                 self.server.check_admission()

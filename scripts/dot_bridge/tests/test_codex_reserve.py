@@ -193,6 +193,7 @@ def test_recorded_refusal_without_reset_reports_a_retry_time(reserve):
     assert error["code"] == "usage_limit_exceeded"
     assert "recorded Codex usage limit" in error["message"] and "Retry at " in error["message"]
     assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
+    assert reserve.h.log(3)[-1]["billing"] == reply.headers["x-dot-bridge-billing"] == "none"
 
 
 def test_closing_codex_explains_running_work(tmp_path, capsys):
@@ -201,3 +202,12 @@ def test_closing_codex_explains_running_work(tmp_path, capsys):
     assert result["shares"] == [{"codex": "all", "max": 0, "until": None}]
     assert "New Codex conversations are closed" in result["message"]
     assert "Running turns can finish" in result["message"]
+
+
+def test_local_codex_cap_reports_no_payer(reserve):
+    reply = reserve.ask("new")
+    assert reply.status_code == 429 and not reserve.turns
+    row = reserve.h.log(1)[-1]
+    assert row["error_code"] == "gateway_share_limit"
+    assert row["billing"] == "none"
+    assert reply.headers["x-dot-bridge-billing"] == "none"
