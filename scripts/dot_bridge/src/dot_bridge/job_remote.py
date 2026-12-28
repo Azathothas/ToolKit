@@ -365,12 +365,35 @@ def keep(job, meta, ready, lock):
     write_end(job, end)
 
 
-def reserve_request(root, request):
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def migrate_requests(root):
+    """Before pruning older runs, retain the request IDs from versions without receipts."""
+    directory = root / ".requests"
+    complete = directory / ".migrated"
+    if not complete.exists():
+        directory.mkdir(mode=0o700, exist_ok=True)
+        for record in root.glob("*/job.json"):
+            request = load(record).get("request_id")
+            if isinstance(request, str) and re.fullmatch("[0-9a-f]{32}", request):
+                (directory / request).touch(mode=0o600)
+        sync_directory(directory)
+        complete.touch(mode=0o600)
+        sync_directory(directory)
+        sync_directory(root)
+    return directory
+
+
+def reserve_request(directory, request):
     """Keep a receipt after job history expires. The caller holds the start lock."""
     if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
         raise Refused("invalid_request_id", "Use a start request ID of 32 lowercase hexadecimal digits.")
-    directory = root / ".requests"
-    directory.mkdir(mode=0o700, exist_ok=True)
     try:
         (directory / request).touch(mode=0o600, exist_ok=False)
     except FileExistsError:
@@ -378,13 +401,7 @@ def reserve_request(root, request):
             "request_used",
             f"Start request {request} was already received. Inspect the retained runs with dot_bridge compute job list --json.",
         ) from None
-    # Persist both directory entries before the command can execute.
-    for path in (directory, root):
-        fd = os.open(path, os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    sync_directory(directory)
 
 
 def start(spec):
@@ -410,8 +427,9 @@ def start(spec):
                 "invalid_name",
                 "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, underscores or hyphens.",
             )
+        requests = migrate_requests(root)
         if "request_id" in spec:
-            reserve_request(root, spec["request_id"])
+            reserve_request(requests, spec["request_id"])
         job = root / name
         if job.exists():
             before = state(job)

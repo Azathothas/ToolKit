@@ -1218,3 +1218,33 @@ def test_callers_can_repeat_their_own_start_request_id(lease):
     lease.job("start", "dev", "--request-id", request, "--json", "--", "make")
     compute_job.tool(lease.manager, "dev", "start", argv=["make"], request_id=request)
     assert [spec["request_id"] for _, spec in lease.asked] == [request, request]
+
+
+@LINUX
+def test_replay_of_a_pre_receipt_start_survives_pruning(machine):
+    from dot_bridge.job_remote import boot
+
+    path = machine.folder("build")
+    path.mkdir(parents=True)
+    request = "f" * 32
+    record = dict(
+        name="build",
+        id="12345678",
+        started=1,
+        boot=boot(),
+        argv=["true"],
+        dir=str(machine.home),
+        keeper=0,
+        keeper_birth=None,
+        pid=0,
+        pid_birth=None,
+        request_id=request,
+    )
+    (path / "job.json").write_text(json.dumps(record))
+    (path / "end.json").write_text(json.dumps(dict(ended=2, exit_code=0)))
+    machine.change = [("KEPT_JOBS = 50", "KEPT_JOBS = 1")]
+    for name in ("second", "third"):
+        machine.sh("true", name=name)
+        machine.ended(name)
+    assert not path.exists()
+    assert machine("start", argv=["true"], request_id=request)["code"] == "request_used"
