@@ -122,3 +122,18 @@ def test_credential_link_inside_saved_workspace(machine, tracked):
     assert any(item["path"] == str(data) and item["reason"] == "credential" and item["partial"] for item in skipped)
     assert all(data.read_bytes() not in obj.read_bytes() for obj in (machine.dest / "objects").iterdir())
     assert machine.save("--include-credentials")[0] == 0
+
+
+def test_user_files_with_names_similar_to_git_state(machine, tmp_path):
+    app = bare_clone(machine, tmp_path)
+    paths = ["info/sparse-checkout", "info/refs", "lfs/tmp/report", "objects/info/commit-graphs/notes", "COMMIT_NOTES"]
+    for name in paths:
+        path = app / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("only copy of " + name)
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    after = tmp_path / "after"
+    after.mkdir()
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    assert [(after / "workspace/app" / n).read_bytes() for n in paths] == [(app / n).read_bytes() for n in paths]

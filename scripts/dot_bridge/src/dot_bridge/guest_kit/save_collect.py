@@ -33,10 +33,10 @@ BROUGHT = (
 )
 # The place and the name of what Git makes in a repository without a work folder: made_by_git().
 GIT_FORM = re.compile(
-    r"(([A-Z]+_)*HEAD|AUTO_MERGE|(MERGE|SQUASH|COMMIT|TAG|BISECT)_[A-Z]+|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
+    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
     r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
-    r"|info/(packs|(http-)?alternates|commit-graph(s/.+)?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/(refs|sparse-checkout)"
-    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/(objects|tmp|cache|incomplete))/.+)(\.lock)?"
+    r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
+    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects)/.+)(\.lock)?"
 )
 GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
 CHANGED = "changed while it was read"
@@ -291,6 +291,12 @@ def made_by_git(scan, path):
                 return stream.read(len(expected) + 1) == expected
         if name.endswith(".sample") or not GIT_FORM.fullmatch(name):
             return False
+        if name == "info/refs":
+            with path.open("rb") as stream:
+                return all(
+                    re.fullmatch(rb"[0-9a-f]{40}([0-9a-f]{24})?\trefs/[^\s]+\n", line)
+                    for line in iter(lambda: stream.readline(4096), b"")
+                )
         if parts[0] not in ("refs", "logs") and not name.endswith("HEAD"):
             return True
         with path.open("rb") as stream:
