@@ -64,7 +64,7 @@ def _date(match):
 
 
 def retry_hint(structured, text, observed=None):
-    """The time that the service named. A date that is over at `observed` tells nothing about the end."""
+    """The time that the service named. A date that was over before `observed` tells nothing about the end."""
     if structured not in (
         WORKER,
         "DOT_WORKER_LIMIT",
@@ -76,7 +76,13 @@ def retry_hint(structured, text, observed=None):
         return None
     match = _CLOCK.search(text)
     try:
-        if not match or _date(match) and observed is not None and _retry_at(match[0], observed) <= observed:
+        if not match:
+            return None
+        if (
+            _date(match)
+            and observed is not None
+            and _minutes_back(_retry_at(match[0], observed), observed) > NOW_MINUTES
+        ):
             return None
     except ValueError:
         return None
@@ -85,6 +91,14 @@ def retry_hint(structured, text, observed=None):
 
 # A zone-less service clock is never trusted to block for longer than this without a real re-probe.
 MAX_LOCAL_BLOCK_SECONDS = 3600
+# A clock without seconds names a minute that has already begun, and the clock of this PC can be some minutes
+# wrong. A clock of the present minute, or of these minutes before it, means now and not tomorrow.
+NOW_MINUTES = 5
+NOW_RETRY_SECONDS = 45
+
+
+def _minutes_back(target, observed):
+    return int(observed // 60 - target // 60)
 
 
 def _retry_at(hint, observed):
@@ -98,12 +112,21 @@ def _retry_at(hint, observed):
         return day.replace(hour=hour, minute=minute).timestamp()
     seen = datetime.fromtimestamp(observed, UTC)
     target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return (target if target > seen else target + timedelta(days=1)).timestamp()
+    back = _minutes_back(target.timestamp(), observed)
+    if back > NOW_MINUTES:
+        target += timedelta(days=1)
+    elif back <= NOW_MINUTES - 1440:  # Shortly after midnight, 11:58 PM belongs to the day before.
+        target -= timedelta(days=1)
+    return target.timestamp()
 
 
-def _recheck_at(target, observed):
-    """Block locally until the service clock or one hour after the observation, whichever is earlier."""
-    return min(target, observed + MAX_LOCAL_BLOCK_SECONDS)
+def _recheck_at(target, observed, since=None):
+    """Block locally until the service clock or one hour after the start of the wait, whichever is earlier.
+
+    A clock that is over at the refusal asks for a short pause."""
+    if target <= observed:
+        return observed + NOW_RETRY_SECONDS
+    return min(target, (observed if since is None else since) + MAX_LOCAL_BLOCK_SECONDS)
 
 
 def attach_retry(error, structured, message, *, source="ListTurns"):
@@ -120,7 +143,7 @@ def attach_retry(error, structured, message, *, source="ListTurns"):
 
 def _retry_fields(hint, observed, now, source="ListTurns", *, since=None):
     target = _retry_at(hint, observed)
-    recheck = _recheck_at(target, observed if since is None else since)
+    recheck = _recheck_at(target, observed, since)
     return dict(
         retry_after=_stamp(recheck),
         retry_after_source=source if recheck == target else "bridge recheck",
@@ -342,7 +365,7 @@ def _wait(row):
     """The start, step and end of the current wait. A refusal within the wait does not move it."""
     since, step = row.get("wait_since", row["at"]), row.get("wait_step", row["count"])
     if hint := retry_hint(WORKER, row.get("hint")):
-        return since, step, _recheck_at(_retry_at(hint, row["at"]), since)
+        return since, step, _recheck_at(_retry_at(hint, row["at"]), row["at"], since)
     return since, step, since + min(MAX_LOCAL_BLOCK_SECONDS, 600 * 2 ** min(3, step - 1))
 
 

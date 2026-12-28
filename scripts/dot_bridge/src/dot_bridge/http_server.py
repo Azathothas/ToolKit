@@ -285,6 +285,8 @@ def _quota_message(fields):
     if reset := fields.get("reset_at"):
         when = dt.datetime.fromisoformat(reset).astimezone(dt.UTC)
         clock = f"Service reset at {when:%Y-%m-%d %H:%M} UTC."
+        if (retry := fields.get("retry_after")) and dt.datetime.fromisoformat(retry) > when:
+            clock += f" That is now. Retry after {retry}."
     else:
         clock = "The service gave no reset time."
         if retry := fields.get("retry_after"):

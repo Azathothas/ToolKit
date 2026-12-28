@@ -101,3 +101,69 @@ def test_room_clock_keeps_release_behavior(tmp_path, delay):
         _backend(tmp_path, lambda _: response).read_messages_raw(ROOM, limit=1)
     assert caught.value.retry_after == delay
     assert limits.retry_fields(caught.value) == {}
+
+
+def refused_at(tmp_path, monkeypatch, day, clock_text):
+    """The evidence of an account after one refusal at this moment, and the clock of this PC."""
+    at = datetime.fromisoformat(day + "+00:00").timestamp()
+    clock = Mock(return_value=at)
+    monkeypatch.setattr(limits, "time", Mock(time=clock))
+    error = worker_error(tmp_path, "ListTurns", f"You've hit your limit. Try again at {clock_text}.", None)
+    limits.remember_worker(tmp_path, error, turn="refused")
+    return at, clock, error
+
+
+@pytest.mark.parametrize(
+    ("seen", "text", "reset"),
+    [
+        ("2026-12-28T02:25:04", "2:25 AM", "2026-12-28T02:25"),  # The measured case: 24 h were stored.
+        ("2026-12-28T02:25:00", "2:25 AM", "2026-12-28T02:25"),
+        ("2026-12-28T02:25:59", "02:25", "2026-12-28T02:25"),
+        ("2026-12-28T00:00:04", "12:00 AM", "2026-12-28T00:00"),
+        ("2026-12-28T00:01:04", "11:58 PM", "2026-12-27T23:58"),  # Over midnight.
+        ("2026-12-28T02:30:59", "2:25 AM", "2026-12-28T02:25"),  # The clock of this PC is five minutes fast.
+        ("2026-12-28T02:25:04", "Dec 28th, 2026 2:25 AM", "2026-12-28T02:25"),
+    ],
+)
+def test_a_clock_of_this_minute_means_now(tmp_path, monkeypatch, seen, text, reset):
+    at, clock, error = refused_at(tmp_path, monkeypatch, seen, text)
+    data = limits.health(tmp_path)
+    assert data["reset_at"] == reset + ":00+00:00"
+    due = datetime.fromisoformat(data["retry_after"]).timestamp()
+    assert 30 <= due - at <= 60 and 30 <= error.retry_after <= 60
+    assert limits.blocked(data)
+    clock.return_value = due
+    assert limits.health(tmp_path)["probe_due"] and not limits.blocked(limits.health(tmp_path))
+    limits.admit(tmp_path)  # Without force.
+
+
+@pytest.mark.parametrize(
+    ("seen", "text", "reset", "wait"),
+    [
+        ("2026-12-28T02:22:04", "2:25 AM", "2026-12-28T02:25", 176),  # The clock of this PC is three minutes slow.
+        ("2026-12-28T23:58:30", "12:01 AM", "2026-12-29T00:01", 150),
+        ("2026-12-28T02:31:00", "2:25 AM", "2026-12-29T02:25", 3600),  # Six minutes back is tomorrow.
+        ("2026-12-28T00:03:30", "11:57 PM", "2026-12-28T23:57", 3600),
+        ("2026-12-28T12:00:00", "3:00 AM", "2026-12-29T03:00", 3600),
+    ],
+)
+def test_another_clock_keeps_its_day_and_a_bounded_wait(tmp_path, monkeypatch, seen, text, reset, wait):
+    at, clock, error = refused_at(tmp_path, monkeypatch, seen, text)
+    data = limits.health(tmp_path)
+    assert data["reset_at"] == reset + ":00+00:00" and error.retry_after == wait
+    assert datetime.fromisoformat(data["retry_after"]).timestamp() == at + wait
+    # Never blocked for a day: a try without force is due within the hour.
+    clock.return_value = at + wait
+    limits.admit(tmp_path)
+
+
+def test_a_second_refusal_of_the_same_minute_waits_again_and_a_success_ends_it(tmp_path, monkeypatch):
+    at, clock, _ = refused_at(tmp_path, monkeypatch, "2026-12-28T02:25:04", "2:25 AM")
+    clock.return_value = at + 50
+    error = worker_error(tmp_path, "ListTurns", "Try again at 2:25 AM.", None)
+    limits.remember_worker(tmp_path, error, turn="second")
+    data = limits.health(tmp_path)
+    assert data["count"] == 2 and 30 <= error.retry_after <= 60 and limits.blocked(data)
+    clock.return_value = at + 100
+    limits.remember_success(tmp_path, limits.scope(tmp_path), turn="third")
+    assert limits.health(tmp_path)["state"] == "served"
