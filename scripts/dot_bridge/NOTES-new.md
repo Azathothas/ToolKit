@@ -52,6 +52,9 @@ A duration such as `--since 1d` reads retained events. If rotation removed part 
 
 ### Workers on your own Linux machine
 
+- For small text edits, pass `--light` to automatic placement. Four processors can take one heavy worker or three light workers before another machine is preferred.
+- For a finished LONG worker, run `dot_bridge machine send HOST review next.md --handover`. The new worker keeps the folder and receives the old answer path.
+
 - Start a lead with `dot_bridge machine run HOST review prompt.md --lead`. It can assign work to other group members.
 - Use `dot_bridge machine wait --timeout 30m` to collect worker outcomes. Exit 75 means the wait expired while work was outstanding.
 

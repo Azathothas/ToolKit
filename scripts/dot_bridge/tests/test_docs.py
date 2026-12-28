@@ -614,3 +614,8 @@ def test_release_notes_name_worker_and_daily_limits():
 def test_release_notes_explain_omitted_profiles():
     text = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "profile_errors" in text
+
+
+def test_release_notes_describe_worker_handover():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "--handover" in text and "--light" in text
