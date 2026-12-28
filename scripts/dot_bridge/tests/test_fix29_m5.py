@@ -224,6 +224,7 @@ def test_no_workspace_sharing_endpoints():
         r"\b\w*Service/\w*shar(?:e|ing)|\b\w*Shar(?:e|ing)\w*Service/"
     )
 
+    certificates = "/usr/local/share/ca-certificates/"
     anchors = {
         "/usr/local/share/ca-certificates/compute-proxy.crt",
         "/usr/local/share/ca-certificates/environment-proxy-ca.crt",
@@ -240,6 +241,18 @@ def test_no_workspace_sharing_endpoints():
             and isinstance(node.args[0], ast.Constant)
             and node.args[0].value in anchors
         }
+        # The pattern of a save for the certificates of a guest. Only its beginning is known as local, not the rest.
+        local_paths |= {
+            node.args[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func) == "re.compile"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and node.args[0].value.startswith(certificates)
+            and not forbidden.search(node.args[0].value.removeprefix(certificates))
+        }
         return [
             node.lineno
             for node in ast.walk(tree)
@@ -252,6 +265,16 @@ def test_no_workspace_sharing_endpoints():
     for anchor in anchors:
         assert not endpoint_violations(ast.parse(f"Path({anchor!r})"))
         assert endpoint_violations(ast.parse(f"request({anchor!r})"))
+    assert not endpoint_violations(ast.parse(f"re.compile({certificates + '(a|b).crt'!r})"))
+    for text in (
+        f"request({certificates + 'x.crt'!r})",
+        f"re.compile({certificates + 'x/share/create'!r})",
+        "re.compile('/usr/local/share/create')",
+        "re.compile('https://service.invalid/share/ca-certificates/x')",
+        "re.compile('/share/create')",
+        "Path('/conversation/share')",
+    ):
+        assert endpoint_violations(ast.parse(text)), text
     for path in package.rglob("*.py"):
         violations = endpoint_violations(ast.parse(path.read_text(encoding="utf-8")))
         assert not violations, (path, violations)
