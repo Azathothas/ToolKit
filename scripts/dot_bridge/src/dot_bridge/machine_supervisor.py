@@ -629,7 +629,8 @@ class Supervisor:
             if read_json(path).get("code") == PolicyRefusal.code:
                 return
             if code is None:
-                notes.pop(path, None)
+                if notes.pop(path, None) or path.exists():
+                    self.tell(name, turn, None)
                 path.unlink(missing_ok=True)
                 return
             notes[path] = True
@@ -646,8 +647,27 @@ class Supervisor:
             if message:
                 row["message"] = message
             atomic_write_text(path, json.dumps(row), private=True)
+            self.tell(name, turn, row)
         except OSError as exc:
             log.warning("outcome reason=%s", type(exc).__name__)
+
+    def tell(self, name, turn, refusal):
+        """Put the typed refusal beside the turn on its machine, where a lead on another machine reads it.
+
+        Nobody waits for the answer. The record of this PC stays the one that counts here.
+        """
+        if not (link := self.links.get(name)):
+            return
+        if refusal and refusal["code"] == "dot_worker_limit":
+            from . import dot_limits
+
+            try:
+                seen = dot_limits.health(self.home)
+                refusal = dict(refusal, reset_at=seen.get("reset_at"), retry_at=seen.get("retry_after"))
+            except (BridgeError, OSError, ValueError) as exc:
+                log.info("limit reason=%s", type(exc).__name__)
+        with contextlib.suppress(OSError, RuntimeError, KeyError):  # The machine was removed, or its link just ended.
+            link.ask(dict(op="note", dir=self.machines[name]["dir"], turn=turn, refusal=refusal))
 
     def sweep(self):
         """Notes of an earlier supervisor that nobody read."""

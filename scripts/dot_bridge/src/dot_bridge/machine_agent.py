@@ -124,7 +124,19 @@ def private(path):
 
 
 def root_of(request):
-    return private(Path(os.path.expanduser(request["dir"])).absolute())
+    root = private(Path(os.path.expanduser(request["dir"])).absolute())
+    disk_of(root)
+    return root
+
+
+def disk_of(root):
+    """The random id of this folder, made at its first use. Another id later means that the disk is a new one."""
+    path = root / "disk"
+    if not path.exists():
+        with contextlib.suppress(OSError), locked(root, "disk.lock"):
+            if not path.exists():
+                write(path, os.urandom(16).hex())
+    return tail(path, 32)
 
 
 @contextlib.contextmanager
@@ -577,11 +589,13 @@ def closing_state(path, state):
     """What became of an open turn whose runner is gone."""
     if not state:
         return dict(state="dropped")
+    # A runner of an earlier version wrote no boot id. Then only its client can tell the boot.
+    boot = state.get("boot") or (state.get("child") or {}).get("boot")
     # A full disk can stop the runner from writing the end of a turn. The client's own events still tell it.
     end = conclusion(path)
     if end:
         return {**state, **end, "state": "finished", "exit_code": 0 if end["terminal"] == "completed" else 1}
-    return dict(state, state="interrupted")
+    return dict(state, state="interrupted", restarted=bool(boot and boot != boot_id()))
 
 
 def conclusion(path):
@@ -600,14 +614,14 @@ def outcome(path, seq, name, running):
     state = read_json(path / "state.json")
     if state.get("state") not in FINAL:
         state = dict(state, state=state.get("state", "queued")) if running else closing_state(path, state)
-    keys = ("state", "started_at", "ended_at", "exit_code", "terminal", "error", "usage", "workdir")
+    keys = ("state", "started_at", "ended_at", "exit_code", "terminal", "error", "usage", "workdir", "restarted")
     return dict({key: state[key] for key in keys if key in state}, id=name, seq=seq)
 
 
 def view(folder, wanted, cursor=None, want_events=False, room=None):
     """One consistent look. Without the lock, a turn that starts meanwhile could seem to have no runner."""
     if not folder.is_dir():
-        return dict(id=folder.name, exists=False, turns=[])
+        return dict(id=folder.name, exists=False, turns=[], disk=disk_of(folder.parent.parent))
     with locked(folder):
         # What the PC hears must stay true: nothing of a cut turn goes on, and a dropped one cannot start late.
         with contextlib.suppress(OSError, Refusal):
@@ -624,7 +638,7 @@ def snapshot(folder, wanted, cursor=None, want_events=False, room=None):
     """
     room = [ANSWER_CAP, EVENTS_ROOM] if room is None else room
     running = runs(folder)
-    result = dict(id=folder.name, exists=True, turns=[], files=str(folder))
+    result = dict(id=folder.name, exists=True, turns=[], files=str(folder), disk=disk_of(folder.parent.parent))
     rows = [(outcome(path, seq, name, running), path) for seq, name, path in turns_of(folder)]
     for turn, path in rows:
         if turn["id"] not in wanted:
@@ -710,6 +724,19 @@ def op_lookup(request):
             private(folder / "fenced")
             (folder / "fenced" / request["turn"]).touch(mode=0o600)
     return dict(found=found, worker=view(folder, {request["turn"], *request.get("open", ())}))
+
+
+def op_note(request):
+    """The typed refusal of the gateway for a turn, from the PC. Here a lead on another machine can read it too."""
+    root, turn = root_of(request), request["turn"]
+    if not re.fullmatch("[0-9a-f]{32}", turn):
+        raise Refusal("validation_error", "Invalid turn id.")
+    path = next((root / "workers").glob(f"*/turns/[0-9]*-{turn}"), None)
+    if path and request.get("refusal"):
+        write(path / "refusal.json", json.dumps(request["refusal"]))
+    elif path:
+        (path / "refusal.json").unlink(missing_ok=True)
+    return dict(noted=bool(path))
 
 
 def op_start(request):
@@ -896,7 +923,7 @@ class Runner:
                     (self.folder / "runner.json").unlink(missing_ok=True)
                     os.close(self.owner)
                     return
-                state = dict(state="running", started_at=time.time())
+                state = dict(state="running", started_at=time.time(), boot=boot_id())
                 write(path / "state.json", json.dumps(state))
             try:
                 self.execute(path, turn, state)
@@ -1184,6 +1211,7 @@ OPS = {
     "check": op_check,
     "install": op_install,
     "lookup": op_lookup,
+    "note": op_note,
     "poll": op_poll,
     "prepare": op_prepare,
     "start": op_start,

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 
 from filelock import FileLock
 
-from . import agent_spec, dot_limits, machines
+from . import agent_spec, dot_limits, machine_rules, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text
@@ -489,13 +489,17 @@ class MachineWorkers:
                 known = {turn["id"]: turn for turn in seen["turns"]}
                 row.update(observed_at=time.time(), files=seen.get("files", row.get("files")))
                 row["last_line"] = self._last_line(seen) or row.get("last_line")
+                # A folder that is gone tells of another disk only against the disk that this worker began on.
+                new_disk = bool(row.get("disk") and seen.get("disk") and row["disk"] != seen["disk"])
+                if seen["exists"]:
+                    row["disk"] = seen.get("disk")
                 if workdir:
                     row["workdir"] = workdir
                 for turn in _active(row):
                     now = known.get(turn["id"])
                     if now is None:
                         if turn["id"] in asked:
-                            self._finish(turn, "failed", "worker_lost", self._text("lost", row))
+                            self._stop(row, turn, dict(state="lost", new_disk=new_disk))
                         continue
                     if now["later"]:
                         continue  # It ended, but its answer did not fit into this reply. The next look brings it.
@@ -520,18 +524,18 @@ class MachineWorkers:
             text = None
         return redact_text(text or seen.get("last_log") or "")[:300]
 
-    @staticmethod
-    def _text(kind, row):
-        go_on = f"Its files are in {row['workdir']} on {row['machine']}. Continue with worker_send."
-        return {
-            "lost": f"The files of this worker are gone from {row['machine']}. The machine was probably replaced "
-            "or registered anew. Call worker_close, then worker_spawn.",
-            "interrupted": "The machine restarted or something killed the job before it finished. " + go_on,
-            "cancelled": "The turn was stopped on request. " + go_on,
-            "dropped": "The machine restarted or the worker was stopped before this message started. Nothing ran for "
-            "it. Send it again with worker_send.",
-            "turn_timeout": "The turn reached its timeout_s and was stopped. " + go_on,
-        }[kind]
+    def _stop(self, row, turn, now, refusal=None):
+        """Give a turn its end, with the typed reason and one sentence for it."""
+        status, code, reason, text = machine_rules.stop(
+            now,
+            go_on="worker_send",
+            new="Call worker_close, then worker_spawn.",
+            place=f"{row['workdir']} on {row['machine']}",
+            refusal=refusal,
+            known=agent_spec.ERROR_CODES.keys() | set(machine_rules.TOO_LARGE),
+        )
+        turn["reason"] = reason
+        self._finish(turn, status, code, redact_text(text) if text else None, now.get("ended_at"))
 
     @staticmethod
     def _finish(turn, status, code, error, ended=None):
@@ -542,8 +546,6 @@ class MachineWorkers:
         if answer:
             atomic_write_text(self._answer_path(turn), answer, private=True)
         turn.update(usage=now.get("usage"), exit_code=now.get("exit_code"), answer_bytes=now.get("answer_bytes", 0))
-        ended = now.get("ended_at")
-        state = now["state"]
         note = self._note(row, turn)
         seen = read_json(note)
         if seen.get("code") != "cyber_policy":
@@ -551,45 +553,20 @@ class MachineWorkers:
             try:
                 markers.check(key)
             except BridgeError as exc:
-                self._finish(turn, "failed", exc.code, str(exc), ended)
+                self._finish(turn, "failed", exc.code, str(exc), now.get("ended_at"))
                 return
-        if seen.get("code") == "cyber_policy":
-            self._finish(
-                turn, "failed", "cyber_policy", seen.get("message") or agent_spec.error_text("cyber_policy"), ended
-            )
-            return
-        if state == "interrupted":
-            self._finish(turn, "interrupted", "interrupted", self._text("interrupted", row), ended)
-        elif state == "stopped":
-            self._finish(turn, "cancelled", "cancelled", self._text("cancelled", row), ended)
-        elif state == "timed_out":
-            self._finish(turn, "failed", "turn_timeout", self._text("turn_timeout", row), ended)
-        elif state == "dropped":
-            self._finish(turn, "cancelled", "not_submitted", self._text("dropped", row), ended)
-        elif now.get("terminal") == "completed" and now.get("exit_code") == 0:
-            self._finish(turn, "completed", None, None, ended)
-        else:
-            self._finish(turn, "failed", *self._cause(row, turn, now, seen), ended)
-        self._note(row, turn).unlink(missing_ok=True)
+        if seen.get("code") == dot_limits.WORKER:
+            health = dot_limits.health(self.home)
+            retry = health.get("retry_after") or seen.get("retry_after")
+            seen = dict(seen, reset_at=health.get("reset_at"), retry_at=retry)
+        self._stop(row, turn, now, seen)
+        if turn["error_code"] == dot_limits.WORKER:
+            turn["retry_at"] = seen["retry_at"]
+        if turn["error_code"] != "cyber_policy":
+            note.unlink(missing_ok=True)
 
     def _note(self, row, turn):
         return outcome_path(machines.folder(self.home), row["machine"], turn["id"])
-
-    def _cause(self, row, turn, now, seen):
-        """The code comes from the gateway's typed refusal of this turn, never from the words of an answer."""
-        code = seen.get("code")
-        if code == dot_limits.WORKER:
-            health = dot_limits.health(self.home)
-            retry = health.get("retry_after") or seen.get("retry_after")
-            turn["retry_at"] = retry
-            when = f"after {retry}" if retry else "later"
-            return code, f"The Dot limit of this account ended the turn. Continue {when} with worker_send."
-        said = now.get("error") or (now.get("log_tail") or "").strip().rsplit("\n", 1)[-1]
-        detail = f" The client said: {redact_text(said)[:500]}" if said else ""
-        if code in agent_spec.ERROR_CODES:
-            return code, f"The gateway refused a request of this turn ({code})." + detail
-        text = f"The client on {row['machine']} ended with exit code {now.get('exit_code')}."
-        return "worker_failed", f"{text}{detail} Its files are in {row['workdir']}. Continue with worker_send."
 
     def _resolve(self, rows):
         """Settle submissions whose sender is gone. The machine answers by the id of the turn."""
@@ -760,7 +737,7 @@ class MachineWorkers:
             if turn_start := now.get("started_at"):
                 out["elapsed_s"] = max(0, int(time.time() - turn_start))
         elif now.get("error_code"):
-            out.update(error_code=now["error_code"], error=now["error"])
+            out.update(error_code=now["error_code"], reason=now.get("reason"), error=now["error"])
         if unread:
             out["next_call"] = dict(tool="worker_result", arguments=dict(name=row["name"], turn=unread[0]))
         return out
@@ -799,7 +776,7 @@ class MachineWorkers:
         )
         if turn.get("started_at") and turn.get("ended_at"):
             page["duration_ms"] = int((turn["ended_at"] - turn["started_at"]) * 1000)
-        for key in ("exit_code", "submission", "retry_at"):
+        for key in ("exit_code", "submission", "retry_at", "reason"):
             if turn.get(key) is not None:
                 page[key] = turn[key]
         if turn.get("usage"):
@@ -809,7 +786,7 @@ class MachineWorkers:
         if turn.get("error_code") == "cyber_policy":
             page.update(outcome="refused", retry_safe=False, retryable=False)
         elif turn.get("error"):
-            lost = turn["error_code"] == "worker_lost"
+            lost = turn["error_code"] == "worker_lost" or turn.get("reason") == "too_large"
             page["suggested_action"] = (
                 "Call worker_close, then worker_spawn." if lost else "Continue the same conversation with worker_send."
             )

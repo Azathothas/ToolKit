@@ -292,6 +292,7 @@ def _turn(value):
     out["log_tail"] = words(value.get("log_tail"), 1500, lines=True)
     out["answer"] = answer_text(value.get("answer"))
     out["answer_bytes"] = max(len(out["answer"].encode()), whole(value.get("answer_bytes")) or 0)
+    out["restarted"] = value.get("restarted") is True
     if folder := words(value.get("workdir"), 1000):
         out["workdir"] = folder
     if isinstance(value.get("usage"), dict):
@@ -312,6 +313,8 @@ def _worker(value, worker):
     )
     if folder := words(value.get("files"), 1000):
         out["files"] = folder
+    if isinstance(disk := value.get("disk"), str) and _HEX.fullmatch(disk):
+        out["disk"] = disk
     if value.get("events") is not None:
         news = _dict(value["events"])
         offset = whole(news.get("offset"))
