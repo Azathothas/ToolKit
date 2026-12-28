@@ -817,10 +817,10 @@ def test_stopped_containers_are_counted(machine, tmp_path):
 
 def test_the_search_for_repositories_runs_without_its_module(tmp_path):
     """The look of `compute down` is a program of its own. It can take the same rule as a text."""
-    from dot_bridge.guest_kit import save_collect
+    from dot_bridge.guest_kit import save_rules
 
     program = {}
-    exec(save_collect.search_source(), program)
+    exec(save_rules.search_source(), program)
     make_again(tmp_path / "app", ".venv/lib/x.py")
     (tmp_path / "app/build").mkdir()
     for name, inside in ((".venv", True), (".venv/lib", True), ("build", False)):
@@ -905,7 +905,7 @@ def test_a_long_inventory_comes_with_the_answer(machine, monkeypatch):
 
 def test_no_place_is_left_out_without_a_word(machine):
     """The rule over all: a file of the user is in the save, or the receipt names it or the folder that holds it."""
-    from dot_bridge.guest_kit import save_collect as rules
+    from dot_bridge.guest_kit import save_rules as rules
 
     home, work, shm = machine.home, machine.work, machine.shm
     srv, root, tmp = (Path(place) for place in machine.places)

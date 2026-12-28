@@ -555,12 +555,21 @@ def test_a_shorter_text_is_the_same_program(pc):
     assert compute_save.tight("    not a program (") == "    not a program ("
 
 
+def test_the_two_texts_make_one_program(pc):
+    """The rules stand before what uses them, and neither asks for a file that is not on the machine."""
+    import ast
+
+    program = ast.parse(compute_save.collector())
+    assert not [node for node in ast.walk(program) if isinstance(node, ast.ImportFrom) and node.level]
+    names = [node.name for node in program.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
+    assert names.index("verdict") < names.index("survey") < names.index("Collection") < names.index("prepare")
+    assert len(names) == len(set(names))
+
+
 def test_the_program_of_the_save_has_room(pc):
-    assert "def search_source(" not in compute_save.program_of(compute_save.save_collect)
+    assert "def search_source(" not in compute_save.collector()
     look = compute_save.questions_of_the_look()
     compile(look, "look", "exec")
     assert "os.scandir" not in look and "def check(" in look and "while queue:" in look
-    packed = compute_checkpoint.packed_command(
-        ["python3", "-IB", "-c", compute_save.program_of(compute_save.save_collect) + repr(look)], True
-    )
+    packed = compute_checkpoint.packed_command(["python3", "-IB", "-c", compute_save.collector() + repr(look)], True)
     assert len(packed[3]) < 23_500  # The arguments and the options of ssh come on top.

@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 
 from .fileio import retry_sharing_violation
-from .guest_kit.save_collect import safe_setting
+from .guest_kit.save_rules import safe_setting
 
 
 START = """#!/bin/sh

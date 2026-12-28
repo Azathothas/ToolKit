@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from dot_bridge.compute_unsaved import LOOK, LOOK_S
-from dot_bridge.guest_kit import save_collect
+from dot_bridge.compute_save import collector
 
 
 def record(root):
@@ -55,7 +55,7 @@ def record(root):
         if include:
             (home / ".env").write_bytes(b"fixture private bytes")
         stage = root / choice
-        program = Path(save_collect.__file__).read_text(encoding="utf-8")
+        program = collector()
         program += f"\nprepare(Path({str(stage)!r}), {LOOK!r}, {include!r})"
         result = subprocess.run(
             [sys.executable, "-IB", "-c", program, "[]", str(LOOK_S), "fixture", str(work), str(shm)],

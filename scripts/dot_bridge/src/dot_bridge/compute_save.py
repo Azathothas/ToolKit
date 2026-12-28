@@ -22,7 +22,7 @@ from filelock import FileLock, Timeout
 from httpx import TransportError
 
 from .owner_only import shared
-from .guest_kit import save_collect
+from .guest_kit import save_collect, save_rules
 from .save_restore import by_folder, prepare_restore, sync_directory
 from .compute_checkpoint import _export_route, check_machine, read_part, run_in_target
 from .compute_draft import check_row, operation, require
@@ -269,6 +269,8 @@ def program_of(module):
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.FunctionDef) and node.name == "search_source":
             drop.update(range(node.lineno, node.end_lineno + 1))  # Only this PC asks for a text.
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            drop.update(range(node.lineno, node.end_lineno + 1))  # The other text stands before this one: collector().
         elif isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
             if len(node.body) > 1:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
@@ -282,6 +284,11 @@ def program_of(module):
             if number not in drop and (number in keep or not line.lstrip().startswith("#"))
         )
     )
+
+
+def collector():
+    """The program that collects on the lease: the rules first, then what uses them."""
+    return program_of(save_rules) + "\n" + program_of(save_collect)
 
 
 def tight(text):
@@ -314,7 +321,7 @@ def beside(held, why, manifest):
     rows += [dict(path=f"job {name}", reason="it runs", partial=False) for name, runs in held.get("jobs", []) if runs]
     roots = [*manifest["roots"], *manifest.get("temporary", []), *(item["path"] for item in manifest["skipped"])]
     rows += [
-        dict(path=path, reason=save_collect.OUTSIDE, partial=True, files=1, bytes=size)
+        dict(path=path, reason=save_rules.OUTSIDE, partial=True, files=1, bytes=size)
         for path, size in held["files"]
         if not any(path == root or path.startswith(root + "/") for root in roots)
     ]
@@ -590,7 +597,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             ours = dict(
                 certificate=row["compute"].get("guest_ca_sha256"), link=hashlib.sha256(LINK_PROGRAM).hexdigest()
             )
-            program = program_of(save_collect) + "\nOURS.update(" + repr(ours) + ")"
+            program = collector() + "\nOURS.update(" + repr(ours) + ")"
             program += (
                 "\nprepare(Path("
                 + repr(remote)
@@ -720,7 +727,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         timeout_ms=5000,
                     )
         excluded, more = by_folder(manifest), {}
-        if again := [row for row in excluded if row["reason"] == save_collect.AGAIN and row.get("bytes")]:
+        if again := [row for row in excluded if row["reason"] == save_rules.AGAIN and row.get("bytes")]:
             again.sort(key=lambda row: -row["bytes"])
             texts = [f"{size_text(row['bytes'])} in {printable(row['path'])}" for row in again[:3]]
             others = f", and {len(again) - 3} more in the receipt" if len(again) > 3 else ""

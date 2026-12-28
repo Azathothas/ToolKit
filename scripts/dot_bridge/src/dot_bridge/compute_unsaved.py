@@ -17,7 +17,7 @@ from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, ot
 from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
-from .guest_kit.save_collect import search_source
+from .guest_kit.save_rules import search_source
 
 LOOK_S = 30  # The program stops looking after this time and says what it did not reach.
 ANSWER_S = LOOK_S + 15

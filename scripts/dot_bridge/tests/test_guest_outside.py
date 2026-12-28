@@ -19,7 +19,7 @@ from test_compute_save import begin_lease
 from test_compute_save import machine as machine
 from test_lease_locks import live  # noqa: F401
 
-from dot_bridge.guest_kit import save_collect, trust
+from dot_bridge.guest_kit import save_rules, trust
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="runs the programs of the machine")
 STEP = Path(__file__).with_name("fixtures") / "podos-vm-seed-authorities.sh"
@@ -143,5 +143,5 @@ def test_a_certificate_that_changes_during_the_save_keeps_the_machine(machine, g
 
 
 def test_the_places_of_the_test_are_those_of_the_save():
-    assert {"/srv", "/opt", "/root", "/usr/local", "/var/www"} <= set(save_collect.PLACES)
+    assert {"/srv", "/opt", "/root", "/usr/local", "/var/www"} <= set(save_rules.PLACES)
     assert os.access(STEP, os.R_OK)

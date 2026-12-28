@@ -1,0 +1,456 @@
+# SPDX-License-Identifier: 0BSD
+"""What a save takes from a lease, what it names and what it leaves out: the rules of save_collect.
+
+A program for the lease has the text of this file before that of save_collect."""
+
+import functools
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import time
+
+# Exact paths that the bridge or the platform keeps for this one machine. Some hold its keys, and they change all the time.
+RUNTIME = (".dtn", ".dtn-k", ".dtn-tailbridge", ".local/state/browser", ".codex/auth.json", ".codex/tmp")
+RUNTIME += (".local/state/dot-bridge-cloud-worker", ".local/share/dot-bridge-cloud-worker")
+RUNTIME_WORK = (".dot-bridge-lease", ".dot-bridge-setup.json", ".dot-bridge-setup", "compute-guest-in")
+# The installation of a machine puts files here. What nobody changed since came with the machine. Elsewhere, and in doubt,
+# a file is the user's.
+BROUGHT = (
+    *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki", ".codex"),
+    *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
+)
+# The place and the name of what Git makes in a repository without a work folder: made_by_git().
+GIT_FORM = re.compile(
+    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
+    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
+    r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
+    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects)/.+)(\.lock)?"
+)
+GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
+CHANGED = "changed while it was read"
+SAVE, NAME, IGNORE = "save", "name", "ignore"
+BROUGHT_BY = "came with the machine"
+# Package caches. The other folders that a tool makes again from saved files: remade().
+AGAIN = "can be made again"
+CACHES = (".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", "go/pkg", ".cargo/registry", ".cargo/git")
+PYTHON_PROJECT = ("requirements*.txt", "requirements*.in", "pyproject.toml", "uv.lock", "Pipfile", "Pipfile.lock")
+# Beside the home and /workspace: where a user with sudo puts data. /etc, /usr and the packages of the system are not here.
+PLACES = ("/srv", "/opt", "/mnt", "/media", "/root", "/home", "/usr/local", "/var/www", "/var/tmp", "/tmp")
+# What is new in a folder named tmp and belongs to the login user is saved, after everything else.
+PLACES += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis", "/var/lib/mongodb")
+SYSTEM = (
+    "bin boot dev etc home lib lib32 lib64 libx32 lost+found media mnt opt proc root run sbin snap srv sys tmp usr var"
+)
+OUTSIDE = "outside the saved folders"
+SETUP = re.compile(r"/opt/dot-bridge-cloud-worker/.*|/root/\.ssh/authorized_keys")
+# These are ours only with the content that the setup of this guest gave them. The PC knows it (OURS).
+CERTIFICATE = re.compile(r"/usr/local/share/ca-certificates/(compute-proxy|podos-vm-seed-([0-9A-F]{32}))\.crt")
+LINK = "/usr/local/lib/dot-bridge-link"
+OURS = {"certificate": None, "link": None}
+TREE = ""  # A test puts the places of a guest below a folder of its own.
+TEMPORARY = re.compile(
+    r"\.?dot-bridge-(save|kit|cw)[-.]\w+(\.check)?|\.dtn-id-helper|codex-(browser-use|daemon-\d+|environment-executor\.log)"
+    r"|codex-bwrap-synthetic-mount-targets-\d+|caas-prefix-transfer-server\.log|\.dotnet|sites-preview-relay(\.lock)?"
+    r"|hsperfdata_\w+|node-compile-cache|snap-private-tmp|systemd-private-[0-9a-f]{32}-.*|\.(X11|ICE|XIM|font)-unix"
+    r"|pytest-of-\w+"
+)
+LEFT = "files of the platform and locks"
+DOCKER = "/var/run/docker.sock"
+CONTAINERS = ".local/share/containers/storage"
+ROOT_KEYS = ("sudo", "-n", "cat", "/root/.ssh/authorized_keys")
+CARGO_LOCKS = (".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache")
+JOBS = ".local/state/dot-bridge/jobs"
+SETTING = re.compile(
+    r"user\.(name|email)|init\.defaultbranch|fetch\.prune|pull\.(rebase|ff)|push\.(default|autosetupremote)"
+    r"|branch\..+\.(remote|merge|rebase)|remote\..+\.(url|pushurl|fetch|tagopt)",
+    re.I | re.S,
+)
+
+
+SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
+
+
+def secret_setting(key, value):
+    """If a Git setting can hold a password or a token."""
+    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic ", value, re.I):
+        return True
+    scheme, found, rest = value.partition("://")
+    login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
+    if found and scheme.lower() in ("http", "https"):
+        return bool(login) or "?" in rest  # A token can stand in place of the name.
+    return ":" in login
+
+
+def safe_setting(key, value):
+    """A Git setting that runs nothing and holds no password. The others are named, not saved."""
+    if not SETTING.fullmatch(key):
+        return False
+    if not key.lower().endswith((".url", ".pushurl", ".remote")):
+        return True
+    scheme, found, rest = value.partition("://")
+    if value.startswith("-") or "::" in value or re.search(r"[\x00-\x1f]", value):
+        return False
+    if not found:
+        return ":" not in value.rpartition("@")[0]  # user@host:path, or a folder
+    login = rest.split("/", 1)[0].rpartition("@")[0]
+    if scheme.lower() in ("http", "https"):
+        return not login and "?" not in rest  # A token can stand in place of the name.
+    return scheme.lower() in ("ssh", "git", "file") and ":" not in login
+
+
+def signature(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def parent_directory(path):
+    """Keep lookup under real directories even if a directory is replaced during the read."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open("/", flags)
+    try:
+        for part in path.parent.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def below(path, root, names):
+    """The first of these folders of `root` that is `path` or holds it."""
+    path = str(path)
+    for name in names:
+        top = str(root / name)
+        if path == top or path.startswith(top + "/"):
+            return Path(top)
+    return None
+
+
+def remade(path, home):
+    """AGAIN for a folder that a tool makes again from files that are saved. The file that says how has to be beside
+    it. A general name, or a folder that nothing describes, can hold the only copy of something."""
+    if not path.is_dir() or path.is_symlink():
+        return None
+    if (
+        path.name in ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
+        or (path.name == "node_modules" and (path.parent / "package.json").is_file())
+        or (
+            path.name in (".venv", "venv")
+            and (path / "pyvenv.cfg").is_file()
+            and any(True for name in PYTHON_PROJECT for _ in path.parent.glob(name))
+        )
+        or (path.name == "target" and (path.parent / "Cargo.toml").is_file())
+        or any(path == home / name for name in CACHES)
+    ):
+        return AGAIN
+    return None
+
+
+def inside_remade(path, roots, home, seen={}):  # noqa: B006 - a memory of this one program
+    """If the folder itself or one that holds it, up to its root, is made again by a tool."""
+    key = path, tuple(roots)  # A repository inside node_modules is asked for itself: its own root ends the search.
+    if key not in seen:
+        seen[key] = bool(remade(path, home)) or (
+            path not in roots and path != path.parent and inside_remade(path.parent, roots, home)
+        )
+    return seen[key]
+
+
+def searched(path, roots, home):
+    """If the walk looks into this folder only for repositories: a tool makes it again, or it lies in such a folder.
+
+    The one rule for every search of a machine. A program that runs without this module takes search_source()."""
+    return inside_remade(path, roots, home)
+
+
+def own_work(found):
+    """If a repository has something that no remote has: `found` is its row of the walk."""
+    return any(found.get(key) for key in ("problem", "uncommitted", "unpushed", "stashes"))
+
+
+def search_source():
+    """The text of `searched` and `own_work` with all that they need, to stand before a program for a machine."""
+    import ast
+
+    text = Path(__file__).read_text(encoding="utf-8")
+    names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
+    parts = ["from pathlib import Path"]
+    for node in ast.parse(text).body:
+        if getattr(node, "name", None) in names or (
+            isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names
+        ):
+            parts.append(ast.get_source_segment(text, node))
+    return "\n".join(parts) + "\n"
+
+
+def machine_start(scan):
+    """When the lease began, in ns by the machine's own clock: the oldest file that its first start left.
+
+    A later one, for example of a new key, would make work of the user look older than the lease. 0: not known."""
+    if not scan["since"]:
+        return 0
+    marks = []
+    leases = scan["home"] / ".local/state/dot-bridge-cloud-worker/leases"
+    hosts = list(leases.glob("*/host")) or [Path("/etc/ssh/ssh_host_ed25519_key")]
+    for path in [*hosts, *leases.glob("*/authorized_keys"), scan["work"] / ".dot-bridge-lease"]:
+        try:
+            marks.append(path.lstat().st_mtime_ns)
+        except OSError:
+            pass
+    return min(marks, default=0)
+
+
+def given_key(path):
+    """If this file of ~/.ssh is what the start of a guest made: it gives the same login keys to root and this account."""
+    if not path.stat().st_size:
+        return True
+    if path.name != "authorized_keys":
+        return False
+    try:
+        given = subprocess.run(ROOT_KEYS, stdin=subprocess.DEVNULL, capture_output=True).stdout.splitlines()
+        return all(line in given for line in path.read_bytes().splitlines() if line.strip())
+    except OSError:
+        return False  # Without sudo nobody can tell, so the file is named.
+
+
+def installed(name):
+    """If the setup of the bridge or the guest image made this file outside of the home, and nobody changed it."""
+    path = name.removeprefix(TREE)
+    if SETUP.fullmatch(path):
+        return True
+    found = CERTIFICATE.fullmatch(path)
+    if not found and path != LINK or os.path.islink(name):
+        return False
+    try:
+        with open(name, "rb") as stream:
+            data = stream.read(1 << 20)
+        if not found:
+            return hashlib.sha256(data).hexdigest() == OURS["link"]
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(data.decode("ascii"))).hexdigest()
+    except (OSError, ValueError):
+        return False
+    return digest == OURS["certificate"] and found[2] in (None, digest[-32:].upper())
+
+
+def fresh_repository(folder):
+    """{place: content} of what this version of Git puts into each new repository and never changes again."""
+    made = folder / "fresh"
+    subprocess.run(["git", "init", "-q", "--bare", str(made)], stdin=subprocess.DEVNULL, capture_output=True)
+    names = [path for path in made.rglob("*") if path.is_file() and path.name not in ("HEAD", "config")]
+    found = {path.relative_to(made).as_posix(): path.read_bytes() for path in names}
+    shutil.rmtree(made, ignore_errors=True)
+    return found
+
+
+@functools.lru_cache(None)
+def store_of(folder):
+    """If this folder below `worktrees` or `modules` is what Git keeps there for a worktree or a submodule."""
+    if (folder / "gitdir").is_file() and (folder / "commondir").is_file():
+        return True
+    try:
+        parts = all((folder / name).exists() for name in ("HEAD", "objects", "refs"))
+        return parts and "worktree = " in (folder / "config").read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def made_by_git(scan, path):
+    """If Git made this file for a repository without a work folder: by its place, its name, its kind and, where people
+    use such names too, its content. All else that lies there is the user's, for example app/logs/run.txt."""
+    base = next((top for top in path.parents if top in scan["bares"]), None)
+    if not base:
+        return False
+    parts = path.relative_to(base).parts
+    while parts[0] in ("worktrees", "modules"):
+        depth = next((n for n in range(2, len(parts)) if store_of(base.joinpath(*parts[:n]))), 0)
+        if not depth:
+            return False
+        base, parts = base.joinpath(*parts[:depth]), parts[depth:]
+    name = "/".join(parts)
+    if scan["fresh"] is None:
+        scan["fresh"] = fresh_repository(scan["stage"])
+    try:
+        if path.is_symlink() or not path.is_file():
+            return parts[0] == "hooks" and len(parts) == 2 and path.is_symlink()  # Kept with the other hooks.
+        if name in scan["fresh"]:
+            expected = scan["fresh"][name]
+            with path.open("rb") as stream:
+                return stream.read(len(expected) + 1) == expected
+        if name.endswith(".sample") or not GIT_FORM.fullmatch(name):
+            return False
+        if name == "info/refs":
+            with path.open("rb") as stream:
+                return all(
+                    re.fullmatch(rb"[0-9a-f]{40}([0-9a-f]{24})?\trefs/[^\s]+\n", line)
+                    for line in iter(lambda: stream.readline(4096), b"")
+                )
+        if parts[0] not in ("refs", "logs") and not name.endswith("HEAD"):
+            return True
+        with path.open("rb") as stream:
+            line = stream.read(100)
+        return not line or bool(GIT_LINE.match(line))
+    except OSError:
+        return False
+
+
+def job_files():
+    """What the running jobs of this lease have open for writing: that they write on is no reason to keep the machine."""
+    found = set()
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"DOT_BRIDGE_JOB=" in (process / "environ").read_bytes():
+                for item in (process / "fd").iterdir():
+                    flags = re.search(r"flags:\s*(\d+)", (process / "fdinfo" / item.name).read_text())
+                    if flags and int(flags[1], 8) & os.O_ACCMODE:
+                        found.add(os.readlink(item))
+        except OSError:
+            continue
+    return sorted(name for name in found if name.startswith("/"))
+
+
+def beside_roots(scan):
+    """(places that are only named, folders for temporary files, which are saved)."""
+    places = json.loads(sys.argv[6]) if len(sys.argv) > 6 else [] if len(sys.argv) > 4 else None
+    if places is None:
+        known = {*SYSTEM.split(), scan["work"].name}
+        places = [*PLACES, *(str(top) for top in Path("/").iterdir() if top.is_dir() and top.name not in known)]
+    places = [Path(place) for place in places if not os.path.islink(place)]
+    return [p for p in places if p.name != "tmp"], [p for p in places if p.name == "tmp"]
+
+
+def stopped(home):
+    """How many containers wait. Their files end with the machine, and only their user knows if that matters."""
+    rows = []
+    for tool, there in (("docker", os.path.exists(DOCKER)), ("podman", (home / CONTAINERS).is_dir())):
+        if there and shutil.which(tool):
+            argv = [tool, "ps", "-aq", "--filter", "status=exited", "--filter", "status=created"]
+            try:
+                done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if count := len(done.stdout.split()) if done.returncode == 0 else 0:
+                rows.append(dict(path=f"{count} stopped {tool} containers", reason="never saved", partial=False))
+    return rows
+
+
+def newer(scan, places, since, *tests):
+    """The command that finds files of these places which changed after a moment."""
+    # find takes the name as a pattern: data* would hide data-of-last-week.
+    names = [re.sub(r"([*?\[\]\\])", r"\\\1", str(top)) for top in (*scan["roots"], *scan["extra"])]
+    pruned = [part for name in names for part in ("-path", name, "-prune", "-o")]
+    when = f"@{since // 10**9}.{since % 10**9:09d}"
+    return [*scan["sudo"], "find", *map(str, places), *pruned, "!", "-type", "d", "-newerct", when, *tests]
+
+
+def outside(scan, places, start, until):
+    """Rows for files that a user made beside the saved folders since the start of the lease. They are never saved."""
+    root = scan["sudo"]
+    rows, last = {}, min(until, time.monotonic() + 30)
+    for place in map(str, places):
+        if not os.path.isdir(place):
+            continue
+        argv = [*newer(scan, [place], start), "-printf", "%s %p\\0"]
+        try:
+            left = max(1, last - time.monotonic())
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=left)
+        except (OSError, subprocess.TimeoutExpired):
+            rows[place, "could not be read"] = [True, []]
+            continue
+        if done.returncode and root:  # Without sudo the user has nothing in a folder that he cannot read.
+            rows[place, "could not be read"] = [True, []]
+        for entry in filter(None, done.stdout.split(b"\0")):
+            size, _, name = os.fsdecode(entry).partition(" ")
+            first = name[len(place) :].lstrip("/").split("/")[0]
+            ours = installed(name)
+            row = rows.setdefault((place + "/" + first, "platform state" if ours else OUTSIDE), [False, []])
+            row[0] = row[0] or not ours and int(size) > 0
+            row[1].append((name, int(size)))
+    out = []
+    for (path, reason), (partial, files) in rows.items():
+        if 0 < len(files) <= 10:  # A few files are named, more are summed by their folder.
+            out += [
+                dict(path=name, reason=reason, partial=partial and size > 0, files=1, bytes=size)
+                for name, size in files
+            ]
+        else:
+            total = sum(size for _, size in files)
+            out.append(dict(path=path, reason=reason, partial=partial, files=len(files), bytes=total))
+    return out
+
+
+def inside(path, places):
+    return next((place for place in places if path == place or place in path.parents), None)
+
+
+def secret_path(scan, path):
+    """If a part of a path has the name of a credential, below the folder that the save begins with."""
+    if inside(path, scan["closed"]):
+        return True  # The link that led here has the name of a credential.
+    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"]))
+    # What a link leads to is judged by its whole path: nobody chose a folder there as one to be saved.
+    parts = path.relative_to(root).parts if root else path.parts
+    if root == scan["home"] / JOBS:
+        parts = parts[1:]  # The name of a job says nothing about its files.
+    text = "/" + "/".join(parts).lower()
+    known = ("/.docker/config.json", "/.config/gh/hosts.yml", "/.claude.json")
+    if not scan["credentials"] and (text.endswith(known) or "/gcloud/" in text or "/.azure/" in text):
+        return True
+    return any(scan["secret"](part) for part in parts)
+
+
+def runtime(scan, path):
+    """(the exact path that holds it, why) for state of the bridge or the platform."""
+    home, work, shm = scan["home"], scan["work"], scan["shm"]
+    if top := below(path, home, RUNTIME) or below(path, work, RUNTIME_WORK):
+        return top, "platform state"
+    if path.parent == shm and re.fullmatch(r"libpod_(rootless_)?lock(_\d+)?", path.name):
+        return path, "platform state"
+    desktop = shm / "codex-orbit-desktop"
+    if (path == desktop or desktop in path.parents) and desktop.is_dir():
+        return desktop, "platform state"
+    if (temp := inside(path, scan["temporary"])) and path != temp:
+        if TEMPORARY.fullmatch(path.relative_to(temp).parts[0]):
+            return temp / path.relative_to(temp).parts[0], LEFT
+    return None
+
+
+def verdict(scan, path, info, repo=False):
+    """The one rule for every path of the machine: (SAVE, NAME or IGNORE, the reason, the path that the receipt names).
+
+    What is new or changed is the user's and is saved. NAME needs a decision: the machine stays. IGNORE needs none, and
+    each reason of it is here. `repo`: Git told about this file, so only its name and its kind count."""
+    home, mode = scan["home"], info.st_mode if info else 0
+    if not repo and (found := runtime(scan, path)):
+        return IGNORE, found[1], found[0]
+    if output := inside(path, scan["declared"]):
+        return IGNORE, "declared output", output
+    if stat.S_ISDIR(mode):
+        return (IGNORE, AGAIN, path) if remade(path, home) else (SAVE, None, path)
+    if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
+        return IGNORE, "special file", path  # It has no content.
+    if info and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode):
+        return NAME, "special file", path
+    if info and not repo:
+        temp = inside(path, scan["temporary"])
+        if info.st_ctime_ns <= scan["start"] and (
+            top := temp or below(path, home, BROUGHT) or inside(path, scan["extra"])
+        ):
+            return IGNORE, BROUGHT_BY, top
+        if top := below(path, home, CARGO_LOCKS):
+            return IGNORE, AGAIN, top
+        if temp and not info.st_size and path.suffix in (".lock", ".lck", ".pid"):
+            return IGNORE, LEFT, temp
+        if temp and info.st_uid != os.getuid():
+            return NAME if info.st_size else IGNORE, OUTSIDE, path
+        if path.parent == home / ".ssh" and stat.S_ISREG(mode) and given_key(path):
+            return IGNORE, "platform state", path
+    return (NAME, "credential", path) if secret_path(scan, path) else (SAVE, None, path)
