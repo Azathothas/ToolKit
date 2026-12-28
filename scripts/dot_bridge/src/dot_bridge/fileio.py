@@ -93,6 +93,9 @@ def read_shared_bytes(path: Path) -> bytes:
         with open(open_shared(path), "rb") as stream:
             return stream.read()
 
+    if sys.platform != "win32":
+        return read()
+
     end = time.monotonic() + REPLACED_S
     replaced = True
     while True:

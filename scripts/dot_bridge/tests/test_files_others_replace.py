@@ -222,3 +222,19 @@ def test_a_program_that_never_lets_go_is_not_a_broken_list(tmp_path, monkeypatch
         assert refused.value.code == "invalid_registry"
     finally:
         subprocess.run(["icacls", str(path), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Only Windows has a replacement gap")
+def test_missing_file_is_opened_once(tmp_path, monkeypatch):
+    attempts = []
+    original = fileio.open_shared
+
+    def observed(path):
+        attempts.append(path)
+        return original(path)
+
+    path = tmp_path / "absent"
+    monkeypatch.setattr(fileio, "open_shared", observed)
+    with pytest.raises(FileNotFoundError):
+        fileio.read_shared(path)
+    assert attempts == [path]
