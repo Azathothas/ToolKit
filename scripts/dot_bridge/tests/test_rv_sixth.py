@@ -245,7 +245,6 @@ def test_a_pushed_project_with_many_commits(machine, end, commits):
     assert ended, rows
 
 
-@pytest.mark.xfail(strict=True, reason="known fault X8")
 @pytest.mark.parametrize("where", ["venv", "tmp"])
 def test_a_note_in_the_folder_of_git_of_a_clean_clone(machine, end, where):
     """The clone is left out as "can be made again". Nothing makes this note again."""

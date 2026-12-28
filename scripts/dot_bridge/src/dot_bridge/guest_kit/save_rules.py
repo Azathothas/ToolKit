@@ -376,6 +376,19 @@ def made_by_git(scan, path, base=None):
         return False
 
 
+def private_file(scan, store):
+    """If the user keeps anything in the folder of Git of a clone that would else be left out."""
+    for folder, names, files in os.walk(store):
+        place = Path(folder)
+        if place.parent.name == "objects" and re.fullmatch("[0-9a-f]{2}", place.name):
+            continue
+        for name in [*files, *(name for name in names if (place / name).is_symlink())]:
+            hook = place == store / "hooks" and not name.endswith(".sample")
+            if hook or not made_by_git(scan, place / name, store):
+                return True
+    return False
+
+
 def job_files():
     """What the running jobs of this lease have open for writing: that they write on is no reason to keep the machine."""
     found = set()

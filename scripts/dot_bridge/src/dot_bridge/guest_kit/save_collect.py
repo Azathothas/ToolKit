@@ -37,6 +37,7 @@ from .save_rules import (
     NAME,
     newer,
     outside,
+    private_file,
     own_work,
     parent_directory,
     safe_setting,
@@ -251,6 +252,9 @@ def survey(scan, until):
     def own(found, path):
         """If a repository in a folder that is left out has anything that its tool or its remote cannot give again."""
         if found.get("problem"):
+            return True
+        store = path / ".git"
+        if (store.is_dir() or not store.exists()) and private_file(scan, store if store.exists() else path):
             return True
         cargo = inside(path, (home / ".cargo/git",))
         if cargo and not found["stashes"] and set(found["files"]) <= {".cargo-ok"} and found["uncommitted"] < 2:
