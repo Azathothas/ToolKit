@@ -2660,8 +2660,9 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
 
-On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses 16 connections, and fewer
-for little data or on a machine with one or two processors. The other ways use one stream. `--streams` sets a value from 1 to 16.
+On other machines use Linux paths. A path without a leading slash starts in the home folder. The relay uses up to 16 connections by default, depending on data size, file count and available processors.
+Other routes default to one stream. Use `--streams` to request 1 to 16.
+The `--via pc` route caps an explicit request at 2 streams.
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.

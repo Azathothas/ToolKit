@@ -51,3 +51,11 @@ def test_saved_source_error_recovery():
     for code in ("saved_source_changed", "saved_source_unverified", "saved_discard_unconfirmed"):
         assert f"`{code}`" in reference.COMPUTE
     assert "dot_bridge compute status LEASE" in reference.COMPUTE.split("`saved_discard_unconfirmed`", 1)[1][:180]
+
+
+def test_copy_stream_defaults():
+    from dot_bridge.compute_copy import PC_STREAMS
+    from dot_bridge.relay_copy import MOST
+
+    assert f"up to {MOST} connections by default" in reference.COMPUTE
+    assert f"caps an explicit request at {PC_STREAMS} streams" in reference.COMPUTE
