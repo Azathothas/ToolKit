@@ -1136,12 +1136,90 @@ def test_every_refusal_row_has_a_reason_and_a_version(h):
     assert secret not in h.log_path.read_text(encoding="utf8")
 
 
-def test_later_error_is_context_for_an_answered_call(h):
-    headers = IDENTITY["header"]
-    body, _ = pause(h, headers)
-    first = body["input"][-1]
-    body["input"].append(dict(first, is_error=True))
-    result = h.post(PATH, body, headers)
-    assert completed(result)["status"] == "completed", result.text
-    assert len(h.asb.responses) == 1
-    assert "tool error" in flat(h.asb.responses[0][2])
+class Client:
+    """One tool conversation over one of the three protocols."""
+
+    def __init__(self, h, wire):
+        self.h, self.wire = h, wire
+        self.path = {"responses": PATH, "chat": "/v1/chat/completions", "messages": "/v1/messages"}[wire]
+        schema = {"type": "object"}
+        function = {"name": "run", "parameters": schema}
+        self.tool = {
+            "responses": {"type": "function", **function},
+            "chat": {"type": "function", "function": function},
+            "messages": {"name": "run", "input_schema": schema},
+        }[wire]
+        self.history = [{"role": "user", "content": "start"}]
+
+    def send(self, *results):
+        added = [{"role": "user", "content": list(results)}] if results and self.wire == "messages" else list(results)
+        body = {"model": "gpt-6.3-astra", "tools": [self.tool]}
+        body["input" if self.wire == "responses" else "messages"] = [*self.history, *added]
+        if self.wire == "messages":
+            body["max_tokens"] = 100
+        headers = {"session-id": "s", "anthropic-version": "2023-06-01", "x-claude-code-session-id": "s"}
+        reply = self.h.post(self.path, body, headers)
+        if reply.status_code == 200:
+            self.history += added
+        return reply
+
+    def call(self, reply):
+        """Take the reply into the history and return the ID of its tool call."""
+        assert reply.status_code == 200, reply.text
+        data = reply.json()
+        if self.wire == "responses":
+            self.history += data["output"]
+            return data["output"][-1]["call_id"]
+        if self.wire == "chat":
+            message = data["choices"][0]["message"]
+            self.history.append(message)
+            return message["tool_calls"][-1]["id"]
+        self.history.append({"role": "assistant", "content": data["content"]})
+        return data["content"][-1]["id"]
+
+    def result(self, cid, text, is_error=False):
+        return {
+            "responses": {"type": "function_call_output", "call_id": cid, "output": text},
+            "chat": {"role": "tool", "tool_call_id": cid, "content": text},
+            "messages": {"type": "tool_result", "tool_use_id": cid, "content": text},
+        }[self.wire] | {"is_error": is_error}
+
+
+def two_calls(h, wire):
+    request = lambda t, u, rid: tool_req(t, u, rid, "run", {})  # noqa: E731
+    h.asb.script = lambda t, u, _: [request(t, u, "cell")]
+    h.asb.on_tool = lambda t, u, rid, *_: [request(t, u, "wait")] if rid == "cell" else [done(t, u)]
+    client = Client(h, wire)
+    return client, client.call(client.send())
+
+
+@pytest.mark.parametrize("wire", ["responses", "chat", "messages"])
+def test_later_error_is_context_for_an_answered_call(h, wire):
+    """A background command answers at once. It fails minutes later, while another call waits."""
+    client, cell = two_calls(h, wire)
+    wait = client.call(client.send(client.result(cell, "started")))
+    reply = client.send(client.result(wait, "waited"), client.result(cell, "command failed", True))
+    assert reply.status_code == 200, reply.text
+    assert [(rid, ok) for rid, ok, _ in h.asb.responses] == [("cell", True), ("wait", True)]
+    text = flat(h.asb.responses[-1][2])
+    assert text.startswith("waited") and "tool error" in text and "command failed" in text
+    assert len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("wire", ["responses", "chat", "messages"])
+def test_success_and_error_for_an_open_call_are_refused(h, wire):
+    """Nobody knows which of the two is the answer. Nothing goes out, and the call still waits."""
+    client, cell = two_calls(h, wire)
+    ok, error, other = (client.result(cell, *a) for a in (("same",), ("same", True), ("other", True)))
+    pairs = [(ok, error), (error, ok), (ok, other), (other, ok)]
+    for pair in pairs:
+        reply = client.send(*pair)
+        assert reply.status_code == 400 and "both a success and an error" in reply.text, reply.text
+        assert not h.asb.responses
+    end = time.monotonic() + 5
+    while (log := h.log_path.read_text(encoding="utf8")).count("contradictory_tool_result") < len(pairs):
+        assert time.monotonic() < end, log
+        time.sleep(0.02)
+    client.call(client.send(ok))
+    assert [(rid, good, flat(text)) for rid, good, text in h.asb.responses] == [("cell", True, "same")]
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
