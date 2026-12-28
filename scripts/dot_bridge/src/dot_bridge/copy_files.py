@@ -672,6 +672,16 @@ def receive_at(channels, root, name, rows, event):
     # Two requests under way on each channel fill the time that an answer needs. One channel asks for a whole window.
     depth = 1 if len(channels) == 1 else 2
     share = max(2, WINDOW // len(channels))
+    left = sum(-(-rows[index][1] // PIECE) for index in large)
+
+    def order(file):
+        """The next pieces of a file. Towards the end the orders get small, so that no slow channel is left alone with a
+        large one while the others have nothing to do."""
+        nonlocal left
+        most = share if len(channels) == 1 else max(1, min(share, left // (3 * len(channels))))
+        offsets = list(itertools.islice(file.offsets, most))
+        left -= len(offsets)
+        return offsets
 
     def take():
         nonlocal current
@@ -679,13 +689,13 @@ def receive_at(channels, root, name, rows, event):
             if batches:
                 indexes = batches.popleft()
             else:
-                offsets = list(itertools.islice(current.offsets, share)) if current else []
+                offsets = order(current) if current else []
                 if not offsets:
                     if not large:
                         return None
                     current = File(large.popleft())
                     unpublished.append(current)
-                    offsets = list(itertools.islice(current.offsets, share))
+                    offsets = order(current)
                     if not offsets:
                         return Verification(current)
                 file, indexes = current, None

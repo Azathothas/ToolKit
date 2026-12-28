@@ -344,6 +344,41 @@ def test_four_copies_at_once(hub):
     assert hub.clean()
 
 
+def test_no_slow_connection_is_left_alone_with_a_large_order(tmp_path):
+    """Nine connections need 5 ms for a piece and one needs 50 ms. The slow one must not hold the end of the copy."""
+    from queue import Queue
+
+    source, target = fill(tmp_path / "source", 120 * PIECE), tmp_path / "target"
+    rows = copy_files.inventory(source)
+    sums, orders = copy_files.Sums([size for _, size, _ in rows]), []
+
+    class Channel:
+        def __init__(self, delay):
+            self.delay, self.asked, self.answers = delay, Queue(), Queue()
+            threading.Thread(target=self.work, daemon=True).start()
+
+        def work(self):
+            end = SimpleNamespace(recv=self.asked.get, send=self.answer)
+            copy_files.serve(end, source, rows, sums)
+
+        def answer(self, data):
+            time.sleep(self.delay)
+            self.answers.put(bytes(data))
+
+        def send(self, data):
+            orders.append((self.delay, len(data) // copy_files.REQUEST.size))
+            self.asked.put(bytes(data))
+
+        def recv(self):
+            return self.answers.get(timeout=20)
+
+    channels = [Channel(0.05 if number == 9 else 0.005) for number in range(10)]
+    copy_files.receive(channels, target, {"name": "source", "entries": [([], 120 * PIECE)]}, lambda event: None)
+    assert target.read_bytes() == source.read_bytes()
+    sizes = [size for _, size in orders if size]
+    assert max(sizes) == 3 and set(sizes[-20:]) == {1}
+
+
 def test_both_ends_compare_one_checksum_of_the_whole_copy(tmp_path):
     fill(tmp_path / "file", 100)
     rows = copy_files.inventory(tmp_path / "file")
