@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
+import psutil
 import pytest
 from ports import free_port
 
@@ -316,6 +317,17 @@ def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
             assert found() != first
             time.sleep(1)  # The old process has ended by now.
             first = found()
+        # A worker in the middle of a request keeps the old process beside the new one, for hours if necessary.
+        slow = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        slow.putrequest("POST", "/mcp")
+        for name, value in {"Authorization": "Bearer synthetic-bearer", "Content-Length": "100"}.items():
+            slow.putheader(name, value)
+        slow.endheaders(b"{")
+        time.sleep(0.5)
+        request_restart(tmp_path, port)
+        time.sleep(1)
+        assert foreground_gateway(root)["pid"] != first and psutil.pid_exists(first)
+        slow.close()
     finally:
         proc.terminate()
         proc.wait(timeout=15)

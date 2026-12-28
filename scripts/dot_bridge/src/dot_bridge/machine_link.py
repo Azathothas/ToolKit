@@ -232,8 +232,10 @@ def _listens(row):
             return False
         # After a graceful restart Windows still names the process that opened the socket. That one has ended, or it
         # finishes its last requests beside this server. Every use of the row also proves the token of the gateway.
+        # Both have the supervisor of the gateway above them, behind the start program of their Python environment.
+        family = {parent.pid for parent in server.parents()[:2]}
         for found in on_port(psutil.net_connections(kind="tcp4")):
-            if not psutil.pid_exists(found.pid) or psutil.Process(found.pid).ppid() == server.ppid():
+            if not psutil.pid_exists(found.pid) or family & {p.pid for p in psutil.Process(found.pid).parents()[:2]}:
                 return True
     except (KeyError, ValueError, OSError, psutil.Error):
         pass

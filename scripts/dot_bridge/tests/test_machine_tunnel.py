@@ -793,3 +793,25 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
     finally:
         with contextlib.suppress(OSError, NameError):
             os.kill(pid, 9)
+
+
+@linux
+def test_a_home_without_a_sign_in_starts_no_gateway_of_its_own(place, monkeypatch):
+    """The home of a pool. While its gateway was away for a moment, another one answered every worker with HTTP 401."""
+    import asyncio
+
+    from dot_bridge import gateway
+
+    root = place.home / ".dot_bridge"
+    for path in (place.home / "auth.json", root / "managed.json"):
+        path.unlink()
+    monkeypatch.setattr(gateway, "manage", lambda *a, **k: pytest.fail("started another gateway"))
+    with pytest.raises(BridgeError) as refused:
+        machines.require_gateway(place.home)
+    assert refused.value.code == "gateway_busy" and "dot_bridge serve" in str(refused.value)
+
+    async def spawn(*args, **kwargs):
+        pytest.fail("started another gateway")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    asyncio.run(machine_supervisor.Gateway(place.home).start(None))

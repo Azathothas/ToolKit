@@ -510,6 +510,13 @@ def require_gateway(home):
         require_dot_settings(row)
         require_dot_settings(row.get("settings") or {})
         return {**settings, **(row.get("settings") or {}), "port": row["port"]}
+    if not (home / "auth.json").is_file():
+        # The home of a pool. A gateway that started here by itself would answer every worker with a sign-in error.
+        raise BridgeError(
+            "The gateway of this profile does not run, and the profile has no sign-in to start one of its own. "
+            "Start dot_bridge serve again for it.",
+            code="gateway_busy",
+        )
     return manage(home, "start", machine_start=True)["settings"]
 
 

@@ -228,6 +228,8 @@ class Gateway:
             await asyncio.sleep(1)
 
     async def start(self, seen):
+        if not (self.home / "auth.json").is_file():
+            return  # The home of a pool. Only its operator can start that gateway, and the request waits for it.
         async with self.lock:
             if await asyncio.to_thread(self.record) != seen:
                 return  # Another request has already started it.
