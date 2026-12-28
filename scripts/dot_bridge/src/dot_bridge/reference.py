@@ -3055,9 +3055,16 @@ began. A tool that you install or change there is saved or named. Sockets and th
 partial either. Credential-like files do.
 
 Folders that a tool makes again from saved files are never saved, not even with changes that you made in them by hand:
-`node_modules`, `.venv` and `venv` with a `pyvenv.cfg`, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`,
-`.ruff_cache`, `.mypy_cache`, `~/.cache` and the caches of npm, Cargo and Go. The receipt names each with its size, and they do not
-make a save partial. Other files that Git ignores, and folders such as `build`, `dist`, `out` and `bin`, are saved like your own work.
+`node_modules` beside a `package.json`, `.venv` and `venv` with a `pyvenv.cfg` beside a `pyproject.toml`, `uv.lock`, `Pipfile` or
+requirements file, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `~/.cache` and the
+caches of npm, Cargo and Go. The receipt names each with its size, and they do not make a save partial. A Git repository inside
+them is saved if it has a commit, stash or file that no remote has. Other files that Git ignores, and folders such as `build`,
+`dist`, `out` and `bin`, are saved like your own work.
+
+A save takes /workspace, the home directory and /dev/shm. It names what it finds elsewhere and does not take it: volumes and
+running containers, and new files in `/srv`, `/opt`, `/mnt`, `/media`, `/root`, `/usr/local`, `/var/www`, `/tmp`, the usual database
+directories and directories of your own below `/`. Unless they are empty, or temporary files of known tools, they make the
+save partial. Changes in `/etc`, installed system packages and stopped containers are not looked at.
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
 /workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, and in each of
