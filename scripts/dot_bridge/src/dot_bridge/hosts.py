@@ -12,6 +12,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from .fileio import read_shared, read_shared_bytes
 from .agent_spec import SKILL_PATH as SKILL
 from .distribution import CHECKOUT
 from .errors import ValidationError
@@ -109,7 +110,7 @@ def _config(path):
         return result
 
     try:
-        doc = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+        doc = json.loads(read_shared(path, encoding="utf-8-sig"), object_pairs_hook=unique)
         if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
             raise ValueError
         return doc
@@ -126,7 +127,7 @@ def _record_path(path):
 def _read_install_record(path):
     record_path = _record_path(path)
     try:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record = json.loads(read_shared(record_path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -144,7 +145,7 @@ def _read_install_record(path):
 
 def _load_original(backup):
     try:
-        return backup.read_bytes(), _config(backup)
+        return read_shared_bytes(backup), _config(backup)
     except (ValidationError, OSError):
         return None
 
@@ -153,7 +154,7 @@ def _finish_uninstall(path, record, legacy_original):
     """Return the document to its pre-install shape once the bridge entry is gone."""
     if not path.is_file():
         return
-    raw = path.read_bytes()
+    raw = read_shared_bytes(path)
     doc = _config(path)
     if record is not None:
         created_servers = not record["mcp_servers_existed"]
@@ -324,7 +325,7 @@ def install_claude(
 
     def update():
         existed = path.is_file()
-        raw = path.read_bytes() if existed else b""
+        raw = read_shared_bytes(path) if existed else b""
         doc = _config(path)
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
@@ -438,7 +439,7 @@ def install_claude(
             from .fileio import atomic_write_text
 
             def check_original():
-                if path.is_file() != existed or (existed and path.read_bytes() != raw):
+                if path.is_file() != existed or (existed and read_shared_bytes(path) != raw):
                     raise ValidationError(f"Claude configuration changed during repair: {path}")
 
             atomic_write_text(

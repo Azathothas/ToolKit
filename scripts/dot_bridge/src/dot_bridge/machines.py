@@ -20,7 +20,7 @@ from filelock import FileLock, Timeout
 
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .machine_link import (
     BOOT,
     LINE_LIMIT,
@@ -160,7 +160,7 @@ def _read_list(home):
     if not path.exists():
         return dict(version=1, machines={})
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = json.loads(read_shared(path))
         rows = data["machines"]
         if not isinstance(rows, dict) or not all(isinstance(row, dict) for row in rows.values()):
             raise ValueError

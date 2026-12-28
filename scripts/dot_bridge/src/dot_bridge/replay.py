@@ -21,7 +21,7 @@ import httpx
 from filelock import FileLock, Timeout
 
 from .errors import BridgeError, PolicyRefusal
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 TTL = 3600
 PENDING_TTL = 24 * 3600
@@ -665,7 +665,7 @@ class Receipt:
         self.recovery = None
         self.safe = False
         try:
-            self.data = json.loads(path.read_text(encoding="utf8"))
+            self.data = json.loads(read_shared(path))
             if not isinstance(self.data, dict) or "state" not in self.data:
                 raise ValueError
         except FileNotFoundError:
@@ -1381,7 +1381,7 @@ def saved_thread(home, saved):
 
     try:
         registry = home / ".dot_bridge" / "workers" / "registry.json"
-        rows = _parse_registry(registry.read_text(encoding="utf8"))
+        rows = _parse_registry(read_shared(registry))
         threads = {
             row["thread_id"]
             for row in rows.values()

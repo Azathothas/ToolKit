@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .fileio import read_shared
+
 # exec() on the machine: python3 reads the program and its request from standard input. No quoting, nothing in `ps`.
 BOOT = "python3 -I -c 'import sys;b=sys.stdin.buffer;SOURCE=b.read(int(b.readline()));exec(SOURCE)'"
 MARK = b"DOT-BRIDGE-MACHINE "
@@ -183,7 +185,7 @@ def config_conflicts(row):
 
 def read_json(path):
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = json.loads(read_shared(path))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}

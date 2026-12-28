@@ -17,7 +17,7 @@ import psutil
 from filelock import FileLock
 
 from .errors import BridgeError, ValidationError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .release_layout import VERSIONS, install_root, newest_build, reader, selected
 
 # For the new process to start and get ready. The old one serves meanwhile, and one that fails ends at once, so only a
@@ -246,7 +246,7 @@ def supervise(args, home):
             request = root / ("restart-" + record["generation"])
             if request.is_file():
                 try:
-                    asked, _, drain = request.read_text().partition(" ")
+                    asked, _, drain = read_shared(request).partition(" ")
                     drain = float(drain) if drain else DRAIN_SECONDS
                     deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
                     replacement = active.replace(args, deadline)
@@ -287,7 +287,7 @@ def request_restart(home, port=None, drain=None):
         targets = []
         for marker in root.glob(f"restart-{port if port is not None else '*'}.json"):
             try:
-                record = json.loads(marker.read_text())
+                record = json.loads(read_shared(marker))
                 if psutil.Process(record["pid"]).create_time() == record["started"]:
                     targets.append((marker, record))
             except (psutil.Error, OSError, KeyError, ValueError):
@@ -302,7 +302,7 @@ def request_restart(home, port=None, drain=None):
         while time.monotonic() < end:
             try:
                 pending = request.exists()
-                updated = json.loads(marker.read_text())
+                updated = json.loads(read_shared(marker))
                 if updated["generation"] != record["generation"]:
                     if updated.get("previous_draining") is False:
                         raise BridgeError(

@@ -42,7 +42,7 @@ from .diagnostic_state import (
     revoked_sign_in,
 )
 from .errors import AuthError, BackendError, SignInRevoked
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .runtime_env import (
     CodexCandidate,
     clock_skew_report,
@@ -306,7 +306,7 @@ def load_auth_file(codex_home: Path) -> AuthCredentials:
         raise AuthError(f"No ChatGPT login in {auth_path}. Run `codex login` for this profile.")
     for wait in (UNREADABLE_WAIT_S, None):
         try:
-            raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+            raw = json.loads(read_shared(auth_path, encoding="utf-8-sig"))
             break
         except (OSError, ValueError) as exc:
             if wait is None:
@@ -826,7 +826,7 @@ class AuthManager:
 
     def _renewal_record(self) -> dict[str, Any]:
         try:
-            data = json.loads((self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME))
         except (OSError, ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}

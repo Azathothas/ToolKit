@@ -41,7 +41,7 @@ from . import (
     renewal,
 )
 from .compute_ask import DATA, END, SAY, TALK, frame, pack, read_frame, unpack
-from .fileio import atomic_write_bytes
+from .fileio import atomic_write_bytes, read_shared
 
 KEEP_S = 600
 LOOK_S = 5
@@ -68,7 +68,7 @@ def lock(home, name="lock"):
 
 def without(home):
     """The machines whose portal cannot do it, each with the boot in which that was seen."""
-    return json.loads(door(home).read_text(encoding="ascii"))["none"]
+    return json.loads(read_shared(door(home), encoding="ascii"))["none"]
 
 
 def wanted(home):
@@ -78,7 +78,7 @@ def wanted(home):
     if sys.platform == "darwin" or not compute_ask.private(str(home)):
         return False
     try:
-        settings = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+        settings = tomllib.loads(read_shared(home / "config.toml", encoding="utf-8-sig"))
         return settings.get("dot_bridge", {}).get("compute", {}).get("open_ahead", compute_ask.OPEN_AHEAD) is True
     except FileNotFoundError:
         return compute_ask.OPEN_AHEAD
@@ -457,7 +457,7 @@ def run(home, worker):
             helper.drop()
             # With another door this home is another one by now, and it has a helper of its own.
             with suppress(OSError):
-                if door(home).read_text(encoding="ascii") == ours:
+                if read_shared(door(home), encoding="ascii") == ours:
                     if helper.none:
                         publish(home, json.dumps({"none": helper.none}))
                     else:

@@ -25,6 +25,7 @@ from typing import Any
 
 from filelock import Timeout
 
+from .fileio import read_shared
 from . import __version__, dot_limits, lock_holder, wire
 from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
@@ -2682,7 +2683,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     prov_entry = None
     if config_toml.is_file():
         try:
-            parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
+            parsed = tomllib.loads(read_shared(config_toml, encoding="utf-8-sig"))
             entry = (parsed.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
             if isinstance(entry, dict):
                 mcp_status["configured"] = True

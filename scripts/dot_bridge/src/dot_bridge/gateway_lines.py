@@ -11,6 +11,8 @@ import json
 import re
 from pathlib import Path
 
+from .fileio import read_shared
+
 NAMES = ("dot_bridge", "dot-bridge")
 
 
@@ -162,7 +164,7 @@ def check(homes=()):
         for path in sorted((Path(home) / ".dot_bridge").glob("serve-*.json")):
             port = path.stem.removeprefix("serve-")
             try:
-                pid = json.loads(path.read_text(encoding="utf-8"))["pid"]
+                pid = json.loads(read_shared(path))["pid"]
             except (OSError, ValueError, KeyError, TypeError):
                 pid = None
             if not port.isdigit() or pid in seen or (pid is not None and pid not in hidden):

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .fileio import atomic_write_text as _atomic_write_text
+from .fileio import read_shared
 
 CACHE_VERSION = 1
 _KEYS = (
@@ -50,7 +51,7 @@ def store_preflight(codex_home: Path, snapshot: dict[str, Any], *, now: dt.datet
 def load_preflight(codex_home: Path) -> dict[str, Any] | None:
     """Return {"fetched_at", "preflight"} or None. An unreadable or foreign file reads as absent."""
     try:
-        payload = json.loads(cache_path(codex_home).read_text(encoding="utf-8"))
+        payload = json.loads(read_shared(cache_path(codex_home)))
     except (OSError, ValueError):
         return None
     if (

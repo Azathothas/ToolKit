@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .errors import BridgeError
 from .gateway import managed_owner
 from .profiles import ProfileContext
@@ -18,7 +19,7 @@ def unconfigured_gateway(profile: ProfileContext) -> str | None:
     owners = [p for p in profile.discovered if p.codex_home == home and not p.share_codex_home]
     if not owners or not path or not path.is_file() or not (home / ".dot_bridge" / "managed.json").is_file():
         return None
-    registry = json.loads(path.read_text(encoding="utf-8-sig")).get("profiles") or {}
+    registry = json.loads(read_shared(path, encoding="utf-8-sig")).get("profiles") or {}
     if not isinstance(registry, dict):
         return None
     if path != (Path.home() / ".cg_profiles.json").resolve() and not any(p.name in registry for p in owners):

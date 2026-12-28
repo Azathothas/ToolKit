@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .errors import ProfileIsolationError, ValidationError
 from .registry import process as bridge_env
 
@@ -135,7 +136,7 @@ def discover_profiles(
 
     if cfg_path.is_file():
         try:
-            raw_text = cfg_path.read_text(encoding="utf-8-sig")
+            raw_text = read_shared(cfg_path, encoding="utf-8-sig")
             data = json.loads(raw_text)
         except (OSError, ValueError) as exc:
             raise ValidationError(f"Failed to read cg_profile config {cfg_path}: {exc}") from exc
@@ -413,7 +414,7 @@ POOL_CONSENT = (
 
 def _pool_entries(path: Path, *, creating=False) -> list[dict[str, Any]]:
     try:
-        pools = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+        pools = json.loads(read_shared(path, encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
     except FileNotFoundError:
         if creating:
             return []

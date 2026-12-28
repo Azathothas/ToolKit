@@ -17,7 +17,7 @@ from pathlib import Path
 from . import __version__
 from .distribution import verify_tool
 from .errors import BridgeError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared, read_shared_bytes
 from .profiles import resolve_profile
 from .registry import process as bridge_env
 from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
@@ -153,7 +153,7 @@ def gateway_preview(home, row, tag, candidate):
 def busy_workers(home):
     root = home / ".dot_bridge"
     for path in (root / "agents").glob("*.json"):
-        row = json.loads(path.read_bytes())
+        row = json.loads(read_shared_bytes(path))
         if row.get("status") in ("queued", "running", "stopping"):
             owner = row.get("owner", "")
             if not re.fullmatch("[a-f0-9]{32}", owner) or lease_active(path.parent / (owner + ".owner")):
@@ -341,7 +341,7 @@ def recover(versions):
     journal = versions / "previous"
     pending = {}
     if journal.exists():
-        raw = journal.read_text()
+        raw = read_shared(journal)
         record = json.loads(raw) if raw.startswith("{") else {"selection": raw or None, "stops": {}}
         tag = record["selection"]
         point(versions, tag)

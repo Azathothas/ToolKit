@@ -48,7 +48,7 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .fileio import REPLACE_ATTEMPTS, _warn_not_private, atomic_write_bytes
+from .fileio import REPLACE_ATTEMPTS, _warn_not_private, atomic_write_bytes, read_shared
 from .registry import process as bridge_env
 from .room_protocol import RoomUploads
 from .ws import DotsWsClient, TurnTiming
@@ -206,7 +206,7 @@ class ProjectSessionRegistry:
             return result
 
         try:
-            data = json.loads(self.store_path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+            data = json.loads(read_shared(self.store_path, encoding="utf-8-sig"), object_pairs_hook=unique)
         except FileNotFoundError:
             return {"version": SESSIONS_SCHEMA_VERSION, "projects": {}}
         except (OSError, ValueError) as exc:

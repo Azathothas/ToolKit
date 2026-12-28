@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from .asb import MAX_MODEL_CONTEXT_WINDOW, known_efforts, register_catalog_limits
 from .credits import billing_of
 from .errors import BridgeError, PolicyRefusal, UpstreamForbidden, ValidationError
@@ -54,7 +55,7 @@ def cached_models(home: Path) -> list[dict[str, Any]]:
         if hit is not None and hit[0] == stamp:
             return list(hit[1])
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(read_shared(path, encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     raw = data.get("models") if isinstance(data, dict) else None
@@ -547,7 +548,7 @@ def read_home_config(home: Path) -> dict[str, Any]:
     import tomllib
 
     try:
-        return tomllib.loads((Path(home) / "config.toml").read_text(encoding="utf-8-sig"))
+        return tomllib.loads(read_shared((Path(home) / "config.toml"), encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
 
@@ -569,7 +570,7 @@ def write_local_catalog(home: Path, models: list[dict[str, Any]]) -> bool:
     path = local_catalog_path(home)
     text = catalog_document(models)
     try:
-        if path.read_text(encoding="utf-8") == text:
+        if read_shared(path) == text:
             return False
     except (OSError, UnicodeDecodeError):
         pass
@@ -580,7 +581,7 @@ def write_local_catalog(home: Path, models: list[dict[str, Any]]) -> bool:
 def read_local_catalog(path: Path) -> list[dict[str, Any]] | None:
     """The rows of a catalog file, or None when it is missing or not a catalog."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        data = json.loads(read_shared(Path(path), encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     rows = data.get("models") if isinstance(data, dict) else None

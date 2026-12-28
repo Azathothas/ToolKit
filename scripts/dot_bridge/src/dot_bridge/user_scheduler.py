@@ -18,6 +18,8 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from .fileio import read_shared_bytes
+
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 GATEWAY, LEASES = "gateway", "leases"
 # The check itself has no console on Windows. Its children would each open a window without this flag.
@@ -284,7 +286,7 @@ def check(home, launcher, kind=GATEWAY):
     kind = str(kind)
     name = user_id(home, kind)
     try:
-        spec = json.loads((state_dir(name) / "receipt.json").read_bytes())
+        spec = json.loads(read_shared_bytes(state_dir(name) / "receipt.json"))
     except FileNotFoundError:
         if kind != LEASES:
             return 0  # A queued invocation can outlive successful removal.
@@ -324,7 +326,7 @@ def check(home, launcher, kind=GATEWAY):
         if permanent:
             now = time.time()
             try:
-                previous = json.loads(failures.read_bytes())
+                previous = json.loads(read_shared_bytes(failures))
                 count, first = int(previous["count"]), float(previous["first"])
                 if not (count >= 1 and 0 < first <= now):
                     raise ValueError("invalid probe history")

@@ -13,6 +13,7 @@ import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
+from .fileio import read_shared_bytes
 from . import gateway, hosts
 from .agent_spec import DEFAULT_MODEL
 from .desktop import backend_state
@@ -405,7 +406,7 @@ def setup(home, args):
             raise ValidationError(
                 "Claude needs a regular settings file with an env object. Fix it and retry dot_bridge use claude."
             )
-        raw = path.read_bytes().decode("utf8") if path.exists() else None
+        raw = read_shared_bytes(path).decode("utf8") if path.exists() else None
         old = _recover(record, hosts._config(record) if record.exists() else None, raw, args.dry_run)
         if old is not None:
             before = _original(old)

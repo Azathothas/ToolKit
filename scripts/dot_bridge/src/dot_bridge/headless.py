@@ -24,7 +24,7 @@ from filelock import FileLock, Timeout
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .errors import AuthError, BridgeError, ValidationError
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .runtime_env import codex_child_env, find_codex_binary, terminate_process_tree
 
 _REMOTE = "https://codex-cloud-environments.chatgpt.com/api"
@@ -66,7 +66,7 @@ class Registration:
     @classmethod
     def load(cls, path: Path):
         try:
-            state = cls(**json.loads(path.read_text(encoding="utf-8")))
+            state = cls(**json.loads(read_shared(path)))
             UUID(state.installation)
             if (
                 not state.owner

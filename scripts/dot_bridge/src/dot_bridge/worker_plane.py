@@ -103,7 +103,7 @@ from .errors import (
     ValidationError,
     WorkspaceCreditsExhaustedError,
 )
-from .fileio import atomic_replace
+from .fileio import atomic_replace, read_shared
 from .fork_ledger import FINAL_STATES, ForkLedger, epoch_of, peek_made
 from .registry import process as bridge_env
 from .sessions import _atomic_write_json
@@ -680,7 +680,7 @@ def _registry_directory():
 
 
 def _known_registries(directory):
-    return {Path(path.read_text(encoding="utf8")) for path in directory.glob("*.root")}
+    return {Path(read_shared(path)) for path in directory.glob("*.root")}
 
 
 @contextmanager
@@ -752,10 +752,10 @@ class WorkerRegistry:
         """Callers hold `lock`. Preview mode reads the backup without restoring it."""
         try:
             try:
-                text = self.path.read_text(encoding="utf-8")
+                text = read_shared(self.path)
             except FileNotFoundError:
                 try:
-                    return _parse_registry(self.backup.read_text(encoding="utf-8"))
+                    return _parse_registry(read_shared(self.backup))
                 except FileNotFoundError:
                     return {}
                 except _CorruptRegistry as exc:
@@ -770,7 +770,7 @@ class WorkerRegistry:
 
     def _recover(self, reason: str, *, repair=True) -> dict[str, dict[str, Any]]:
         try:
-            rows = _parse_registry(self.backup.read_text(encoding="utf-8"))
+            rows = _parse_registry(read_shared(self.backup))
         except (OSError, _CorruptRegistry, BridgeError) as exc:
             raise BridgeError(
                 f"Worker registry is damaged ({reason}) and has no usable backup. Preserve it for recovery.",
@@ -1849,7 +1849,7 @@ def _pid_alive(pid):
 def _fork_owner(registry, slot, held):
     path = registry.root / "managed-owner.json"
     try:
-        proof = json.loads(path.read_text(encoding="utf-8"))
+        proof = json.loads(read_shared(path))
     except FileNotFoundError:
         return "unknown", None
     if not isinstance(proof, dict) or any(proof.get(k) != held.get(k) for k in ("session", "worker")):
@@ -1881,7 +1881,7 @@ def _claim_phase(registry, held, journal, view):
     for label, path in (("registry", registry.path), ("registry_backup", registry.backup)):
         view["blocked_check"] = label
         try:
-            rows = _parse_registry(path.read_text(encoding="utf-8"))
+            rows = _parse_registry(read_shared(path))
         except FileNotFoundError:
             continue
         if worker in rows or any(r.get("compute_owner") == session for r in rows.values()):
@@ -1912,7 +1912,7 @@ def _legacy_receipt(agents, held, view):
     for path in agents.iterdir():
         if path.suffix != ".closed":
             continue
-        mark = json.loads(path.read_text(encoding="utf-8"))
+        mark = json.loads(read_shared(path))
         if not isinstance(mark, dict) or path.is_symlink():
             return None
         generation, name = mark.get("generation_id"), mark.get("name")
@@ -1940,7 +1940,7 @@ def _legacy_receipt(agents, held, view):
     for path in agents.iterdir():
         if path.suffix != ".json":
             continue
-        row = json.loads(path.read_text(encoding="utf-8"))
+        row = json.loads(read_shared(path))
         if (
             not isinstance(row, dict)
             or not isinstance(row.get("id"), str)
@@ -1975,7 +1975,7 @@ def _legacy_fork(slot, held, registry, journal, leases, gate, view, inspect_only
             return None
         view["blocked_check"] = "process_identity"
         try:
-            proof = json.loads((registry.root / "managed-owner.json").read_text(encoding="utf-8"))
+            proof = json.loads(read_shared(registry.root / "managed-owner.json"))
         except FileNotFoundError:
             pass
         else:
@@ -2128,7 +2128,7 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
             ):
                 return None
             try:
-                rows = _parse_registry(registry.path.read_text(encoding="utf-8"))
+                rows = _parse_registry(read_shared(registry.path))
             except FileNotFoundError:
                 rows = {}
             if any(
@@ -2144,7 +2144,7 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
                 return None
             view["blocked_check"] = "active_generation"
             for path in agents.glob("*.json"):
-                row = json.loads(path.read_text(encoding="utf-8"))
+                row = json.loads(read_shared(path))
                 if (
                     not isinstance(row, dict)
                     or path.is_symlink()
@@ -2154,7 +2154,7 @@ def _reconcile_profile_stop(leases, held, inspect_only, *, gate=None):
                     return None
             closed = []
             for path in agents.glob("*.closed"):
-                mark = json.loads(path.read_text(encoding="utf-8"))
+                mark = json.loads(read_shared(path))
                 if not isinstance(mark, dict) or path.is_symlink():
                     return None
                 if (
@@ -2331,7 +2331,7 @@ def recheck_account_reservation(home, backend, asb, expected):
     key = held["worker"]
     registry = WorkerRegistry(home / ".dot_bridge" / "workers")
     with registry.lock.acquire(timeout=0):
-        row = _parse_registry(registry.path.read_text(encoding="utf-8")).get(key)
+        row = _parse_registry(read_shared(registry.path)).get(key)
     if (
         not row
         or row.get("status") != "archived"
@@ -2994,7 +2994,7 @@ class WorkerPool:
 
     def _load_source_cache(self, now: float, *, allow_stale: bool = False) -> tuple[list[WorkerSource], float] | None:
         try:
-            data = json.loads(self._source_cache_path().read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self._source_cache_path()))
         except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
@@ -3232,7 +3232,7 @@ class WorkerPool:
     def strategy_status(self) -> dict[str, Any]:
         """The configured chain and each strategy's last recorded outcome (also from other processes)."""
         try:
-            data = json.loads((self.root / "strategies.json").read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self.root / "strategies.json"))
             outcomes = data.get("outcomes") if data.get("schema_version") == REGISTRY_SCHEMA_VERSION else {}
         except (OSError, ValueError, AttributeError):
             outcomes = {}
@@ -3306,7 +3306,7 @@ class WorkerPool:
         try:
             with self.registry.lock:
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data = json.loads(read_shared(path))
                     if not isinstance(data, dict) or data.get("schema_version") != REGISTRY_SCHEMA_VERSION:
                         data = {}
                 except (OSError, ValueError):
@@ -3969,7 +3969,7 @@ class WorkerPool:
         damaged = False
         for name in ("registry.json", "registry.json.bak"):
             try:
-                rows = _parse_registry((root / name).read_text(encoding="utf-8"))
+                rows = _parse_registry(read_shared(root / name))
             except FileNotFoundError:
                 continue
             except (OSError, _CorruptRegistry, BridgeError, UnicodeError):
@@ -5449,7 +5449,7 @@ class WorkerPool:
             for path in paths:
                 if path.is_symlink():
                     return True
-                row = json.loads(path.read_text(encoding="utf-8"))
+                row = json.loads(read_shared(path))
                 if row.get("discard_outputs"):
                     continue
                 if not row.get("captures"):

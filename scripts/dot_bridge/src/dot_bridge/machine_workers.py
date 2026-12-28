@@ -24,7 +24,7 @@ from filelock import FileLock
 from . import agent_spec, dot_limits, machine_rules, machines
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 from .machine_link import ANSWER_CAP, outcome_path, read_json, refused_turn_marker
 
 # How long one call waits for the machine before it answers "still working on it".
@@ -99,7 +99,7 @@ def _root(home):
 
 def _read(path, *, strict=False):
     try:
-        row = json.loads(path.read_text(encoding="utf8"))
+        row = json.loads(read_shared(path))
         if isinstance(row, dict) and row.get("version") == 1:
             return row
     except FileNotFoundError:

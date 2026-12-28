@@ -1323,7 +1323,7 @@ def _selection_path(home: Path) -> Path:
 def read_selection(home: Path) -> str | None:
     """The `configuration select` choice: a config name, an asenvcfg_ id, or None."""
     try:
-        data = json.loads(_selection_path(home).read_text(encoding="utf-8"))
+        data = json.loads(read_shared(_selection_path(home)))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -1809,7 +1809,7 @@ def _readiness_history(asb, home, observations=None):
         account = compute_root(home, asb).name
         now = time.time()
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
+            record = json.loads(read_shared(path))
         except (FileNotFoundError, ValueError):
             record = {}
         if not isinstance(record, dict) or record.get("account") != account:

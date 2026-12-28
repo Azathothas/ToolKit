@@ -18,7 +18,7 @@ from filelock import FileLock, Timeout
 
 from .agent_spec import ERROR_CODES
 from .errors import redact_text
-from .fileio import atomic_write_text
+from .fileio import atomic_write_text, read_shared
 
 DAILY = "orbit_daily_limit"
 DAILY_MESSAGE = ERROR_CODES[DAILY]
@@ -272,7 +272,7 @@ def scope(home):
 
 def _read(path, *, strict=False):
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
+        data = json.loads(read_shared(path))
         if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("accounts"), dict):
             return data["accounts"]
         if strict:
@@ -834,7 +834,7 @@ def _plane(home, rows, plane, code, now, *, verify_login=True):
     hint = None
     retry = {}
     try:
-        at, value = json.loads((home / ".dot_bridge" / f"{code}.json").read_text(encoding="utf8"))
+        at, value = json.loads(read_shared(home / ".dot_bridge" / f"{code}.json"))
         if not key and type(at) in (int, float) and now - 86400 <= at <= now and at > success:
             tagged = (
                 code == WORKER and isinstance(value, dict) and value.get("source") in ("ListTurns", "Attach", "worker")
@@ -988,7 +988,7 @@ def snapshot(home, *, now=None, records=None, redact_members=False):
     active = None
     try:
         root = home / ".dot_bridge" / "workers" / "registry.json"
-        data = json.loads(root.read_text(encoding="utf8")) if root.exists() else {"workers": {}}
+        data = json.loads(read_shared(root)) if root.exists() else {"workers": {}}
         active = sum(r.get("status") == "active" and r.get("origin") == "fork" for r in data["workers"].values())
     except (KeyError, ValueError, AttributeError, TypeError, OSError):
         pass
@@ -1159,7 +1159,7 @@ def new_warnings(home, usage, surface):
     try:
         with _store_lock(path):
             try:
-                sent = json.loads(path.read_text())
+                sent = json.loads(read_shared(path))
             except (OSError, ValueError):
                 sent = {}
             if not isinstance(sent, dict):

@@ -13,6 +13,7 @@ import sys
 
 from filelock import FileLock, Timeout
 
+from .fileio import read_shared_bytes
 from . import autostart
 from . import user_scheduler as scheduler
 from .autostart import registration
@@ -51,7 +52,7 @@ def state(home):
     if mark(home).exists():
         return OFF
     try:
-        saved = json.loads(receipt(home).read_bytes())
+        saved = json.loads(read_shared_bytes(receipt(home)))
     except FileNotFoundError:
         return NONE
     except (OSError, ValueError):

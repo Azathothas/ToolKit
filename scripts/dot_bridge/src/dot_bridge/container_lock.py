@@ -22,7 +22,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from .errors import BridgeError, CloudEnvBusyError
-from .fileio import _ensure_private_dir, retry_sharing_violation
+from .fileio import _ensure_private_dir, read_shared, retry_sharing_violation
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"
@@ -122,7 +122,7 @@ class ContainerLock:
 
     def _read(self, path: Path) -> dict[str, Any] | None:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(read_shared(path))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:

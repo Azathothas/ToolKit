@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .fileio import read_shared
 from . import dot_limits, replay, rpc_log
 from .analytics import estimate_tokens
 from .artifacts import FileScope
@@ -1572,7 +1573,7 @@ class BindingStore:
                 self._bindings.move_to_end(key)
                 return found
         try:
-            data = json.loads(self._path(key).read_text(encoding="utf-8"))
+            data = json.loads(read_shared(self._path(key)))
             binding = Binding.from_record(key, data)
             binding.linked = binding.link_ids()
         except FileNotFoundError:
@@ -1616,7 +1617,7 @@ class BindingStore:
 
     def linked_binding(self, identifier: str) -> Binding | None:
         try:
-            key = json.loads(self._link(identifier).read_text(encoding="utf-8"))["key"]
+            key = json.loads(read_shared(self._link(identifier)))["key"]
         except (OSError, ValueError, KeyError, TypeError):
             return None
         if not isinstance(key, str):
