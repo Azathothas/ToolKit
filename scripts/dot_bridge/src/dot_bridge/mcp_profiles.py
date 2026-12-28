@@ -397,7 +397,12 @@ class ProfileRouter:
 
     @staticmethod
     def check_bound_login(record, home):
-        if "login" in record and dot_limits.scope(home) != record["login"]:
+        if "login" not in record:
+            raise BridgeError(
+                "This older request key records only the profile directory. Inspect the original submission in that profile.",
+                code="submission_unresolved",
+            )
+        if dot_limits.scope(home) != record["login"]:
             raise BridgeError(
                 "The sign-in for this request key has changed. Restore the original sign-in before retrying.",
                 code="request_key_conflict",
