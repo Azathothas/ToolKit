@@ -18,7 +18,7 @@ from test_fix32_g1 import setup_pool
 from test_fix41_recovery import fast as fast
 from test_worker_plane import done, notif
 
-from dot_bridge.asb import RPC_METHODS
+from dot_bridge.asb import RPC_METHODS, AsbTurnDriver
 from dot_bridge.errors import AsbRpcError, AuthError
 from dot_bridge.provider_bridge import Exchange
 from dot_bridge.replay import Receipt
@@ -29,7 +29,7 @@ FINAL = {"string2": "MESSAGE_PHASE_STRING2_FINAL_ANSWER"}
 
 @pytest.fixture
 def h(tmp_path):
-    server = Harness(tmp_path, confirm_wait_seconds=0, worker_turn_timeout_s=30)
+    server = Harness(tmp_path, confirm_wait_seconds=0)
     server.asb.script = lambda t, u, _: [
         notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="Found ", itemId="m")
     ]
@@ -131,9 +131,14 @@ def test_member_that_falls_out(h, monkeypatch, fast, path, pool):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_no_way_back_until_the_deadline(h, fast, path):
-    h.config["worker_turn_timeout_s"] = 3
-    h.restart()
+def test_no_way_back_until_the_deadline(h, monkeypatch, fast, path):
+    stream_end = AsbTurnDriver._on_stream_end
+
+    def little_time_left(driver, exc):
+        driver.turn_timeout_s = min(driver.turn_timeout_s, driver.busy_s + 3)
+        stream_end(driver, exc)
+
+    monkeypatch.setattr(AsbTurnDriver, "_on_stream_end", little_time_left)
     reader = Reader(h, path)
     assert reader.begun.wait(10)
     cut(h, offline)
