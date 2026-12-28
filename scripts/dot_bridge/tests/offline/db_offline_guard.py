@@ -12,6 +12,8 @@ import socket
 import subprocess
 from typing import Any
 
+import process_watch
+
 LOOPBACK_NAMES = {None, "", "localhost", "localhost.localdomain", "ip6-localhost"}
 LEASE_ENTRY = "dot-bridge-leases-"
 _REAL: dict[str, Any] = {}
@@ -95,6 +97,8 @@ def replacements() -> dict[tuple[Any, str], Any]:
         # compute_platform. The stand-ins have this word in their names.
         if isinstance(args, (list, tuple)) and "tcp-tunnel" in str(args) and "standin" not in str(args):
             raise RuntimeError("dot_bridge tests open no real tunnel: replace compute_platform.codex_candidates")
+        if kwargs.get("env") is not None:
+            kwargs["env"] = process_watch.carried(kwargs["env"])
         _REAL["popen"](self, args, *rest, **kwargs)
 
     return {

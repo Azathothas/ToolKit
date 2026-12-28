@@ -18,12 +18,30 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent
 SRC_DIR = TESTS_DIR.parent / "src"
 OFFLINE_DIR = TESTS_DIR / "offline"
+TEST_RUN = pytest.StashKey[str]()
 sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(OFFLINE_DIR))
 
 import db_offline_guard  # noqa: E402
+import process_watch  # noqa: E402
 
 os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """No process of a test outlives the run, also when the run is killed."""
+    if not config.option.collectonly:
+        config.stash[TEST_RUN] = process_watch.start()
+
+
+def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> None:
+    """Name the tests without a sure end of what they started. The watcher ends these processes now."""
+    run = config.stash.get(TEST_RUN, None)
+    for proc, test in process_watch.marked(run) if run else ():
+        try:
+            terminalreporter.write_line(f"LEFT BEHIND by {test or 'an unknown test'}: {proc.cmdline()[:4]}")
+        except Exception:  # It ended meanwhile.
+            continue
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
