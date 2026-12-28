@@ -839,6 +839,8 @@ def update_codex_config(
         raise ValidationError(f"Expected [mcp_servers] table in {config_path}, found {type(servers).__name__}.")
     servers_dict = servers if isinstance(servers, dict) else {}
     current = servers_dict.get(MCP_SERVER_NAME)
+    if current is not None:
+        _bridge_arguments(current)
     previous = launcher_directory(current.get("command")) if isinstance(current, dict) else None
     if bootstrap and uninstall and MCP_SERVER_NAME in servers_dict:
         args, _ = _bridge_arguments(current)

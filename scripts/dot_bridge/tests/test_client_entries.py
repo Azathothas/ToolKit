@@ -271,3 +271,17 @@ def test_external_edit_survives_config_backup(accounts, monkeypatch, managed):
         else:
             client_entries.repair_codex_file(home, str(launcher), apply=True)
     assert path.read_bytes() == edit
+
+
+@pytest.mark.parametrize("uninstall", [False, True])
+def test_manual_server_using_reserved_name_survives_setup(accounts, uninstall):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    path = home / "config.toml"
+    before = b'[mcp_servers.dot_bridge]\ncommand = "manual-server"\nargs = ["serve"]\n'
+    path.write_bytes(before)
+    with pytest.raises(ValidationError, match="Another command"):
+        install_mcp.update_codex_config(home, command=str(launcher), uninstall=uninstall)
+    assert path.read_bytes() == before
