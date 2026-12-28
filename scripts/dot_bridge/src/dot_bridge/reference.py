@@ -2345,7 +2345,15 @@ Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./s
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
+
+The timer spreads the renewals of many leases over the hours before their ends. With enough time left it begins one each 10 seconds. The most urgent ones go first.
+
+`compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
+
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing. `compute job start --cpu 9V74 -- COMMAND` chooses only among machines whose processor has this text. `compute list` and `compute top` show the processor.
+
+At most 8 uploads of files to machines run at once from this PC, over all programs of the user. `DOT_BRIDGE_UPLOADS_AT_ONCE` changes the number (1 to 64). A broken upload goes again after a pause.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.

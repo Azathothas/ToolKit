@@ -231,7 +231,7 @@ OWNERS = {
             "compute reap": "compute reap LEASE --json",
             "compute repair": "compute repair LEASE --json",
             "compute down": "compute down dev --save",
-            "compute extend": "compute extend LEASE --ttl 90m --json",
+            "compute extend": "compute extend LEASE --ttl 90m --json",  # Or several names with --to-most.
             "compute quiet": "compute quiet LEASE --until 2027-01-01T12:00Z",
             "compute keep": "compute keep LEASE --for 48h --json",
             "compute list": "compute list --json",

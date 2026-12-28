@@ -240,7 +240,11 @@ class Visits:
     def __init__(self, manager):
         self.manager = manager
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
-        self.renewals = {}
+        self.renewals, self.calm_at = {}, 0
+        self.home = None  # Known since the first look at the leases.
+        self.looked = {}
+        self.asked = set()  # Leases whose connection ended just now (look_soon).
+        self.outage = None  # Since when the service restarts machines of this home, one after the other.
         self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
 
     def leases(self):
@@ -293,6 +297,46 @@ class Visits:
             row = leases[worker]
             thread = self.threads.get(worker)
             if thread is not None and thread.is_alive():
+        """The attempt of this lease that runs, or that has just begun, or its last failed one."""
+        if self.renewal_wanted(worker, row, now):
+            self.renew(worker, row)
+        return self.renewals.get(worker)
+
+    def renew(self, worker, row):
+        previous = self.renewals.get(worker)
+        count = previous.count + 1 if previous and previous.failed else 1
+        attempt = self.renewals[worker] = Renewal(self.manager, worker, row, count)
+        attempt.begun = time.time()
+        attempt.start()
+
+    def begin_renewals(self, leases, now):
+        """Begin the ones whose turn it is. All of them are due already, hours before the end of their grants."""
+        from .compute_draft import service_time
+
+        def left(row):
+            grant = row["compute"].get("grant")
+            return grant - service_time(now) if isinstance(grant, (int, float)) else 0
+
+        def turn(worker):
+            """The class of urgency, then who has waited longest for a try, so that failures hold nobody back."""
+            time_left, previous = left(leases[worker]), self.renewals.get(worker)
+            limit = next((limit for limit in sorted(RENEWAL_PACE) if time_left <= limit), float("inf"))
+            return limit, previous.begun if previous else 0, time_left, worker
+
+        wanted = sorted(turn(worker) for worker, row in leases.items() if self.renewal_wanted(worker, row, now))
+        begun, run = 0, sum(attempt.is_alive() for attempt in self.renewals.values())
+        for limit, _, _, worker in wanted:
+            pace = RENEWAL_PACE.get(limit)
+            if pace is None:
+                if begun or run >= MAX_VISITS or 0 <= now - self.calm_at < CALM_GAP_S:
+                    return
+                self.calm_at = now
+            elif begun >= pace[0] or run >= pace[1]:
+                return
+            self.renew(worker, leases[worker])
+            begun, run = begun + 1, run + 1
+
+    def renewal_wanted(self, worker, row, now):
                 late = elapsed - self.started[worker]
                 if late > REPAIR_BUDGET_S + LOCK_WAIT_S:
                     self.started[worker] = elapsed

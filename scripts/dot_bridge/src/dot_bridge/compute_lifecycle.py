@@ -410,7 +410,7 @@ def _refused(out, exc):
 
 
 @repeat_row_change
-def compute_extend(manager, lease, ttl):
+def compute_extend(manager, lease, ttl=None):
     """Request at least ttl from this call. Return the compute/1 report and CLI exit code.
 
     Runs beside a repair or certification: it needs the service's word about the lease, not the work lock."""
@@ -443,7 +443,7 @@ def compute_extend(manager, lease, ttl):
         allocated = row.get("create_at")
         require(isinstance(allocated, (float, int)) and "ttl_seconds" in member, "Missing allocation lifetime.")
         # The journal stores integer seconds from allocation. Round up by less than one second.
-        requested_ttl = max(member["ttl_seconds"], math.ceil(started - allocated + duration))
+        requested_ttl = max(member["ttl_seconds"], math.ceil(started - allocated + (duration or 0)))
         target = allocated + requested_ttl
         utc(target)  # Validate the requested timestamp before dispatch.
 
@@ -463,7 +463,8 @@ def compute_extend(manager, lease, ttl):
 
         check_time()
         note = None
-        evidence = AdmissionEvidence.read(manager, worker, row) if member.get("ssh") else None
+        calm = duration is None or member.get("quiet_until", 0) > started
+        evidence = AdmissionEvidence.read(manager, worker, row) if member.get("ssh") and not calm else None
         if evidence is not None and evidence.failure is not None:
             if isinstance(evidence.failure, LeaseRowChanged):
                 raise evidence.failure
@@ -495,7 +496,7 @@ def compute_extend(manager, lease, ttl):
             evidence.apply(manager, worker, row)
 
         previous = grant
-        if grant < target:
+        if duration is None or grant < target:
             check_time(grant)
             grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
         else:
@@ -508,7 +509,7 @@ def compute_extend(manager, lease, ttl):
         out.update(clock_check_scope=CLOCK_CHECK_SCOPE, previous_expires_at=utc(previous))
         if note:
             out["guest"] = note[:400]
-        if out["short_grant"]:
+        if out["short_grant"] and duration is not None:
             detail = "The verified service grant ends before the requested deadline. Checkpoint before expiry."
             out.update(
                 state="degraded",
@@ -550,6 +551,8 @@ def keep_request(duration=None, until=None, off=False, now=None):
         end = parse_until(until)
         if end <= now:
             raise BridgeError("The --until time is in the past.", code="invalid_input")
+        if duration is None:  # The end of the grant is what was asked for.
+            member["ttl_seconds"] = max(member["ttl_seconds"], math.floor(grant - allocated))
     return {"until": end, "set_at": now}
 
 
@@ -571,10 +574,56 @@ def quiet(manager, lease, until):
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
         # Drain a visit already doing work. Later visits re-read the window under this same lock.
+    except RenewalRefused as exc:
+        _refused(out, exc).update(state="pending", retry_after_s=exc.details["retry_after_s"])
+        wish = ["--to-most"] if ttl is None else ["--ttl", ttl]
+        out["next_argv"] = [*out["next_argv"][:-1], "extend", worker, *wish]
+        return out, 1
         with operation(manager, worker, action="quiet"), state(manager, worker):
             end = keep_request(until=until)["until"]
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Choose a running compute lease.")
+def for_each(manager, names, call):
+    """`call(manager, name)` for several leases, four at a time: one report with a row for each of them."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .env_access import Environments
+
+    if len({name.removesuffix(".dbr") for name in names}) != len(names):
+        raise BridgeError("Name each lease once.", code="invalid_input")
+
+    def one(name):
+        report, code = call(Environments(manager.home, manager.backend, manager.asb), name)
+        return {**report, "name": report.get("name") or name, "exit_code": code}
+
+    with ThreadPoolExecutor(min(4, len(names))) as pool:
+        rows = list(pool.map(one, names))
+    return {"machines": rows}, int(any(row["exit_code"] for row in rows))
+
+
+ENDS = ("NAME", "ENDED BEFORE", "ENDS NOW", "LEFT", "RESULT")
+
+
+def ends_table(report):
+    """One line for each lease of `compute extend` or `compute quiet`, and what went wrong below."""
+
+    def cells(row):
+        ends, left = row.get("service_expires_at"), row.get("remaining_seconds")
+        result = "ok" if not row["exit_code"] else row.get("reason") or row.get("state") or "failed"
+        return (
+            row["name"],
+            row.get("previous_expires_at") or "-",
+            ends or "-",
+            "-" if left is None else compute_machine.span(left),
+            result + (f", quiet until {row['quiet_until']}" if row.get("quiet_until") else ""),
+        )
+
+    rows = [ENDS, *map(cells, report["machines"])]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(ENDS))]
+    lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in rows]
+    return "\n".join([*lines, *(f"{r['name']}: {r['detail']}" for r in report["machines"] if r.get("detail"))])
+
+
             member = local(manager, worker, row)
             require(
                 was_admitted(row)

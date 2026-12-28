@@ -982,8 +982,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         if verb == "extend":
             from .compute_lifecycle import CLOCK_CHECK_SCOPE
 
-            action.description = CLOCK_CHECK_SCOPE
-            action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
+            action.description = (
+                f"{CLOCK_CHECK_SCOPE} Several names give one table of the ends. During a quiet period it asks only the "
+                "service and not the machine."
+            )
+            action.add_argument("more_handles", nargs="*", metavar="LEASE", help="More leases. Four run at once.")
+            wish = action.add_mutually_exclusive_group(required=True)
+            wish.add_argument("--ttl", help="Requested lifetime from now, for example 90m.")
+            wish.add_argument(
+                "--to-most",
+                action="store_true",
+                help="Renew now up to the most that the service grants, whatever is left (seen: 6 hours).",
+            )
         if verb == "down":
             action.add_argument(
                 "more_handles",
@@ -1116,6 +1126,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     quiet.add_argument("handle", help=lease_help)
     quiet.add_argument(
+    quiet.add_argument("more_handles", nargs="*", metavar="LEASE", help="More leases for the same quiet period.")
         "--until", required=True, metavar="TIME", help="End of the quiet period, in local time or with a UTC offset."
     )
     keep = compute_actions.add_parser(
@@ -4098,13 +4109,29 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = up_command(manager, args)
                 elif args.compute_action == "extend":
-                    from .compute_lifecycle import compute_extend
+                    from .compute_lifecycle import compute_extend, ends_table, for_each
+                    from .compute_machine import wants_table
 
-                    report, code = compute_extend(manager, args.handle, args.ttl)
+                    if args.more_handles:
+                        report, code = for_each(
+                            manager,
+                            [args.handle, *args.more_handles],
+                            lambda own, name: compute_extend(own, name, args.ttl),
+                        )
+                        report = ends_table(report) if wants_table(args) else report
+                    else:
+                        report, code = compute_extend(manager, args.handle, args.ttl)
                 elif args.compute_action == "quiet":
-                    from .compute_lifecycle import quiet
+                    from .compute_lifecycle import ends_table, for_each, quiet
+                    from .compute_machine import wants_table
 
-                    report, code = quiet(manager, args.handle, args.until)
+                    if args.more_handles:
+                        report, code = for_each(
+                            manager, [args.handle, *args.more_handles], lambda own, name: quiet(own, name, args.until)
+                        )
+                        report = ends_table(report) if wants_table(args) else report
+                    else:
+                        report, code = quiet(manager, args.handle, args.until)
                 elif args.compute_action == "keep":
                     from .compute_lifecycle import keep as keep_lease
 
