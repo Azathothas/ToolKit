@@ -631,6 +631,9 @@ class MessagesEncoder:
         try:
             yield from self._consume(outputs)
         except BridgeError as exc:
+            if exc.reason == "gateway_closing":
+                # The turn is well and goes on without this gateway: no cancel.
+                raise
             self.cancel = True
             yield self._fail("worker_failed" if isinstance(exc, ValidationError) else exc.code)
 

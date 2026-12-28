@@ -40,7 +40,7 @@ def streamed_text(reply, path):
 @pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])
 @pytest.mark.parametrize("path", PATHS)
 def test_repeat_after_a_lost_answer_gets_the_finished_answer(h, path, restart):
-    """The client loses its connection after the first words. The gateway logs a good turn."""
+    """The client loses its connection after the first words. The turn itself ends well."""
     turn = Turn(h.asb, "ordinary")
     body = request(path, True)
     for stage in ("one", "two"):
@@ -67,7 +67,7 @@ def test_repeat_after_a_lost_answer_gets_the_finished_answer(h, path, restart):
     for event in held:
         h.asb.feed(turn.thread).put(event)
     row = rows(h, 3)[2]
-    assert (row["status"], row["outcome"]) == (200, "completed")
+    assert (row["status"], row["outcome"], row["error_code"]) == (499, "completed", "client_disconnected")
     if restart:
         h.restart()
     again = h.post(path, body, headers)
