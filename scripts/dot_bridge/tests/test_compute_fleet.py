@@ -674,3 +674,20 @@ def test_cancel_discards_an_unfinished_handover(cloud):
     assert code == 0 and cloud.ended == ["work-1"]
     assert out["given_out"] == []
     assert out["machines"][0]["state"] == "ended"
+
+
+def test_cancel_keeps_list_open_on_unreadable_inventory(cloud):
+    cloud.at = ("give", "work-1")
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    path = cloud.manager.path
+    before = path.read_bytes()
+    rows = json.loads(before)
+    rows[next(iter(rows))]["mode"] = "damaged"
+    path.write_text(json.dumps(rows))
+    with pytest.raises(BridgeError) as error:
+        cloud.up("--cancel", out["id"])
+    assert error.value.code == "invalid_registry"
+    assert compute_fleet.Fleet.read(cloud.home, out["id"]).data["state"] == "open"
+    path.write_bytes(before)
+    assert cloud.up("--cancel", out["id"])[1] == 0
+    assert cloud.ended == ["work-1"]

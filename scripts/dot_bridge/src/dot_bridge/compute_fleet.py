@@ -129,7 +129,7 @@ def mine(manager, ident):
 
     return {
         alias_of(row["compute"]) or handle: (handle, row)
-        for handle, row in manager.records(errors={}).items()
+        for handle, row in manager.records().items()
         if isinstance(row.get("compute"), dict) and row["compute"].get("fleet") == ident
     }
 
@@ -213,7 +213,7 @@ def new_names(manager, prefix, total):
     """PREFIX-1, PREFIX-2 and so on, without the names that a lease of this profile has."""
     from .compute_session import alias_of, lease_name
 
-    rows = manager.records(errors={}).values()
+    rows = manager.records().values()
     taken = {alias_of(row["compute"]) for row in rows if isinstance(row.get("compute"), dict)}
     names, number = [], 0
     while len(names) < total:
