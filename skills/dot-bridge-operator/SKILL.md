@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=1c137adfb038fd583b737a7a5cb3870389b25ea394905891619db87b7bf2d4c9 -->
+<!-- bridge-sha256: PinnedSha256=be2e5fbc5a6954794a4f6a9d9f98504f11f926cc52d0534be7ca4e3a634597ba -->
 
 # dot-bridge-operator
 
@@ -245,6 +245,7 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
+If the limit comes after the first words, the stream ends without a last event, so that the client asks again and a pool answers from its next account. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|
