@@ -228,7 +228,7 @@ def sort_out(scan, until):
                 entries[folder] = sorted(names + files)
                 loose += [Path(folder) / name for name in files]
             continue
-        if start and (top := below(path, home, BROUGHT)):
+        if start and not cache(path) and (top := below(path, home, BROUGHT)):
             if found := changed(path, top):
                 if not found[0]:
                     continue
