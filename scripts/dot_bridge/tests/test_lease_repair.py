@@ -2226,3 +2226,23 @@ def test_damaged_quiet_time_does_not_stop_neighbor_visits(tmp_path, quiet):
     for thread in visits.threads.values():
         thread.join()
     assert "next" in checked
+
+
+@pytest.mark.parametrize("marker", [True, False], ids=["stored-stop", "closing"])
+def test_quiet_visit_completes_an_interrupted_retirement(running, monkeypatch, marker):
+    m = running.m
+    row = m.record(HANDLE)
+    row["compute"].update(quiet_until=running.now[0] + 7200, keep={"set_at": running.now[0]})
+    m._store(HANDLE, row)
+    if marker:
+        assert m._ask_stop(HANDLE, None)
+    else:
+        lifecycle.request_retirement(m, HANDLE, False)
+    ended = []
+    monkeypatch.setattr(m, "_stop", lambda worker, current: ended.append(current["state"]))
+    visits = maintenance.Visits(lambda: m)
+    assert visits.look()
+    for thread in [*visits.threads.values(), *visits.renewals.values()]:
+        thread.join(5)
+    assert ended == ["cleanup_pending"]
+    assert not any("Resume" in call.args[0] for call in m.asb.unary.call_args_list)

@@ -392,7 +392,10 @@ def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None, auto
             proof(manager, worker, row, renewing=True)
         local(manager, worker, row)
         # Ownership requests can supply the first corrected service date after a PC clock change.
-        if automatic_ahead is not None and not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead):
+        if automatic_ahead is not None and (
+            manager._stop_request(worker).exists()
+            or not renewal_due(row, grant, now + (time.time() - wall), automatic_ahead)
+        ):
             return grant
         if before_dispatch is not None:
             before_dispatch()
