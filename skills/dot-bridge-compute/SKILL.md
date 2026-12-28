@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=8ad73175b4554ff581487582eb18627bacbb83ba4c4ba232788f576a40b47621 -->
+<!-- bridge-sha256: PinnedSha256=574f7cac035b20bbdafe853e50027fb0dd49f7705c47716df9a0d5ed52d612ea -->
 
 # dot-bridge-compute
 
@@ -661,8 +661,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--cpu TEXT` | `optional, repeatable` | `With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it to allow several.` |
 | `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
 | `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
-| `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with unsaved work stays.` |
-| `--yes` | `optional` | `With --cancel: end also those with unsaved work.` |
+| `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with anything on it stays and is named.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest
@@ -1024,7 +1023,7 @@ dot_bridge compute down dev --save
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
-| `--yes` | `optional` | `Stop it without a question. A look of at most 15 seconds still says at the end what was not saved.` |
+| `--yes` | `optional` | `Stop without a question. One look of at most 15 seconds, for all named leases together, still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
 ### compute share

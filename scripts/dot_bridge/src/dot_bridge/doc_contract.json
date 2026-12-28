@@ -868,7 +868,6 @@
       "--tools",
       "--continue",
       "--cancel",
-      "--yes",
       "--no-autostart"
     ],
     "configuration": [
@@ -3647,7 +3646,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_rendezvous.py routes": "t/J5RvEktRzcPpFSRpkQTR07mChiYknTozm0VkLrIVg=",
     "scripts/dot_bridge/src/dot_bridge/compute_save.py errors": "Yeg6tocQHisYx7T1WHRXOk1Q39TF7Td8ZFTLKBvJabQ=",
     "scripts/dot_bridge/src/dot_bridge/compute_save.py state": "RZhSVo6bgWrsjL6wL9BElhkf0lRzH8A13UeErESOd6c=",
-    "scripts/dot_bridge/src/dot_bridge/compute_session.py environment": "TdOtwTqxBN56EhiKB10NiERSYa7eqB4bYMfrmMZ1SHQ=",
+    "scripts/dot_bridge/src/dot_bridge/compute_session.py environment": "68dLT1mPF98BzlCrD6N4E9ucPmeFkAgSBdwkW68hYDw=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py errors": "ssA8iOE27m5QaeG5ze5971EkVWSHMrhuCwMRuwT4W9Q=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py names": "StHIingnKu4UNnR6HXVsJFFpqvpw7h4tIZiQamp7FYg=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py routes": "l4xPMItNdHxtXq5l/HvfDRq73Qk8AhGn+4fNaSlv2LI=",
@@ -3659,7 +3658,7 @@
     "scripts/dot_bridge/src/dot_bridge/compute_switch.py errors": "pzcM+iuNPIMdETblchJbnC0XmVjXXRgGf0oAvWUY7+E=",
     "scripts/dot_bridge/src/dot_bridge/compute_switch.py state": "CNbsBVExkHIxWMGra0sVC0VspA5J05zNKW81rdJNPEA=",
     "scripts/dot_bridge/src/dot_bridge/compute_top.py state": "Z64Gaesl5YAomjmPO+5Mi1L/Q/oumeAR0TNIln8CrwQ=",
-    "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py environment": "PyoCwvOF19Cpq2fDdjBgAhi/joCQpZ517krrX5GX88Y=",
+    "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py environment": "FWnoCVNz05kGY7lf25qe8HN5GBI4dCLaf3M1HXTSHRo=",
     "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py errors": "votmCQxph3x/o7hSLik/lH6RXLaQRrg5GW2Y5lyo2uE=",
     "scripts/dot_bridge/src/dot_bridge/compute_unsaved.py names": "6jN5Qt9LDML6Z/uKkjktve0yUyeuAD2ZTCztM8M3w7I=",
     "scripts/dot_bridge/src/dot_bridge/container_lock.py errors": "/8weOYfuHMBxiy6BfUwTwKp8rXoGqaZAPe71+W2KfRY=",
@@ -3934,16 +3933,17 @@
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py errors": "uJZkz8BjKdChU4oj/LJCRd1QKYqYGkE2vclvqr609B0=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py state": "vuazCInhiYTaJYfW5UicIgsjzD44/AbyhA6GOVnmcqY=",
     "scripts/dot_bridge/src/dot_bridge/compute_repeat.py state": "oYartpbYhnWacHVbBigma1UC/eaZWDQ/KeeC5q3dDhQ=",
-    "scripts/dot_bridge/src/dot_bridge/compute_fleet.py errors": "kRwwfTntKZKVB3QzL12Rl16MX3xplcSylMBTjBUqsZM=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet.py errors": "K5jWL+C5qp8YKUWtmm4xE7e3aR7bvRtUsq6eRkbYI9o=",
     "scripts/dot_bridge/src/dot_bridge/compute_fleet.py state": "kP/ad367ssgXw1X9/cQtPe4g7grGBYg+ASeeER380NY=",
-    "scripts/dot_bridge/src/dot_bridge/compute_fleet_end.py errors": "xvFx7cHRN+smrX2P3CSiQqJKXNifsc4J8jXPOCadjTs=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet_end.py errors": "iHUQjl7dsKYrZ2hjuX1R6ZHUOY6yezDkoWgPb5k3OTU=",
     "scripts/dot_bridge/src/dot_bridge/compute_fleet_look.py errors": "eZBhDYj1ZAxUFnYxXCiOkwgpqgj0a2qDDvv/sZrsp0g=",
     "scripts/dot_bridge/src/dot_bridge/machine_crew.py errors": "k+A7vPoMWd560fWH13Wo07ECztbx4u9gi7cgL0/dtoU=",
     "scripts/dot_bridge/src/dot_bridge/machine_crew.py state": "2o2KyAiTe2MaYp1UJgQrUXcX87PiNjT+fc/aLuoPHiM=",
     "scripts/dot_bridge/src/dot_bridge/documents.py names": "43ObTlIB8dtDmfTJiRnZiTZ6kM2pzOXjlkJkRETwZws=",
     "scripts/dot_bridge/src/dot_bridge/upload_slots.py environment": "g0KuT3U67ouw0Mdx4ekXsBr7TFfdODyc5/f3+dSwKHc=",
     "scripts/dot_bridge/src/dot_bridge/upload_slots.py names": "mpMsYkka51KZCfwLP596mVUwvc6m+sryNaN9oS5W7gc=",
-    "scripts/dot_bridge/src/dot_bridge/upload_slots.py state": "NHSEO5vP0VaDDEa7ZhybqdVTfppbOlI+/jdzCaV5vug="
+    "scripts/dot_bridge/src/dot_bridge/upload_slots.py state": "NHSEO5vP0VaDDEa7ZhybqdVTfppbOlI+/jdzCaV5vug=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet_mark.py errors": "WGtk8mOKZxC0bV9mhSArDAhhFiim1pRVmm8vey7c1Xg="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
