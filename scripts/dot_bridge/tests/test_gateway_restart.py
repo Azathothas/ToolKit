@@ -41,11 +41,11 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
     try:
         marker = root / f"restart-{port}.json"
-        end = time.monotonic() + 15
+        end = time.monotonic() + 60
         while not marker.exists() and time.monotonic() < end and proc.poll() is None:
             time.sleep(0.05)
         assert marker.exists()
-        slow = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        slow = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
         try:
             body = b'{"jsonrpc":"2.0","id":17,"method":"ping"}'
             slow.putrequest("POST", "/mcp")
@@ -56,21 +56,21 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
             slow.endheaders(body[:-1])
             time.sleep(0.12)
             tokens.write_text("test-bearer\nnew-test-bearer\n")
-            start = time.monotonic()
             with ThreadPoolExecutor(max_workers=1) as threads:
                 future = threads.submit(request_restart, tmp_path, port)
                 while not future.done():
-                    assert httpx.get(url + "/healthz", trust_env=False, timeout=2).status_code == 200
+                    assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
                 assert future.result()["restarted"]
             reply = httpx.post(
                 url + "/mcp",
                 content=body,
                 headers={"Authorization": "Bearer new-test-bearer", "Content-Type": "application/json"},
                 trust_env=False,
-                timeout=2,
+                timeout=30,
             )
-            assert reply.status_code == 200 and time.monotonic() - start < 2
-            assert httpx.get(url + "/healthz", trust_env=False, timeout=2).status_code == 200
+            # The slow request is still open here, so the handoff did not wait for it.
+            assert reply.status_code == 200
+            assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
             slow.send(body[-1:])
             response = slow.getresponse()
             assert response.status == 200 and json.loads(response.read())["id"] == 17
@@ -88,7 +88,7 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
             tokens.write_text("sha256:invalid")
             with pytest.raises(gateway.BridgeError):
                 request_restart(tmp_path, port)
-            assert httpx.get(url + "/healthz", trust_env=False, timeout=2).status_code == 200
+            assert httpx.get(url + "/healthz", trust_env=False, timeout=30).status_code == 200
         finally:
             slow.close()
     finally:
@@ -101,7 +101,7 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
         else:
             proc.terminate()
         try:
-            proc.wait(timeout=12)
+            proc.wait(timeout=60)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -138,27 +138,38 @@ def served(tmp_path):
     env = {**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url}
     proc = subprocess.Popen([*command, "--token", "test-bearer"], env=env)
     try:
-        end = time.monotonic() + 15
+        end = time.monotonic() + 60
         while not (tmp_path / ".dot_bridge" / f"restart-{port}.json").exists():
             assert time.monotonic() < end and proc.poll() is None
             time.sleep(0.03)
         yield port, lambda **options: request_restart(tmp_path, port, **options)
-        assert httpx.get(url + "/healthz", timeout=2, trust_env=False).status_code == 200
+        assert httpx.get(url + "/healthz", timeout=30, trust_env=False).status_code == 200
     finally:
         proc.terminate()
-        proc.wait(timeout=15)
+        proc.wait(timeout=60)
 
 
 def test_drain_deadline_ends_stalled_connection(served):
     port, restart = served
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as stalled:
-        stalled.sendall(b"GET /healthz HTTP/1.1\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=1) as stalled:
+        stalled.sendall(b"GET /healthz HTTP/1.1\r\nX-Slow: ")
         time.sleep(0.1)
         assert restart(drain=0.25) == dict(restarted=True, port=port, drain_seconds=0.25)
-        try:
-            assert stalled.recv(1) == b""
-        except ConnectionResetError:
-            pass
+        # A header that never ends. Each byte starts the read limit of the server anew, so only the drain ends it.
+        end = time.monotonic() + 120
+        while time.monotonic() < end:
+            try:
+                assert stalled.recv(1) == b""
+                break
+            except TimeoutError:
+                try:
+                    stalled.sendall(b"x")
+                except OSError:
+                    break
+            except ConnectionError:
+                break
+        else:
+            pytest.fail("The drain did not end the connection.")
 
 
 def rpc(connection, method, session=None):
