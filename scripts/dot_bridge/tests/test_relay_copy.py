@@ -35,14 +35,14 @@ def snapshot(root):
 def hub(tmp_path, monkeypatch, folders):  # noqa: F811
     """The relay. `this.podnet` is what the bridge gives to the machines, and the program is in their cache already."""
     monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
-    place, cache = Path(tempfile.mkdtemp(prefix="hub-", dir="/tmp")), tmp_path / "cache"  # Sockets need a short path.
+    place, cache = Path(tempfile.mkdtemp(prefix="hub-", dir="/tmp")), tmp_path / ".cache"  # Sockets need a short path.
     (cache / "dot-bridge").mkdir(parents=True)
     digest = hashlib.sha256(STAND_IN.read_bytes()).hexdigest()
     program = cache / "dot-bridge" / f"podnet-{digest}"
     shutil.copy(STAND_IN, program)
     program.chmod(0o700)
     monkeypatch.setenv("RELAY_HUB", str(place))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    monkeypatch.setenv("HOME", str(tmp_path))
     this = SimpleNamespace(place=place, program=program, podnet={"sha256": digest, "sources": []})
     grant = {"via": copy.RELAY, "podnet": this.podnet}
     monkeypatch.setattr(copy, "over_relay", lambda: copy.contextlib.nullcontext(grant))
@@ -253,6 +253,15 @@ def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
         assert not left.exists() and not (hub.place / "p-left.token").exists()
     finally:
         shutil.rmtree(left, ignore_errors=True)
+
+
+def test_a_home_without_a_place_for_the_program_leads_to_the_next_way(hub):
+    fill(hub.src / "file", 10)
+    shutil.rmtree(hub.program.parent)
+    hub.program.parent.write_text("a file")
+    with pytest.raises(copy.TransferError, match="no place in the home folder") as caught:
+        hub.run(via="relay")
+    assert caught.value.unreached
 
 
 def test_text_is_sent_deflated_and_arrives_equal(hub):

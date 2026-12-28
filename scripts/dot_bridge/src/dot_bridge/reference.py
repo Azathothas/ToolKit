@@ -2537,7 +2537,7 @@ while ($true) {
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
-leases in the same profile. Substitute your outside Linux SSH alias for host. A single-letter lease
+leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
 name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
 Quote each operand with spaces as one PowerShell argument. Use single quotes for literal dollar signs.
 
@@ -2546,19 +2546,30 @@ Quote each operand with spaces as one PowerShell argument. Use single quotes for
 | Lease to PC | `dot_bridge compute copy dev:/workspace/data ./data` |
 | Lease to lease | `dot_bridge compute copy dev:/workspace/data other:/workspace/data` |
 | Lease to outside Linux | `dot_bridge compute copy dev:/workspace/data ssh://host/data` |
+| Any two Linux machines that SSH reaches | `dot_bridge compute copy box1:/srv/data box2:/srv/data` |
 | PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
 
-A PC copy uses the profile's pinned SSH route. Between remote endpoints, SSH carries setup and progress through
-the PC and the file travels through the existing rendezvous Worker. Keep the command running on the PC. This route
-needs the configured rendezvous operator store, outbound WebSocket access from both ends and OpenSSL on the lease.
-Without the store, stage a lease-to-lease transfer in a fresh local path.
+A PC copy uses SSH from this PC. Between two other machines, the file goes over the public relay
+relay.example, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
+command running there. The first line says which way the copy takes, and the last line says how fast it was.
+`--via` chooses the way:
 
-For example, run
+| `--via` | Way between two other machines | Needs |
+| --- | --- | --- |
+| `relay` | The public relay. This is the default. | OpenSSL and curl on the source, curl on the target, x86_64 on both |
+| `rendezvous` | The rendezvous Worker. It is the next way if the relay does not start. | The configured operator store on the PC |
+| `pc` | Through this PC, with at most two streams. It is slow and never chosen by itself. | SSH forwarding on both machines |
+
+For the relay, the source machine makes the pairs. Their secrets go to the target inside your SSH session. TLS between the two
+machines hides the content from the relay. When the copy ends or an end is killed, the machines give the pairs back and
+delete everything of the copy. Only the podnet program stays, in `~/.cache/dot-bridge` under its SHA-256. The first copy
+downloads it.
+
+You can also stage a copy on the PC. For example, run
 `dot_bridge compute copy dev:/workspace/data ./staged-data`, then
-`dot_bridge compute copy ./staged-data other:/workspace/data`. For an outside SSH host, use scp for its leg.
-For an outside host, use an SSH alias with a known host key and noninteractive login, or `ssh://user@host:port/path`.
-SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper and its WebSocket
-library and releases the pairing at the end.
+`dot_bridge compute copy ./staged-data other:/workspace/data`.
+An outside host needs a known host key and noninteractive login. Use its alias or `ssh://user@host:port/path`.
+SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper.
 
 With `--to`, all endpoint arguments must pass validation before any copy starts.
 Once transfers start, each copy is complete in itself, and up to four run at once. One that fails
@@ -2577,13 +2588,15 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
-On the lease use Linux paths. The default is one stream with multiple pieces in flight. Set `--streams` to a value from 1 to 16. Stderr shows verified bytes, total bytes
-and the payload rate. With several destinations, the terminal shows their progress together on one line.
-Narrow terminals show the combined byte count and number finished. A stream interruption can reconnect twice automatically.
+On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses two connections for each
+processor, at most 16, and fewer for little data. The other ways use one stream. `--streams` sets a value from 1 to 16.
+Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
+Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
 
 Repeat the same command to resume
-from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece and
-removes partial state after publication. Exit 0 confirms completion, 75 means a retryable stream cut exhausted
+from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
+each written piece back and removes partial state after publication. At the end both machines compare one checksum of the
+whole copy. Exit 0 confirms completion, 75 means a retryable stream cut exhausted
 its retries, and 130 means interruption at the keyboard. Other failures return a nonzero status.
 
 For a bulk transfer, select the resumable Worker with `dot_bridge compute ssh LEASE --route rendezvous`. For stock

@@ -368,10 +368,10 @@ def test_copy_guide_covers_all_three_routes(spec):
     guide = manual.split("### Copy a file or directory\n", 1)[1].split("For a bulk transfer", 1)[0]
     for destination in ("./data", "other:/workspace/data", "ssh://host/data"):
         assert f"`dot_bridge compute copy dev:/workspace/data {destination}`" in guide
-    assert examples(guide, spec, set()) == 6
+    assert examples(guide, spec, set()) == 7
 
     table, fallback = guide.split("A PC copy uses", 1)
-    assert examples(table, spec, set()) == 4  # Three routes, and one source for several places.
+    assert examples(table, spec, set()) == 5  # Four routes, and one source for several places.
     for operands in ("dev:/workspace/data ./staged-data", "./staged-data other:/workspace/data"):
         assert f"`dot_bridge compute copy {operands}`" in fallback
     assert examples(fallback, spec, set()) == 2

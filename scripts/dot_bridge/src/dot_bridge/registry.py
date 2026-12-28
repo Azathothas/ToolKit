@@ -1207,6 +1207,18 @@ FILES = {
         "compute_group",
         "What the relay asks of those who connect to this lease of a group",
     ),
+    "{remote-home}/.cache/dot-bridge/podnet-{sha256}": FileFamily(
+        "{remote-home}/.cache/dot-bridge/podnet-{sha256}",
+        "Workers and cloud",
+        "relay_copy",
+        "The relay program for compute copy between two machines. You can delete it, and the next copy downloads it again",
+    ),
+    "/dev/shm/dot-bridge-copy-{uid}-{unique}/": FileFamily(
+        "/dev/shm/dot-bridge-copy-{uid}-{unique}/",
+        "Workers and cloud",
+        "relay_copy",
+        "Pairs and socket of one running copy over the relay. The copy deletes it, also after a kill",
+    ),
     "{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}": FileFamily(
         "{dest-parent}/.dot-bridge-copy-{hash}/{lock,data}",
         "Workers and cloud",

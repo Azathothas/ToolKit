@@ -57,9 +57,11 @@ def connections(asked, sizes=None):
 
 
 def cache():
-    base = os.environ.get("XDG_CACHE_HOME", "")
-    folder = (Path(base) if base.startswith("/") else Path.home() / ".cache") / "dot-bridge"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path.home() / ".cache/dot-bridge"
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise Unreached(f"podnet has no place in the home folder: {exc}") from None
     return folder
 
 
