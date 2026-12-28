@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: 0BSD
+"""A lead on one machine starts and follows workers on others, and the PC sees the same workers."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("The machine side is a Linux program.", allow_module_level=True)
+
+from machine_harness import Crew, end_host, on_host, stand_ins, until
+from machine_harness import farm as farm
+
+from dot_bridge import dot_limits, machine_link, machine_workers, machines
+
+WHO = ("--model", "m", "--effort", "low")
+
+
+@pytest.fixture
+def crew(farm):
+    return Crew(farm, "m1", "m2")
+
+
+def model_of(crew):
+    """A model that the machines have in their catalog."""
+    catalog = next(crew.home("m2").glob("dir/*/client-home/catalog.json"))
+    return ("--model", json.loads(catalog.read_text())["models"][0]["slug"], "--effort", "low")
+
+
+def test_a_lead_starts_waits_and_reads_and_the_pc_sees_the_same(crew):
+    farm = crew.farm
+    part = crew.order("m1", f"{farm.count('part')}SLEEP 2\nMODEL the part\n")
+    calls = (crew.home("m2") / "calls").read_text()
+    order = farm.folder / "lead.md"
+    order.write_text(
+        f"SH dot_bridge machine run m2 part {part} --json\n"
+        "SH dot_bridge machine wait --timeout 60s\n"
+        "SH dot_bridge machine answer m2 part\n"
+        "SH dot_bridge machine wait --timeout 60s\n"
+    )
+    started = crew.pc("run", "m1", "boss", str(order), "--lead", "--model", model_of(crew)[1])
+    assert started["submission"] == "confirmed"
+    text = farm.one("boss")["text"]
+    assert "worker/m2/part" in text and "The turn finished" in text and "model says the part" in text, text
+    assert "None of your workers runs" in text  # Each end is told once.
+    assert farm.runs("part") == 1
+    # The PC was in no connection between the two, and it finds the worker of the lead by itself.
+    assert (crew.home("m2") / "calls").read_text() == calls
+    assert (crew.home("m2") / "from-group").read_text().split() == ["m1"] * 4
+    (row,) = [row for row in crew.pc("status", "m2") if row["name"] == "part"]
+    assert (row["status"], row["started_by"], row["model"]) == ("completed", "boss on m1", started["model"])
+    assert "model says the part" in crew.pc("answer", "m2", "part")["text"]
+    order.write_text("a word from the PC")
+    crew.pc("send", "m2", "part", str(order))
+    until(lambda: crew.row("m2", "part")["state"] == "completed" and crew.row("m2", "part")["last_line"])
+    assert "a word from the PC" in crew("m1", "answer", "m2", "part")["text"]
+
+
+def test_the_order_of_a_lead_says_how_to_lead_and_to_wait_in_a_loop(crew):
+    farm = crew.farm
+    farm_order = farm.folder / "lead.md"
+    farm_order.write_text("the work")
+    crew.pc("run", "m1", "boss", str(farm_order), "--lead")
+    farm.one("boss")
+    (given,) = crew.home("m1").glob("dir/*/workers/*/turns/*/input.md")
+    given = given.read_text()
+    assert given.startswith("You lead workers on other machines of your group: m2.") and given.endswith("the work")
+    assert "Wait in a loop" in given and crew.program("m1") + " machine wait" in given
+    farm.good("send", name="boss", message="more")
+    farm.one("boss")
+    assert not [p for p in crew.home("m1").rglob("0002-*/input.md") if "You lead" in p.read_text()]
+    farm.spawn("plain", "m1")
+    farm.one("plain")
+    assert sum("You lead" in p.read_text() for p in crew.home("m1").rglob("input.md")) == 1
+
+
+def test_workers_outlive_a_killed_lead_and_it_goes_on(crew):
+    farm = crew.farm
+    part = crew.order("m1", f"{farm.count('part')}UNTIL {farm.folder / 'go'}\nMODEL done")
+    order = farm.folder / "lead.md"
+    order.write_text(f"SH dot_bridge machine run m2 part {part}\n{farm.count('boss')}SH dot_bridge machine wait")
+    crew.pc("run", "m1", "boss", str(order), "--lead", "--model", model_of(crew)[1])
+    until(lambda: farm.runs("boss") and farm.runs("part"))
+    for pid in on_host(farm, "m1", " run ") + on_host(farm, "m1", "exec"):
+        os.kill(pid, signal.SIGKILL)
+    page = farm.one("boss")
+    assert page["reason"] == "killed_on_machine"
+    assert crew.row("m2", "part")["state"] == "running"
+    (farm.folder / "go").touch()
+    # The same lead in its next turn remembers what it started and waits for it without a name.
+    farm.good("send", name="boss", message="SH dot_bridge machine wait --timeout 60s")
+    assert "worker/m2/part" in farm.one("boss")["text"] and farm.runs("part") == 1
+
+
+def test_two_leads_at_once_on_one_machine(farm):
+    crew = Crew(farm, "m1", "m2", "m3")
+    who = model_of(crew)
+    both = [
+        crew.start(name, "run", "m2", "part", crew.order(name, farm.count("part") + "SLEEP 2"), *who)
+        for name in ("m1", "m3")
+    ]
+    done = [(child.communicate(timeout=60)[0], child.returncode) for child in both]
+    assert sorted(code for _, code in done) == [0, 1], done
+    (refused,) = [json.loads(out) for out, code in done if code]
+    assert refused["code"] == "name_in_use" and "started by a person on m" in refused["error"]
+    # Two messages at once wait in one queue, and each runs once in the same conversation.
+    both = [crew.start(name, "send", "m2", "part", crew.order(name, farm.count("part"))) for name in ("m1", "m3")]
+    assert [child.wait(60) for child in both] == [0, 0]
+    until(lambda: crew.row("m2", "part")["state"] == "completed" and farm.runs("part") == 3)
+    assert "message 3" in crew("m1", "answer", "m2", "part")["text"]
+
+
+def test_a_lost_reply_of_a_start_starts_nothing_twice(crew):
+    farm, ssh = crew.farm, crew.home("m1") / "bin/ssh"
+    text = ssh.read_text()
+    once = farm.folder / "cut"
+    once.touch()
+    # The machine did the work, and the connection broke before the answer came.
+    cut = f"code = subprocess.run(['sh', '-c', command], env=env, cwd=home, start_new_session=True, stdout=-3).returncode if os.path.exists({str(once)!r}) else None\n"
+    cut += f"if code is not None: os.unlink({str(once)!r}); sys.exit(255)\n"
+    ssh.write_text(text.replace("sys.exit(subprocess.run", cut + "sys.exit(subprocess.run"))
+    crew("m1", "run", "m2", "part", crew.order("m1", farm.count("part")), *model_of(crew))
+    ended = crew("m1", "wait", "--timeout", "30s")["ended"]
+    assert [row["name"] for row in ended] == ["part"] and farm.runs("part") == 1 and not once.exists()
+
+
+def test_wait_names_the_first_of_several(farm):
+    crew = Crew(farm, "m1", "m2", "m3")
+    who = model_of(crew)
+    crew("m1", "run", "m2", "long", crew.order("m1", f"UNTIL {farm.folder / 'go'}"), *who)
+    crew("m1", "run", "m3", "short", crew.order("m1", "SLEEP 2"), *who)
+    ended = crew("m1", "wait", "worker/m2/long", "worker/m3/short", "--timeout", "40s")["ended"]
+    assert [(row["machine"], row["name"], row["state"]) for row in ended] == [("m3", "short", "completed")]
+    begun = time.monotonic()
+    nothing = crew("m1", "wait", "--timeout", "3s", code=75)
+    assert nothing["ended"] == [] and "Call wait again" in nothing["detail"] and time.monotonic() - begun < 20
+    (farm.folder / "go").touch()
+    assert [row["name"] for row in crew("m1", "wait", "--timeout", "40s")["ended"]] == ["long"]
+    assert "No worker other" in crew("m1", "wait", "worker/m2/other", "--timeout", "9s", code=1)["problems"][0]
+
+
+def test_a_machine_that_is_away_for_a_moment_ends_no_wait(crew):
+    farm = crew.farm
+    crew("m1", "run", "m2", "part", crew.order("m1", "SLEEP 1"), *model_of(crew))
+    (crew.home("m2") / "alone").touch()
+    child = crew.start("m1", "wait", "--timeout", "60s")
+    time.sleep(8)
+    assert child.poll() is None
+    (crew.home("m2") / "alone").unlink()
+    out, err = child.communicate(timeout=60)
+    assert child.returncode == 0 and json.loads(out)["ended"][0]["state"] == "completed", (out, err)
+    (crew.home("m2") / "alone").touch()
+    table = crew("m1", "status", code=1)
+    assert "node offline" in table["errors"]["worker/m2"] and "goes on" in table["errors"]["worker/m2"]
+    assert farm.folder.is_dir()
+
+
+def test_a_lead_reads_a_restart_a_limit_and_an_empty_disk(crew, monkeypatch):
+    farm, who = crew.farm, model_of(crew)
+    monkeypatch.setattr(dot_limits, "health", lambda home: dict(reset_at="2026-12-29T03:36:00+00:00"))
+    farm.gateway.mode = "limit"
+    crew("m1", "run", "m2", "part", crew.order("m1", "MODEL x\nFAIL some words"), *who)
+    (row,) = crew("m1", "wait", "--timeout", "30s")["ended"]
+    assert row["code"] == "credit_limit" and "open again at 2026-12-29T03:36:00+00:00" in row["why"]
+    farm.gateway.mode = "ok"
+    crew("m1", "send", "m2", "part", crew.order("m1", farm.count("part") + "SLEEP 60"))
+    until(lambda: farm.runs("part"))
+    end_host(crew.home("m2"))
+    for path in crew.home("m2").rglob("state.json"):
+        path.write_text(path.read_text().replace(Path("/proc/sys/kernel/random/boot_id").read_text().strip(), "1" * 36))
+    (row,) = crew("m1", "wait", "--timeout", "30s")["ended"]
+    assert row["code"] == "machine_restarted" and "machine send m2 part FILE goes on" in row["why"]
+    farm.up("m2")
+    until(lambda: crew("m1", "list")["machines"][1]["tunnel_down_s"] is None)
+    crew("m1", "send", "m2", "part", crew.order("m1", "MODEL after"))
+    crew("m1", "wait", "--timeout", "30s")
+    assert "message 3" in crew("m1", "answer", "m2", "part")["text"]
+    crew("m1", "send", "m2", "part", crew.order("m1", "SLEEP 60"))
+    end_host(crew.home("m2"))
+    os.rename(crew.home("m2") / "dir", crew.home("m2") / "old")
+    table = crew("m1", "status", code=1)
+    assert [row["code"] for row in table["work"]] == ["new_disk"] and "empty disk" in table["errors"]["worker/m2"]
+    (row,) = crew("m1", "wait", "--timeout", "30s")["ended"]
+    assert row["code"] == "new_disk" and "NEW DISK" in row["why"]
+    refused = crew("m1", "run", "m2", "next", crew.order("m1", "x"), *who, code=1)
+    assert "empty disk" in refused["error"] and "machine add m2 --lease m2" in refused["error"]
+    crew.prepare("m2")  # The PC sets it up again by itself at its next start there.
+    crew("m1", "run", "m2", "next", crew.order("m1", "MODEL x"), *who)
+    assert crew("m1", "wait", "--timeout", "30s")["ended"][0]["state"] == "completed"
+
+
+def test_a_machine_without_its_tunnel_says_so(crew):
+    farm, who = crew.farm, model_of(crew)
+    crew("m1", "run", "m2", "part", crew.order("m1", f"UNTIL {farm.folder / 'go'}\nMODEL late"), *who)
+    farm.without_tunnel("m2")
+    until(lambda: "no tunnel to the PC" in crew.row("m2", "part")["why"])
+    assert crew("m1", "list")["machines"][1]["tunnel_down_s"] is not None
+    refused = crew("m1", "run", "m2", "two", crew.order("m1", farm.count("two")), *who, code=1)
+    assert refused["code"] == "machine_tunnel_down" and "machine check m2" in refused["error"]
+    assert not farm.runs("two") and [row["name"] for row in crew("m1", "status", "m2")["work"]] == ["part"]
+
+
+def test_kill_keeps_the_conversation_and_the_pc_reads_the_end(crew):
+    farm = crew.farm
+    crew("m1", "run", "m2", "part", crew.order("m1", farm.count("part") + "DETACH\nSLEEP 60"), *model_of(crew))
+    until(lambda: farm.runs("part") and stand_ins(farm, "sleep 300"))
+    assert crew("m1", "kill", "m2", "part")["stopped"] and not stand_ins(farm, "")
+    assert "None of your workers" in crew("m1", "wait", "--timeout", "5s")["detail"]
+    (row,) = crew.pc("status", "m2")
+    assert (row["status"], row["reason"], row["started_by"]) == ("cancelled", "stopped", "a person on m1")
+    crew("m1", "send", "m2", "part", crew.order("m1", "again"))
+    ended = crew.pc("wait", "--timeout", "30s")["ended"]
+    assert [(row["name"], row["state"]) for row in ended] == [("part", "completed")]
+    assert crew.pc("wait", "--timeout", "3s") == dict(ended=[], detail="No worker runs, and each end was told.")
+    assert "message 2" in crew.pc("answer", "m2", "part")["text"]
+
+
+def test_the_pc_takes_a_name_that_it_uses_elsewhere(crew):
+    farm = crew.farm
+    farm.spawn("part", "m1")
+    farm.one("part")
+    crew("m1", "run", "m2", "part", crew.order("m1", "MODEL other"), *model_of(crew))
+    crew("m1", "wait", "--timeout", "30s")
+    (row,) = crew.pc("status", "m2")
+    assert (row["name"], row["name_on_machine"]) == ("part.m2", "part")
+    assert "model says other" in crew.pc("answer", "m2", "part")["text"]
+    assert "message 1" in crew.pc("answer", "m1", "part")["text"]
+    # The PC cannot take a name that a lead has on that machine, and gets it back after a close.
+    crew("m1", "run", "m2", "own", crew.order("m1", "x"), *model_of(crew))
+    taken = farm.tool("spawn", environment="machine", machine="m2", name="own", prompt="x")
+    assert taken["code"] == "name_in_use" and "a person on m1" in taken["error"]
+    crew("m1", "wait", "--timeout", "30s")
+    crew.pc("status", "m2")
+    assert farm.good("close", name="own", discard_unread=True)["name_free"]
+    farm.spawn("own", "m2")
+    farm.one("own")
+
+
+def test_a_name_that_was_closed_while_the_machine_was_away(farm):
+    farm.add("m1")
+    farm.spawn()
+    farm.one()
+    farm.away()
+    assert "did not answer" in farm.good("close", name="w")["note"]
+    farm.back()
+    farm.up()
+    farm.spawn(prompt="second")
+    assert "last: second" in farm.one()["text"]
+
+
+def test_a_lead_never_sees_a_token_of_another_machine(crew):
+    farm = crew.farm
+    secrets = {name: next(crew.home(name).glob("dir/*/client-home/token")).read_bytes() for name in ("m1", "m2")}
+    order = farm.folder / "lead.md"
+    order.write_text(
+        f"SH dot_bridge machine run m2 part {crew.order('m1', 'MODEL x')}\nSH dot_bridge machine wait\n"
+        "SH dot_bridge machine status --json\nSH dot_bridge machine list"
+    )
+    crew.pc("run", "m1", "boss", str(order), "--lead", "--model", model_of(crew)[1])
+    assert "worker/m2/part" in farm.one("boss")["text"]
+    held = b"".join(p.read_bytes() for p in crew.home("m1").rglob("*") if p.is_file() and p.stat().st_size < 1 << 20)
+    assert secrets["m1"] in held and secrets["m2"] not in held and farm.gateway.token.encode() not in held
+
+
+def test_without_a_group_and_with_a_wrong_name(farm):
+    farm.add("m1")
+    farm.up()
+    machines.prepare(farm.home, "m1")
+    order = farm.folder / "lead.md"
+    order.write_text("x")
+    from dot_bridge.cli import main
+
+    assert main(["--codex-home", str(farm.home), "machine", "run", "m1", "boss", str(order), "--lead"]) == 1
+    assert not machine_workers._rows(farm.home)  # The name is free again.
+    home = farm.folder / "hosts/m1"
+    env = dict(os.environ, HOME=str(home))
+    (program,) = home.glob("dir/*/tools/dot_bridge")
+    done = subprocess.run([program, "machine", "status"], env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "compute group NAME --join TEAM" in done.stderr
+    # Everything else belongs to a dot_bridge that somebody installed there.
+    other = home / "bin/dot_bridge"
+    other.write_text('#!/bin/sh\necho "own $*"\n')
+    other.chmod(0o755)
+    env["PATH"] = f"{program.parent}:{home / 'bin'}:/usr/bin:/bin"
+    assert subprocess.run([program, "quota", "x"], env=env, capture_output=True, text=True).stdout == "own quota x\n"
+    other.unlink()
+    assert subprocess.run([program, "quota"], env=env, capture_output=True).returncode == 2
+
+
+def test_wrong_machine_model_and_settings(crew):
+    order = crew.order("m1", "x")
+    assert "It has: m1, m2" in crew("m1", "run", "m9", "part", order, code=1)["error"]
+    assert (
+        "No model none" in crew("m1", "run", "m2", "part", order, "--model", "none", "--effort", "low", code=1)["error"]
+    )
+    assert "--model MODEL" in crew("m1", "run", "m2", "part", order, code=1)["error"]
+    assert crew("m1", "send", "m2", "part", order, code=1)["code"] == "unknown_id"
+    assert crew("m1", "status")["work"] == []
+
+
+def test_the_tool_of_the_client_takes_the_same_words(crew):
+    who = model_of(crew)
+    env = dict(os.environ, HOME=str(crew.home("m1")), PATH=f"{crew.home('m1') / 'bin'}:/usr/bin:/bin")
+    program = Path(crew.program("m1")).with_name("machine_crew.py")
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    child = subprocess.Popen([sys.executable, "-IB", str(program), "mcp"], env=env, **pipes)
+
+    def ask(number, method, **params):
+        child.stdin.write(json.dumps(dict(jsonrpc="2.0", id=number, method=method, params=params)) + "\n")
+        child.stdin.flush()
+        reply = json.loads(child.stdout.readline())
+        assert reply["id"] == number
+        return reply["result"]
+
+    def tool(number, *args, **more):
+        return ask(number, "tools/call", name="machine", arguments=dict(args=list(args), **more))
+
+    assert ask(1, "initialize", protocolVersion="2025-06-18")["capabilities"] == dict(tools={})
+    child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    (only,) = ask(2, "tools/list")["tools"]
+    assert only["name"] == "machine" and "wait in a loop" in only["description"]
+    started = tool(3, "run", "m2", "part", "-", *who, prompt="MODEL by the tool")
+    assert not started["isError"], started
+    assert "worker/m2/part" in tool(4, "wait", "--timeout", "30s")["content"][0]["text"]
+    assert "model says by the tool" in tool(5, "answer", "m2", "part")["content"][0]["text"]
+    assert tool(6, "answer", "m2", "nobody")["isError"]
+    child.stdin.close()
+    assert child.wait(10) == 0
+
+
+def test_only_a_lead_gets_the_tool_and_every_worker_the_command(crew):
+    farm = crew.farm
+    order = farm.folder / "lead.md"
+    order.write_text(farm.count("boss") + "SLEEP 30")
+    crew.pc("run", "m1", "boss", str(order), "--lead")
+    farm.spawn("plain", "m1", farm.count("plain") + "SLEEP 30")
+    until(lambda: farm.runs("boss") and farm.runs("plain"))
+    lines = {("mcp_servers.dot_bridge_machines" in line) for line in stand_ins(farm, "--json")}
+    assert lines == {True, False}
+    for pid in on_host(farm, "m1", "--json"):
+        path = dict(v.split("=", 1) for v in Path(f"/proc/{pid}/environ").read_text().split("\0") if "=" in v)["PATH"]
+        assert path.split(":")[0] == str(Path(crew.program("m1")).parent)
+
+
+def test_the_two_boot_lines_are_one():
+    from dot_bridge import machine_crew
+
+    assert machine_crew.BOOT == machine_link.BOOT

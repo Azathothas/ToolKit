@@ -21,6 +21,7 @@ import os
 import platform
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -47,6 +48,11 @@ OUTAGE_S = 24 * 3600
 # So long may the processes of a killed runner take to end before a new start is refused.
 ORPHANS_S = 8
 FINAL = ("finished", "stopped", "timed_out", "interrupted", "dropped")
+# Below the home of the user: where worker folders are, and the list of the machine's group (group_door).
+PLACES = ".dot_bridge/machine"
+GROUP = ".local/state/dot-bridge-group"
+CREW = "machine_crew.py"
+LISTED_TURNS = 50
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
 UMASK = 0o022
@@ -124,9 +130,22 @@ def private(path):
 
 
 def root_of(request):
-    root = private(Path(os.path.expanduser(request["dir"])).absolute())
+    root = private(Path(os.path.expanduser(request.get("dir") or folder_for(request.get("owner")))).absolute())
     disk_of(root)
     return root
+
+
+def folder_for(owner):
+    """The worker folder of this machine for a lead on another one, which cannot know its path.
+
+    The PC and the profile that set the lead up come first. A lease that belongs to another profile has only that one.
+    """
+    places = [p.resolve() for p in (Path.home() / PLACES).glob("*") if (p / "client-home" / "token").is_file()]
+    mine = [p for p in places if p.name.partition("-")[0] == owner] or places
+    if not mine:
+        text = "This machine is not set up for workers. It is new, or it came back with an empty disk."
+        raise Refusal("machine_not_ready", text, reason="not set up")
+    return max(mine, key=lambda p: (p / "client-home" / "token").stat().st_mtime)
 
 
 def disk_of(root):
@@ -476,6 +495,50 @@ def worker_folder(root, worker, create=False):
     return folder
 
 
+def workers_of(root):
+    """[(folder, its note)] of every worker that is not closed, oldest first."""
+    rows = []
+    for folder in (root / "workers").glob("*"):
+        if re.fullmatch("[0-9a-f]{32}", folder.name) and not (folder / "closed").exists() and turns_of(folder):
+            note = read_json(folder / "worker.json")
+            rows.append((note.get("at") or folder.stat().st_mtime, folder, note))
+    return [(folder, note) for _, folder, note in sorted(rows, key=lambda row: (row[0], row[1]))]
+
+
+def name_of(folder, note):
+    return note.get("name") or folder.name[:8]  # A worker of an earlier version has its name only on the PC.
+
+
+def called(root, name):
+    found = [folder.name for folder, note in workers_of(root) if name_of(folder, note) == name]
+    if not found:
+        raise Refusal("unknown_id", f"No worker {name} is on this machine.")
+    return found[-1]
+
+
+def claim(root, folder, request):
+    """Take the name of a new worker. Caller holds names.lock, so two leads cannot take one name at once.
+
+    A worker that the PC has closed while this machine was away gives its name back here.
+    """
+    for other, note in workers_of(root):
+        if other.name == request.get("replaces"):
+            (other / "closed").touch(mode=0o600)
+        elif other != folder and note.get("name") == request["name"]:
+            by = note.get("by") or {}
+            who = f"by {by.get('worker') or 'a person'} on {by.get('machine')}" if by else "by the PC"
+            text = f"The name {request['name']} is in use on this machine, started {who}. Take another name."
+            raise Refusal("name_in_use", text)
+    keys = ("name", "by", "lead")
+    write(folder / "worker.json", json.dumps(dict({key: request.get(key) for key in keys}, at=time.time())))
+
+
+def group():
+    """(own name, names of all machines) of the group that the owner's PC keeps on this machine."""
+    top = Path.home() / GROUP
+    return tail(top / "name", 200).strip(), sorted(read_json(top / "pairs"))
+
+
 def turns_of(folder):
     """[(sequence, id, path)] in the order of submission."""
     found = []
@@ -714,6 +777,49 @@ def op_poll(request):
         time.sleep(min(0.3, left))
 
 
+def op_list(request):
+    """Every worker on this machine with its turns, whoever started it. `watch` waits for the end of one of them."""
+    root = root_of(request)
+    end = time.monotonic() + request.get("wait", 0)
+    while request.get("watch") and time.monotonic() < end:
+        rows = {name: view(worker_folder(root, name), {turn}) for name, turn in request["watch"].items()}
+        if any(not row["turns"] or row["turns"][0]["state"] in FINAL for row in rows.values()):
+            break
+        time.sleep(max(0, min(1, end - time.monotonic())))
+    names = request.get("names")
+    rows = [
+        listed(folder, note, bool(request.get("answer")))
+        for folder, note in workers_of(root)
+        if names is None or name_of(folder, note) in names
+    ]
+    tunnel, now = tunnel_state(root), time.time()
+    down = None if tunnel.get("port") else max(0, now - (tunnel.get("down_since") or tunnel.get("at") or now))
+    return dict(workers=rows, disk=disk_of(root), clock=now, tunnel_down_s=down, **pressure(), **space(root))
+
+
+def listed(folder, note, answer=False):
+    with locked(folder):
+        with contextlib.suppress(OSError, Refusal):
+            settle(folder)
+        row, running, turns = snapshot(folder, ()), runs(folder), []
+        for seq, name, path in turns_of(folder)[-LISTED_TURNS:]:
+            asked, kept = read_json(path / "request.json"), path / "answer.md"
+            turn = outcome(path, seq, name, running)
+            turn.update(by=asked.get("by"), refusal=read_json(path / "refusal.json") or None)
+            turn["answer_bytes"] = kept.stat().st_size if kept.is_file() else 0
+            turns.append(turn)
+        if turns[-1]["state"] in FINAL:
+            turns[-1]["log_tail"] = tail(path / "err.log", 1500)
+            if answer and kept.is_file():
+                with open(kept, "rb") as stream:
+                    turns[-1]["answer"] = stream.read(ANSWER_CAP).decode("utf8", "replace")
+        with contextlib.suppress(OSError), open(path / "prompt.md", encoding="utf8", errors="replace") as stream:
+            row["prompt"] = stream.read(160)
+    row.update({key: asked.get(key) for key in ("model", "effort", "workdir")}, turns=turns)
+    named = {key: note.get(key) for key in ("by", "lead", "at")}
+    return dict(row, name=name_of(folder, note), named=bool(note.get("name")), **named)
+
+
 def op_lookup(request):
     """Answer once and for all whether a turn exists. A missing turn is fenced, so a late copy cannot start."""
     root = root_of(request)
@@ -741,6 +847,8 @@ def op_note(request):
 
 def op_start(request):
     root = root_of(request)
+    if request.get("called"):
+        request = dict(request, worker=called(root, request["called"]), name=request["called"], follows=True)
     folder = worker_folder(root, request["worker"], create=True)
     with locked(folder, "submission.lock"):
         return start_turn(root, folder, request)
@@ -774,8 +882,14 @@ def start_turn(root, folder, request):
     with locked(folder):
         if done := replayed():
             return done
-    if request.get("follows") and not turns_of(folder):
+    earlier = turns_of(folder)
+    if request.get("follows") and not earlier:
         raise Refusal("worker_lost", "The files of this worker are gone from the machine.")
+    if request.get("by"):
+        request = from_lead(root, earlier, request)
+    if request.get("lead") and len(group()[1]) < 2:
+        text = "This machine is in no group with another one, so nobody can be led from here. "
+        raise Refusal("validation_error", text + "On the PC: dot_bridge compute group NAME --join TEAM for each lease.")
     require_client(root, request.get("client"))
     workdir = Path(os.path.expanduser(request.get("workdir") or str(root / "work" / request["name"])))
     if not workdir.is_absolute():
@@ -800,10 +914,13 @@ def start_turn(root, folder, request):
         shutil.rmtree(staged, ignore_errors=True)
         private(staged)
         write(staged / "prompt.md", request["prompt"])
-        keys = ("model", "effort", "timeout", "client", "force", "preferred")
+        keys = ("model", "effort", "timeout", "client", "force", "preferred", "by")
         kept = {key: request.get(key) for key in keys}
         write(staged / "request.json", json.dumps(dict(kept, workdir=str(workdir), umask=UMASK)))
-        os.rename(staged, folder / "turns" / f"{seq:04d}-{turn}")
+        with locked(root, "names.lock"):
+            if not (folder / "worker.json").exists():
+                claim(root, folder, request)
+            os.rename(staged, folder / "turns" / f"{seq:04d}-{turn}")
         if idle:
             launch(root, folder, program)
     # A parser error or a missing library shows at once. A long or a queued turn does not hold up the caller.
@@ -818,6 +935,27 @@ def start_turn(root, folder, request):
                 break
             time.sleep(0.1)
     return dict(replayed=False, workdir=str(workdir), worker=now)
+
+
+def from_lead(root, earlier, request):
+    """Fill in what a lead does not know, and look first whether this machine can reach its model.
+
+    For a start of the PC the PC does both. The lead gets no token and no way of its own: only the answer.
+    """
+    last = read_json(earlier[-1][2] / "request.json") if earlier else {}
+    found = {key: request.get(key) or last.get(key) for key in ("model", "effort", "workdir")}
+    found["client"] = read_json(root / "setup.json").get("client")
+    if not found["model"] or not found["effort"]:
+        raise Refusal("validation_error", "Say which model and effort: --model MODEL --effort EFFORT.")
+    ok, reason = reach(root, request.get("wait", 20))
+    if not ok:
+        text = "This machine cannot reach the model gateway on the PC, so nothing was started."
+        raise Refusal("machine_tunnel_down", text, reason=reason)
+    rows = read_json(root / "client-home" / "catalog.json").get("models") or []
+    models = sorted(str(row.get("slug")) for row in rows if isinstance(row, dict))
+    if models and found["model"] not in models:
+        raise Refusal("validation_error", f"No model {found['model']}. Models here: {', '.join(models)}."[:480])
+    return dict(request, **found)
 
 
 def halt(folder, unless=None):
@@ -860,7 +998,8 @@ def halt(folder, unless=None):
 def op_stop(request):
     root = root_of(request)
     # Closing leaves a mark even before the first start arrived, so a late start finds a closed worker.
-    folder = worker_folder(root, request["worker"], create=bool(request.get("close")))
+    worker = called(root, request["called"]) if request.get("called") else request["worker"]
+    folder = worker_folder(root, worker, create=bool(request.get("close")))
     if not folder.is_dir():
         return dict(stopped=False, processes_left=0)
     with locked(folder, "submission.lock"):
@@ -967,13 +1106,15 @@ class Runner:
             settings[provider + "env_http_headers.x-dot-bridge-force-once"] = "DOT_BRIDGE_FORCE_ONCE"
             env["DOT_BRIDGE_FORCE_ONCE"] = request["force"]
         env.update({"CODEX_HOME": str(home), "CODEX_CA_CERTIFICATE": str(home / "ca.pem"), TURN_ENV: turn})
-        env["PATH"] = str(Path(client).parent) + os.pathsep + env.get("PATH", os.defpath)
+        env["PATH"] = os.pathsep.join([str(self.root / "tools"), str(Path(client).parent), env.get("PATH", os.defpath)])
+        if read_json(self.folder / "worker.json").get("lead"):
+            settings.update(self.lead_tool(turn))
         argv = [client, "exec", *(["resume"] if thread else []), "--json", "--skip-git-repo-check"]
         argv += ["--dangerously-bypass-approvals-and-sandbox", "-m", request["model"], "-o", str(path / "answer.md")]
         for key, value in settings.items():
             argv += ["-c", f"{key}={json.dumps(value)}"]
         argv += [*([thread] if thread else []), "--", "-"]
-        write(path / "input.md", self.prompt(path, thread))
+        write(path / "input.md", self.prompt(path, thread) if thread else self.guide() + self.prompt(path, thread))
         state["workdir"] = request["workdir"]
         with (
             open(path / "input.md", "rb") as source,
@@ -1011,6 +1152,27 @@ class Runner:
         state.update(state=ended or "finished", exit_code=child.returncode, terminal=None)
         state.update(conclusion(path))
 
+    def guide(self):
+        """What a lead must know before its first order: the commands, the machines, and to wait in a loop."""
+        if not read_json(self.folder / "worker.json").get("lead"):
+            return ""
+        own, names = group()
+        sys.path.insert(0, str(self.root / "tools"))
+        from machine_rules import LEAD
+
+        others = ", ".join(name for name in names if name != own)
+        return LEAD.format(command=f"{shlex.quote(str(self.root / 'tools' / 'dot_bridge'))} machine", others=others)
+
+    def lead_tool(self, turn):
+        """The same commands as one tool of the client. It hands its own tools only a few variables, so name the turn."""
+        tool = "mcp_servers.dot_bridge_machines."
+        return {
+            tool + "command": sys.executable,
+            tool + "args": ["-IB", str(self.root / "tools" / CREW), "mcp"],
+            tool + "env." + TURN_ENV: turn,
+            tool + "tool_timeout_sec": 7200,
+        }
+
     @staticmethod
     def reap(child):
         """Collect adopted processes that ended. The client itself belongs to its Popen object."""
@@ -1047,6 +1209,10 @@ class Runner:
 def op_prepare(request):
     """Bring the private client folder up to date and prove the way to the model. Starts no work."""
     root = root_of(request)
+    if request.get("tools"):
+        put_tools(root, request["tools"])
+        if read_json(root / "setup.json") != (setup := dict(client=request.get("client"))):
+            write(root / "setup.json", json.dumps(setup))
     home = private(root / "client-home")
     for name, key in (("ca.pem", "ca"), ("config.toml", "config")):
         text = request[key].replace("@HOME@", json.dumps(str(home))[1:-1])
@@ -1079,6 +1245,33 @@ def op_prepare(request):
         elif not catalog.is_file():
             raise Refusal("machine_tunnel_down", "The gateway gave the machine no model list.", reason=reason)
     return dict(ready=True, client=client)
+
+
+def put_tools(root, tools):
+    """`dot_bridge machine ...` for the workers here: the same commands as on the PC, for the machines of the group."""
+    folder = private(root / "tools")
+    shim = f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -IB {shlex.quote(str(folder / CREW))} "$@"\n'
+    for name, text in {**tools, "machine_agent.py": SOURCE.decode(), "dot_bridge": shim}.items():
+        if text and digest(folder / name) != hashlib.sha256(text.encode()).hexdigest():
+            write(folder / name, text, 0o700 if name == "dot_bridge" else 0o600)
+    known = Path.home() / PLACES / root.name
+    if known.resolve() != root.resolve():  # Another --dir. A lead elsewhere looks only in the usual place.
+        with contextlib.suppress(OSError):
+            known.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            known.unlink(missing_ok=True)
+            known.symlink_to(root)
+
+
+def pressure():
+    memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", tail("/proc/meminfo", 65536), re.M))
+    known = memory.get("MemTotal") and "MemAvailable" in memory and int(memory["MemTotal"])
+    used = 100 * (1 - int(memory["MemAvailable"]) / int(memory["MemTotal"])) if known else None
+    return dict(load_1m=os.getloadavg()[0], memory_used_percent=used, cpus=os.cpu_count())
+
+
+def space(root):
+    found = os.statvfs(root)
+    return dict(free_mb=found.f_bavail * found.f_frsize >> 20)
 
 
 def sshd_lines(path, depth=0):
@@ -1117,30 +1310,21 @@ def sshd_setting(name, default):
 def op_check(request):
     root = root_of(request)
     path, complete = find_client(root, request.get("client"))
-    space = os.statvfs(root)
     logind = "\n".join(
         tail(p, 1 << 16) for p in ["/etc/systemd/logind.conf", *glob.glob("/etc/systemd/logind.conf.d/*")]
     )
     ok, reason = (
         reach(root, request.get("wait", 0)) if (root / "client-home" / "token").is_file() else (False, "not set up")
     )
-    memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", tail("/proc/meminfo", 65536), re.M))
-    used = (
-        100 * (1 - int(memory["MemAvailable"]) / int(memory["MemTotal"]))
-        if memory.get("MemTotal") and "MemAvailable" in memory and int(memory["MemTotal"])
-        else None
-    )
     return dict(
-        load_1m=os.getloadavg()[0],
-        memory_used_percent=used,
+        **pressure(),
+        **space(root),
         dir=str(root),
         python=platform.python_version(),
         architecture=platform.machine(),
         client=path,
         client_version=client_version(path) if path else None,
         companion=complete,
-        free_mb=space.f_bavail * space.f_frsize >> 20,
-        cpus=os.cpu_count(),
         gateway=ok,
         gateway_reason=reason,
         client_alive_interval=sshd_setting("ClientAliveInterval", "0"),
@@ -1210,6 +1394,7 @@ def download_pair(files, target):
 OPS = {
     "check": op_check,
     "install": op_install,
+    "list": op_list,
     "lookup": op_lookup,
     "note": op_note,
     "poll": op_poll,

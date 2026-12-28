@@ -15,7 +15,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import copy_context
 from datetime import UTC, datetime
 
@@ -35,6 +35,8 @@ POLL_S = 25
 LIST_S = 5
 KEEP_S = 10
 CLOSE_S = 45
+LEARN_S = 20
+WAIT_STEP_S = 5
 MAX_OPEN_TURNS = 8
 KEPT_TURNS = 200
 CLOSED_S = 7 * 86400
@@ -253,7 +255,7 @@ class MachineWorkers:
         if workdir and not workdir.startswith(("/", "~/")):
             raise ValidationError("workdir must be an absolute path on the machine, or start with ~/.")
 
-    def spawn(self, args, ctx, *, wait_for_submission=False):
+    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False):
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
@@ -267,6 +269,8 @@ class MachineWorkers:
         settings = None if self.find(name) else self._settings(args)
         with self.edit(name) as box:
             old = box["row"]
+            # The machine may have been away when this one was closed. Then it still holds the name there.
+            replaces = old["id"] if old and old.get("closed_at") and old.get("machine") == args["machine"] else None
             if old and old.get("custody") != self._custody():
                 if not old.get("closed_at"):
                     raise BridgeError(agent_spec.error_text("name_in_use"), code="name_in_use")
@@ -294,6 +298,8 @@ class MachineWorkers:
                 created_at=time.time(),
                 turns=[],
                 keys={key: print_} if key else {},
+                replaces=replaces,
+                lead=lead,
                 **(settings or self._settings(args)),
             )
             turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"))
@@ -347,7 +353,9 @@ class MachineWorkers:
             request = dict(
                 worker=row["id"],
                 turn=turn["id"],
-                name=row["name"],
+                name=row.get("there") or row["name"],
+                replaces=row.get("replaces"),
+                lead=row.get("lead") is True,
                 follows=any(item.get("confirmed") for item in row["turns"]),
                 workdir=row["workdir"],
                 prompt=text,
@@ -474,6 +482,94 @@ class MachineWorkers:
                     row["turns"].remove(old)
         self._submit(row, turn, args["message"], args.get("interrupt") is True)
         return self._reply(row, turn, ctx, wait_for_submission=wait_for_submission)
+
+    # --- what a lead on another machine did
+
+    def learn(self, machine):
+        """Take in the workers that a lead started on this machine, and the turns that it sent to ours.
+
+        The machine holds the truth, and this PC keeps a record of it. From then on every command here knows them.
+        """
+        machines.folder(self.home)
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        known = {row["id"]: row for path in self.root.glob("*.json") if (row := _read(path))}
+        for seen in machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]:
+            row = known.get(seen["id"])
+            if row is None and seen["named"] and seen["by"]:
+                row = self._take_in(machine, seen)
+            if row and not row.get("closed_at") and row["custody"] == self._custody():
+                self._take_turns(row, seen["turns"])
+
+    def _take_in(self, machine, seen):
+        """A name counts for one machine there and for the whole profile here, so it can be taken already."""
+        from .sessions import PROJECT_ID_RE
+
+        wanted = seen["name"] if PROJECT_ID_RE.match(seen["name"]) else "worker"
+        for name in (wanted, f"{wanted[:30]}.{machine[:33]}", f"{wanted[:50]}.{seen['id'][:8]}"):
+            with self.team.lock:
+                if self.team._path(name).exists() or self.team._batch_of(name) is not None:
+                    continue
+            with self.edit(name) as box:
+                if box["row"] and not box["row"].get("closed_at"):
+                    continue
+                box["row"] = dict(
+                    version=1,
+                    name=name,
+                    there=seen["name"],
+                    id=seen["id"],
+                    custody=self._custody(),
+                    owner=None,  # worker_adopt makes it the caller's own.
+                    owner_host=machine,
+                    machine=machine,
+                    workdir=seen["workdir"],
+                    timeout_s=None,
+                    created_at=seen["at"] or time.time(),
+                    turns=[],
+                    keys={},
+                    lead=seen["lead"],
+                    by=seen["by"],
+                    model=seen["model"],
+                    effort=seen["effort"],
+                    preferred=False,
+                )
+                return box["row"]
+        return None
+
+    def _take_turns(self, row, turns):
+        """Only the ids. The next look brings state and answer, as for a turn of this PC."""
+        try:
+            with self.edit(row["name"], row["id"]) as box:
+                row = box["row"]
+                have = {turn["id"] for turn in row["turns"]}
+                for turn in turns:
+                    if turn["by"] and turn["id"] not in have:
+                        number = row["turns"][-1]["turn"] + 1 if row["turns"] else 1
+                        new = dict(turn=number, id=turn["id"], state="queued", status="queued", prompt="", key=None)
+                        new.update(submitted_at=turn["started_at"] or time.time(), timeout_s=None, sender=None)
+                        row["turns"].append(dict(new, confirmed=True, by=turn["by"]))
+                        row["observed_at"] = None
+        except BridgeError as exc:
+            if exc.code != "generation_mismatch":
+                raise
+
+    def named(self, machine, name):
+        """The worker with this name on this machine, as its lead or as this PC calls it."""
+        rows = [row for row in self.rows() if row["machine"] == machine and name in (row["name"], row.get("there"))]
+        return rows[0] if rows else self._current(dict(name=name))
+
+    def ended(self, names):
+        """(views of the workers with an end that nobody has read or been told, whether others still work)."""
+        rows = self._fresh([row for row in self.rows() if row["machine"] in names])
+        out = []
+        for row in rows:
+            fresh = [turn for turn in _done(row) if not turn.get("collected_at") and not turn.get("told_at")]
+            if fresh and not _active(row):
+                with self.edit(row["name"], row["id"]) as box:
+                    for turn in box["row"]["turns"]:
+                        if turn["id"] in {item["id"] for item in fresh}:
+                            turn["told_at"] = time.time()
+                out.append(self.view(row))
+        return out, any(_active(row) for row in rows)
 
     # --- what the machine says
 
@@ -721,6 +817,10 @@ class MachineWorkers:
         )
         if row.get("last_line"):
             out["last_line"] = row["last_line"]
+        if by := row.get("by"):
+            out["started_by"] = f"{by.get('worker') or 'a person'} on {by['machine']}"
+        if row.get("there") and row["there"] != row["name"]:
+            out["name_on_machine"] = row["there"]
         # The client reports at the end of a turn, and its numbers cover the whole conversation up to then.
         used = [turn["usage"] for turn in turns if isinstance(turn.get("usage"), dict)]
         if used:
@@ -1139,6 +1239,37 @@ def _closed(mine, team, name):
     return bool(row and row.get("closed_at") and row["custody"] == mine._custody() and not team._path(name).exists())
 
 
+def cli_wait(home, timeout=None):
+    """(views of the workers that ended, whether others still work), at the first end on any machine.
+
+    Each end is told once, whether this PC or a lead started the worker.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .agents import AgentTeam
+
+    end = None if timeout is None else time.monotonic() + timeout
+    team = AgentTeam(home, lambda: None, max_chars=ANSWER_CAP)
+    workers = MachineWorkers.of(team)
+
+    def learn(name):
+        with suppress(BridgeError):  # What is known here still counts, and the next round asks again.
+            workers.learn(name)
+
+    try:
+        while True:
+            names = sorted(machines.load(home))
+            with ThreadPoolExecutor(16) as pool:
+                list(pool.map(learn, names))
+            found, working = workers.ended(names)
+            left = WAIT_STEP_S if end is None else min(WAIT_STEP_S, end - time.monotonic())
+            if found or not working or left <= 0:
+                return found, working
+            time.sleep(left)
+    finally:
+        team.close()
+
+
 def cli_command(home, args):
     from types import SimpleNamespace
 
@@ -1151,6 +1282,9 @@ def cli_command(home, args):
     ctx = SimpleNamespace(cancel_event=threading.Event())
     action = args.machine_action
     try:
+        if action != "run":
+            with suppress(BridgeError):  # A machine that is away is judged by the last look.
+                workers.learn(args.name)
         if action == "status":
             rows = [row for row in workers.rows() if row["machine"] == args.name]
             return [workers.view(row) for row in workers._fresh(rows)]
@@ -1165,11 +1299,11 @@ def cli_command(home, args):
         if action == "run":
             params.update(environment="machine", machine=args.name, prompt=prompt)
             params.update({key: getattr(args, key) for key in ("workdir", "model", "effort") if getattr(args, key)})
-            return workers.spawn(params, ctx, wait_for_submission=True)
-        row = workers._current(params)
+            return workers.spawn(params, ctx, wait_for_submission=True, lead=args.lead)
+        row = workers.named(args.name, params["name"])
         if row["machine"] != args.name:
             raise ValidationError(f"Worker {args.worker} belongs to another machine.")
-        params["expected_generation_id"] = row["id"]
+        params.update(name=row["name"], expected_generation_id=row["id"])
         if action == "send":
             return workers.send(dict(params, message=prompt), ctx, wait_for_submission=True)
         if action == "answer":

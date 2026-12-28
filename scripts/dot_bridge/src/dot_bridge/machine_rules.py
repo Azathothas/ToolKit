@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""What the PC and a lead on a machine must say in the same way: why a turn stopped.
+"""What the PC and a lead on a machine must say in the same way: why a turn stopped, and the table of the work.
 
 This file runs on the PC and, as a copy, on the machines. Python 3.10 standard library only, on every system.
 
@@ -9,6 +9,24 @@ and the error code of the gateway. The words of a model or of its client never d
 
 LIMIT = "dot_worker_limit"
 POLICY = "cyber_policy"
+# The first words of a worker that `machine run --lead` started.
+LEAD = """You lead workers on other machines of your group: {others}.
+Each worker has its own machine and its own conversation. It goes on when you end, and your user sees it too.
+
+{command} status                               every worker on every machine, with the reason of each stop
+{command} run MACHINE NAME ORDER.md --dir '~/folder'     start one. ORDER.md is a file on this machine
+{command} wait --timeout 25m                   returns when any worker that you started ends, and says why
+{command} answer MACHINE NAME                  its whole last answer
+{command} send MACHINE NAME MORE.md            go on in the same conversation, also after a limit or a restart
+{command} kill MACHINE NAME                    stop it. send goes on later
+
+Wait in a loop: while one of your workers runs, do not end your turn. Call wait again after each worker that ended,
+and also when wait says that nothing has ended yet (exit code 75).
+The tool dot_bridge_machines takes the same words, if your shell cannot run the command.
+
+Your order:
+
+"""
 TOO_LARGE = ("payload_too_large", "media_too_large", "context_window_too_large")
 
 
@@ -63,3 +81,31 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "failed", code, "gateway_refused", text
     text = f"The client on the machine ended with exit code {turn.get('exit_code')}.{detail} {kept}"
     return "failed", "worker_failed", "client_failed", text
+
+
+def printable(text):
+    """One line of text for a terminal. It can come from a worker."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
+def table(rows):
+    """The WORK column holds what `machine wait` takes."""
+    cells = [("WORK", "STATE", "WHY", "LAST LINE")]
+    for row in rows:
+        work = "/".join(row[key] for key in ("kind", "machine", "name"))
+        cells.append(tuple(map(printable, (work, row["state"], row["why"], row["last_line"]))))
+    widths = [max(len(row[i]) for row in cells) for i in range(3)]
+    return "\n".join("  ".join([*(v.ljust(w) for v, w in zip(row, widths)), row[3]]).rstrip() for row in cells)
+
+
+def selected(works, kinds):
+    """{(kind, machine): names} of the entries that `machine wait` got, or a ValueError with what is right."""
+    groups = {}
+    for work in works:
+        kind, _, rest = work.partition("/")
+        machine, _, name = rest.partition("/")
+        if kind not in kinds or not machine or not name or "/" in name:
+            forms = " or ".join(f"{kind}/{'LEASE' if kind == 'job' else 'MACHINE'}/NAME" for kind in kinds)
+            raise ValueError(f"Choose work from machine status using {forms}.")
+        groups.setdefault((kind, machine), set()).add(name)
+    return groups

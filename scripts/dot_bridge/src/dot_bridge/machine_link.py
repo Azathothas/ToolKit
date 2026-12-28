@@ -33,6 +33,9 @@ NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" el
 _HEX = re.compile("[0-9a-f]{32}")
 _STATES = ("queued", "running", "finished", "stopped", "timed_out", "interrupted", "dropped")
 _CODES = (
+    "machine_busy",
+    "name_in_use",
+    "unknown_id",
     "machine_not_ready",
     "machine_client_missing",
     "machine_tunnel_down",
@@ -52,6 +55,12 @@ _USAGE = (
 
 def program():
     return Path(__file__).with_name("machine_agent.py").read_bytes().replace(b"\r\n", b"\n")
+
+
+def tools():
+    """What `machine check` and every start keep on a machine, so that a worker there can lead workers elsewhere."""
+    found = {name: Path(__file__).with_name(name).read_bytes() for name in ("machine_crew.py", "machine_rules.py")}
+    return {name: text.replace(b"\r\n", b"\n").decode("utf8") for name, text in found.items()}
 
 
 def program_id():
@@ -272,7 +281,7 @@ def _dict(value):
     return value
 
 
-def _list(value, cap):
+def _list_of(value, cap):
     if not isinstance(value, list) or len(value) > cap:
         raise Malformed
     return value
@@ -307,7 +316,7 @@ def _worker(value, worker):
         raise Malformed
     out = dict(
         exists=value.get("exists") is True,
-        turns=[_turn(turn) for turn in _list(value.get("turns"), 5000)],
+        turns=[_turn(turn) for turn in _list_of(value.get("turns"), 5000)],
         last_event=words(value.get("last_event"), 8192),
         last_log=words(value.get("last_log"), 500),
     )
@@ -326,11 +335,35 @@ def _worker(value, worker):
 
 def _poll(value, request):
     asked = [item["id"] for item in request["workers"]]
-    rows = _list(value.get("workers"), len(asked))
+    rows = _list_of(value.get("workers"), len(asked))
     if len(rows) != len(asked):
         raise Malformed
     workers = [_worker(row, name) for row, name in zip(rows, asked, strict=True)]
     return dict(workers=workers, tunnel=value.get("tunnel") is True)
+
+
+def _sender(value):
+    """Which lead sent it. None: the PC itself."""
+    if not isinstance(value, dict):
+        return None
+    return dict(machine=words(value.get("machine"), 64), worker=words(value.get("worker"), 64) or None)
+
+
+def _list(value, request):
+    """Every worker on the machine. The PC takes in those that a lead started, so each field is checked here."""
+    rows = []
+    for row in _list_of(value.get("workers"), 2000):
+        row = _dict(row)
+        if not isinstance(name := row.get("id"), str) or not _HEX.fullmatch(name):
+            raise Malformed
+        out = _worker(row, name)
+        for turn, raw in zip(out["turns"], row["turns"], strict=True):
+            turn["by"] = _sender(raw.get("by"))
+        out.update(id=name, name=words(row.get("name"), 64), named=row.get("named") is True, by=_sender(row.get("by")))
+        out.update({key: words(row.get(key), 100) for key in ("model", "effort")}, lead=row.get("lead") is True)
+        out.update(workdir=words(row.get("workdir"), 1000), prompt=words(row.get("prompt"), 160))
+        rows.append(dict(out, at=number(row.get("at"), 1, 4e9)))
+    return dict(workers=rows)
 
 
 def _start(value, request):
@@ -389,7 +422,16 @@ def _install(value, request):
     return dict(installed=words(value.get("installed"), 1000), version=words(value.get("version"), 60))
 
 
-_ANSWERS = dict(poll=_poll, start=_start, lookup=_lookup, stop=_stop, prepare=_prepare, check=_check, install=_install)
+_ANSWERS = dict(
+    poll=_poll,
+    list=_list,
+    start=_start,
+    lookup=_lookup,
+    stop=_stop,
+    prepare=_prepare,
+    check=_check,
+    install=_install,
+)
 
 
 def accept(request, answer):

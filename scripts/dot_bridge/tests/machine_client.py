@@ -7,6 +7,7 @@ DETACH      leave a child in a session of its own             MODEL TEXT  one re
 FAIL TEXT   end the turn as failed                            SILENT      end without any event
 UNTIL FILE  work until this file exists
 BIG BYTES   an answer of control characters, the worst case for JSON
+SH COMMAND  run a command like the client's shell tool, and put its output into the answer
 """
 
 import json
@@ -99,6 +100,9 @@ def main():
                 time.sleep(0.05)
         elif order == "BIG":
             said.append("\x01" * int(rest))
+        elif order == "SH":
+            done = subprocess.run(rest, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            said.append(f"[{done.returncode}] {done.stdout}{done.stderr}")
         elif order == "FAIL":
             out(type="turn.failed", error=dict(message=rest))
             return 1

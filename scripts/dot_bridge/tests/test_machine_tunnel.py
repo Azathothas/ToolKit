@@ -530,12 +530,18 @@ def test_no_answer_of_a_machine_gets_through_unchecked():
     turn.update(error="e", usage=dict(input_tokens=1), workdir="/w", answer="text", answer_bytes=4, log_tail="log")
     news = dict(turn="b" * 32, offset=5, data="{}")
     worker = dict(id="a" * 32, exists=True, turns=[turn], files="/f", last_event="{}", last_log="l", events=news)
+    lead = dict(machine="m", worker="w")
+    listed = dict(
+        worker, turns=[dict(turn, by=lead)], name="n", named=True, by=lead, lead=True, model="m", effort="low"
+    )
+    listed.update(workdir="/w", prompt="p", at=1.0)
     facts = dict(dir="/d", python="3", architecture="x", client="/c", client_version="1", companion=True, free_mb=1)
     facts.update(
         cpus=1, gateway=True, gateway_reason="", client_alive_interval="0", ends_user_processes=False, clock=1.0
     )
     cases = dict(
         poll=dict(workers=[worker], tunnel=True),
+        list=dict(workers=[listed]),
         start=dict(replayed=False, workdir="/w", worker=worker),
         lookup=dict(found=True, worker=worker),
         stop=dict(stopped=True, processes_left=0),

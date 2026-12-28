@@ -6,37 +6,34 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
-from . import compute_job, machines
+from . import compute_job, machine_rules, machines
 from .compute_errors import printable
 from .errors import BridgeError, ValidationError
-from .machine_workers import cli_command
+from .machine_workers import cli_command, cli_wait
 from .work_placement import manager_for
 
 
-def table(rows):
-    cells = [("WORK", "STATE", "WHY", "LAST LINE")]
-    for row in rows:
-        selector = "/".join(row[k] for k in ("kind", "machine", "name"))
-        cells.append(tuple(map(printable, (selector, row["state"], row["why"], row["last_line"]))))
-    widths = [max(len(row[i]) for row in cells) for i in range(3)]
-    return "\n".join("  ".join([*(v.ljust(w) for v, w in zip(row, widths)), row[3]]).rstrip() for row in cells)
+table = machine_rules.table
+
+
+def shown(machine, w):
+    """One worker as a row of the table."""
+    return dict(
+        kind="worker",
+        machine=machine,
+        name=w["name"],
+        state=w["status"],
+        last_line=w.get("last_line") or "",
+        why=w.get("error") or ("The turn finished." if w["status"] == "completed" else ""),
+        **{key: w[key] for key in ("reason", "started_by") if w.get(key)},
+    )
 
 
 def read(home, args, group):
     kind, name = group
     if kind == "worker":
         workers = cli_command(home, SimpleNamespace(name=name, machine_action="status"))
-        return [
-            dict(
-                kind=kind,
-                machine=name,
-                name=w["name"],
-                state=w["status"],
-                last_line=w.get("last_line") or "",
-                why=w.get("error") or ("The turn finished." if w["status"] == "completed" else ""),
-            )
-            for w in workers
-        ]
+        return [shown(name, w) for w in workers]
     with manager_for(home, args) as manager:
         result, code = compute_job.ask(manager, name, "list")
     if code or "jobs" not in result:
@@ -55,12 +52,10 @@ def read(home, args, group):
 
 
 def wait(selectors, read_group, timeout=None):
-    groups = {}
-    for value in selectors:
-        parts = value.split("/")
-        if len(parts) != 3 or parts[0] not in ("job", "worker") or not all(parts):
-            raise ValidationError("Choose work from machine status using worker/MACHINE/NAME or job/LEASE/NAME.")
-        groups.setdefault(tuple(parts[:2]), set()).add(parts[2])
+    try:
+        groups = machine_rules.selected(selectors, ("worker", "job"))
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
     stop, results = threading.Event(), queue.Queue()
 
     def monitor(group, names):
@@ -100,6 +95,13 @@ def command(home, args):
     def lookup(group):
         return read(home, args, group)
 
+    if args.machine_action == "wait" and not args.work:
+        found, working = cli_wait(home, compute_job.seconds_of(args.timeout) if args.timeout else None)
+        rows = [shown(view["machine"], view) for view in found]
+        detail = None if rows else "Nothing has ended yet." if working else "No worker runs, and each end was told."
+        if rows and not args.as_json:
+            return table(rows), 0
+        return dict(ended=rows, detail=detail), compute_job.STILL_RUNS if working and not rows else 0
     if args.machine_action == "wait":
         return wait(args.work, lookup, compute_job.seconds_of(args.timeout) if args.timeout else None)
     errors = {}
@@ -107,7 +109,7 @@ def command(home, args):
         leases = compute_job.running_leases(manager, errors)
     groups = [("worker", name) for name in machines.load(home)] + [("job", name) for name, _ in leases]
     rows = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=16) as pool:
         pending = [(group, pool.submit(lookup, group)) for group in groups]
         for group, future in pending:
             try:

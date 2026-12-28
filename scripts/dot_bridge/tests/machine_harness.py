@@ -16,6 +16,7 @@ import secrets
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -418,3 +419,86 @@ def on_host(farm, host, text):
                 if text in line:
                     found.append(int(entry.parent.name))
     return found
+
+
+# --- a group of machines, and a lead on one of them ---
+
+GROUP_SSH = """
+import os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+while args[0].startswith("-"): args = args[2:] if args[0] == "-o" else args[1:]
+name, command = args
+home = Path({hosts!r}) / name
+if (home / "alone").exists():
+    print("No connection to " + name + " over the relay: node offline", file=sys.stderr); sys.exit(255)
+with open(home / "from-group", "a") as log: log.write(Path(os.environ["HOME"]).name + "\\n")
+env = dict(os.environ, HOME=str(home), PATH=f"{{home / 'bin'}}:/usr/bin:/bin")
+for key in [key for key in env if key.startswith(("DOT_BRIDGE_", "CODEX_"))]: del env[key]
+sys.exit(subprocess.run(["sh", "-c", command], env=env, cwd=home, start_new_session=True).returncode)
+"""
+
+
+class Crew:
+    """The machines of a farm as one group. Their ssh knows each other by name, as after `compute group`."""
+
+    def __init__(self, farm, *names):
+        self.farm, self.names = farm, names
+        farm.add(*names)
+        for name in names:
+            home = farm.folder / "hosts" / name
+            path = home / "bin" / "ssh"
+            path.write_text(f"#!{sys.executable}\n" + GROUP_SSH.format(hosts=str(farm.folder / "hosts")))
+            path.chmod(0o755)
+            top = home / ".local/state/dot-bridge-group"
+            top.mkdir(parents=True)
+            (top / "name").write_text(name)
+            (top / "pairs").write_text(json.dumps({one: {} for one in names}))
+            farm.up(name)
+            self.prepare(name)
+
+    def prepare(self, name):
+        from dot_bridge import machines
+
+        machines.prepare(self.farm.home, name)
+
+    def home(self, name):
+        return self.farm.folder / "hosts" / name
+
+    def program(self, name):
+        (found,) = self.home(name).glob("dir/*/tools/dot_bridge")
+        return str(found)
+
+    def start(self, name, *words):
+        """`dot_bridge machine ...` typed on this machine by a person."""
+        home = self.home(name)
+        env = dict(os.environ, HOME=str(home), PATH=f"{home / 'bin'}:/usr/bin:/bin")
+        pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.Popen([self.program(name), "machine", *words, "--json"], env=env, cwd=home, **pipes)
+
+    def __call__(self, name, *words, code=0, given=None):
+        child = self.start(name, *words)
+        out, err = child.communicate(given, timeout=90)
+        assert child.returncode == code, (child.returncode, out, err)
+        return json.loads(out)
+
+    def order(self, name, text):
+        """A prompt file on this machine."""
+        path = self.home(name) / f"order-{secrets.token_hex(4)}.md"
+        path.write_text(text)
+        return str(path)
+
+    def pc(self, *words, code=0):
+        """`dot_bridge machine ...` on the PC."""
+        import contextlib as tools
+        import io
+
+        from dot_bridge.cli import main
+
+        with tools.redirect_stdout(io.StringIO()) as out:
+            done = main(["--codex-home", str(self.farm.home), "machine", *words, "--json"])
+        assert done == code, (done, out.getvalue())
+        return json.loads(out.getvalue())
+
+    def row(self, name, worker, on="m1"):
+        return next(row for row in self(on, "status", name)["work"] if row["name"] == worker)

@@ -37,6 +37,7 @@ from .machine_link import (
     read_json,
     ssh_argv,
     ssh_diagnostic,
+    tools,
 )
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -111,8 +112,19 @@ def add_parser(parser, parent):
             command.add_argument("--workdir", "--dir", help="Working directory on the machine.")
             command.add_argument("--model")
             command.add_argument("--effort")
+            command.add_argument(
+                "--lead",
+                action="store_true",
+                help="Let this worker start and follow workers on the other machines of its group (compute group). "
+                "Its order gets the commands and the advice to wait in a loop.",
+            )
     wait = sub.add_parser("wait", parents=[parent], help="Return when any selected worker or job ends.")
-    wait.add_argument("work", nargs="+", metavar="KIND/MACHINE/NAME", help="Work shown by machine status.")
+    wait.add_argument(
+        "work",
+        nargs="*",
+        metavar="KIND/MACHINE/NAME",
+        help="Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.",
+    )
     wait.add_argument("--timeout", metavar="DURATION", help="Maximum wait, for example 30m.")
     remove = sub.add_parser("remove", parents=[parent], help="Revoke the machine's token and forget it. Files stay.")
     remove.add_argument("name", metavar="NAME")
@@ -526,6 +538,7 @@ def prepare(home, name, *, wait=20):
     if supervisor(home).get("tunnels", {}).get(name, {}).get("state") != "up":
         (root / f"wake-{name}").touch()
     request = dict(ca=(root / "tls" / "ca.pem").read_text(encoding="ascii"), config=client_config(), wait=wait)
+    request["tools"] = tools()
     with _lock(home, f"prepare-{hashlib.sha256(name.encode()).hexdigest()[:16]}"):
         row = machine(home, name)
         result = call(home, name, "prepare", dict(request, token_sha256=row.get("token_sha256")))
