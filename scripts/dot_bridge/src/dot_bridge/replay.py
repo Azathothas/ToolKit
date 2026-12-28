@@ -696,7 +696,7 @@ class Receipt:
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
         if previous.get("abandoned") and not self.detached() and previous.get("key"):
             marker = self.path.parent / "detached" / _digest(previous["key"])
-            with suppress(OSError):
+            with suppress(OSError, Timeout), _marker_guard(marker):
                 if _marker_key(marker) in (None, self.path.stem):
                     marker.unlink()
 
@@ -835,7 +835,8 @@ class Receipt:
         )
         if self.detached():
             marker = self.path.parent / "detached" / _digest(self.data["key"])
-            atomic_write_text(marker, self.path.stem, private=True)
+            with _marker_guard(marker):
+                atomic_write_text(marker, self.path.stem, private=True)
 
     def stop_detached(self, home, asb, *, expired=False):
         """Under the receipt lock, stop exactly this turn before another can start."""
@@ -1236,6 +1237,13 @@ def claim(home, key, *, expire=True):
         yield receipt
 
 
+def _marker_guard(marker):
+    # The next turn of this conversation has a different receipt lock.
+    # Serialize replacement with compare-and-unlink, using bounded stripes.
+    guard = marker.parent.parent / (marker.name[:3] + ".index.lock")
+    return _guarded(FileLock(str(guard), mode=0o600), GUARD_WAIT_S)
+
+
 def _marker_key(marker):
     try:
         key = read_shared(marker)
@@ -1248,6 +1256,8 @@ def expire_readers(home, connect):
     """A repeat owns its receipt throughout recovery. Skip it even across processes."""
     root = home / ".dot_bridge" / "replay"
     for marker in (root / "detached").glob("*"):
+        if not re.fullmatch("[a-f0-9]{64}", marker.name):
+            continue  # A writer's temporary file is not an index entry.
         try:
             key = _marker_key(marker)
             if not key:
@@ -1255,6 +1265,12 @@ def expire_readers(home, connect):
             with owned(root, key):
                 receipt = Receipt(root / (key + ".json"))
                 saved = receipt.data
+                if not saved or saved["state"] in ("complete", "retired", "refused"):
+                    # A crash can separate publication from index removal.
+                    with _marker_guard(marker):
+                        if _marker_key(marker) == key:
+                            marker.unlink()
+                    continue
                 if (
                     receipt.detached()
                     and marker.name == _digest(saved["key"])

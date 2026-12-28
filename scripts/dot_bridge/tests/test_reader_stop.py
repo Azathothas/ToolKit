@@ -233,3 +233,34 @@ def test_accept_loop_never_enumerates_detached_records(tmp_path, monkeypatch):
     http_server.GatewayServer.service_actions(server)
     server._reaper.join(2)
     server.state.expire_sessions.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["missing", "retired", "complete"])
+def test_sweep_removes_orphan_after_interrupted_cleanup(tmp_path, state):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    key = "a" * 64
+    marker.write_text(key)
+    if state != "missing":
+        replay.Receipt(root / (key + ".json")).save(state=state, key="binding")
+    connect = Mock()
+    replay.expire_readers(tmp_path, connect)
+    connect.assert_not_called()
+    assert not marker.exists()
+
+
+def test_sweep_preserves_a_successor_index(tmp_path, monkeypatch):
+    root = tmp_path / ".dot_bridge" / "replay"
+    marker = root / "detached" / replay._digest("binding")
+    marker.parent.mkdir(parents=True)
+    marker.write_text("a" * 64)
+    original = replay.Receipt
+
+    def replaced(path):
+        marker.write_text("b" * 64)
+        return original(path)
+
+    monkeypatch.setattr(replay, "Receipt", replaced)
+    replay.expire_readers(tmp_path, Mock())
+    assert marker.read_text() == "b" * 64
