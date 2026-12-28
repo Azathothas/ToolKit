@@ -73,7 +73,7 @@ def by_folder(manifest):
         groups.setdefault((row["reason"], row["partial"]), []).append((number, row))
     out = []
     for (reason, partial), rows in groups.items():
-        if len(rows) <= NAMED:
+        if len(rows) <= NAMED or reason == "came with the machine":  # Those are sums already.
             out += rows
             continue
         for depth in (2, 1, 0):
