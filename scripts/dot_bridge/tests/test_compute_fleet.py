@@ -260,6 +260,25 @@ def test_not_all_start_at_once(cloud, monkeypatch):
     assert code == 0 and cloud.leases == 16 and cloud.most <= 4 and len(out["given_out"]) == 10
 
 
+def test_at_most_eight_uploads_run_at_once(cloud, monkeypatch, tmp_path):
+    """The kit of each start takes a place of the one limit of this PC (upload_slots), however many start at once."""
+    slots = pytest.importorskip("dot_bridge.upload_slots")
+    monkeypatch.setattr(slots, "folder", lambda: tmp_path / "uploads")
+    launch, now, most, guard = compute_admission.launch, [0], [0], threading.Lock()
+
+    def send():
+        with guard:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.05)
+        with guard:
+            now[0] -= 1
+
+    monkeypatch.setattr(compute_admission, "launch", lambda m, args: (slots.upload(send), launch(m, args))[1])
+    out, code = cloud.up("work", "--count", "15", "--over", "24")
+    assert code == 0 and cloud.leases == 24 and 1 < most[0] <= 8
+
+
 def test_a_bad_machine_makes_room_for_the_next_one(cloud):
     cloud.seconds = {"work-1": 0.5}
     cloud.bad = {"work-1": {"web": {"github": 200, "pypi": "timed out"}}}
