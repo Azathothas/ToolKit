@@ -124,18 +124,23 @@ class Shares:
         with self.transaction() as db:
             now = time.time() if now is None else now
             db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
-            for conversation in conversations:
-                for subject in subjects:
-                    row = db.execute(
-                        "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
-                        (*subject, now),
-                    ).fetchone()
-                    if (
-                        row
-                        and not db.execute(
-                            "SELECT 1 FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
-                        ).fetchone()
-                    ):
+            conversations = tuple(dict.fromkeys(conversations))
+            for subject in subjects:
+                # Every return in this batch takes its place before we count room for new visits.
+                new = []
+                for conversation in conversations:
+                    updated = db.execute(
+                        "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
+                        (now, *subject, conversation),
+                    )
+                    if not updated.rowcount:
+                        new.append(conversation)
+                row = db.execute(
+                    "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
+                    (*subject, now),
+                ).fetchone()
+                for conversation in new:
+                    if row:
                         maximum, until = row
                         active = db.execute(
                             "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
