@@ -364,3 +364,34 @@ def test_repeat_can_join_the_only_producer_on_subagent(h, monkeypatch):
     assert followed and first.text == other.text
     assert sse_events(other.text)[-1]["type"] == "response.completed"
     assert len(h.asb.added) == 1
+
+
+def test_large_frame_keeps_flowing_while_client_reads(h, monkeypatch):
+    """One delta takes longer than the write timeout, with steady progress."""
+    monkeypatch.setattr("dot_bridge.replay.STREAM_WRITE_S", 1.0)
+    original = h.server.RequestHandlerClass._start_sse
+
+    def small_buffer(handler, *args, **kwargs):
+        handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        return original(handler, *args, **kwargs)
+
+    monkeypatch.setattr(h.server.RequestHandlerClass, "_start_sse", small_buffer)
+    text = "x" * 2_000_000
+    h.asb.script = lambda t, u, _: [
+        notif("itemAgentMessageDelta", threadId=t, turnId=u, delta=text, itemId="m"),
+        done(t, u),
+    ]
+    headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    path = PATHS[0]
+    with httpx.stream("POST", h.base + path, json=request(path, True), headers=headers, timeout=8) as response:
+        assert response.status_code == 200
+        chunks = []
+        start = time.monotonic()
+        for chunk in response.iter_bytes(chunk_size=32768):
+            chunks.append(chunk)
+            if time.monotonic() - start < 1.6:
+                time.sleep(0.04)
+    data = b"".join(chunks)
+    assert b"event: response.completed" in data, len(data)
+    assert sse_events(data.decode())[-1]["response"]["output_text"] == text
+    assert not h.asb.interrupts

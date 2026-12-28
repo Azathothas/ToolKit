@@ -2090,7 +2090,17 @@ def create_http_server(
         def _write_frame(self, raw: bytes) -> None:
             try:
                 with self._sse_write_lock:
-                    self.wfile.write(raw)
+                    # SocketWriter uses sendall, whose timeout covers the entire
+                    # frame. Give a slow reader a fresh budget as it makes progress.
+                    if getattr(self, "_stream_started", False) and (self._live or hasattr(self, "_joined_status")):
+                        pending = memoryview(raw)
+                        while pending:
+                            sent = self.connection.send(pending)
+                            if not sent:
+                                raise ConnectionAbortedError
+                            pending = pending[sent:]
+                    else:
+                        self.wfile.write(raw)
                     self.wfile.flush()
             except OSError:
                 self._write_failed = True
