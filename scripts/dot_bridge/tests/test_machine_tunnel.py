@@ -771,3 +771,23 @@ def test_refused_turn_survives_machine_note_pressure(place, monkeypatch):
     status, data = ask(place, "POST", "/v1/responses", "a" * 64, b"first", **turn)
     assert sum(body == b"first" for _, _, body in place.gateway.seen) == 1
     assert status == 400 and data["error"]["code"] == "cyber_policy"
+
+
+@linux
+def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
+    """An SSH proxy can outlive its SSH program. A cut line then came back late, and the supervisor ended late."""
+    helper = place.folder / "helper.pid"
+    program = place.folder / "ssh with a helper"
+    program.write_text(f"#!/bin/sh\ncase \"$*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >'{helper}'\nsleep 60\n")
+    program.chmod(0o700)
+    machines.add(place.home, "m", ssh_program=str(program))
+    place.supervisor = LocalSupervisor(place.home)
+    try:
+        pid = int(until(lambda: helper.exists() and helper.read_text().strip()))
+        began = time.monotonic()
+        place.supervisor.close()
+        assert time.monotonic() - began < 8
+        os.kill(pid, 0)  # It still lives, so its end was not what ended the wait.
+    finally:
+        with contextlib.suppress(OSError, NameError):
+            os.kill(pid, 9)

@@ -16,7 +16,7 @@ from dot_bridge.gateway_share import Shares
 from dot_bridge.profiles import ProfileContext, ProfileInfo, foreground_pool, load_dot_pool
 
 
-def tested(served, name):
+def probes(served, name):
     return [s for s in served if s[:2] == (name, "test")]
 
 
@@ -32,12 +32,12 @@ def test_a_closed_account_gets_no_test_turn_before_its_time(h, clock, monkeypatc
         Shares(h.home).set("account", "b", 0, end)
         limited["b"] = False
         clock.return_value = now + 620  # The next check of both accounts is due.
-        until(lambda: tested(served, "a"))
+        until(lambda: probes(served, "a"))
         while time.time() < end - 0.3:
-            assert not tested(served, "b") and not reply.done()
+            assert not probes(served, "b") and not reply.done()
             time.sleep(0.05)
         assert completed(reply.result(15))["output_text"] == "DONE"
-    assert len(tested(served, "b")) == 1 and served[-1] == ("b", "turn", False)
+    assert len(probes(served, "b")) == 1 and served[-1] == ("b", "turn", False)
 
 
 def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp_path):  # noqa: F811
@@ -49,7 +49,7 @@ def test_a_new_request_does_not_test_a_closed_account(h, clock, monkeypatch, tmp
     Shares(h.home).set("account", "a", 0, None)
     clock.return_value = now + 620
     assert completed(h.post(PATH, CAP["body"], person(2)))["output_text"] == "DONE"
-    assert not tested(served, "a") and served[-1][0] == "b"
+    assert not probes(served, "a") and served[-1][0] == "b"
 
 
 def test_a_request_waits_for_a_place(h, clock, monkeypatch, tmp_path):  # noqa: F811

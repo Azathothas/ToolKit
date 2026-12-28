@@ -286,3 +286,37 @@ for number in range(1000):
     assert len(rows) == 4000
     for name in "abcd":
         assert [number for who, number, _ in rows if who == name] == list(range(1000))
+
+
+def test_machines_find_the_gateway_after_a_graceful_restart(tmp_path):
+    """Windows names the process that opened the socket for good, also after a handover. Workers then lost the gateway."""
+    from dot_bridge.gateway_restart import request_restart
+    from dot_bridge.machine_link import foreground_gateway
+
+    port, root = free_port(), tmp_path / ".dot_bridge"
+    token = tmp_path / "bearer"
+    token.write_text("synthetic-bearer")
+    url = f"http://127.0.0.1:{port}"
+    command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(tmp_path), "serve", "--port", str(port)]
+    env = {**os.environ, "DOT_BRIDGE_BASE_URL": url, "DOT_BRIDGE_ASB_URL": url}
+    proc = subprocess.Popen([*command, "--token-file", str(token)], env=env)
+
+    def found():
+        end = time.monotonic() + 15
+        while not (row := foreground_gateway(root)):
+            assert time.monotonic() < end and proc.poll() is None
+            time.sleep(0.1)
+        return row["pid"]
+
+    try:
+        first = found()
+        assert (root / f"restart-{port}.json").exists()
+        for _ in range(2):
+            request_restart(tmp_path, port)
+            assert found() != first
+            time.sleep(1)  # The old process has ended by now.
+            first = found()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=15)
+    assert foreground_gateway(root) is None

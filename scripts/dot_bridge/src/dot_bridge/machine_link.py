@@ -208,18 +208,36 @@ def foreground_gateway(root):
         row = read_json(path)
         if not row.get("token_file") or not foreground_token(row):
             continue
-        # A crashed foreground server can leave its record behind. Check the actual listener.
-        import psutil
-
-        try:
-            if any(
-                c.status == psutil.CONN_LISTEN and c.laddr.port == row["port"] and c.laddr.ip == "127.0.0.1"
-                for c in psutil.Process(row["pid"]).net_connections(kind="tcp4")
-            ):
-                return row
-        except (KeyError, ValueError, OSError, psutil.Error):
-            continue
+        if _listens(row):
+            return row
     return None
+
+
+def _listens(row):
+    """A crashed foreground server can leave its record behind. Check the actual listener."""
+    import psutil
+
+    def on_port(connections):
+        return [
+            c
+            for c in connections
+            if c.status == psutil.CONN_LISTEN and c.laddr.port == row["port"] and c.laddr.ip == "127.0.0.1"
+        ]
+
+    try:
+        server = psutil.Process(row["pid"])
+        if on_port(server.net_connections(kind="tcp4")):
+            return True
+        if os.name != "nt":
+            return False
+        # After a graceful restart Windows still names the process that opened the socket. That one has ended, or it
+        # finishes its last requests beside this server. Every use of the row also proves the token of the gateway.
+        for found in on_port(psutil.net_connections(kind="tcp4")):
+            if not psutil.pid_exists(found.pid) or psutil.Process(found.pid).ppid() == server.ppid():
+                return True
+    except (KeyError, ValueError, OSError, psutil.Error):
+        pass
+    return False
 
 
 def outcome_path(root, name, turn):

@@ -59,6 +59,7 @@ from .machine_link import (
 # More often than any SSH server asks for a sign of life, so an idle tunnel is never cut.
 BEAT_S = 5
 SILENCE_S = 30
+KILL_WAIT_S = 2
 MAX_DELAY_S = 60
 MISSING_S = 5  # So long the list of machines has to be missing before the tunnels end.
 STEADY_S = 60
@@ -427,7 +428,9 @@ class Supervisor:
                 task.cancel()
             if child.returncode is None:
                 child.kill()
-            await child.wait()
+            # asyncio also waits for the pipes, and a proxy of the SSH program can hold them for a long time.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(child.wait(), KILL_WAIT_S)
             if reason := ssh_diagnostic(detail):
                 log.info("ssh machine=%s reason=%s", name, reason)
 
