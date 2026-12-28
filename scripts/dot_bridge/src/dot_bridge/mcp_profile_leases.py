@@ -210,7 +210,10 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
         except (BridgeError, OSError, AttributeError, KeyError, ValueError, TypeError):
             return False
 
+    began = time.monotonic()
     observed, incomplete = router.sample_capacity(labels, ("lease", kind), inspect)
+    # The first look shows how fast this computer is now. A home that hangs in the second one gives way to the next.
+    verify_seconds = max(1, 3 * (time.monotonic() - began))
     incomplete |= "busy" in observed.values()
     remaining = {label: value for label, value in observed.items() if value not in ("signed out", "busy")}
     if not remaining and not incomplete:
@@ -253,7 +256,7 @@ def _start(dispatcher, tool, args, ctx, handler, *, labels=None):
             router.last_used[label] = time.monotonic_ns()
         try:
             try:
-                checked, _ = router.sample_capacity([label], ("verify lease", kind), verify)
+                checked, _ = router.sample_capacity([label], ("verify lease", kind), verify, seconds=verify_seconds)
             except BridgeError as exc:
                 if exc.code != "busy":
                     raise

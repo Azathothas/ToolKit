@@ -419,6 +419,7 @@ def test_slow_home_allows_partial_inventory_but_blocks_ambiguous_mutations(tmp_p
 
 
 def test_slow_verified_capacity_cannot_block_a_lease_start(tmp_path, monkeypatch):
+    import time
     from threading import Event
     from conftest import write_auth_json
     from dot_bridge import compute_calls, mcp_profile_leases, mcp_profiles
@@ -444,9 +445,11 @@ def test_slow_verified_capacity_cannot_block_a_lease_start(tmp_path, monkeypatch
 
     monkeypatch.setattr(compute_calls, "up", start)
     try:
+        began = time.monotonic()
         report, failed = call(server, "compute_up")
         assert not failed and report["profile"] == "p1" and attempts == ["p1"]
         assert report["profile_reason"] == "only responding profile"
+        assert time.monotonic() - began < 4  # The home that hangs needs 5 s.
     finally:
         release.set()
         server.close()

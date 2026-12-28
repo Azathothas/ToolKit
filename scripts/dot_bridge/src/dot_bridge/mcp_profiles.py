@@ -321,7 +321,7 @@ class ProfileRouter:
         )
         return list(observed.values()), incomplete
 
-    def sample_capacity(self, candidates, kind, inspect):
+    def sample_capacity(self, candidates, kind, inspect, *, seconds=None):
         """Share identical in-flight observations. Limit outstanding reads per home."""
         reads = {}
 
@@ -345,7 +345,8 @@ class ProfileRouter:
                     threading.Thread(target=copy_context().run, args=(read, label, key, future), daemon=True).start()
                 reads[label] = future
         began = time.monotonic()
-        done, late = wait(reads.values(), timeout=_patience(None), return_when=FIRST_COMPLETED)
+        limit = _patience(None) if seconds is None else seconds
+        done, late = wait(reads.values(), timeout=limit, return_when=FIRST_COMPLETED)
         if done and late:
             spent = time.monotonic() - began
             done, _ = wait(reads.values(), timeout=max(0, _patience(spent) - spent))
