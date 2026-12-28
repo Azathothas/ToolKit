@@ -103,10 +103,11 @@ LOOKS_SECRET = re.compile(
     rb"|^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PASSWORD|PASSWD|PWD|AUTH|CREDENTIALS?|DSN)[ \t]*=[ \t]*[\"']?[^\s\"'$({<]{2}"
     rb"|\blogin\s+\S+\s+password\s+\S"
     rb"|(?i:" + _WORDS + rb"[\w.-]*[\"']?[ \t]*(?::=|=>|[:=])[ \t]*[\"'][^\"'\s]{4,}[\"'])"
-    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)"
-    rb"|\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z",
+    rb"|(?i:^[ \t]*(?:export[ \t]+)?[\w./:-]*" + _WORDS + rb"[\w.-]*[ \t]*[:= ][ \t]*[^\s\"'(){}\[\]$<>;,]{4,}[ \t]*$)",
     re.M,
 )
+# A file with nothing but one long word in it. In a setting that is a path, so this is asked for files only.
+ONE_WORD = re.compile(rb"\A\s*(?=\S*\d)(?=\S*[A-Za-z])[\w.+/=:~-]{16,512}\s*\Z")
 
 
 def secret_setting(key, value):
@@ -125,14 +126,9 @@ def secret_setting(key, value):
 
 
 def without_secret(key, value):
-    """The same setting to be read, with every login taken out, and the whole value unless it is only an address."""
+    """The same setting to be read, with every login taken out, and the whole value if more than that is secret."""
     key, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
-    if (
-        not re.fullmatch(r"[a-z+]+://[^\s?]+", bare)
-        or SECRET_SETTING.search(key)
-        or bare == value
-        and LOGIN.search(value)
-    ):
+    if SECRET_SETTING.search(key) or secret_setting("", bare.replace(TAKEN_OUT + "@", "")):
         bare = TAKEN_OUT
     return key, bare
 

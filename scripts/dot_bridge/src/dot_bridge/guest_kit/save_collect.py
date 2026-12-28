@@ -26,6 +26,7 @@ from .save_rules import (
     CHANGED,
     GIT_MOVES,
     LOOKS_SECRET,
+    ONE_WORD,
     IGNORE,
     inside,
     inside_remade,
@@ -945,7 +946,7 @@ class Collection:
                 name, _, size = out[place:end].split()
                 place = end + 2 + int(size)
                 text = out[end + 1 : place - 1]
-                for match in LOOKS_SECRET.finditer(text):
+                for match in (*LOOKS_SECRET.finditer(text), *filter(None, [ONE_WORD.match(text)])):
                     first = text.rfind(b"\n", 0, match.start() + 1) + 1
                     last = text.find(b"\n", match.end())
                     last = len(text) if last < 0 else last
