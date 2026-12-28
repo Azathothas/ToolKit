@@ -1210,3 +1210,11 @@ def test_explicit_stop_collects_children_that_started_new_sessions(machine):
             assert unrelated.poll() is None
         finally:
             unrelated.terminate()
+
+
+def test_callers_can_repeat_their_own_start_request_id(lease):
+    request = "a" * 32
+    lease.answers = [dict(JOB, state="running")] * 2
+    lease.job("start", "dev", "--request-id", request, "--json", "--", "make")
+    compute_job.tool(lease.manager, "dev", "start", argv=["make"], request_id=request)
+    assert [spec["request_id"] for _, spec in lease.asked] == [request, request]

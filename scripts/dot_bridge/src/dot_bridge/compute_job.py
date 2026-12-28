@@ -98,7 +98,10 @@ def ask(manager, lease, verb, **spec):
         if handle and (notice := quiet_notice(manager.record(handle))):
             return dict(state="quiet", reason="lease_quiet", detail=notice), 1
     if verb == "start":
-        spec["request_id"] = secrets.token_hex(16)
+        if "request_id" not in spec:
+            spec["request_id"] = secrets.token_hex(16)
+        elif not isinstance(spec["request_id"], str) or not re.fullmatch("[0-9a-f]{32}", spec["request_id"]):
+            raise ValidationError("Use 32 lowercase hexadecimal digits for the start request ID.")
     out, code = compute_calls.run(
         manager, lease, remote_argv(verb, spec), timeout_ms=120_000, output_bytes_cap=compute_calls.MAX_OUTPUT_CAP
     )
@@ -337,7 +340,19 @@ def _page(found):
     return {"job": found["job"], "text": text, **binary, **numbers, "left": page["end"] - page["next"]}
 
 
-def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=None, timeout_s=WAIT_S, id=None):
+def tool(
+    manager,
+    lease,
+    action,
+    *,
+    argv=None,
+    name=None,
+    directory=None,
+    since=None,
+    timeout_s=WAIT_S,
+    id=None,
+    request_id=None,
+):
     """One call of the MCP tool compute_job: (report, code). `next` is the call that goes on from here."""
 
     def then(action, name, **more):
@@ -349,7 +364,7 @@ def tool(manager, lease, action, *, argv=None, name=None, directory=None, since=
     if action == "start":
         if not argv:
             raise ValidationError("compute_job start needs argv.")
-        spec = {k: v for k, v in (("name", name), ("dir", directory)) if v is not None}
+        spec = {k: v for k, v in (("name", name), ("dir", directory), ("request_id", request_id)) if v is not None}
         found, code = ask(manager, lease, "start", argv=argv, **spec)
         if found.get("reason") == "start_unconfirmed":
             return {**found, "next": {"tool": "compute_job", "arguments": {"action": "list", "lease": lease}}}, code
@@ -603,6 +618,10 @@ def command(manager, args, *, after_json=None):
     if args.job_action == "start":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         spec = {k: v for k, v in (("name", args.name), ("dir", args.machine_folder)) if v is not None}
+        if getattr(args, "request_id", None) is not None:
+            if args.lease is None:
+                raise ValidationError("Name the lease when using --request-id so a retry reaches the same machine.")
+            spec["request_id"] = args.request_id
         if args.lease is None:
             from .work_placement import placement
 
