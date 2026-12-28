@@ -29,7 +29,7 @@ def down_save(machine, live, monkeypatch, capsys):  # noqa: F811
     argv = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]
     code = cli.main(argv)
     out = capsys.readouterr().out
-    report = json.loads(out)
+    json.loads(out)  # A receipt, not a sentence.
     assert bool(ended) == (code == 0)
     return bool(ended), out
 
