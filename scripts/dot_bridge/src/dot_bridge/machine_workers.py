@@ -274,7 +274,8 @@ class MachineWorkers:
         model, effort = checked_model(
             self.home, model, effort, explicit=bool(args.get("effort")), gateway_port=gateway["port"]
         )
-        return dict(model=model, effort=effort, preferred="model" not in args)
+        billing = "codex" if model in (gateway.get("codex_models") or ()) else "dot"
+        return dict(model=model, effort=effort, preferred="model" not in args, billing=billing)
 
     def _check_spawn(self, args):
         _refuse(args, SPAWN_FIELDS, "worker_spawn")
@@ -964,7 +965,7 @@ class MachineWorkers:
             environment="machine",
             machine=row["machine"],
             workdir=row["workdir"],
-            billing="dot",
+            billing=row.get("billing", "dot"),
             model=row["model"],
             effort=row["effort"],
             mine=row["owner"] == self.team.session,
@@ -1032,7 +1033,7 @@ class MachineWorkers:
             machine=row["machine"],
             workdir=row["workdir"],
             record=row.get("files"),
-            billing="dot",
+            billing=row.get("billing", "dot"),
             requested=f"{row['model']}/{row['effort']}",
             has_answer_text=bool(turn.get("answer_bytes")),
             total_chars=len(text),

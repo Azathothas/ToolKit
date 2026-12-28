@@ -2047,6 +2047,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Allow portable conversation history to follow a request across the named pool profiles.",
     )
     p_serve.add_argument(
+        "--codex-model",
+        action="append",
+        default=[],
+        metavar="MODEL",
+        help="In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed "
+        "until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.",
+    )
+    p_serve.add_argument(
         "--hedge-first-output",
         type=float,
         help="Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.",
@@ -3978,6 +3986,7 @@ def main(argv: list[str] | None = None) -> int:
                 force_plane=force_plane,
                 dot_pool=args.dot_pool,
                 pool_slots=args.pool_slots,
+                codex_models=tuple(args.codex_model),
                 pool_profiles=tuple(s.strip() for s in args.pool_profiles.split(",")) if args.pool_profiles else (),
                 hedge_first_output=args.hedge_first_output or 0,
                 confirm_wait_seconds=args.confirm_wait_seconds,

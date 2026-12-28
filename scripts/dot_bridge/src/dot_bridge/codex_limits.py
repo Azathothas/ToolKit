@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: 0BSD
+"""What a pool knows about the Codex windows of its accounts. The counterpart of dot_limits for its second router.
+
+Only a refusal of the service is recorded, with the reset time that the windows then showed. Nothing here asks an account,
+and there is no test turn: after the time is over, the next real request tries it.
+"""
+
+import json
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .dot_limits import _ensure_store, scope
+from .errors import UsageLimitExceededError
+from .fileio import atomic_write_text
+
+WORKER = "usage_limit_exceeded"
+UNKNOWN_S = 900  # So long an account rests if nobody knows when its window opens.
+
+
+def _path():
+    return Path.home() / ".dot_bridge" / "accounts" / "codex_limit.json"
+
+
+def _read():
+    try:
+        rows = json.loads(_path().read_text(encoding="utf8"))
+        return rows if isinstance(rows, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _stamp(at):
+    return datetime.fromtimestamp(at, UTC).isoformat()
+
+
+def remember(home, reset_at=None):
+    """The service refused this account. `reset_at`: ISO time at which its full windows open again."""
+    if not (key := scope(home)):
+        return
+    now = time.time()
+    until = datetime.fromisoformat(reset_at).timestamp() if reset_at else now + UNKNOWN_S
+    path = _path()
+    try:
+        _ensure_store(path.parent)
+        with FileLock(str(path) + ".lock", timeout=3):
+            rows = {name: row for name, row in _read().items() if row.get("until", 0) > now}
+            rows[key] = dict(at=now, until=max(until, now + 60), named=bool(reset_at))
+            atomic_write_text(path, json.dumps(rows), private=True)
+    except (OSError, Timeout):
+        pass  # The account refuses the next request again, without any cost.
+
+
+def member_evidence(home):
+    """Empty without a verified login, like dot_limits.member_evidence."""
+    if not (key := scope(home)):
+        return {}
+    row = _read().get(key, {})
+    if row.get("until", 0) <= time.time():
+        return dict(member=key[:16], state="unknown", count=0)
+    until = _stamp(row["until"])
+    return dict(
+        member=key[:16],
+        state="refused",
+        count=1,
+        observed_at=_stamp(row["at"]),
+        retry_after=until,
+        reset_at=until if row.get("named") else None,
+    )
+
+
+health = member_evidence
+
+
+def blocked(evidence):
+    return evidence.get("state") == "refused"
+
+
+def refusal(evidence):
+    until = evidence["retry_after"]
+    error = UsageLimitExceededError(
+        f"The Codex window of every account of this pool is full. The first one opens at {until}.",
+        method="gateway",
+        retry_after=max(1, datetime.fromisoformat(until).timestamp() - time.time()),
+    )
+    error.before_dispatch = True
+    return error

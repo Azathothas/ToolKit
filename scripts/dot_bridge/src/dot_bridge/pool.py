@@ -338,6 +338,7 @@ class DotPool:
         verify_login: Callable[[Member, dict], str] | None = None,
         test_limit: Callable[[Member, float], bool] | None = None,
         closed: Callable[[Member], ShareLimit | None] | None = None,
+        limits=dot_limits,
         capacity: int = 8,
         prefer_expiring_windows: bool = False,
         queue_s: float = 1.0,
@@ -347,6 +348,8 @@ class DotPool:
         if capacity < 1 or queue_s < 0:
             raise ValidationError("Invalid Dot pool capacity or queue duration.")
         self.config = config
+        # Who pays decides which refusals of an account count: dot_limits, or codex_limits for named models.
+        self._limits = limits
         self._store = Affinity(config.root)
         self._probe = probe if config.probe else None
         self.prefer_expiring_windows = prefer_expiring_windows
@@ -381,8 +384,8 @@ class DotPool:
     def _check(self, member: Member, deadline: float | None) -> bool:
         """Bound even an uncooperative probe. Its worker retains the single-flight lock until close."""
         health = self._store.health(member.account)
-        evidence = dot_limits.health(member.profile.codex_home)
-        if dot_limits.blocked(evidence):
+        evidence = self._limits.health(member.profile.codex_home)
+        if self._limits.blocked(evidence):
             return False
         if health.quarantined:
             if self._verify_login is None or self._login_retry.get(member.account, 0) > time.monotonic():
@@ -460,7 +463,7 @@ class DotPool:
                     return False
                 health = self._store.health(member.account)
             now = time.time()
-            if dot_limits.blocked(dot_limits.health(member.profile.codex_home)):
+            if self._limits.blocked(self._limits.health(member.profile.codex_home)):
                 return False
             if health.quarantined or health.until > now:
                 return False
@@ -498,6 +501,10 @@ class DotPool:
             return ok
         finally:
             guard.release()
+
+    def _refused_models(self, home):
+        """Models that the service refused to Dot workers. That says nothing about the other credits."""
+        return model_health.refused_models(home) if self._limits is dot_limits else {}
 
     @staticmethod
     def _window_priority(member):
@@ -768,15 +775,11 @@ class DotPool:
             while True:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
-                    if (
-                        can_move
-                        and req.model in model_health.refused_models(current.profile.codex_home)
-                        and _portable(req)
-                    ):
+                    if can_move and req.model in self._refused_models(current.profile.codex_home) and _portable(req):
                         owner = ""
-                    evidence = dot_limits.health(current.profile.codex_home)
+                    evidence = self._limits.health(current.profile.codex_home)
                     if (
-                        dot_limits.blocked(evidence)
+                        self._limits.blocked(evidence)
                         and route.pending
                         and not advancing
                         and not dropped
@@ -800,10 +803,10 @@ class DotPool:
                     elif testable and self._test_limit:
                         # The small test turn of the gateway decides about this member, not the request.
                         self._wait_for_limit_probe(current, TEST_WAIT_S, deadline)
-                        evidence = dot_limits.health(current.profile.codex_home)
-                    if owner not in skipped and dot_limits.blocked(evidence):
+                        evidence = self._limits.health(current.profile.codex_home)
+                    if owner not in skipped and self._limits.blocked(evidence):
                         if not can_move or not _portable(req):
-                            raise dot_limits.refusal(evidence)
+                            raise self._limits.refusal(evidence)
                         limited.append(evidence)
                         skipped.add(owner)
                         failover = True
@@ -825,8 +828,8 @@ class DotPool:
                         if m.account != route.account and (refusal := self._closed_member(m)):
                             shut.append(refusal)
                             continue
-                        evidence = dot_limits.health(m.profile.codex_home)
-                        if dot_limits.blocked(evidence):
+                        evidence = self._limits.health(m.profile.codex_home)
+                        if self._limits.blocked(evidence):
                             limited.append(evidence)
                             continue
                         candidate = copy.deepcopy(req)
@@ -853,20 +856,20 @@ class DotPool:
                         spare = any(m not in due and self._signed_in(m) for m in ready)
                         for m in due:
                             finished = self._wait_for_limit_probe(m, 0 if spare else TEST_WAIT_S, deadline)
-                            evidence = dot_limits.health(m.profile.codex_home)
-                            if dot_limits.blocked(evidence):
+                            evidence = self._limits.health(m.profile.codex_home)
+                            if self._limits.blocked(evidence):
                                 limited.append(evidence)
-                            if not finished or dot_limits.blocked(evidence):
+                            if not finished or self._limits.blocked(evidence):
                                 ready.remove(m)
                     if not ready and limited:
-                        raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
+                        raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if not ready and shut:
                         raise min(shut, key=ShareLimit.next_opening)
                     if limited:
                         failover = True
                     if not ready and (
                         rejected_models
-                        or any(req.model in model_health.refused_models(m.profile.codex_home) for m in candidates)
+                        or any(req.model in self._refused_models(m.profile.codex_home) for m in candidates)
                     ):
                         raise BridgeError(
                             "No eligible pool member accepts the model with the requested settings.",
@@ -925,10 +928,10 @@ class DotPool:
                                 or str(exc.details.get("admission", "")).endswith("_STARTED")
                             ):
                                 raise
-                            if exc.code != "dot_worker_limit":
+                            if exc.code != self._limits.WORKER:
                                 conv.save(route)
                                 raise
-                            evidence = dot_limits.health(member.profile.codex_home)
+                            evidence = self._limits.health(member.profile.codex_home)
                             if evidence.get("retry_after"):
                                 limited.append(evidence)
                             else:
@@ -939,7 +942,7 @@ class DotPool:
                             skipped.add(member.account)
                             if pinned or len(skipped) == len(self.config.members):
                                 if limited:
-                                    raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
+                                    raise self._limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
                                 delay = self._store.health(member.account).until - time.time()
                                 raise PoolError("pool_limited", status_code=429, retry_after=delay) from None
                             if not can_move or not _portable(req):
@@ -996,13 +999,12 @@ class DotPool:
 
     def _open_now(self, member: Member) -> bool:
         """This account takes new conversations, as far as anybody knows."""
-        evidence = dot_limits.member_evidence(member.profile.codex_home)
-        return bool(evidence) and not dot_limits.blocked(evidence) and not self._closed_member(member)
+        evidence = self._limits.member_evidence(member.profile.codex_home)
+        return bool(evidence) and not self._limits.blocked(evidence) and not self._closed_member(member)
 
-    @staticmethod
-    def _signed_in(member: Member) -> bool:
+    def _signed_in(self, member: Member) -> bool:
         """An account without a login has no evidence. It takes no request."""
-        return bool(dot_limits.member_evidence(member.profile.codex_home))
+        return bool(self._limits.member_evidence(member.profile.codex_home))
 
     def _submit(
         self, submit: Callable[[Attempt], Any], reattach: Callable[[Attempt], Any] | None, attempt: Attempt

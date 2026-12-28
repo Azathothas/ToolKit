@@ -339,10 +339,14 @@ def _account(home, code, key):
     return _update(home, code, key, lambda existing: existing)
 
 
-def _store_lock(path):
+def _ensure_store(folder):
     from .analytics import _ensure_private_dir
 
-    _ensure_private_dir(path.parent)
+    _ensure_private_dir(folder)
+
+
+def _store_lock(path):
+    _ensure_store(path.parent)
     return FileLock(str(path) + ".lock", timeout=3)
 
 

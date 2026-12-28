@@ -12,6 +12,7 @@ from .errors import BridgeError, ValidationError
 
 ACTIVE = 180
 RETURN = 900
+CODEX = ("codex", "all")  # The conversations on Codex credits, over all accounts of a pool.
 
 
 def timestamp(value):
@@ -46,8 +47,9 @@ class ShareLimit(BridgeError):
             "until": timestamp(until) if until else None,
             "retry_at": timestamp(now + self.retry_after),
         }
+        whose = "Codex credits have" if kind == "codex" else f"{kind.capitalize()} {name} has"
         super().__init__(
-            f"{kind.capitalize()} {name} has a limit of {maximum} conversations "
+            f"{whose} a limit of {maximum} conversations "
             f"until {self.fields['until'] or 'changed'}. Retry at {self.fields['retry_at']}."
         )
 
@@ -123,35 +125,34 @@ class Shares:
         self.admit_many(subjects, [conversation], now=now)
 
     def admit_many(self, subjects, conversations, *, now=None):
-        if not self._available():
+        if not self._available() and CODEX not in subjects:
             return
         with self.transaction() as db:
             now = time.time() if now is None else now
             db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
-            conversations = tuple(dict.fromkeys(conversations))
-            for subject in subjects:
-                # Every return in this batch takes its place before we count room for new visits.
-                new = []
-                for conversation in conversations:
-                    updated = db.execute(
-                        "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
-                        (now, *subject, conversation),
-                    )
-                    if not updated.rowcount:
-                        new.append(conversation)
-                row = db.execute(
-                    "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
-                    (*subject, now),
-                ).fetchone()
-                for conversation in new:
-                    if row:
+            for conversation in conversations:
+                for subject in subjects:
+                    row = db.execute(
+                        "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
+                        (*subject, now),
+                    ).fetchone()
+                    if tuple(subject) == CODEX and not row:
+                        row = (0, None)  # Closed until the operator names a number.
+                    # A long command must not make room for one more here. The number protects small windows.
+                    held = RETURN if tuple(subject) == CODEX else ACTIVE
+                    if (
+                        row
+                        and not db.execute(
+                            "SELECT 1 FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
+                        ).fetchone()
+                    ):
                         maximum, until = row
                         active = db.execute(
                             "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
-                            (*subject, now - ACTIVE),
+                            (*subject, now - held),
                         ).fetchall()
                         if maximum == 0 or len(active) >= maximum:
-                            retry = active[maximum - 1][0] + ACTIVE if maximum else (until or now + 60)
+                            retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
                             raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
                     db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
 
@@ -162,12 +163,14 @@ def command(home, args):
     if op not in ("list", "set", "remove"):
         raise ValidationError("Choose gateway share set, list or remove.")
     if op == "list":
-        if any(x is not None for x in (args.client, args.account, args.maximum, args.until)):
+        if args.codex or any(x is not None for x in (args.client, args.account, args.maximum, args.until)):
             raise ValidationError("gateway share list takes no share options.")
     else:
         kind, name = ("account", args.account) if args.account is not None else ("client", args.client)
+        if args.codex:
+            kind, name = CODEX
         if not valid_name(name):
-            raise ValidationError("Select a token or pool member with --client NAME or --account NAME.")
+            raise ValidationError("Select a token or pool member with --client NAME or --account NAME, or --codex.")
         if op == "set":
             shares.set(kind, name, args.maximum, expiry(args.until))
         else:

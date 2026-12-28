@@ -57,6 +57,7 @@ from . import (
     analytics,
     anthropic,
     artifacts,
+    codex_limits,
     desktop_proxy,
     dot_limits,
     hedge,
@@ -568,6 +569,7 @@ class HttpGatewayConfig:
     dot_pool: str | None = None
     pool_slots: int = 8
     pool_profiles: tuple[str, ...] = ()
+    codex_models: tuple[str, ...] = ()  # In a pool: these spend Codex credits, up to `gateway share --codex`.
     hedge_first_output: float = 0
     # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
     limit_wait_seconds: float = DEFAULT_LIMIT_WAIT
@@ -803,6 +805,7 @@ class _ServerState:
 
     files: artifacts.ArtifactStore = field(default_factory=artifacts.ArtifactStore)
     dot_pool: pool.DotPool | None = None
+    codex_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
     limit_waits: limit_wait.LimitWaits | None = None
     unsaved_hedge_refusals: dict[Path, float] = field(default_factory=dict)
@@ -1336,6 +1339,8 @@ class GatewayServer(BridgeHTTPServer):
             self.bridge.begin_shutdown()
         if self.state and self.state.dot_pool:
             self.state.dot_pool.close()
+        if self.state and self.state.codex_pool:
+            self.state.codex_pool.close()
         if self.state and self.state.limit_waits:
             self.state.limit_waits.close()
         # Wake body reads, keep-alive clients and blocked writers without holding admission locks.
@@ -1452,13 +1457,15 @@ def create_http_server(
     if config.dot_pool is not None or config.pool_profiles:
         if (
             config.allow_unauthenticated_loopback
-            or config.allow_codex_credits
+            or config.allow_codex_credits is not bool(config.codex_models)
             or config.usage_passthrough
             or any(p.profile or not p.token_sha256 for p in config.principals)
         ):
             raise ProfileIsolationError("Pools require unbound authenticated Dot worker credentials.")
         pool.check_pool_request({}, {}, plane=config.default_plane, fallback_plane=config.fallback_plane)
         pool.check_pool_request({}, {}, plane=config.force_plane or "worker")
+    elif config.codex_models:
+        raise ValidationError("--codex-model belongs to a pool. Use --dot-pool or --pool-profiles.")
     principals: dict[str, TokenPrincipal] = {}
     for principal in config.principals:
         digest = principal.token_sha256.lower()
@@ -1624,6 +1631,8 @@ def create_http_server(
         _producer = False
         _slot = None
         _limit: limit_wait.Wait | None = None
+        _codex_member: Path | None = None  # The account whose Codex window this request uses.
+        _router: pool.DotPool | None = None  # The one that chooses the account: for Dot credits or for Codex credits.
         _limit_request: tuple | None = None
         _refusals: hedge.RefusalHistory | None = None
         _holding = False
@@ -1849,6 +1858,8 @@ def create_http_server(
             code, message, fields = quota_cache.codex_limit(
                 snapshot, code, retry_after=getattr(cause, "retry_after", None)
             )
+            if self._codex_member:
+                codex_limits.remember(self._codex_member, fields["reset_at"])
             if headers is not None and fields["retry_after"]:
                 left = dt.datetime.fromisoformat(fields["retry_after"]).timestamp() - time.time()
                 headers["Retry-After"] = str(max(1, math.ceil(left)))
@@ -2401,7 +2412,7 @@ def create_http_server(
             self._pool_error = None
             self._rpc = None
             self._output_items = None
-            self._codex_quota = None
+            self._codex_quota = self._codex_member = None
             self._responses_wire = False
             self._artifact_account = None
             self._stream_started = False
@@ -3413,9 +3424,12 @@ def create_http_server(
         def _wait_enabled(self, req):
             return bool(config.limit_wait_seconds and req.stream and self.headers.get("X-Dot-Bridge-Limit-Wait") != "0")
 
+        def _codex_route(self):
+            return self._router is not None and self._router is state.codex_pool
+
         def _hold_limit(self, exc, *, response_id=None, admitted=False):
             """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
-            if not self._limit_request or dot_limits.forced():
+            if not self._limit_request or dot_limits.forced() or self._codex_route():
                 return
             req, contexts, _ = self._limit_request
             if (
@@ -3701,6 +3715,9 @@ def create_http_server(
                 self._generation_error(exc, log, started)
                 return
             plane = self._plane_for(req)
+            self._router = state.dot_pool
+            if state.codex_pool and req.model in config.codex_models:
+                plane, self._router = "subagent", state.codex_pool
             log.update(
                 plane=plane,
                 billing=billing_of(plane),
@@ -3714,7 +3731,8 @@ def create_http_server(
             )
             analytics.set_conversation(log["conv"])
             project_id = str(body.get("project_id") or "") or None
-            if (title is not None or project_id or plane != "worker") and not self._admit_producer(wire):
+            pooled = self._codex_route()
+            if (title is not None or project_id or plane != "worker" and not pooled) and not self._admit_producer(wire):
                 return
             if billing_of(plane) == "codex" and title is None:
                 try:
@@ -3764,7 +3782,7 @@ def create_http_server(
                         self.headers,
                         principal.principal_id,
                         plane,
-                        account=state.dot_pool.config.id,
+                        account=self._router.config.id,
                         messages=self._messages,
                     )
                     with replay.live_stream(pctx.codex_home, key if req.stream else None, self) as owner:
@@ -4023,7 +4041,7 @@ def create_http_server(
 
         def _serve_pool(self, principal, req, log, started, environment, body):
             response_id = self._response_id(req)
-            cfg = state.dot_pool.config
+            cfg = self._router.config
             attempts = len(cfg.members) * (2 if req.model in cfg.model_routes else 1)
             for remaining in reversed(range(attempts)):
                 self._pool_attempts_left = remaining
@@ -4035,7 +4053,9 @@ def create_http_server(
                         self._held_encoder, self._held_writer = self._opened
 
         def _serve_pool_attempt(self, principal, req, log, started, environment, body, response_id):
-            router = state.dot_pool
+            router = self._router
+            codex = router is state.codex_pool
+            plane = "subagent" if codex else "worker"
             deadline = started + config.worker_turn_timeout_s
             refused = []
             windows = {}
@@ -4047,7 +4067,7 @@ def create_http_server(
                 bundle = dispatcher._get_clients(ctx)
                 try:
                     member.verify_account(_account_id(bundle, member))
-                    if candidate.model in refused_models(ctx.codex_home):
+                    if not codex and candidate.model in refused_models(ctx.codex_home):
                         return False
                     rows = self._catalog_rows(principal, ctx, bundle, candidate.model)
                     aliases = profile_aliases(ctx.codex_home)
@@ -4148,6 +4168,8 @@ def create_http_server(
                 request = attempt.request
                 request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
+                if codex:
+                    self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
                 request.context_window = window
                 if attempt.failover and not request.untrimmed:
@@ -4196,7 +4218,7 @@ def create_http_server(
                             busy.retry_after = 1
                             raise busy
                     fields = dict(
-                        plane="worker",
+                        plane=plane,
                         model=request.model,
                         response_id=response_id,
                         account=member.account,
@@ -4215,7 +4237,7 @@ def create_http_server(
                             bundle,
                             request,
                             principal_id=attempt.principal_id,
-                            plane="worker",
+                            plane=plane,
                             pool_admission=not saved,
                             resume_only=bool(saved),
                         )
@@ -4248,7 +4270,7 @@ def create_http_server(
 
                 def admit_member(member, conversation):
                     subjects = [("client", principal.client_name)] if principal.client_name else []
-                    subjects.append(("account", member.profile.name))
+                    subjects.append(gateway_share.CODEX if codex else ("account", member.profile.name))
                     shares.admit(subjects, conversation)
 
                 with router.dispatch(
@@ -5717,6 +5739,20 @@ def create_http_server(
             test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
             closed=lambda member: shares.closed("account", member.profile.name),
         )
+        if config.codex_models:
+            state.codex_pool = pool.DotPool(
+                replace(
+                    pool_config,
+                    id=pool_config.id + ":codex",
+                    revision=hash_token("codex:" + pool_config.revision),
+                    root=pool_config.root / "codex",
+                    probe=False,
+                    model_routes={},
+                ),
+                capacity=config.pool_slots,
+                verify_login=verify_login,
+                limits=codex_limits,
+            )
 
     def test_limit(ctx):
         started = time.monotonic()

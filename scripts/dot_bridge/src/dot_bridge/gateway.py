@@ -1136,7 +1136,7 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
     if (
         config
         and config.host in ("127.0.0.1", "localhost")
-        and not config.allow_codex_credits
+        and (not config.allow_codex_credits or getattr(config, "codex_models", ()))
         and (config.force_plane or config.default_plane) in ("worker", "room")
         and config.fallback_plane in ("none", "room")
         and len(config.principals) == 1
@@ -1149,7 +1149,7 @@ def serving(home: Path, port: int, *, config=None, token_files=()):
             instance=None,
             token_file=str(Path(token_files[0]).expanduser().resolve()),
             token_sha256=config.principals[0].token_sha256,
-            settings=dict(worker_max=config.worker_max),
+            settings=dict(worker_max=config.worker_max, codex_models=list(getattr(config, "codex_models", ()))),
         )
     atomic_write_text(path, json.dumps(row), private=True)
     try:
@@ -2397,6 +2397,11 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     subject = parser.add_mutually_exclusive_group()
     subject.add_argument("--client", help="Name of a bearer token for gateway share.")
     subject.add_argument("--account", help="Pool member profile name for gateway share.")
+    subject.add_argument(
+        "--codex",
+        action="store_true",
+        help="For gateway share: the models of serve --codex-model, over all accounts. Closed until you set --max.",
+    )
     parser.add_argument(
         "--max", dest="maximum", type=int, help="Maximum active conversations. Zero closes new admissions."
     )
