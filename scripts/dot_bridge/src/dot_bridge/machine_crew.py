@@ -116,7 +116,17 @@ def memory():
     folder = me()[1] or ROOT / "tools"
     with agent.locked(folder, "crew.lock"):
         path = folder / "crew.json"
-        rows = agent.read_json(path)
+        try:
+            rows = json.loads(path.read_text(encoding="utf8"))
+            if not isinstance(rows, dict) or not all(isinstance(note, dict) for note in rows.values()):
+                raise ValueError
+        except FileNotFoundError:
+            rows = {}
+        except (OSError, ValueError):
+            raise Problem(
+                f"Cannot read the worker records in {path}. Restore a readable crew.json before retrying.",
+                "invalid_registry",
+            ) from None
         before = json.dumps(rows)
         yield rows
         if json.dumps(rows) != before:

@@ -42,3 +42,13 @@ def test_retried_lead_stop_preserves_next_turn(farm, monkeypatch):
     assert crew.row("m2", "part")["state"] == "completed"
     assert crew("m1", "wait", "--timeout", "5s")["ended"][0]["name"] == "part"
     assert json.loads(text)["stopped"]
+
+
+def test_unreadable_crew_notes_survive_a_new_reservation(tmp_path, monkeypatch):
+    monkeypatch.setattr(lead, "me", lambda: ("m1", tmp_path))
+    path = tmp_path / "crew.json"
+    path.write_text('{"m2/earlier":')
+    with pytest.raises(lead.Problem, match="crew.json"):
+        with lead.memory() as rows:
+            rows["m2/new"] = {}
+    assert path.read_text() == '{"m2/earlier":'
