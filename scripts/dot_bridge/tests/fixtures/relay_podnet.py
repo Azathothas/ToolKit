@@ -25,7 +25,9 @@ def pair():
     STATE.mkdir(parents=True, exist_ok=True)
     (STATE / f"pair-{name}.json").write_text("{}")
     (HUB / f"{name}.token").write_text(token)
-    print(json.dumps({"name": name, "connect_token": token, "expires": 0}))
+    print(
+        json.dumps({"name": name, "connect_token": token, "relay": os.environ.get("RELAY_URL", "http://127.0.0.1:1")})
+    )
 
 
 def pump(source, sink, passed):

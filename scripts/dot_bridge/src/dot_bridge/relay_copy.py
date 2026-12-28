@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -230,7 +231,7 @@ def pair(program, folder):
         if done.returncode:
             raise Unreached("the relay gave no pair: " + told(done.stderr))
         made = json.loads(done.stdout)
-        return {"name": made["name"], "token": made["connect_token"]}
+        return {"name": made["name"], "token": made["connect_token"], "relay": made["relay"]}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         return exc if isinstance(exc, Unreached) else Unreached(f"the relay gave no pair ({type(exc).__name__})")
 
@@ -335,7 +336,7 @@ class Link:
 
 def connect(program, folder, one, opened, greet):
     """A connection whose other end has answered `greet`. One that ended without a byte is tried again: nothing of the
-    copy was in it. `opened` counts the places that this copy has at each node."""
+    copy was in it. `opened` counts the connections of each pair."""
     until = time.monotonic() + TRY_S
     while True:
         link = Link(program, folder, one)
@@ -351,16 +352,27 @@ def connect(program, folder, one, opened, greet):
             if isinstance(exc, TimeoutError):
                 raise Unreached(f"the target got no answer from the source over the relay in {ANSWER_S} s") from None
             if code not in (0, 69) or time.monotonic() > until:
-                raise Unreached(refusal(code, took, said, opened.get(one["name"], 0))) from None
+                raise Unreached(refusal(one, code, took, said)) from None
             time.sleep(1)
 
 
-def refusal(code, took, said, places):
+def refusal(one, code, took, said):
     if code:
         return f"the target did not reach the source over the relay: {told(said)}"
-    if places >= PLACES:
-        return f"the node of the source is full: all {PLACES} places are taken"
-    return (
-        f"the target did not reach the source over the relay: the connection ended after {took:.1f} s without a byte, "
-        f"as it does when all {PLACES} places of a node are taken"
+    # A node without a free place ends a connection like this, and only the relay knows the reason.
+    count = taken(one)
+    if count is not None and count >= PLACES:
+        return f"the node of the source is full: {count} of {PLACES} places are taken"
+    known = "" if count is None else f". {count} of {PLACES} places of its node are taken"
+    return f"the target did not reach the source over the relay: the connection ended after {took:.1f} s without a byte{known}"
+
+
+def taken(one):
+    """How many places of the node the relay counts as taken, or None."""
+    request = urllib.request.Request(
+        f"{one['relay'].rstrip('/')}/v1/status/{one['name']}",
+        headers={"X-Relay-Token": one["token"], "User-Agent": "podnet"},
     )
+    with contextlib.suppress(OSError, ValueError, KeyError), urllib.request.urlopen(request, timeout=5) as answer:
+        return int(json.loads(answer.read(4096))["sessions"])
+    return None

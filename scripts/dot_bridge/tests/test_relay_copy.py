@@ -172,12 +172,40 @@ def test_a_damaged_target_gets_only_the_damaged_piece(hub):
     assert result["sent"] == PIECE and target.read_bytes() == source.read_bytes()
 
 
-def test_a_full_node_is_named_and_the_next_way_is_taken(hub, monkeypatch):
+@pytest.fixture
+def count(monkeypatch):
+    """What the relay says about the places of a node."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    said = SimpleNamespace(sessions=16, asked=[])
+
+    class Status(BaseHTTPRequestHandler):
+        def do_GET(self):
+            said.asked.append((self.path, self.headers["X-Relay-Token"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"online":true,"sessions":%d}' % said.sessions)
+
+        def log_message(self, *words):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Status) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("RELAY_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        yield said
+        server.shutdown()
+
+
+def test_a_full_node_is_named_and_the_next_way_is_taken(hub, monkeypatch, count):
     fill(hub.src / "file", PIECE)
     (hub.place / "full").touch()
-    with pytest.raises(copy.TransferError, match="all 16 places of a node are taken") as caught:
+    with pytest.raises(copy.TransferError, match="the node of the source is full: 16 of 16 places") as caught:
         hub.run(via="relay")
-    assert caught.value.unreached
+    assert caught.value.unreached and count.asked[0][0].startswith("/v1/status/p-") and count.asked[0][1]
+    count.sessions = 3
+    with pytest.raises(copy.TransferError, match="without a byte. 3 of 16 places of its node are taken"):
+        hub.run(via="relay")
     with rendezvous() as (_, grant):
         monkeypatch.setattr(copy, "pairing", lambda streams: copy.contextlib.nullcontext(grant))
         result, code = hub.run(streams=2)
