@@ -610,7 +610,10 @@ class Supervisor:
                 return None
             error = data.get("error") or (data.get("response") or {}).get("error") or {}
             code = error.get("code") or error.get("type")
-            if code == PolicyRefusal.code or (code == "invalid_prompt" and error.get("reason") == PolicyRefusal.code):
+            if code == "invalid_prompt" and error.get("reason"):
+                # This code only ends the coding client. The gateway puts its own code beside it.
+                code = error["reason"]
+            if code == PolicyRefusal.code:
                 reason = error.get("message")
                 reason = redact_text(reason)[:1000] if isinstance(reason, str) else ""
                 message = reason if reason.startswith(PolicyRefusal.message) else str(PolicyRefusal(reason))

@@ -12,10 +12,12 @@ from conftest import write_auth_json
 from provider_harness import TOKEN, Harness, sse_events
 from test_worker_plane import notif
 
-from dot_bridge import dot_limits
+from dot_bridge import dot_limits, machine_rules
+from dot_bridge.agent_spec import ERROR_CODES
 from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
 from dot_bridge.errors import BackendError
+from dot_bridge.machine_supervisor import Supervisor
 from dot_bridge.quota_cache import codex_limit, full_windows
 
 LIMIT = {"codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}, "message": "Limit."}
@@ -248,3 +250,30 @@ def test_the_daily_limit_is_shown_and_ends_the_client(gateway, plane, wire, stre
         check_429(reply, wire)
     else:
         assert stream and (error["code"] == "invalid_prompt") == (wire == "responses")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("limit", ["daily", "codex"])
+def test_a_worker_on_a_machine_keeps_the_code_of_its_limit(gateway, limit, stream):
+    """The supervisor of the machines reads the answers on their way to the coding client."""
+    if limit == "daily":
+        h, code = gateway("room", force_plane="room"), dot_limits.DAILY
+        h.bundle.delegates.delegate.return_value = {"status": "completed", "server_notice": code, "text": "x"}
+    else:
+        h, code = gateway("subagent"), "usage_limit_exceeded"
+        windows(h, MEASURED)
+        refuse(h, code, "turn")
+    reply = ask(h, "responses", stream=stream)
+    if reply.status_code == 200:
+        [raw] = [line[5:] for line in reply.text.splitlines() if line.startswith("data:") and "response.failed" in line]
+        assert Supervisor.failure(raw) == (code, None)
+    else:
+        assert Supervisor.failure(reply.text, whole=True) == (code, None)
+    turn = {"state": "done", "exit_code": 1, "error": "You have hit your usage limit"}
+    ended = machine_rules.stop(turn, go_on="send", new="new", place="here", refusal={"code": code}, known=ERROR_CODES)
+    assert ended[:3] == ("failed", code, "gateway_refused")
+
+
+def test_an_invalid_prompt_of_the_service_stays_one():
+    failed = {"type": "response.failed", "response": {"error": {"code": "invalid_prompt", "message": "no"}}}
+    assert Supervisor.failure(json.dumps(failed)) == ("invalid_prompt", None)

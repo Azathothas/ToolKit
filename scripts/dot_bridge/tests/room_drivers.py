@@ -463,7 +463,9 @@ class Drivers:
         if r.status_code == 200:
             return ("completed", _http_text(data))
         err = data.get("error") or {}
-        if r.status_code == 429 and err.get("type") == "rate_limit_error" and err.get("source") == "server_notice":
+        # Responses has the one type that the coding client shows. The code is the same on each path.
+        shown = "rate_limit_error" if path == "/v1/messages" else "usage_limit_reached"
+        if (r.status_code, err.get("type"), err.get("code"), err.get("source")) == (429, shown, DAILY, "server_notice"):
             return ("daily",)
         if r.status_code == 499:
             return ("cancelled",)
