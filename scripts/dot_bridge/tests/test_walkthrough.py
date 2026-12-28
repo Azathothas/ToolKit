@@ -107,3 +107,11 @@ def test_doctor_leads_with_sign_in_step(tmp_path, monkeypatch, capsys, installed
     assert str(tmp_path) in first
     assert cli.main([*argv, "--json"]) == 1
     assert capsys.readouterr().out == "quota\n"
+
+
+def test_install_guide_keeps_cloud_approval_separate():
+    from pathlib import Path
+
+    manual = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    install = manual.split("## Install\n", 1)[1].split("### Developer checkout", 1)[0]
+    assert "Use `--yes` for local changes only" in install

@@ -227,7 +227,7 @@ Close the listed processes before you retry.
 Post-install reuses a compatible Codex CLI or provisions the private copy described above. It registers stdio MCP in `CODEX_HOME` or `~/.codex`, defaults to `workers`, preserves existing tool choices and runs local doctor. Exit 10 means setup succeeded and sign-in remains. Sign in on that host. Repeat `dot_bridge post-install`.
 
 After sign-in, `post-install` checks for a recognized cloud worker upgrade. The dry run checks local setup only.
-Use `--yes` to accept both local changes and an offered cloud upgrade. Exit 11 means a decision needs confirmation.
+Use `--yes` for local changes only. To accept a cloud upgrade, run `dot_bridge post-install` interactively and confirm the offer. Exit 11 means a decision needs confirmation.
 For a manual review, check `dot_bridge configuration verify --json` and inspect any custom changes.
 Use `dot_bridge configuration update --if-release REVISION` with the reported `upgrade_revision` to guard the update.
 
