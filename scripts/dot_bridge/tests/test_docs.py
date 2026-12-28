@@ -755,3 +755,8 @@ def test_machine_run_guide_gives_worker_name_limits():
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### machine run\n")[1].split("### ")[0]
     assert "64 ASCII characters" in section
+
+
+def test_release_notes_give_the_group_connection_limit():
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "64 connections per lease" in notes and "64 connections per lease" in reference.COMPUTE
