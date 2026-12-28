@@ -26,7 +26,11 @@ _held = ContextVar("upload_slot", default=None)  # True: a place. False: it wait
 def at_once():
     """How many uploads may run together. A setting that is no number from 1 to 64 counts as none."""
     text = (bridge_env.get(SETTING) or "").strip()
-    return int(text) if text.isascii() and text.isdigit() and 1 <= int(text) <= MOST else AT_ONCE
+    digits = text.lstrip("0")
+    if not 1 <= len(digits) <= len(str(MOST)) or not (digits.isascii() and digits.isdigit()):
+        return AT_ONCE
+    places = int(digits)
+    return places if places <= MOST else AT_ONCE
 
 
 def folder():

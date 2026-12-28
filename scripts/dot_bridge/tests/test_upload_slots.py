@@ -161,3 +161,9 @@ def test_a_folder_that_cannot_be_made_does_not_stop_an_upload(home):
     (home / "uploads").write_text("a file")
     with upload_slots.upload_slot(5) as got:
         assert got is False
+
+
+def test_long_slot_settings_use_the_numeric_range(monkeypatch):
+    for text, expected in (("9" * 5000, upload_slots.AT_ONCE), ("0" * 5000 + "3", 3)):
+        monkeypatch.setenv(upload_slots.SETTING, text)
+        assert upload_slots.at_once() == expected
