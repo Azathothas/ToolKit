@@ -71,7 +71,7 @@ def environment(folder: Path) -> dict[str, str]:
     env = {"HOME": str(home), "TMPDIR": str(temporary), "LANG": "C.UTF-8", "USER": user, "LOGNAME": user}
     env["SHELL"] = "/bin/bash"
     env["PATH"] = os.environ["PATH"]
-    env.update({k: v for k, v in os.environ.items() if k.startswith("UV_")})
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("UV_", "DOT_BRIDGE_TEST_"))})
     return env
 
 

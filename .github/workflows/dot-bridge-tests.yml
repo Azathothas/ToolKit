@@ -47,6 +47,8 @@ jobs:
           - {os: windows-latest, shard: 6, of: 6}
     env:
       UV_PYTHON_PREFERENCE: only-managed
+      # The tests that start released versions out of Git fail without the history, and never skip.
+      DOT_BRIDGE_TEST_HISTORY: required
     steps:
       # The tests make their own checkouts and repositories. Long paths and a Git identity are what the Windows host
       # of this project has. Line endings come from .gitattributes.
