@@ -773,3 +773,7 @@ def test_combined_reference_covers_routing_failures():
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### mcp\n")[1].split("### ")[0]
     for code in ("submission_unresolved", "compute_name_taken", "missing_home"):
         assert code in section
+
+
+def test_machine_guide_explains_quiet_lease_recovery():
+    assert "`lease_quiet`" in reference.COMPUTE and "after the quiet deadline" in reference.COMPUTE
