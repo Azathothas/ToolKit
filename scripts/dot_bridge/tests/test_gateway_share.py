@@ -81,3 +81,21 @@ def test_expiry_releases_both_subjects_and_refusal_rolls_back(tmp_path):
         limits.admit([client], "first", now=102)
     assert full.value.retry_after == 179
     limits.admit([client, account], "other", now=160)
+
+
+def test_a_home_without_room_for_limits_admits(tmp_path):
+    from dot_bridge.errors import BridgeError
+    from dot_bridge.gateway_share import Shares
+
+    home = tmp_path / "file"
+    home.write_text("not a folder")
+    limits = Shares(home)
+    limits.admit([("client", "client")], "first")
+    with pytest.raises(BridgeError):
+        limits.set("client", "client", 1, None)
+    # A limit file that exists and cannot be read still refuses. It may hold a limit.
+    broken = Shares(tmp_path)
+    broken.path.parent.mkdir()
+    broken.path.write_text("not a database, and long enough to be recognized as a damaged file" * 20)
+    with pytest.raises(BridgeError):
+        broken.admit([("client", "client")], "first")

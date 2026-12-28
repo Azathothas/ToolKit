@@ -54,7 +54,22 @@ class ShareLimit(BridgeError):
 
 class Shares:
     def __init__(self, home):
-        self.path = home / ".dot_bridge" / "gateway-shares.sqlite3"
+        self.home = home
+
+    @property
+    def path(self):
+        # Looked up when a limit is read or set. A gateway needs no home to start.
+        return self.home / ".dot_bridge" / "gateway-shares.sqlite3"
+
+    def _available(self):
+        """False when this home has no limits and cannot store any. A turn needs no limit file."""
+        if not self.path.exists():
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.touch(mode=0o600)
+            except OSError:
+                return False
+        return True
 
     @contextmanager
     def transaction(self):
@@ -92,6 +107,8 @@ class Shares:
         self.admit_many(subjects, [conversation], now=now)
 
     def admit_many(self, subjects, conversations, *, now=None):
+        if not self._available():
+            return
         with self.transaction() as db:
             now = time.time() if now is None else now
             db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
