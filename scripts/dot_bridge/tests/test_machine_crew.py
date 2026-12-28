@@ -242,6 +242,24 @@ def test_the_pc_takes_a_name_that_it_uses_elsewhere(crew):
     farm.one("own")
 
 
+def test_the_table_of_the_pc_says_that_a_machine_is_away(crew, monkeypatch):
+    from contextlib import nullcontext
+
+    from dot_bridge import compute_job, machine_work
+
+    monkeypatch.setattr(machine_work, "manager_for", lambda *a: nullcontext())
+    monkeypatch.setattr(compute_job, "running_leases", lambda *a: [])
+    crew("m1", "run", "m2", "part", crew.order("m1", "x"), *model_of(crew))
+    crew("m1", "wait", "--timeout", "30s")
+    assert [(row["machine"], row["name"], row["started_by"]) for row in crew.pc("status")["work"]] == [
+        ("m2", "part", "a person on m1")
+    ]
+    crew.farm.away("m2")
+    table = crew.pc("status", code=1)
+    assert [row["name"] for row in table["work"]] == ["part"] and "last look" in table["errors"]["worker/m2"]
+    assert "worker/m1" not in table["errors"]
+
+
 def test_a_name_that_was_closed_while_the_machine_was_away(farm):
     farm.add("m1")
     farm.spawn()

@@ -29,10 +29,13 @@ def shown(machine, w):
     )
 
 
-def read(home, args, group):
+def read(home, args, group, errors=None):
     kind, name = group
     if kind == "worker":
-        workers = cli_command(home, SimpleNamespace(name=name, machine_action="status"))
+        asked = SimpleNamespace(name=name, machine_action="status", away=None)
+        workers = cli_command(home, asked)
+        if asked.away and errors is not None:
+            errors["/".join(group)] = f"Its rows are from the last look. {asked.away}"
         return [shown(name, w) for w in workers]
     with manager_for(home, args) as manager:
         result, code = compute_job.ask(manager, name, "list")
@@ -110,7 +113,7 @@ def command(home, args):
     groups = [("worker", name) for name in machines.load(home)] + [("job", name) for name, _ in leases]
     rows = []
     with ThreadPoolExecutor(max_workers=16) as pool:
-        pending = [(group, pool.submit(lookup, group)) for group in groups]
+        pending = [(group, pool.submit(read, home, args, group, errors)) for group in groups]
         for group, future in pending:
             try:
                 rows.extend(future.result())

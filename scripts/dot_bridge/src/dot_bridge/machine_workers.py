@@ -1322,8 +1322,10 @@ def cli_command(home, args):
     action = args.machine_action
     try:
         if action != "run":
-            with suppress(BridgeError):  # A machine that is away is judged by the last look.
+            try:
                 workers.learn(args.name)
+            except BridgeError as exc:
+                args.away = str(exc)  # The records of the last look still count. The table says that they are old.
         if action == "status":
             rows = [row for row in workers.rows() if row["machine"] == args.name]
             return [workers.view(row) for row in workers._fresh(rows)]
