@@ -1217,6 +1217,15 @@ def test_a_pattern_in_the_name_of_a_target_hides_nothing(machine, name):
     assert lost == {str(srv / folder / "x") for folder in ("data-of-last-week", "dataX", "ax", "backslash")}
 
 
+def test_a_list_that_is_too_long_is_refused_in_words(machine, monkeypatch):
+    monkeypatch.setattr(compute_save, "INVENTORY_BYTES", 20_000)
+    for number in range(200):
+        (machine.work / str(number)).write_text(str(number))
+    code, receipt = machine.save()
+    assert code == 1 and "too many files for one save" in receipt["detail"] and "archive" in receipt["detail"]
+    assert not (machine.dest / "manifest.json").exists()
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)

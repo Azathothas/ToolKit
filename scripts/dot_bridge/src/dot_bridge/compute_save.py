@@ -33,6 +33,7 @@ from .fileio import atomic_replace, restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
+INVENTORY_BYTES = 16 * 1024**2
 PROVEN_S = 60  # So long the first check of the lease stands for the second one.
 UNKNOWN_S = 10  # So long a lock can be held without a word about who has it.
 WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
@@ -502,7 +503,13 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 receipt = json.loads(response["stdout"])
                 size = receipt["bytes"]
                 require(
-                    type(size) is int and 0 < size <= 16 * 1024**2 and DIGEST.fullmatch(receipt["sha256"]),
+                    type(size) is not int or size <= INVENTORY_BYTES,
+                    f"This machine has too many files for one save: the list alone has {size_text(size)}, and the limit is "
+                    f"{size_text(INVENTORY_BYTES)}. Nothing was saved. Pack folders with very many small files into one "
+                    "archive, delete the folders, and repeat the save.",
+                )
+                require(
+                    type(size) is int and 0 < size <= INVENTORY_BYTES and DIGEST.fullmatch(receipt["sha256"]),
                     "Invalid inventory.",
                 )
                 inventory, packed = receipt.get("inventory"), receipt.get("packed")
