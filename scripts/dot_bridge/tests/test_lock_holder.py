@@ -11,7 +11,7 @@ from filelock import FileLock
 
 from dot_bridge import cli, lock_holder
 
-HOLD = "import sys; from filelock import FileLock; FileLock(sys.argv[-1]).acquire(); print('held', flush=True); input()"
+HOLD = "import sys; from filelock import FileLock; k=FileLock(sys.argv[-1]); k.acquire(); print('held', flush=True); input()"
 
 pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="The system has no list of lock holders.")
 
