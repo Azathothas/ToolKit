@@ -931,8 +931,12 @@ ACTIONS = dict(run=run, send=send, status=status, answer=answer, kill=kill, wait
 
 
 def installed():
-    folders = [f for f in os.environ.get("PATH", "").split(os.pathsep) if f and Path(f).resolve() != TOOLS]
-    return shutil.which("dot_bridge", path=os.pathsep.join(folders))
+    """Another dot_bridge in PATH. A link to this very program is not another one: it would start itself for ever."""
+    for folder in filter(None, os.environ.get("PATH", "").split(os.pathsep)):
+        found = shutil.which("dot_bridge", path=folder)
+        if found and Path(found).resolve() != TOOLS / "dot_bridge":
+            return found
+    return None
 
 
 def ours(argv):
@@ -940,7 +944,8 @@ def ours(argv):
     if argv[:1] != ["machine"]:
         return False
     known = argv[1:2] == [] or argv[1] in ACTIONS or argv[1].startswith("-")
-    return installed() is None or bool(known and agent.group()[1])
+    # A lead whose machine left the group must hear that from us. Another program knows nothing of its workers.
+    return installed() is None or bool(known and (agent.group()[1] or led()))
 
 
 def other_program(argv):
