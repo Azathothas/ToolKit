@@ -29,3 +29,11 @@ def test_configuration_build_attempts():
 
     assert f"at most {BUSY_TRIES} attempts per image, including the first" in reference.COMPUTE
     assert "After two consecutive build failures, queued builds stay unstarted." in reference.COMPUTE
+
+
+def test_job_wait_duration():
+    from dot_bridge.compute_job import seconds_of
+
+    assert seconds_of("9999999d") == 9_999_999 * 86400
+    assert "9,999,999" in reference.COMPUTE
+    assert "Without a timeout, the CLI sets no time limit." in reference.COMPUTE

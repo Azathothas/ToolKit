@@ -2448,6 +2448,8 @@ dot_bridge compute job wait dev check
 
 `compute job wait` exits with the exit code of the job. It exits with 70 if the job was lost, and with 75 if the timeout expires
 without a final status. An unconfirmed wait reports `unknown` in JSON. Repeat the wait to check. It reconnects after a broken connection.
+Without a timeout, the CLI sets no time limit. For `--timeout`, use 1 to 9,999,999 without leading zeros.
+Bare numbers mean seconds. The optional suffixes are `s`, `m`, `h` and `d`.
 
 Use `dot_bridge compute job log dev check --since-last` to read only what is new since your last look. One reply has at most 64 KB and says
 how much is left. `--follow` starts at the retained tail, then prints new output until the job ends. Add `--since-last` to resume at your cursor.
