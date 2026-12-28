@@ -4230,14 +4230,16 @@ def create_http_server(
                 window = windows.get((member.account, request.model), request.context_window)
                 request.context_window = window
                 request.new_window = partial(member_window, ctx, bundle, request.model, request.effort)
-                if attempt.failover and not request.untrimmed:
+                if attempt.failover or request.untrimmed:
                     from .provider_bridge import move_budget_chars, render_transcript
 
                     # A migration may never rely on a trimmed bootstrap transcript.
-                    if render_transcript(
-                        request.items, reason="history", max_chars=move_budget_chars(window or request.new_window())
-                    ) != render_transcript(request.items, reason="history", max_chars=1 << 31):
-                        raise ValidationError("The full history does not fit this member's replay budget.")
+                    render_transcript(
+                        request.items,
+                        reason="history",
+                        max_chars=move_budget_chars(window or request.new_window()),
+                        require_full=True,
+                    )
                     request.full_history = True
                 request.files = state.files.scope(principal.principal_id, member.account)
                 if resume:

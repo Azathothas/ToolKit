@@ -639,7 +639,9 @@ def move_budget_chars(window_tokens: int | None) -> int:
     return window * TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT // 100 * TRANSCRIPT_CHARS_PER_TOKEN
 
 
-def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = None) -> WorkerInput:
+def render_transcript(
+    items: list[Any], *, reason: str, max_chars: int | None = None, require_full: bool = False
+) -> WorkerInput:
     """Keep the newest suffix within the existing text budget, extending across tool pairs.
 
     Binary payloads have a separate, request-wide media budget. A boundary inside a
@@ -684,6 +686,9 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             required = min(required, starts[start])
         return start
 
+    # A final tool pair is indivisible and may exceed the cap even when boundary() returns zero.
+    if require_full and sum(sizes) + 2 * max(0, len(blocks) - 1) > cap:
+        raise ValidationError("The full history does not fit this member's replay budget. Choose a larger window.")
     omitted = boundary(cap)
     kept = blocks[omitted:]
     note = f" The oldest {omitted} entries were omitted for size." if omitted else ""
@@ -702,6 +707,19 @@ def render_transcript(items: list[Any], *, reason: str, max_chars: int | None = 
             "\n</conversation_transcript>\n\nContinue from the end of the transcript above.",
         ]
     )
+    if require_full and not isinstance(text, str):
+        # newest_media replaces older attachments with notes, even with an unlimited text budget.
+        try:
+            checked_input(text)
+        except MediaError as exc:
+            if exc.code != "media_too_large":
+                raise
+            raise MediaError(
+                "The full attachment history does not fit one worker message. Reduce the attachments.",
+                code=exc.code,
+                status_code=exc.status_code,
+            ) from exc
+        return text
     return text if isinstance(text, str) else newest_media(text)
 
 
@@ -3954,7 +3972,9 @@ class WorkerBridge:
         def bootstrap(reason, window):
             # The gateway has checked the size of a history that moves.
             whole = req.untrimmed or req.full_history
-            return render_transcript(turn_items, reason=reason, max_chars=1 << 40 if whole else bootstrap_chars(window))
+            return render_transcript(
+                turn_items, reason=reason, max_chars=1 << 40 if whole else bootstrap_chars(window), require_full=whole
+            )
 
         window = req.context_window
         if window is None:
@@ -3984,7 +4004,7 @@ class WorkerBridge:
 
         if rebuild:
             # The original request is authoritative. Never trim it to fit a replay budget.
-            text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
+            text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40, require_full=True)
         had_open_turn = live is not None or bool(binding.paused or binding.calls)
         if live is not None:
             # The client moved on (new message, rewind, lost outputs): the paused turn is abandoned.
