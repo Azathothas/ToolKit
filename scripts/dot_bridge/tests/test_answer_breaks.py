@@ -6,7 +6,7 @@ import time
 
 import httpx
 import pytest
-from provider_harness import TOKEN
+from provider_harness import TOKEN, sse_events
 from test_fix22_g4 import h as h
 from test_fix22_g4 import rows
 from test_fix24_turns import ANSWER, PATHS, Turn, consume, request
@@ -22,6 +22,19 @@ from dot_bridge.errors import AsbRpcError
 from dot_bridge.upstream import current_deadline
 
 VERSION = {"anthropic-version": "2023-06-01"}
+
+
+def streamed_text(reply, path):
+    """The text of a whole stream. An answer read from the history has no usage, which `consume` needs."""
+    frames = sse_events(reply.text)
+    if path == "/v1/responses":
+        assert frames[-1]["type"] == "response.completed"
+        return "".join(f["delta"] for f in frames if f["type"] == "response.output_text.delta")
+    if path == "/v1/messages":
+        assert frames[-1]["type"] == "message_stop"
+        return "".join(f["delta"].get("text", "") for f in frames if f["type"] == "content_block_delta")
+    assert reply.text.rstrip().endswith("data: [DONE]")
+    return "".join(f["choices"][0]["delta"].get("content") or "" for f in frames if f.get("choices"))
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["live", "restart"])
@@ -75,7 +88,9 @@ def test_repeat_after_an_unreadable_answer_reads_it_again(h, fast, path):
     final = {"string2": "MESSAGE_PHASE_STRING2_FINAL_ANSWER"}
     item = {"agentMessage": {"id": "m", "text": ANSWER, "phase": final}}
     h.asb.list_items = lambda *_, **__: {"data": {"values": [item]}}
-    assert consume(h.post(path, body, headers), path, body)[0] == ANSWER
+    again = h.post(path, body, headers)
+    assert again.status_code == 200 and "error" not in again.text.replace('"error": null', ""), again.text
+    assert streamed_text(again, path) == ANSWER
     assert len(h.asb.added) == 1 and not h.asb.interrupts
 
 
