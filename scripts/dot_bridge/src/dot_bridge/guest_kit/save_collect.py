@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,38 @@ import time
 FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
 BLOCK = 512 * 1024
+# The bridge and the platform keep these. Some hold the keys of this machine, and none has a use on another one.
+PLATFORM = (".dtn", ".dtn-tailbridge", ".local/state/browser")
+# The installation of a machine puts files only here. Elsewhere every file counts as the user's, whatever its age.
+BROUGHT = (
+    *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki"),
+    *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
+)
+CACHES = (".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", "go/pkg", ".cargo/registry", ".cargo/git")
+CARGO_LOCKS = (".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache")
+JOBS = ".local/state/dot-bridge/jobs"
+SETTING = re.compile(
+    r"user\.(name|email)|init\.defaultbranch|fetch\.prune|pull\.(rebase|ff)|push\.(default|autosetupremote)"
+    r"|branch\..+\.(remote|merge|rebase)|remote\..+\.(url|pushurl|fetch|tagopt)",
+    re.I | re.S,
+)
+
+
+def safe_setting(key, value):
+    """A Git setting that runs nothing and holds no password. The others are named, not saved."""
+    if not SETTING.fullmatch(key):
+        return False
+    if not key.lower().endswith((".url", ".pushurl", ".remote")):
+        return True
+    scheme, found, rest = value.partition("://")
+    if value.startswith("-") or "::" in value or re.search(r"[\x00-\x1f]", value):
+        return False
+    if not found:
+        return True
+    login = rest.split("/", 1)[0].rpartition("@")[0]
+    if scheme.lower() in ("http", "https"):
+        return not login and "?" not in rest  # A token can stand in place of the name.
+    return scheme.lower() in ("ssh", "git", "file") and ":" not in login
 
 
 def signature(info):
@@ -36,12 +69,165 @@ def parent_directory(path):
         os.close(fd)
 
 
+def below(path, root, names):
+    """The first of these folders of `root` that is `path` or holds it."""
+    path = str(path)
+    for name in names:
+        top = str(root / name)
+        if path == top or path.startswith(top + "/"):
+            return Path(top)
+    return None
+
+
+def machine_start(scan):
+    """When the lease began, in ns by the machine's own clock: the oldest file that its first start left.
+
+    A later one, for example of a new key, would make work of the user look older than the lease. 0: not known."""
+    if not scan["since"]:
+        return 0
+    marks = [int(scan["since"] * 1e9)]
+    leases = scan["home"] / ".local/state/dot-bridge-cloud-worker/leases"
+    for path in [*leases.glob("*/host"), *leases.glob("*/authorized_keys"), scan["work"] / ".dot-bridge-lease"]:
+        try:
+            marks.append(path.lstat().st_mtime_ns)
+        except OSError:
+            pass
+    return min(marks)
+
+
+def sort_out(scan, until):
+    """Take out what is no work of the user: the platform's own state, caches, and what came with the machine.
+
+    A file came with the machine if it is in a folder of BROUGHT and its ctime is not after the start of the lease.
+    Writing, replacing, renaming and chmod all set the ctime to the present, and no program can set it back."""
+    home, observed, entries = scan["home"], scan["observations"], scan["directory_entries"]
+    start = machine_start(scan)
+    brought, rows, noted = {}, [], set()
+
+    def note(top, path, info):
+        if path in noted:
+            return
+        noted.add(path)
+        count = brought.setdefault(top, [0, 0])
+        count[0] += 1
+        count[1] += info.st_size
+
+    def platform(path):
+        return below(path, home, PLATFORM) or below(path, scan["shm"], ("codex-orbit-desktop",))
+
+    def cache(path):
+        return below(path, home, CACHES)
+
+    def changed(path, top):
+        """(files, bytes) that changed below a folder since the start, or None if that cannot be told."""
+        seen, files, size, looked, stack = [], 0, 0, {}, [Path(path)]
+        device = home.stat().st_dev
+        try:
+            while stack:
+                item = stack.pop()
+                if time.monotonic() > until:
+                    return None
+                if item != Path(path) and (cache(item) or below(item, home, CARGO_LOCKS)):
+                    continue
+                info = item.lstat()
+                if info.st_dev != device:
+                    return None
+                looked[str(item)] = info
+                if stat.S_ISDIR(info.st_mode):
+                    names = sorted(os.listdir(item))
+                    seen.append((str(item), names))
+                    stack += [item / name for name in names]
+                elif info.st_ctime_ns > start:
+                    files, size = files + 1, size + info.st_size
+        except OSError:
+            return None
+        if not files:
+            for name, info in looked.items():
+                observed.setdefault(name, signature(info))
+                if not stat.S_ISDIR(info.st_mode):
+                    note(top, name, info)
+            for name, names in seen:
+                entries.setdefault(name, names)
+        return files, size
+
+    loose = []
+    for path in scan["loose"]:
+        if platform(path) or cache(path):
+            continue
+        if start and (top := below(path, home, BROUGHT)):
+            try:
+                info = path.lstat()
+                if info.st_ctime_ns <= start:
+                    observed[str(path)] = signature(info)
+                    note(top, str(path), info)
+                    continue
+            except OSError:
+                pass
+        loose.append(path)
+    whole = {}  # folders of the platform and caches that the walk met
+    for path in [*scan["loose"], *(row["path"] for row in scan["skipped"])]:
+        if top := platform(path):
+            whole[top] = "platform state"
+        elif top := cache(path):
+            whole[top] = "build or cache"
+    for row in scan["skipped"]:
+        path = Path(row["path"])
+        if path in whole or platform(path) or cache(path):
+            continue
+        if path.name == "__pycache__":
+            row["partial"] = False
+        if path.parent == home / JOBS and row["reason"] in ("build or cache", "credential"):
+            # The name of a job says nothing about its files.
+            for folder, names, files in os.walk(path):
+                observed[folder] = signature(os.lstat(folder))
+                entries[folder] = sorted(names + files)
+                loose += [Path(folder) / name for name in files]
+            continue
+        if start and (top := below(path, home, BROUGHT)):
+            if found := changed(path, top):
+                if not found[0]:
+                    continue
+                row.update(files=found[0], bytes=found[1])
+        rows.append(row)
+    repos = []
+    for found in scan["lost"]:
+        path = Path(found["path"])
+        if platform(path) or cache(path):
+            continue
+        if start and (top := below(path, home, BROUGHT)) and (new := changed(path, top)) and not new[0]:
+            continue
+        repos.append(found)
+    folders = []
+    for path in scan["empty_dirs"]:
+        if platform(path) or cache(path):
+            continue
+        try:
+            if start and below(path, home, BROUGHT) and path.lstat().st_ctime_ns <= start:
+                continue
+        except OSError:
+            pass
+        folders.append(path)
+    # The platform writes there all the time. That is no change of the user's work.
+    for table in (observed, entries):
+        for name in [name for name in table if platform(name) or cache(name)]:
+            del table[name]
+    rows += [dict(path=str(top), reason=reason, partial=False) for top, reason in whole.items()]
+    rows += [
+        dict(path=str(top), reason="came with the machine", partial=False, files=files, bytes=size)
+        for top, (files, size) in brought.items()
+    ]
+    scan["loose"][:], scan["skipped"][:], scan["lost"], scan["empty_dirs"][:] = loose, rows, repos, folders
+
+
 class Collection:
     def __init__(self, directory, scan, until):
         self.directory = directory
         self.scan = scan
         self.until = until
         self.total = 0
+        self.known = {}
+        self.sizes = set()
+        self.untracked = []
         self.hardlinks = {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
@@ -57,6 +243,9 @@ class Collection:
         size = len(value)
         if size > FILE_LIMIT:
             raise ValueError("one-file size limit")
+        whole = hashlib.sha256(value).hexdigest()
+        if whole in self.known:  # A second copy costs nothing.
+            return dict(self.known[whole])
         if self.total + size > TOTAL_LIMIT:
             raise ValueError("total size limit")
         self.total += size
@@ -68,10 +257,20 @@ class Collection:
             if not path.exists():
                 path.write_bytes(block)
             blocks.append(digest)
-        return dict(bytes=size, sha256=hashlib.sha256(value).hexdigest(), blocks=blocks)
+        self.sizes.add(size)
+        self.known[whole] = dict(bytes=size, sha256=whole, blocks=blocks)
+        return dict(self.known[whole])
 
-    def omit(self, path, reason, partial=False):
+    def omit(self, path, reason, partial=False, size=None):
         self.scan["skip"](path, reason, partial)
+        if size is not None:
+            self.scan["skipped"][-1].update(files=1, bytes=size)
+
+    def order(self, path):
+        """What a size limit drops last: the work folder and repositories, then the home, then tools."""
+        if path.is_relative_to(self.scan["work"]):
+            return 0
+        return 2 if below(path, self.scan["home"], BROUGHT) else 1
 
     def location(self, path):
         for root, label in zip((self.scan["work"], self.scan["home"], self.scan["shm"]), ("workspace", "home", "shm")):
@@ -97,12 +296,16 @@ class Collection:
     def exclusion(self, path):
         if any(path == output or output in path.parents for output in self.scan["declared"]):
             return "declared output"
+        jobs = self.scan["home"] / JOBS
+        if path != jobs and path.is_relative_to(jobs):
+            return self.scan["path_exclusion"](Path(*path.relative_to(jobs).parts[1:]))
         for root in self.scan["roots"]:
             if path.is_relative_to(root):
                 return self.scan["path_exclusion"](path.relative_to(root))
         return self.scan["path_exclusion"](path)
 
     def file(self, path, *, replace_tracked=False):
+        size = None
         try:
             reason = self.exclusion(path)
             if reason:
@@ -116,9 +319,14 @@ class Collection:
                     return
                 if not stat.S_ISREG(before.st_mode):
                     self.omit(path, "special file")
+                    if stat.S_ISSOCK(before.st_mode) or stat.S_ISFIFO(before.st_mode):
+                        self.scan["skipped"][-1]["partial"] = False  # It has no content.
                     return
-                if before.st_size > FILE_LIMIT:
+                size = before.st_size
+                if size > FILE_LIMIT:
                     raise ValueError("one-file size limit")
+                if self.total + size > TOTAL_LIMIT and size not in self.sizes:
+                    raise ValueError("total size limit")
                 with os.fdopen(
                     os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb"
                 ) as source:
@@ -137,7 +345,7 @@ class Collection:
             if before.st_nlink > 1:
                 self.hardlinks.setdefault((before.st_dev, before.st_ino), []).append((path, before, row))
         except (OSError, ValueError, RuntimeError) as exc:
-            self.omit(path, str(exc), True)
+            self.omit(path, str(exc), True, size)
 
     def git(self, repo, *args, env=None, output=None, data=None, optional=False):
         settings = [
@@ -271,7 +479,7 @@ class Collection:
                 raise ValueError("bundle size limit")
             row["bundles"].append(dict(kind=kind, **self.artifact(bundle.read_bytes())))
 
-    def metadata(self, repo):
+    def metadata(self, repo, row):
         common = Path(os.fsdecode(self.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
         private = Path(os.fsdecode(self.git(repo, "rev-parse", "--absolute-git-dir")[:-1]))
         observed = self.scan["observations"]
@@ -296,17 +504,22 @@ class Collection:
             self.omit(repo / ".git", "linked worktree restored independently", True)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
             self.omit(repo / ".git", "submodule restored independently", True)
-        keys = self.git(repo, "config", "--local", "--name-only", "--list", "-z").split(b"\0")
         defaults = {
-            b"",
-            b"core.repositoryformatversion",
-            b"core.filemode",
-            b"core.bare",
-            b"core.logallrefupdates",
-            b"extensions.objectformat",
+            "core.repositoryformatversion",
+            "core.filemode",
+            "core.bare",
+            "core.logallrefupdates",
+            "extensions.objectformat",
         }
-        if set(keys) - defaults:
-            # Config may contain credentials. Never include its values in the inventory.
+        row["settings"], others = [], False
+        for entry in filter(None, self.git(repo, "config", "--local", "--list", "-z").split(b"\0")):
+            key, _, value = os.fsdecode(entry).partition("\n")
+            if safe_setting(key, value):
+                row["settings"].append([key, value])
+            elif key not in defaults:
+                others = True
+        if others:
+            # Config may contain credentials. Never include such a value in the inventory.
             self.omit(common / "config", "local Git settings", True)
         for hook in (common / "hooks").glob("*"):
             if not hook.name.endswith(".sample"):
@@ -338,7 +551,7 @@ class Collection:
 
         for name in git("ls-files", "-oz", "--exclude-standard").split(b"\0"):
             if name and not name.endswith(b"/"):
-                self.file(repo / os.fsdecode(name))
+                self.untracked.append(repo / os.fsdecode(name))
         for name in git("ls-files", "-oiz", "--directory", "--exclude-standard").split(b"\0"):
             if name:
                 self.omit(repo / os.fsdecode(name), "git ignored")
@@ -429,7 +642,7 @@ class Collection:
         return "time limit" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
 
     def collect(self):
-        for found in self.scan["lost"]:
+        for found in sorted(self.scan["lost"], key=lambda found: self.order(Path(found["path"]))):
             repo = Path(found["path"])
             try:
                 if why := self.exclusion(repo):
@@ -441,7 +654,7 @@ class Collection:
                     path=self.location(repo),
                     bare=self.git(repo, "rev-parse", "--is-bare-repository").strip() == b"true",
                 )
-                self.metadata(repo)
+                self.metadata(repo, row)
                 with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
                     scratch = Path(temporary)
                     history = True
@@ -480,8 +693,17 @@ class Collection:
                 self.manifest["directories"].append(dict(path=self.location(path), mode=info.st_mode & 0o777))
             except (OSError, ValueError) as exc:
                 self.omit(path, str(exc), True)
-        for path in self.scan["loose"]:
-            self.file(path)
+        waiting = []
+        for path, inside in [*((p, True) for p in self.untracked), *((p, False) for p in self.scan["loose"])]:
+            try:
+                size = path.lstat().st_size
+            except OSError:
+                size = 0  # file() says what is wrong with it.
+            rank = self.order(path)
+            waiting.append((0 if inside and rank == 1 else rank, size, str(path)))
+        # The small files first, so that one large one never costs a thousand others their place.
+        for _, _, path in sorted(waiting):
+            self.file(Path(path))
         withheld = set()
         for group in self.hardlinks.values():
             first = group[0][2]
@@ -498,6 +720,10 @@ class Collection:
                 for _, _, row in group[1:]:
                     row["hardlink"] = first["path"]
         self.manifest["files"] = [row for row in self.manifest["files"] if row["path"] not in withheld]
+        named = {}  # The walk and Git both meet an untracked file of a repository.
+        for row in self.manifest["skipped"]:
+            named.setdefault((row["path"], row["reason"], row["partial"]), {}).update(row)
+        self.manifest["skipped"] = list(named.values())
         return self.manifest
 
 
@@ -578,6 +804,7 @@ def prepare(directory, scanner, credentials):
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
     exec(scanner, scope)
+    sort_out(scope, until)
     manifest = Collection(directory, scope, until).collect()
     (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"]]))
     for i, group in enumerate(small_groups(manifest)):

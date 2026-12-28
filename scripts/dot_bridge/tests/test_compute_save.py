@@ -258,9 +258,44 @@ def test_only_a_reflog_remembers_the_unpushed_commit(machine, tmp_path):
     local = git_bytes(repo, "rev-parse", "HEAD").strip().decode()
     git(repo, "reset", "--hard", "origin/main")
     code, report = machine.save()
-    assert code == 2 and report["omissions"]["local Git settings"] == 1, report
+    assert code == 0, report  # The address of a remote needs no decision: it is saved.
     (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
     assert row["refs"]["refs/rescue/" + local] == local and len(row["bundles"]) == 2
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    after = restored / "workspace/repo"
+    assert git_bytes(after, "remote", "-v") == git_bytes(repo, "remote", "-v")
+    assert git_bytes(after, "status", "-b", "--porcelain") == git_bytes(repo, "status", "-b", "--porcelain")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "saved"),
+    [
+        ("user.name", "somebody", True),
+        ("remote.origin.url", "https://example.invalid/a.git", True),
+        ("remote.origin.url", "git@example.invalid:a.git", True),
+        ("remote.origin.url", "https://private-fixture@example.invalid/a.git", False),
+        ("remote.origin.url", "ssh://me:private-fixture@example.invalid/a.git", False),
+        ("remote.origin.url", "https://example.invalid/a.git?token=private-fixture", False),
+        ("remote.origin.url", "ext::private-fixture", False),
+        ("branch.main.remote", "https://private-fixture@example.invalid/a.git", False),
+        ("core.sshcommand", "private-fixture", False),
+        ("http.extraheader", "private-fixture", False),
+    ],
+)
+def test_a_git_setting_is_saved_or_named(machine, tmp_path, key, value, saved):
+    repo = repository(machine.work / "repo")
+    git(repo, "config", key, value)
+    code, receipt = machine.save()
+    assert code == (0 if saved else 2) and receipt["omissions"].get("local Git settings", 0) == (not saved), receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    config = git_bytes(restored / "workspace/repo", "config", "--local", "--list").decode()
+    assert (value in config) is saved
+    text = b"".join(p.read_bytes() for p in machine.dest.rglob("*") if p.is_file())
+    assert (b"private-fixture" in text) is False
 
 
 def test_matching_transport_hash_cannot_certify_a_broken_bundle(machine):
@@ -299,6 +334,231 @@ def test_limits_and_pruned_directories_are_named(machine):
     assert reasons[".cache"] == reasons["build"] == "build or cache"
     assert "total size limit" in reasons.values()
     assert len(manifest["files"]) == 1
+
+
+def small_limits(machine, one, total):
+    machine.instrument.program = f"FILE_LIMIT = {one}\nTOTAL_LIMIT = {total}\nimport resource"
+    machine.instrument.program += "\nresource.setrlimit = lambda *args: None"
+
+
+def begin_lease(machine):
+    """The first start of the lease is now: everything so far came with the machine."""
+    (key,) = machine.home.glob(".local/state/*/leases/*/host")
+    (machine.home / "clock").touch()
+    begun = (machine.home / "clock").stat().st_ctime_ns
+    (machine.home / "clock").unlink()
+    os.utime(key, ns=(begun, begun))
+    while True:  # The clock of a file system can stand for some ms.
+        (machine.home / "clock").touch()
+        if (machine.home / "clock").stat().st_ctime_ns > begun:
+            break
+    (machine.home / "clock").unlink()
+
+
+def bake(machine, count=40):
+    """The tools, settings and platform state of a fresh plain machine, in the places of a real one."""
+    home = machine.home
+    for name in (
+        *(f".local/opt/go-1/src/{n}.go" for n in range(count)),
+        ".local/opt/go-1/src/crypto/testdata/key.pem",
+        ".local/opt/node/lib/node_modules/npm/index.js",
+        ".local/opt/go-1/lib/time/build/x",
+        ".local/bin/claude",
+        ".local/share/tool/data",
+        ".cargo/bin/cargo",
+        ".cargo/registry/index",
+        ".rustup/toolchains/x/bin/rustc",
+        ".config/editor/settings",
+        ".docker/config.json",
+        ".gitconfig",
+        ".profile",
+        ".agents/skills/x/SKILL.md",
+        ".pki/nssdb/key4.db",
+        ".cache/x",
+        ".dtn/state/node.key",
+        ".local/state/browser/credentials.json",
+    ):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("came with the machine: " + name)
+    (home / ".local/bin/go").symlink_to(home / ".local/opt/go-1/bin/go")
+    (home / ".local/bin/env").symlink_to("/usr/bin/env")
+    (machine.shm / "codex-orbit-desktop").mkdir()
+    (machine.shm / "codex-orbit-desktop/token").write_text("of the platform")
+    begin_lease(machine)
+
+
+def saved_paths(machine):
+    return {item["path"] for item in json.loads((machine.dest / "manifest.json").read_bytes())["files"]}
+
+
+def test_what_came_with_the_machine_is_no_work_of_the_user(machine, tmp_path):
+    bake(machine)
+    (machine.home / ".dtn/daemon.log").write_text("new, but of the platform")
+    (machine.home / ".cache/x").write_text("new, but a cache")
+    (machine.work / "notes").write_text("work")
+    code, receipt = machine.save()
+    assert code == 0 and receipt["state"] == "saved_with_exclusions", receipt
+    assert saved_paths(machine) == {"workspace/notes"}
+    (tools,) = [row for row in receipt["excluded"] if row["path"] == str(machine.home / ".local/opt")]
+    assert tools["reason"] == "came with the machine" and tools["files"] == 43 and tools["bytes"] > 43 * 20
+    assert b"node.key" not in (machine.dest / "manifest.json").read_bytes()
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/notes").read_text() == "work" and not (restored / "home").exists()
+
+
+def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
+    bake(machine)
+    home = machine.home
+    # An archive or cp -p gives the files old times. Nothing gives them an old ctime.
+    for name in (".local/opt/go-1/src/3.go", ".local/opt/mine/bin/tool", ".local/bin/mine", ".profile"):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("of the user")
+        os.utime(home / name, (1, 1))
+    (home / ".local/opt/go-1/src/5.go").chmod(0o700)
+    (home / ".local/bin/linked").symlink_to("/usr/bin/env")
+    (home / ".local/opt/node/lib/node_modules/npm/index.js").write_text("patched")
+    (home / ".config/editor/settings").write_text("of the user")
+    (home / ".cargo/registry/index").write_text("a cache")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    assert saved_paths(machine) == {
+        "home/.local/opt/go-1/src/3.go",
+        "home/.local/opt/go-1/src/5.go",
+        "home/.local/opt/mine/bin/tool",
+        "home/.local/bin/mine",
+        "home/.profile",
+    }
+    named = {row["path"]: row for row in receipt["excluded"] if row["partial"]}
+    assert set(named) == {
+        str(home / name) for name in (".local/bin/linked", ".local/opt/node/lib/node_modules", ".config")
+    }
+    assert named[str(home / ".config")]["files"] == 1
+
+
+def test_the_oldest_mark_of_the_lease_counts(machine):
+    """A host key can be made again later. Tools that the user installed before that stay the user's."""
+    mark = machine.work / ".dot-bridge-lease"
+    mark.write_text("a" * 32)
+    os.utime(mark, (1000, 1000))
+    tool = machine.home / ".local/opt/mine/tool"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("of the user")
+    begin_lease(machine)
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"home/.local/opt/mine/tool"}
+
+
+def test_a_machine_without_a_mark_keeps_everything(machine):
+    tool = machine.home / ".local/opt/mine/tool"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("of the user")
+    (key,) = machine.home.glob(".local/state/*/leases/*/host")
+    key.unlink()
+    if Path("/etc/ssh/ssh_host_ed25519_key").exists():
+        pytest.skip("This computer has an SSH host key of its own.")
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"home/.local/opt/mine/tool"}
+
+
+def test_a_changed_tool_after_the_save_stops_the_end(machine):
+    bake(machine)
+    run = compute_save.run_in_target
+
+    def change(manager, row, argv, **kwargs):
+        reply = run(manager, row, argv, **kwargs)
+        if len(argv) > 3 and "def prepare(" in argv[3]:
+            (machine.home / ".local/opt/go-1/src/3.go").write_text("changed now")
+            (machine.home / ".dtn/state/node.key").write_text("the platform may")
+        return reply
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(compute_save, "run_in_target", change)
+        code, receipt = machine.save()
+    assert code == 1 and "3.go" in receipt["detail"] and "node.key" not in receipt["detail"], receipt
+
+
+def test_a_size_limit_drops_tools_before_work(machine):
+    """The walk meets the home after /workspace, and Git before both. The limit does not follow that order."""
+    small_limits(machine, 1000, 3000)
+    for number in range(30):
+        tool = machine.home / f".local/opt/mine/{number}"
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.write_bytes(bytes([number]) * 400)
+    repo = repository(machine.home / "app")
+    (repo / "draft").write_bytes(b"d" * 500)
+    (machine.home / "large").write_bytes(b"l" * 900)
+    (machine.home / "small").write_bytes(b"s" * 100)
+    (machine.work / "data").write_bytes(b"w" * 900)
+    (machine.work / "copy of data").write_bytes(b"w" * 900)
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    saved = saved_paths(machine)
+    assert {"workspace/data", "workspace/copy of data", "home/app/draft", "home/small"} <= saved
+    (dropped,) = [row for row in receipt["excluded"] if row["path"] == str(machine.home / ".local/opt")]
+    kept = sum(path.startswith("home/.local/opt") for path in saved)
+    assert dropped["files"] == 30 - kept >= 28 and dropped["bytes"] == 400 * dropped["files"]
+    full = json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]
+    assert sum(row["reason"] == "total size limit" for row in full) >= dropped["files"]
+    assert receipt["omissions"]["total size limit"] == sum(row["reason"] == "total size limit" for row in full)
+    assert f"{dropped['files']} files, " in receipt["detail"] and ".local/opt" in receipt["detail"]
+
+
+def test_a_receipt_stays_short(machine, tmp_path):
+    for number in range(300):
+        path = machine.work / f"certificates/{number % 40}/{number}.pem"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("private fixture")
+    code, receipt = machine.save()
+    assert code == 2 and receipt["skipped"] >= 300 and len(receipt["excluded"]) < 10
+    (row,) = [row for row in receipt["excluded"] if row["partial"]]
+    assert row["path"] == str(machine.work / "certificates") and row["files"] == 300
+    assert receipt["omissions"]["credential"] == 300
+    restored = tmp_path / "after"
+    restored.mkdir()
+    output = subprocess.check_output([machine.dest / "restore.sh", restored], text=True)
+    assert json.loads(output.splitlines()[-1])["excluded"] == receipt["excluded"]
+
+
+def test_a_job_may_have_the_name_of_a_build_folder(machine):
+    log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
+    log.parent.mkdir(parents=True)
+    log.write_text("output")
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"home/.local/state/dot-bridge/jobs/build/log-0"}
+
+
+def test_a_socket_is_no_lost_work(machine, monkeypatch):
+    import socket
+
+    monkeypatch.chdir(machine.work)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("control")
+        code, receipt = machine.save()
+    assert code == 0 and receipt["omissions"]["special file"] == 1
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_a_refused_end_says_what_is_missing_and_how_to_go_on(machine, live, monkeypatch, capsys, large):  # noqa: F811
+    (machine.work / ".env").write_text("private fixture")
+    if large:
+        small_limits(machine, 1000, 1000)
+        (machine.work / "data").write_bytes(b"w" * 1200)
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
+    argv = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    receipt = json.loads(out)
+    said = receipt["detail"]
+    assert said in err and said.startswith("work keeps running, because this is not saved: ")
+    assert str(machine.work / ".env") in said and "\n" not in said
+    if large:
+        assert str(machine.work / "data") in said and "compute down work --yes" in said
+        assert receipt["next_argv"][-4:] == ["compute", "copy", f"work:{machine.work / 'data'}", "."]
+    else:
+        end = ["compute", "down", "work", "--save", str(machine.dest), "--include-credentials"]
+        assert receipt["next_argv"][-6:] == end and said.endswith("--include-credentials")
 
 
 def test_receipt_counts_every_exclusion_and_credentials_block_retirement(machine, live, monkeypatch, capsys):  # noqa: F811

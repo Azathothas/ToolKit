@@ -2,6 +2,7 @@
 """Verified, offline recovery of work found by the retirement scan."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from contextlib import ExitStack, contextmanager, suppress
@@ -19,15 +20,17 @@ from httpx import TransportError
 
 from .owner_only import shared
 from .guest_kit import save_collect
-from .save_restore import prepare_restore, sync_directory
+from .save_restore import by_folder, prepare_restore, sync_directory
 from .compute_checkpoint import _export_route, check_machine, read_part, run_in_target
 from .compute_draft import check_row, operation, require
 from .compute_session import resolve_handle
-from .compute_unsaved import LOOK, LOOK_S
+from .compute_errors import printable
+from .compute_unsaved import LOOK, LOOK_S, size_text
 from .fileio import atomic_replace, restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
+WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
 
 
 def seconds(deadline):
@@ -108,7 +111,56 @@ def say(message):
     print("save " + message, file=sys.stderr, flush=True)
 
 
+def left_out(rows):
+    """What a partial save did not take, the largest first, for one sentence."""
+    limits = {
+        "total size limit": f"over the limit of {save_collect.TOTAL_LIMIT // 1024**2} MiB for one save",
+        "one-file size limit": f"over the limit of {save_collect.FILE_LIMIT // 1024**2} MiB for one file",
+    }
+    rows = sorted((row for row in rows if row["partial"]), key=lambda row: -row.get("bytes", 0))
+    texts = []
+    for row in rows[:3]:
+        size, count = row.get("bytes"), row.get("files", 1)
+        what = f"{count:,} files{', ' + size_text(size) if size else ''} in " if count > 1 else ""
+        why = limits.get(row["reason"], row["reason"])
+        if size and not what:
+            why = size_text(size) + ", " + why
+        texts.append(f"{what}{printable(row['path'])} ({printable(why)})")
+    if len(rows) > 3:
+        texts.append(f"{len(rows) - 3} more in the receipt")
+    return ", ".join(texts)
+
+
+def go_on(manager, lease, directory, rows, retiring):
+    """One sentence about a partial save, and the command that goes on."""
+    from .compute_admission import prefix
+    from .owned_compute import _display_command
+
+    def shown(argv):
+        return _display_command(argv)["action"]
+
+    lost = [row for row in rows if row["partial"]]
+    credential = ("Git history: repository history contains excluded paths",)
+    if all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
+        words = ["down", lease, "--save"] if retiring else ["save", lease]
+        argv = [*prefix(manager), *words, *([str(directory)] if directory else []), "--include-credentials"]
+        step = f"to save this too, run {shown(argv)}"
+    else:
+        largest = max(lost, key=lambda row: row.get("bytes", 0))
+        argv = [*prefix(manager), "copy", f"{lease}:{largest['path']}", "."]
+        step = f"copy what you need, for example with {shown(argv)}"
+        if retiring:
+            step += f", and then end it with {shown([*prefix(manager), 'down', lease, '--yes'])}"
+    kept = f"{lease} keeps running, because this is not saved" if retiring else "Not saved"
+    return f"{kept}: {left_out(rows)}; {step}", argv
+
+
 def download(manifest, directory, fetch, batch):
+    with ThreadPoolExecutor(WRITERS) as pool:
+        _download(manifest, directory, fetch, batch, pool)
+
+
+def _download(manifest, directory, fetch, batch, pool):
     groups = {}
     if manifest.get("packed"):
         for number, group in enumerate(save_collect.small_groups(manifest)):
@@ -120,23 +172,28 @@ def download(manifest, directory, fetch, batch):
     parts = {}
     pending = {}
     inventory = {}
+    items = {}
     for item in artifacts(manifest):
         size, digest = item["bytes"], item["sha256"]
         require(
             type(size) is int and 0 <= size <= save_collect.FILE_LIMIT and DIGEST.fullmatch(digest), "Invalid artifact."
         )
-        total += size
-        require(total <= save_collect.TOTAL_LIMIT, "Total save size exceeded.")
         blocks = item["blocks"]
         require(len(blocks) == (size + save_collect.BLOCK - 1) // save_collect.BLOCK, "Invalid block count.")
         require(all(DIGEST.fullmatch(block) for block in blocks), "Invalid block digest.")
         if digest in inventory:
             require(inventory[digest] == (size, blocks), "Conflicting artifact inventory.")
             continue
+        total += size
+        require(total <= save_collect.TOTAL_LIMIT, "Total save size exceeded.")
         inventory[digest] = (size, blocks)
-        if complete(directory / digest, size, durable=True):
+        items[digest] = item
+    present = pool.map(lambda digest: complete(directory / digest, items[digest]["bytes"], durable=True), items)
+    for (digest, item), here in zip(items.items(), present, strict=True):
+        if here:
             continue
         pending[digest] = item
+        size, blocks = inventory[digest]
         for i, block in enumerate(blocks):
             length = min(save_collect.BLOCK, size - i * save_collect.BLOCK)
             if complete(directory / block, length):
@@ -163,11 +220,14 @@ def download(manifest, directory, fetch, batch):
         for name, size in requests.items():
             page = read(size) if read else fetch(name, size)
             require(len(page) == size, "Incomplete save payload.")
+            writes = []
             for block, (offset, length) in parts[name].items():
                 data = checked(page[offset : offset + length], length, block)
                 # Transient blocks are checked again on resume. Only published artifacts
                 # need a durable write before their snapshot can become visible.
-                atomic(directory / block, data, durable=block in pending)
+                writes.append(pool.submit(atomic, directory / block, data, durable=block in pending))
+            for write in writes:
+                write.result()
             received += size
             now = time.monotonic()
             if now - last_update >= 1 or received == remaining:
@@ -341,7 +401,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     require(
                         isinstance(item["path"], str)
                         and isinstance(item["reason"], str)
-                        and type(item["partial"]) is bool,
+                        and type(item["partial"]) is bool
+                        and all(type(item.get(key, 0)) is int and item.get(key, 0) >= 0 for key in ("files", "bytes")),
                         "Invalid exclusion.",
                     )
                 partial = any(item["partial"] for item in manifest["skipped"])
@@ -420,11 +481,16 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         ],
                         timeout_ms=5000,
                     )
+        excluded, more = by_folder(manifest), {}
+        if partial:
+            more["detail"], more["next_argv"] = go_on(manager, lease, directory, excluded, for_retirement)
+            say(more["detail"])
         return dict(
             **retirement,
+            **more,
             state="partial" if partial else "saved_with_exclusions" if omissions else "saved",
             omissions=omissions,
-            excluded=manifest["skipped"],
+            excluded=excluded,
             credential_policy=credential_policy,
             handle=worker,
             path=str(dest),

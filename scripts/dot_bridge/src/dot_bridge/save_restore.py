@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 
 from .fileio import retry_sharing_violation
+from .guest_kit.save_collect import safe_setting
 
 
 START = """#!/bin/sh
@@ -62,6 +63,43 @@ fi
 """
 
 
+NAMED = 10  # So many entries for one reason are named one by one. More are summed by folder.
+
+
+def by_folder(manifest):
+    """The entries that were not saved, for a reader: a folder with a sum in place of thousands of files."""
+    groups = {}
+    for number, row in enumerate(manifest["skipped"]):
+        groups.setdefault((row["reason"], row["partial"]), []).append((number, row))
+    out = []
+    for (reason, partial), rows in groups.items():
+        if len(rows) <= NAMED:
+            out += rows
+            continue
+        for depth in (2, 1, 0):
+            folders = {}
+            for number, row in rows:
+                folders.setdefault(folder_of(row["path"], manifest["roots"], depth), []).append((number, row))
+            if len(folders) <= NAMED:
+                break
+        for folder, inside in folders.items():
+            if len(inside) == 1:
+                out += inside
+                continue
+            total = {"files": sum(row.get("files", 1) for _, row in inside)}
+            if any("bytes" in row for _, row in inside):
+                total["bytes"] = sum(row.get("bytes", 0) for _, row in inside)
+            out.append((inside[0][0], dict(path=folder, reason=reason, partial=partial, **total)))
+    return [row for _, row in sorted(out, key=lambda item: item[0])]
+
+
+def folder_of(path, roots, depth):
+    for root in roots:
+        if path.startswith(root + "/"):
+            return "/".join([root, *path[len(root) + 1 :].split("/")[:-1][:depth]])
+    return "/".join(path.split("/")[:-1][: depth + 1]) or "/"
+
+
 def commands(manifest):
     names = [entry["path"] for group in ("files", "repositories") for entry in manifest[group]]
     if any(":" in name or "\\" in name for name in names):
@@ -96,6 +134,10 @@ def commands(manifest):
             path = quote(row["path"] + "/" + name)
             yield "safe_path " + path
             yield f"chmod {mode:o} {path}"
+        for key, value in row.get("settings", []):
+            if not safe_setting(key, value):
+                raise ValueError("Invalid Git setting.")
+            yield f"g config --local --add {quote(key)} {quote(value)}"
     for directory in manifest.get("directories", []):
         yield "safe_path " + quote(directory["path"])
     repositories = {row["path"] for row in manifest["repositories"]}
@@ -113,7 +155,7 @@ def commands(manifest):
             yield "safe_path " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'
     if manifest["skipped"]:
-        result = dict(state="restored_with_exclusions", omissions=manifest["omissions"], excluded=manifest["skipped"])
+        result = dict(state="restored_with_exclusions", omissions=manifest["omissions"], excluded=by_folder(manifest))
         yield "printf '%s\\n' " + quote(json.dumps(result, ensure_ascii=True))
 
 
