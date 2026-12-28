@@ -692,7 +692,7 @@ def survey(scan, until):
         del scan["looks"][1]
     if not places:
         del scan["looks"][0]
-    scan["calm"] = [r".*\.log(\.\d+)?", job_files(), rf"{re.escape(str(home / JOBS))}/.*"]
+    scan["calm"] = [r".*\.log(\.\d+)?", job_files(), rf"{re.escape(str(home / JOBS))}/.*", {}]
 
 
 class Collection:
@@ -740,7 +740,7 @@ class Collection:
 
     def calm(self, path):
         """A log, or a file of a running job: it is saved as it was, and what is added later is no lost work."""
-        pattern, names, jobs = self.scan["calm"]
+        pattern, names, jobs = self.scan["calm"][:3]
         return bool(re.fullmatch(rf"{pattern}|{jobs}", str(path))) or str(path) in names
 
     def owned(self, path):
@@ -832,6 +832,8 @@ class Collection:
             if before.st_blocks * 512 < before.st_size:
                 self.omit(path, "sparse file restored densely", False)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
+            if re.fullmatch(self.scan["calm"][0], str(path)):
+                self.scan["calm"][3][str(path)] = row["sha256"]
             if replace_tracked:
                 row["replace_tracked"] = self.location(replace_tracked)
             self.manifest["files"].append(row)

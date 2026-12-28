@@ -56,7 +56,7 @@ def test_large_custom_bare_description(machine, tmp_path):  # noqa: F811
     )
 
 
-@pytest.mark.parametrize("change", ["directory", "shorter", "same size", "other inode"])
+@pytest.mark.parametrize("change", ["directory", "shorter", "same size", "other inode", "longer rewrite"])
 def test_rewritten_log_blocks_retirement(machine, end, monkeypatch, change):
     from dot_bridge import compute_save
 
@@ -73,6 +73,8 @@ def test_rewritten_log_blocks_retirement(machine, end, monkeypatch, change):
             replacement = machine.work / "replacement"
             replacement.write_text("new content on a different inode")
             replacement.replace(path)
+        elif change == "longer rewrite":
+            path.write_bytes(b"different and longer")
         else:
             path.write_bytes(b"new" if change == "shorter" else b"replaced")
         return verify(*args)

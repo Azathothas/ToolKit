@@ -86,7 +86,27 @@ def continued_output(name):
         return False
     if old is None:
         return bool(job)
-    return old[:3] == [st.st_dev, st.st_ino, st.st_mode] and (job or name in calm[1] or st.st_size > old[3])
+    if old[:3] != [st.st_dev, st.st_ino, st.st_mode]:
+        return False
+    if job or name in calm[1]:
+        return True
+    prefix = calm[3].get(name) if len(calm) > 3 else None
+    if not prefix or st.st_size <= old[3]:
+        return False
+    try:
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as source:
+            if not os.path.samestat(st, os.fstat(source.fileno())):
+                return False
+            left, digest = old[3], hashlib.sha256()
+            while left:
+                block = source.read(min(left, 512 * 1024))
+                if not block:
+                    return False
+                digest.update(block)
+                left -= len(block)
+            return digest.hexdigest() == prefix
+    except OSError:
+        return False
 
 quiet = sorted(name for name in changed if continued_output(name))
 changed.difference_update(quiet)
