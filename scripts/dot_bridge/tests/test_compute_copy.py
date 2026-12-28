@@ -19,7 +19,7 @@ from dot_bridge.copy_files import PIECE
 
 def test_copy_parser():
     args = _build_parser().parse_args(["compute", "copy", "dev:/file", "./file"])
-    assert (args.source, args.destination, args.streams) == ("dev:/file", "./file", 1)
+    assert (args.source, args.destination, args.streams, args.via) == ("dev:/file", "./file", None, None)
 
 
 @contextlib.contextmanager
@@ -201,7 +201,7 @@ def test_pc_ssh(folders, ssh_config, pull, monkeypatch, capsys):
     src.write_bytes(os.urandom(4 * PIECE + 11))
     conf = Path(ssh_config[-1]).read_text()
     monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: conf)
-    operands = [f"copy-test:{src}", str(dst)] if pull else [str(src), f"copy-test:{dst}"]
+    operands = [f"copy-test.dbr:{src}", str(dst)] if pull else [str(src), f"copy-test.dbr:{dst}"]
     code = cli.main(["--codex-home", str(src.parent), "compute", "copy", "--streams", "4", "--json", *operands])
     assert code == 0
     out, err = capsys.readouterr()
@@ -285,8 +285,10 @@ def test_cli_reconnects_after_a_relay_cut(folders, ssh_config, monkeypatch, caps
             "copy",
             "--streams",
             "2",
+            "--via",
+            "rendezvous",
             "--json",
-            f"copy-test:{src}",
+            f"copy-test.dbr:{src}",
             "ssh://copy-test" + quote(str(dst)),
         ]
     )
@@ -358,7 +360,9 @@ def test_resumed_file_is_published_privately(folders):
 @pytest.mark.parametrize("store", [{}, {"base_url": "https://relay.invalid"}])
 def test_copy_without_operator_credentials(tmp_path, monkeypatch, capsys, store):
     monkeypatch.setattr(copy.rdvlib, "load_store", lambda: store)
-    code = cli.main(["--codex-home", str(tmp_path), "compute", "copy", "first:/data", "second:/data"])
+    code = cli.main(
+        ["--codex-home", str(tmp_path), "compute", "copy", "--via", "rendezvous", "first.dbr:/data", "second.dbr:/data"]
+    )
     assert code != 0
     message = capsys.readouterr().err
     assert "operator store" in message and "local path" in message
@@ -771,7 +775,9 @@ def test_a_receiver_validation_error_keeps_the_other_receipts(many, monkeypatch)
         yield
 
     monkeypatch.setattr(copy, "pairing", pairing)
-    report, code, err = many.run("dev:/file", "./local", "--to", "second:/file", "--json", "--profile", "work")
+    report, code, err = many.run(
+        "dev:/file", "./local", "--to", "second:/file", "--json", "--profile", "work", "--via", "rendezvous"
+    )
     assert code == 1 and [r["exit_code"] for r in report["receivers"]] == [0, 1]
     assert "--profile work" in err and "HTTPS" in err
 
@@ -916,10 +922,12 @@ def test_refused_remote_route_keeps_other_copy_results(many, monkeypatch):
         raise ValidationError("Copy requires an HTTPS rendezvous origin.")
 
     monkeypatch.setattr(copy, "pairing", refuse)
-    report, code, err = many.run("lease:/data", "./local", "--to", "second:/remote", "--json")
+    report, code, err = many.run("lease:/data", "./local", "--to", "second:/remote", "--json", "--via", "rendezvous")
     assert code == 1 and [r["exit_code"] for r in report["receivers"]] == [0, 1]
     assert err.rstrip().endswith(
-        copy.command_text(["dot_bridge", "compute", "copy", "lease:/data", "second:/remote", "--json"])
+        copy.command_text(
+            ["dot_bridge", "compute", "copy", "lease:/data", "second:/remote", "--via", "rendezvous", "--json"]
+        )
     )
 
 

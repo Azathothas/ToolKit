@@ -825,7 +825,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         metavar="DST",
         help="Copy to this place too. Repeat it. Up to four copies run at once.",
     )
-    copy_parser.add_argument("--streams", type=int, choices=range(1, 17), default=1)
+    copy_parser.add_argument(
+        "--via",
+        choices=("relay", "rendezvous", "pc"),
+        help="The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.",
+    )
+    copy_parser.add_argument(
+        "--streams",
+        type=int,
+        choices=range(1, 17),
+        help="Connections at once. Without it: 2 for each processor over the relay (at most 16), else 1.",
+    )
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],

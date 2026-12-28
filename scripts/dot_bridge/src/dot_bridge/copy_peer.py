@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,6 +22,7 @@ else:
     import copy_files as files
 
 TIMEOUT = 120
+UNREACHED = 69  # The way did not come up and no byte of the copy has moved.
 
 
 class Channel:
@@ -128,14 +130,42 @@ def relay_channel(stack, cfg, ctx):
     return Channel(lambda n: run(tls.read, n), lambda b: run(tls.write, b))
 
 
+def sealed(link, ctx):
+    """TLS over the two pipes of a podnet connection: the relay sees no content."""
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = ctx.wrap_bio(incoming, outgoing, server_hostname="copy")
+
+    def run(operation, *args):
+        while True:
+            try:
+                result = operation(*args)
+            except ssl.SSLWantReadError:
+                result = None
+            while outgoing.pending:
+                link.write(outgoing.read(256 << 10))
+            if result is not None:
+                return result
+            data = link.read(256 << 10)
+            if not data:
+                raise EOFError("Copy stream ended early")
+            incoming.write(data)
+
+    def shake():
+        tls.do_handshake()
+        return True
+
+    run(shake)
+    return Channel(lambda n: run(tls.read, n), lambda b: run(tls.write, b))
+
+
 def json_line():
     return json.loads(sys.stdin.buffer.readline())
 
 
-def lost_control():
+def lost_control(leave=os._exit):
     # EOF includes a dead SSH connection. No helper or forwarding stays running.
     os.read(sys.stdin.fileno(), 1)
-    os._exit(75)
+    leave(75)
 
 
 def stop(process):
@@ -147,8 +177,140 @@ def stop(process):
         process.wait()
 
 
+def show_secret(channel, secret):
+    channel.send(secret)
+    if channel.recv() != b"ready":
+        raise OSError("Copy stream refused")
+
+
+def ask_secret(channel, secret):
+    if not hmac.compare_digest(channel.recv(), secret):
+        raise OSError("Copy stream authentication failed")
+    channel.send(b"ready")
+
+
+def place(cfg):
+    path = cfg["path"]
+    if cfg.get("home") and (path == "~" or path.startswith("~/")):
+        return Path.home() / path[2:]
+    return Path(path)
+
+
+def listed(root):
+    rows = files.inventory(root)
+    return rows, {"name": root.resolve().name, "entries": [(p, s) for p, s, _ in rows]}
+
+
+def fetch(channels, root, manifest):
+    try:
+        files.receive(channels, root, manifest, files.message)
+    except Exception as exc:
+        report(exc)  # At once: the streams can take a while to close.
+        raise
+
+
+def over_relay(cfg):
+    """Both ends of the relay way. The working part runs in a second process, see relay_copy.guarded."""
+    import relay_copy as relay
+
+    spoken = [0.0]
+
+    def busy():
+        if time.monotonic() - spoken[0] > 4:
+            spoken[0] = time.monotonic()
+            files.message({"busy": "downloading podnet"})
+
+    def work(folder, leave):
+        try:
+            (relay_source if cfg["source"] else relay_target)(relay, cfg, program, folder, leave)
+        except Exception as exc:
+            leave(report(exc))
+
+    root = place(cfg)
+    if cfg["source"]:
+        cfg["rows"], cfg["manifest"] = listed(root)  # A wrong path is said before anything else happens.
+    program = relay.podnet(cfg["podnet"]["sha256"], cfg["podnet"]["sources"], busy)
+    relay.guarded(program, work)
+
+
+def relay_source(relay, cfg, program, folder, leave):
+    root, rows, secret = place(cfg), cfg["rows"], cfg["secret"].encode()
+    streams = relay.connections(cfg["streams"], [size or 0 for _, size, _ in rows])
+    try:
+        ctx, cert = certificate()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise relay.Unreached(f"the source could not make a certificate with openssl ({type(exc).__name__})") from None
+    door, pairs = relay.nodes(program, folder, -(-streams // relay.SHARE))
+    files.message({"manifest": cfg["manifest"], "cert": cert, "pairs": pairs, "streams": streams})
+    json_line()
+    threading.Thread(target=lost_control, args=(leave,), daemon=True).start()
+    sums = files.Sums([size for _, size, _ in rows])
+    active, over = [0, 0], threading.Condition()
+
+    def answer(sock):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(sock)
+            try:
+                sock.settimeout(relay.ANSWER_S)
+                tls = stack.enter_context(ctx.wrap_socket(sock, server_side=True))
+                channel = Channel(tls.recv, tls.sendall)
+                ask_secret(channel, secret)
+            except (OSError, EOFError, ValueError):
+                return  # Not a connection of this copy, or one that the target tries again.
+            tls.settimeout(None)  # The PC looks after both ends.
+            with over:
+                active[0] += 1
+            try:
+                files.serve(channel, root, rows, sums, squeeze=True)
+            except Exception as exc:
+                leave(report(exc))
+        with over:
+            active[0] -= 1
+            active[1] += 1
+            over.notify()
+
+    def admit():
+        while True:
+            threading.Thread(target=answer, args=(door.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=admit, daemon=True).start()
+    with over:
+        over.wait_for(lambda: active[1] and not active[0])
+
+
+def relay_target(relay, cfg, program, folder, leave):
+    files.message({})
+    peer = json_line()
+    threading.Thread(target=lost_control, args=(leave,), daemon=True).start()
+    pairs, secret = peer["pairs"], cfg["secret"].encode()
+    (folder / "names").write_text("\n".join(one["name"] for one in pairs))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cadata=peer["cert"])
+    streams, opened = min(peer["streams"], relay.connections(cfg["streams"])), {}
+
+    def greet(link):
+        channel = sealed(link, ctx)
+        show_secret(channel, secret)
+        return channel
+
+    def reach(number):
+        try:
+            return relay.connect(program, folder, pairs[number % len(pairs)], opened, greet)
+        except relay.Unreached as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=streams) as pool:
+        tried = list(pool.map(reach, range(streams)))
+        found = [one for one in tried if isinstance(one, tuple)]
+        if not found:
+            raise tried[0]
+        files.message({"open": len(found), "pairs": len(opened)})
+        fetch([channel for _, channel in found], place(cfg), peer["manifest"])
+        list(pool.map(lambda one: one[0].close(), found))
+
+
 def endpoint(cfg):
-    root = Path(cfg["path"])
+    root = place(cfg)
     rows = files.inventory(root) if cfg["source"] else None
     ready = {}
     if rows is not None:
@@ -194,49 +356,52 @@ def endpoint(cfg):
 
                 channel = Channel(proc.stdout.read, write)
             secret = cfg["secret"].encode()
-            if cfg["server"]:
-                if not hmac.compare_digest(channel.recv(), secret):
-                    raise OSError("Copy stream authentication failed")
-                channel.send(b"ready")
-            else:
-                channel.send(secret)
-                if channel.recv() != b"ready":
-                    raise OSError("Copy stream refused")
+            (ask_secret if cfg["server"] else show_secret)(channel, secret)
+            if cfg["server"] and not cfg["relay"]:
+                sock.settimeout(None)  # A stream can be idle while others work. The PC looks after both ends.
             return channel
 
         with ThreadPoolExecutor(max_workers=cfg["streams"]) as pool:
             channels = list(pool.map(open_stream, range(cfg["streams"])))
             if rows is None:
-                try:
-                    files.receive(channels, root, peer["manifest"], files.message)
-                except Exception as exc:
-                    with contextlib.suppress(OSError):
-                        files.message({"error": str(exc)[:1024]})
-                    raise
+                fetch(channels, root, peer["manifest"])
             else:
+                sums = files.Sums([size for _, size, _ in rows])
 
                 def serve(channel):
                     try:
-                        files.serve(channel, root, rows)
+                        files.serve(channel, root, rows, sums)
                     except Exception as exc:
                         fail(exc)
 
                 list(pool.map(serve, channels))
 
 
-def fail(exc):
-    print(f"compute copy: {exc}", file=sys.stderr, flush=True)
+def report(exc):
+    """The PC gets the reason on the same way as the progress and says it once. It goes to stderr if that is closed."""
     transient = isinstance(exc, (ConnectionError, EOFError, TimeoutError))
     if type(exc).__module__.startswith("websockets."):
         from websockets.exceptions import ConnectionClosed
 
         transient = isinstance(exc, ConnectionClosed)
-    os._exit(75 if transient else 1)
+    code = UNREACHED if type(exc).__name__ == "Unreached" else 75 if transient else 1
+    if not getattr(exc, "reported", False):
+        exc.reported = True
+        try:
+            files.message({"error": str(exc)[:1024] or type(exc).__name__, "exit": code})
+        except OSError:
+            print(f"compute copy: {exc}", file=sys.stderr, flush=True)
+    return code
+
+
+def fail(exc):
+    os._exit(report(exc))
 
 
 def main():
     try:
-        endpoint(json_line())
+        cfg = json_line()
+        over_relay(cfg) if cfg.get("podnet") else endpoint(cfg)
     except Exception as exc:
         fail(exc)
 

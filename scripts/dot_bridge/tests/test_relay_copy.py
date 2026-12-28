@@ -1,0 +1,355 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute copy` between two machines over the relay, with a loopback stand-in for podnet."""
+
+import hashlib
+import os
+import shutil
+import signal
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_compute_copy import folders, relay as rendezvous, ssh_config  # noqa: F401
+
+from dot_bridge import compute_copy as copy, copy_files
+from dot_bridge.cli import _build_parser
+from dot_bridge.copy_files import PIECE
+from dot_bridge.errors import ValidationError
+
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="both ends of the relay way are Linux")
+STAND_IN = Path(__file__).parent / "fixtures/relay_podnet.py"
+SHM = Path("/dev/shm")
+
+
+def snapshot(root):
+    return {
+        p.relative_to(root): None if p.is_dir() else hashlib.sha256(p.read_bytes()).digest() for p in root.rglob("*")
+    }
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch, folders):  # noqa: F811
+    """The relay. `this.podnet` is what the bridge gives to the machines, and the program is in their cache already."""
+    monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
+    place, cache = Path(tempfile.mkdtemp(prefix="hub-", dir="/tmp")), tmp_path / "cache"  # Sockets need a short path.
+    (cache / "dot-bridge").mkdir(parents=True)
+    digest = hashlib.sha256(STAND_IN.read_bytes()).hexdigest()
+    program = cache / "dot-bridge" / f"podnet-{digest}"
+    shutil.copy(STAND_IN, program)
+    program.chmod(0o700)
+    monkeypatch.setenv("RELAY_HUB", str(place))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    this = SimpleNamespace(place=place, program=program, podnet={"sha256": digest, "sources": []})
+    grant = {"via": copy.RELAY, "podnet": this.podnet}
+    monkeypatch.setattr(copy, "over_relay", lambda: copy.contextlib.nullcontext(grant))
+    this.src, this.dst = folders
+
+    def processes(*verbs):
+        found = []
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            with copy.contextlib.suppress(OSError):
+                line = Path(f"/proc/{pid}/cmdline").read_bytes()
+                if str(program).encode() in line and any(f"\0{verb}\0".encode() in line for verb in verbs):
+                    found.append(int(pid))
+        return found
+
+    def clean():
+        """Nothing of the copy is left on either machine or at the relay."""
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            left = [
+                *place.glob("p-*"),
+                *(f for f in SHM.glob("dot-bridge-copy-*") if (f / "state").exists() and ours(f)),
+            ]
+            if not left and not processes("node", "connect"):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def ours(folder):
+        return folder.stat().st_ctime > this.began
+
+    def run(source=None, target=None, streams=4, via=None, stop=None, say=None):
+        ends = [copy.Endpoint("ssh", str(source or this.src)), copy.Endpoint("ssh", str(target or this.dst))]
+        argv = [sys.executable, "-IB", "-c", copy.BOOT]
+        this.said = []
+        return copy.one(ends, lambda end: argv, None, streams, lambda last: None, say or this.said.append, stop, via)
+
+    this.began = time.time() - 0.1
+    this.processes, this.clean, this.run = processes, clean, run
+    yield this
+    for pid in processes("node", "connect"):
+        os.kill(pid, signal.SIGKILL)
+    shutil.rmtree(place)
+
+
+def fill(path, size):
+    path.write_bytes(os.urandom(size))
+    return path
+
+
+def test_a_tree_with_all_kinds_of_names_and_sizes_arrives_equal(hub):
+    src = hub.src
+    (src / "empty file").touch()
+    (src / "empty folder").mkdir()
+    (src / "Grüße aus Köln").mkdir()
+    fill(src / "Grüße aus Köln/zwei\nZeilen und ein Leerzeichen", 3 * PIECE + 21)
+    fill(src / "exactly one piece", PIECE)
+    fill(src / "one byte more than small", copy_files.SMALL_FILE + 1)
+    for number in range(12):
+        fill(src / f"middle {number}", 300_000 + number)
+    for number in range(2000):
+        folder = src / f"many/{number % 40}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{number}.txt").write_text(f"{number}\n" * (number % 50))
+    with (src / "sparse").open("wb") as file:
+        file.seek(200 * PIECE)
+        file.write(b"!")
+    result, code = hub.run(streams=8)
+    assert code == 0 and (result["via"], result["streams"], result["pairs"]) == ("relay", 8, 2)
+    assert snapshot(hub.dst) == snapshot(src)
+    assert (hub.dst / "sparse").stat().st_blocks * 512 < 4 * PIECE
+    assert "over the relay" in hub.said[0]
+    assert hub.clean()
+    again, _ = hub.run(streams=8)
+    assert again["sent"] == 0 and snapshot(hub.dst) == snapshot(src)
+    assert not list(hub.dst.rglob(".dot-bridge-copy-*"))
+
+
+def test_a_small_copy_opens_only_what_it_needs(hub, monkeypatch):
+    fill(hub.src / "note", 100)
+    result, _ = hub.run(streams=None)
+    assert (result["streams"], result["pairs"]) == (1, 1) and snapshot(hub.dst) == snapshot(hub.src)
+    from dot_bridge import relay_copy as relay
+
+    monkeypatch.setattr(relay.os, "sched_getaffinity", lambda pid: range(5))
+    assert [relay.connections(None, sizes) for sizes in ([], [300 << 20], [10] * 400, [9 << 20])] == [1, 10, 7, 3]
+    assert (relay.connections(None), relay.connections(3, [1]), relay.connections(None, [1 << 40])) == (10, 3, 10)
+    monkeypatch.setattr(relay.os, "sched_getaffinity", lambda pid: range(64))
+    assert relay.connections(None) == 16
+
+
+def test_a_break_in_the_middle_goes_on_with_what_is_there(hub):
+    fill(hub.src / "large", 24 * PIECE)
+    (hub.place / "cut").write_text(str(9 * PIECE))
+    result, code = hub.run()
+    assert code == 0 and "connection lost, reconnecting" in hub.said
+    assert 0 < result["sent"] < 23 * PIECE and snapshot(hub.dst) == snapshot(hub.src)
+    assert hub.clean()
+
+
+def test_a_file_that_changes_while_it_is_read_is_refused_with_the_reason(hub):
+    source, target = fill(hub.src / "live", 24 * PIECE), hub.dst / "live"
+    target.write_bytes(b"old")
+    (hub.place / "slow").touch()
+
+    def change():
+        while not list(hub.dst.glob(".dot-bridge-copy-*/data")):
+            time.sleep(0.01)
+        time.sleep(0.5)
+        with source.open("r+b") as file:
+            file.write(b"changed")
+
+    threading.Thread(target=change, daemon=True).start()
+    with pytest.raises(copy.TransferError, match="Source changed during"):
+        hub.run(source, target)
+    assert target.read_bytes() == b"old" and "connection lost, reconnecting" not in hub.said
+    assert hub.clean()
+
+
+def test_a_damaged_target_gets_only_the_damaged_piece(hub):
+    source, target = fill(hub.src / "file", 9 * PIECE + 5), hub.dst / "file"
+    hub.run(source, target)
+    with target.open("r+b") as file:
+        file.seek(4 * PIECE + 7)
+        file.write(b"damage")
+    result, _ = hub.run(source, target)
+    assert result["sent"] == PIECE and target.read_bytes() == source.read_bytes()
+
+
+def test_a_full_node_is_named_and_the_next_way_is_taken(hub, monkeypatch):
+    fill(hub.src / "file", PIECE)
+    (hub.place / "full").touch()
+    with pytest.raises(copy.TransferError, match="all 16 places of a node are taken") as caught:
+        hub.run(via="relay")
+    assert caught.value.unreached
+    with rendezvous() as (_, grant):
+        monkeypatch.setattr(copy, "pairing", lambda streams: copy.contextlib.nullcontext(grant))
+        result, code = hub.run(streams=2)
+    assert code == 0 and result["via"] == "rendezvous" and snapshot(hub.dst) == snapshot(hub.src)
+    assert "before a byte had moved" in hub.said[1] and "rendezvous" in hub.said[2]
+    assert hub.clean()
+
+
+def test_the_reason_of_the_relay_comes_first(hub, monkeypatch):
+    fill(hub.src / "file", 10)
+    (hub.place / "refuse").write_text("error: the relay answered HTTP 500\n")
+    with pytest.raises(copy.TransferError, match="^the relay gave no pair: error: the relay answered HTTP 500"):
+        hub.run(via="relay")
+    monkeypatch.setattr(copy.rdvlib, "load_store", lambda: {})
+    with pytest.raises(OSError, match=r"^the relay gave no pair: .*HTTP 500\. The next way .*operator store.*--via pc"):
+        hub.run()
+    assert hub.clean()
+
+
+def test_a_program_with_another_digest_is_never_started(hub):
+    fill(hub.src / "file", 10)
+    hub.program.write_text("#!/bin/sh\ntouch started\n")
+    with pytest.raises(copy.TransferError, match="podnet could not be downloaded") as caught:
+        hub.run(via="relay")
+    assert caught.value.unreached and not list(hub.dst.iterdir())
+
+
+@pytest.mark.parametrize("which", ["source", "target", "keeper of the source", "keeper of the target", "connection"])
+def test_a_killed_end_leaves_nothing_and_the_copy_goes_on(hub, which):
+    """The keeper is the first process of an end: SSH started it, and it waits for the working one."""
+    fill(hub.src / "large", 40 * PIECE)
+    (hub.place / "slow").touch()
+    seen = {}
+
+    def parent(pid):
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+
+    def kill():
+        while not (parts := list(hub.dst.glob(".dot-bridge-copy-*/data"))) or parts[0].stat().st_blocks < 6 * 2048:
+            time.sleep(0.01)
+        nodes, connections = hub.processes("node"), hub.processes("connect")
+        seen["tokens"] = [f.read_text() for f in hub.place.glob("p-*.token")]
+        seen["lines"] = [p.read_bytes() for p in Path("/proc").glob("[0-9]*/cmdline") if os.access(p, os.R_OK)]
+        worker = {"source": parent(nodes[0]), "target": parent(connections[0]), "connection": connections[0]}
+        victim = worker.get(which.split()[-1])
+        os.kill(parent(victim) if which.startswith("keeper") else victim, signal.SIGKILL)
+        (hub.place / "slow").unlink()
+
+    killer = threading.Thread(target=kill, daemon=True)
+    killer.start()
+    result, code = hub.run()
+    killer.join()
+    assert code == 0 and hub.said.count("connection lost, reconnecting") == 1
+    assert result["sent"] < 40 * PIECE and snapshot(hub.dst) == snapshot(hub.src)
+    assert seen["tokens"] and not any(token.encode() in line for token in seen["tokens"] for line in seen["lines"])
+    assert hub.clean()
+
+
+def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
+    from dot_bridge import relay_copy as relay
+
+    fill(hub.src / "file", 10)
+    left = SHM / f"dot-bridge-copy-{os.getuid()}-left"
+    (left / "state/relay").mkdir(parents=True)
+    (left / "state/relay/pair-p-left.json").write_text("{}")
+    (hub.place / "p-left.token").write_text("x")
+    os.utime(left, (1, 1))
+    try:
+        with relay.held(left):
+            hub.run()
+            assert left.exists()  # Somebody still looks after it.
+        os.utime(left, (1, 1))
+        hub.run()
+        assert not left.exists() and not (hub.place / "p-left.token").exists()
+    finally:
+        shutil.rmtree(left, ignore_errors=True)
+
+
+def test_text_is_sent_deflated_and_arrives_equal(hub):
+    (hub.src / "log").write_bytes(b"".join(b"%d a line of a log\n" % n for n in range(400_000)))
+    (hub.src / "small").write_bytes(b"many equal words " * 1000)
+    result, _ = hub.run()
+    assert result["sent"] * 3 < result["bytes"] and snapshot(hub.dst) == snapshot(hub.src)
+
+
+def test_four_copies_at_once(hub):
+    from concurrent.futures import ThreadPoolExecutor
+
+    for number in range(4):
+        fill(hub.src / f"f{number}", 5 * PIECE + number)
+    with ThreadPoolExecutor(4) as pool:
+        done = list(pool.map(lambda n: hub.run(hub.src / f"f{n}", hub.dst / f"f{n}"), range(4)))
+    assert [code for _, code in done] == [0] * 4 and snapshot(hub.dst) == snapshot(hub.src)
+    assert hub.clean()
+
+
+def test_both_ends_compare_one_checksum_of_the_whole_copy(tmp_path):
+    fill(tmp_path / "file", 100)
+    rows = copy_files.inventory(tmp_path / "file")
+    good = copy_files.Sums([100])
+    good.put(0, 0, hashlib.sha256((tmp_path / "file").read_bytes()).digest())
+
+    class Channel:
+        def __init__(self, closing):
+            piece = copy_files.REQUEST.pack(0, 0, bytes(32))
+            self.requests, self.replies = [piece, copy_files.REQUEST.pack(0, copy_files.VERIFY, closing), b""], []
+
+        def recv(self):
+            return self.requests.pop(0)
+
+        def send(self, data):
+            self.replies.append(bytes(data))
+
+    right, wrong = Channel(good.total()), Channel(bytes(32))
+    copy_files.serve(right, tmp_path / "file", rows)
+    assert right.replies[-1] == b"verified"
+    with pytest.raises(OSError, match="same checksum"):
+        copy_files.serve(wrong, tmp_path / "file", rows)
+    assert b"verified" not in wrong.replies
+
+
+def test_a_disk_that_gives_back_other_bytes_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        copy_files, "write_at", lambda file, offset, data: os.pwrite(file.fileno(), b"x" * len(data), offset)
+    )
+    with (tmp_path / "f").open("w+b", buffering=0) as file, pytest.raises(OSError, match="other bytes"):
+        copy_files.store(file, 0, b"right", hashlib.sha256(b"right").digest())
+
+
+def test_a_name_is_a_lease_or_one_of_the_ssh_configuration():
+    manager = SimpleNamespace(records=lambda: {"env-" + "a" * 32: {"compute": {"alias": "dev"}}})
+    for value, kind, host in (
+        ("dev:/x", "lease", "dev.dbr"),
+        ("other.dbr:/x", "lease", "other.dbr"),
+        ("env-" + "a" * 32 + ":/x", "lease", "env-" + "a" * 32 + ".dbr"),
+        ("box1:/x", "ssh", "box1"),
+        ("me@Box.example:x y", "ssh", "me@Box.example"),
+        ("./a:b", "local", ""),
+        ("-oProxyCommand=x:/y", "local", ""),
+    ):
+        found = copy.endpoint(value, manager)
+        assert (found.kind, found.host) == (kind, host), value
+
+
+@pytest.fixture
+def two_hosts(ssh_config, monkeypatch, tmp_path):  # noqa: F811
+    """`compute copy` with the user's configuration of ssh: both names lead to the same local server."""
+    wrapper = tmp_path / "ssh-user"
+    wrapper.write_text(f'#!/bin/sh\nexec {shutil.which("ssh")} -F {ssh_config[-1]} "$@"\n')
+    wrapper.chmod(0o700)
+    monkeypatch.setattr(copy.compute_keys, "binary", lambda name: str(wrapper))
+    manager = SimpleNamespace(records=dict, home=tmp_path)
+
+    def run(*words):
+        return copy.command(manager, _build_parser().parse_args(["compute", "copy", *words, "--json"]))
+
+    return run
+
+
+def test_through_this_pc_between_two_hosts(folders, two_hosts, capsys):  # noqa: F811
+    src, dst = folders
+    fill(src / "large", 9 * PIECE + 3)
+    (src / "note").write_text("x")
+    result, code = two_hosts(f"copy-test:{src}", f"ssh://copy-test{dst}", "--via", "pc", "--streams", "9")
+    err = capsys.readouterr().err
+    assert code == 0 and result["via"] == "pc" and snapshot(dst) == snapshot(src)
+    assert "through this PC" in err and "2 streams instead of 9" in err and "MB/s through this PC" in err
+
+
+def test_from_this_pc_to_a_host_of_the_ssh_configuration(folders, two_hosts):  # noqa: F811
+    src, dst = folders
+    fill(src / "file", 2 * PIECE + 3)
+    result, code = two_hosts(str(src / "file"), f"copy-test:{dst / 'file'}")
+    assert code == 0 and result["via"] == "ssh" and snapshot(dst) == snapshot(src)
+    with pytest.raises(ValidationError, match="has only one"):
+        two_hosts(str(src / "file"), f"copy-test:{dst / 'file'}", "--via", "relay")

@@ -40,6 +40,17 @@ import copy_peer
 copy_peer.main()"""
 
 
+RELAY, RENDEZVOUS, PC = "relay", "rendezvous", "pc"
+WAYS = {
+    RELAY: "over the relay relay.example, because both ends are other machines. No file data passes this PC.",
+    RENDEZVOUS: "over the rendezvous Worker. No file data passes this PC.",
+    PC: "through this PC, which carries each byte twice. This is the slow way.",
+}
+PC_STREAMS = 2  # More would take the line of this PC from the sessions beside the copy.
+_pc_turn = threading.BoundedSemaphore(PC_STREAMS)
+UNREACHED = 69
+
+
 @dataclass
 class Endpoint:
     kind: str
@@ -97,17 +108,29 @@ def endpoint(value, manager=None):
                     f"Use {letter}.dbr:{path} for the lease. Use a drive path with backslashes for a local file."
                 )
         return Endpoint("local", value)
-    if m := re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S):
+    m = re.fullmatch(r"([a-z0-9][a-z0-9.-]*):(.+)", value, re.S)
+    if m and is_lease(m[1], manager):
         return Endpoint("lease", m[2], m[1].removesuffix(".dbr") + ".dbr")
+    if manager is not None and (m := re.fullmatch(r"((?:\w[\w.-]*@)?\w[\w.-]*):(.+)", value, re.S | re.A)):
+        return Endpoint("ssh", m[2], m[1])
     return Endpoint("local", value)
 
 
-def bundle(relay):
+def is_lease(name, manager):
+    """Any other name is one of the user's SSH configuration."""
+    if manager is None or name.endswith(".dbr"):
+        return True
+    if re.fullmatch(r"env-[a-f0-9]{32}", name) or compute_session.GUEST_NAME.fullmatch(name):
+        return True
+    return name in compute_session.guest_aliases(manager.records())
+
+
+def bundle(way):
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("copy_peer.py", "copy_files.py", "copy_windows.py"):
+        for name in ("copy_peer.py", "copy_files.py", "copy_windows.py", "relay_copy.py"):
             archive.write(Path(__file__).with_name(name), name)
-        if relay:
+        if way == RENDEZVOUS:
             from importlib.metadata import distribution
 
             import websockets
@@ -192,9 +215,14 @@ def shutdown(process):
 
 
 class TransferError(OSError):
-    def __init__(self, reason, codes):
+    """`moved`: file data has arrived, so a lost SSH connection (255) is a break in the middle and no refused login."""
+
+    def __init__(self, reason, codes, moved=False):
         super().__init__(reason)
-        self.retryable = 75 in codes and all(code in (0, 75) for code in codes)
+        self.moved = moved
+        cut = all(code is None or code < 0 or code in (0, 75, 255) for code in codes) and any(codes)
+        self.retryable = (75 in codes and all(code in (0, 75) for code in codes)) or (moved and cut)
+        self.unreached = UNREACHED in codes and not moved
 
 
 IDLE_TIMEOUT = 180
@@ -249,10 +277,27 @@ def show_progress(last):
     )
 
 
+def way_of(grant):
+    """What a transfer goes over: None is the SSH connection from this PC to the one other machine."""
+    return grant and grant.get("via") or (None if grant is None else RENDEZVOUS)
+
+
+def heard(process, progress):
+    """The next word of an end while it gets ready."""
+    while line := process.stdout.readline():
+        progress()
+        word = json.loads(line)
+        if "busy" not in word:
+            return word
+    return None
+
+
 def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=None):
-    server = next(i for i, e in enumerate(ends) if e.kind == "lease")
+    way = way_of(grant)
+    remote = [i for i, e in enumerate(ends) if e.kind != "local"]
+    server = 0 if way == RELAY else next((i for i, e in enumerate(ends) if e.kind == "lease"), remote[0])
     secret = secrets.token_hex(32)
-    payload = bundle(grant is not None)
+    payload = bundle(way)
     with contextlib.ExitStack() as stack:
         processes = []
         progress = stack.enter_context(progress_deadline(processes, stop))
@@ -265,55 +310,70 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
                 process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
             cfg = dict(
                 path=end.path,
+                home=end.kind != "local",
                 source=i == 0,
                 streams=streams,
-                server=i == server,
+                server=i == server or way == PC,
                 secret=secret,
-                relay=grant is not None,
+                relay=way == RENDEZVOUS,
             )
-            if grant:
+            if way == RENDEZVOUS:
                 role = "container" if i == server else "client"
                 cfg.update(url=grant["urls"][role], token=grant[role + "_token"])
+            elif way == RELAY:
+                cfg.update(podnet=grant["podnet"])
             elif end.kind == "local":
-                cfg.update(forward=forward, host=ends[server].host)
+                cfg.update(forward=reach(ends[server], forward), host=ends[server].host)
             send(process, cfg)
         ready = []
         for proc in processes:
-            line = proc.stdout.readline()
-            if not line:
+            word = heard(proc, progress)
+            if word is None or "error" in word:
                 raise TransferError(
-                    "Endpoint ended during setup. Check its SSH diagnostic, login and Python installation.",
-                    [proc.wait()],
+                    word["error"]
+                    if word
+                    else "Endpoint ended during setup. Check its SSH diagnostic, login and Python installation.",
+                    [word["exit"] if word else proc.wait()],
                 )
-            ready.append(json.loads(line))
-            progress()
+            ready.append(word)
         for i, proc in enumerate(processes):
             send(proc, ready[1 - i])
+        if way == PC:
+            stack.enter_context(carried(ends, forward, ready, streams, secret, processes))
 
         # A failed source closes the paired data streams. End its peer's control
         # input too, including when that peer is still waiting for a pairing.
+        refused = []
+
         def monitor_source():
+            with contextlib.suppress(OSError, ValueError):
+                for line in processes[0].stdout:
+                    word = json.loads(line)
+                    if "error" in word:
+                        refused.append(word)
             if processes[0].wait():
                 with contextlib.suppress(OSError):
                     processes[1].stdin.close()
 
         monitor = threading.Thread(target=monitor_source, daemon=True)
         monitor.start()
-        last = None
-        failure = None
+        last = failure = opened = None
         for line in processes[1].stdout:
             event = json.loads(line)
             if "error" in event:
-                failure = event["error"]
+                failure = event
                 break
-            last = event
             progress()
+            if "open" in event:
+                opened = event
+                continue
+            last = event
             show(last)
         if last and show is show_progress:
             print(file=sys.stderr)
         if (
-            processes[1].wait()
-            or failure is not None
+            failure is not None
+            or processes[1].wait()
             or last is None
             or last.pop("published", False) is not True
             or last["bytes"] != last["total"]
@@ -322,10 +382,16 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             # has necessarily delivered its exit status. Preserve that refusal.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 processes[0].wait(3)
+            codes = [refused[0]["exit"] if refused else processes[0].poll()]
+            codes.append(failure["exit"] if failure and "exit" in failure else processes[1].poll())
+            # What broke at the source is the cause. The target only sees that its streams end.
+            first = refused[0] if refused and refused[0]["exit"] != 75 else failure or (refused and refused[0])
             raise TransferError(
-                failure
-                or "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
-                [p.poll() for p in processes],
+                first["error"]
+                if first
+                else "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
+                codes,
+                moved=bool(last and last.get("sent")),
             )
         monitor.join()
         # The receiver published only what the source had confirmed. A connection that broke after that changes nothing.
@@ -333,7 +399,47 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             raise OSError(
                 "Receiver confirmed publication, but the source failed. Check the source diagnostic and verify the destination."
             )
+        if opened:
+            last.update(streams=opened["open"], pairs=opened["pairs"])
         return last
+
+
+def reach(end, forward):
+    return forward if end.kind == "lease" else outside(end)
+
+
+@contextlib.contextmanager
+def carried(ends, forward, ready, streams, secret, processes):
+    """This PC as the way: one SSH forwarding to each end for each stream, and it hands on what they say."""
+    hello = len(secret).to_bytes(4, "big") + secret.encode()
+
+    def pump(source, sink):
+        with contextlib.suppress(OSError, ValueError):
+            while data := source.stdout.read1(256 << 10):
+                sink.stdin.write(data)
+                sink.stdin.flush()
+        with contextlib.suppress(OSError, ValueError):
+            sink.stdin.close()
+
+    with contextlib.ExitStack() as stack:
+        for _ in range(streams):
+            both = []
+            for end, word in zip(ends, ready):
+                argv = [*reach(end, forward), "-W", f"127.0.0.1:{word['port']}", end.host]
+                process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                stack.callback(shutdown, process)
+                processes.append(process)
+                both.append(process)
+            for process in both:
+                with contextlib.suppress(OSError):
+                    process.stdin.write(hello)
+                    process.stdin.flush()
+            for process in both:
+                if process.stdout.read(9) != b"\0\0\0\x05ready":
+                    raise TransferError("SSH could not forward a connection to one of the machines.", [process.poll()])
+            for source, sink in (both, both[::-1]):
+                threading.Thread(target=pump, args=(source, sink), daemon=True).start()
+        yield
 
 
 SIDE_BY_SIDE = 4
@@ -350,51 +456,114 @@ def routes(manager):
         ssh = compute_keys.binary("ssh")
         forward = [ssh, "-F", str(conf), "-T", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3"]
         launch = shlex.join(["python3", "-IB", "-c", BOOT])
-        options = [
-            "BatchMode=yes",
-            "StrictHostKeyChecking=yes",
-            "ControlPath=none",
-            "ControlMaster=no",
-            "ClearAllForwardings=yes",
-            "ForwardAgent=no",
-            "ServerAliveInterval=20",
-            "ServerAliveCountMax=3",
-            "ConnectTimeout=30",
-        ]
 
         def argv(end):
             if end.kind == "local":
                 return [sys.executable, "-I", "-m", "dot_bridge.copy_peer"]
-            if end.kind == "lease":
-                return [*forward, end.host, launch]
-            port = ["-p", str(end.port)] if end.port else []
-            return [ssh, "-T", *(word for opt in options for word in ("-o", opt)), *port, end.host, launch]
+            return [*reach(end, forward), end.host, launch]
 
         yield argv, forward
 
 
-def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None):
-    """One verified copy: (result, 0), (None, 75) after the third break, or an exception."""
+def outside(end):
+    """OpenSSH for a machine that is not a lease, with the user's own configuration."""
+    options = [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "ControlPath=none",
+        "ControlMaster=no",
+        "ClearAllForwardings=yes",
+        "ForwardAgent=no",
+        "ServerAliveInterval=20",
+        "ServerAliveCountMax=3",
+        "ConnectTimeout=30",
+    ]
+    port = ["-p", str(end.port)] if end.port else []
+    return [compute_keys.binary("ssh"), "-T", *(word for opt in options for word in ("-o", opt)), *port]
+
+
+def over_relay():
+    from .compute_group import podnet
+
+    return contextlib.nullcontext({"via": RELAY, "podnet": podnet()})
+
+
+@contextlib.contextmanager
+def over_pc():
+    with _pc_turn:
+        yield {"via": PC}
+
+
+def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, via=None):
+    """One verified copy: (result, 0), (None, 75) after the third break without progress, or an exception."""
     say = say or (lambda text: print(f"compute copy: {text}", file=sys.stderr, flush=True))
+    began = time.monotonic()
+    if all(e.kind != "local" for e in ends):
+        ways = [via] if via else [RELAY, RENDEZVOUS]
+    else:
+        ways = [None]
+    why = ""
+    for way in ways:
+        if way:
+            say(WAYS[way])
+        try:
+            result, code = attempts(way, ends, argv, forward, streams, show, say, stop)
+        except TransferError as exc:
+            if not exc.unreached or way == ways[-1]:
+                raise OSError(f"{exc} Before that: {why}") if why else exc
+            why = str(exc).rstrip(".") + "."
+            say(f"the relay did not work before a byte had moved: {why} It takes the next way.")
+        except (BridgeError, ValueError, OSError) as exc:
+            if not why:
+                raise
+            raise OSError(f"{why} The next way did not work either: {exc} --via pc copies through this PC.") from exc
+        else:
+            if result:
+                result.update({"via": way or "ssh", "seconds": round(time.monotonic() - began, 1)})
+            return result, code
+
+
+def attempts(way, ends, argv, forward, streams, show, say, stop):
     commands = [argv(end) for end in ends]
-    remote_pair = all(e.kind != "local" for e in ends)
-    for attempt in range(3):
+    if way != RELAY:
+        streams = streams or 1
+    if way == PC and streams > PC_STREAMS:
+        say(f"{PC_STREAMS} streams instead of {streams}: more would hold up the sessions of this PC.")
+        streams = PC_STREAMS
+    breaks = 0
+    while True:
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)
+        opening = {RELAY: over_relay, PC: over_pc, RENDEZVOUS: lambda: pairing(streams), None: contextlib.nullcontext}
         try:
-            with pairing(streams) if remote_pair else contextlib.nullcontext() as grant:
+            with opening[way]() as grant:
                 return transfer(ends, commands, forward, grant, streams, show, stop=stop), 0
         except TransferError as exc:
             if not exc.retryable:
                 raise
-            if attempt == 2:
+            breaks = 1 if exc.moved else breaks + 1
+            if breaks == 3:
                 say("connection lost; repeat the command to resume")
                 return None, 75
             say("connection lost, reconnecting")
             if stop is None:
-                time.sleep(1 + attempt)
+                time.sleep(breaks)
             else:
-                stop.wait(1 + attempt)
+                stop.wait(breaks)
+
+
+def told_end(result):
+    """`300.0 MB in 14.2 s, 21.1 MB/s over the relay with 10 connections`"""
+    if "seconds" not in result:
+        return ""
+    size, seconds = result["bytes"] / 1e6, result["seconds"]
+    text = f"{size:.1f} MB in {seconds:.1f} s, {size / max(seconds, 0.1):.1f} MB/s"
+    text += {RELAY: " over the relay", RENDEZVOUS: " over rendezvous", PC: " through this PC"}.get(result["via"], "")
+    if result.get("pairs"):
+        text += f" with {result['streams']} connections in {result['pairs']} pairs"
+    if result.get("sent", result["bytes"]) < result["bytes"]:
+        text += f". {result['sent'] / 1e6:.1f} MB had to be sent"
+    return text + ". SHA-256 is equal at both ends."
 
 
 def command_text(words, *, powershell=None):
@@ -418,8 +587,10 @@ def retry_words(args, failed):
     words.extend(["compute", "copy", args.source, first])
     for name in more:
         words.extend(["--to", name])
-    if args.streams != 1:
+    if args.streams:
         words.extend(["--streams", str(args.streams)])
+    if args.via:
+        words.extend(["--via", args.via])
     if args.as_json:
         words.append("--json")
     return words
@@ -482,14 +653,17 @@ def several(args, pairs, argv, forward):
                 draw()
 
         try:
-            found, code = one(ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop)
+            found, code = one(
+                ends, argv, forward, args.streams, show, lambda text: tell(f"{name}: {text}"), stop, args.via
+            )
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
         except (BridgeError, ValueError, OSError, RuntimeError) as exc:
             result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
         with lock:
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())
-            tell(f"{name}: {'complete' if not result['exit_code'] else 'FAILED: ' + result['reason']}. {left} to go.")
+            end = "FAILED: " + result["reason"] if result["exit_code"] else "complete"
+            tell(" ".join(filter(None, (f"{name}: {end}.", told_end(result), f"{left} to go."))))
             if left:
                 draw()
         return state[name]
@@ -533,7 +707,7 @@ def command(manager, args):
         for _, ends in pairs:
             if any(not e.path or "\x00" in e.path for e in ends):
                 raise ValidationError("Specify a nonempty path without NUL at each endpoint. Remove %00 from SSH URLs.")
-            if not any(e.kind == "lease" for e in ends):
+            if all(e.kind == "local" for e in ends):
                 hint = ""
                 if os.name == "nt":
                     spellings = [
@@ -543,11 +717,20 @@ def command(manager, args):
                     ]
                     if spellings:
                         hint = " To name the lease, use " + " or ".join(spellings) + "."
-                raise ValidationError("Specify a lease as at least one endpoint." + hint)
+                raise ValidationError(
+                    "Specify another machine as at least one endpoint: a lease or a name of your SSH configuration."
+                    + hint
+                )
+        if args.via and all(any(e.kind == "local" for e in ends) for _, ends in pairs):
+            raise ValidationError(
+                "--via chooses the way between two other machines. A copy from or to this PC has only one way. Omit --via."
+            )
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward)
-            result, code = one(pairs[0][1], argv, forward, args.streams)
+            result, code = one(pairs[0][1], argv, forward, args.streams, via=args.via)
+            if result and (text := told_end(result)):
+                print(f"compute copy: complete. {text}", file=sys.stderr)
             return (result if args.as_json else None), code
     except KeyboardInterrupt:
         return None, 130
