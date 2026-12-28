@@ -511,11 +511,19 @@ def test_the_command_names_the_profile_as_the_user_does(renew, case, monkeypatch
 
 def test_the_command_takes_the_key_of_another_program_and_asks_nothing(renew, case, monkeypatch):  # noqa: F811
     """The other one was started before and still runs. Its key comes while the command waits for it."""
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
-    AuthManager(case.home)._note_renewal(other.pid)
-    timer = threading.Timer(1.0, lambda: new_key(case))
-    timer.start()
-    code, said = renew(lambda: pytest.fail("asked"))
-    timer.join()
-    other.wait(10)
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as other:
+        AuthManager(case.home)._note_renewal(other.pid)
+        born = auth._born
+
+        def observe(pid):
+            started = born(pid)
+            if pid == other.pid and not other.stdin.closed:
+                # The command has read the old key and found the live renewer.
+                assert started is not None
+                new_key(case)
+                other.stdin.close()
+            return started
+
+        monkeypatch.setattr(auth, "_born", observe)
+        code, said = renew(lambda: pytest.fail("asked"))
     assert code == 0 and "renewed by another program" in said and case.asked == []
