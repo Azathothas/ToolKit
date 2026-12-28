@@ -425,7 +425,8 @@ def test_new_message_after_a_disconnect_waits_for_a_bounded_time(h, status):
     headers = {**CAP["headers"], "x-codex-turn-id": "next", "turn-id": "next"}
     waiting = h.post(PATH, body, headers)
     assert waiting.status_code == 503
-    assert h.log(1)[-1]["reason"] == "prior_request_open"
+    [unavailable] = [row for row in h.log(2) if row["status"] == 503]
+    assert unavailable["reason"] == "prior_request_open"
     now = time.time() + replay.MAX_UNCERTAIN_S + 1
     bridge.clock = lambda: now
     assert completed(h.post(PATH, body, headers))["output_text"] == "next"
