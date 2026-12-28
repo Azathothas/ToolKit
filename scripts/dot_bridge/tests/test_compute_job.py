@@ -1139,3 +1139,19 @@ def test_silent_transport_respects_the_wait_deadline(lease, monkeypatch):
     out, _ = compute_job.tool(lease.manager, "dev", "wait", name="build", timeout_s=2)
     assert out["reason"] == "wait_timeout"
     assert deadlines == [2]
+
+
+def test_setup_reads_only_enough_to_check_the_size_limit(tmp_path):
+    from tracemalloc import get_traced_memory, start, stop
+
+    path = tmp_path / "large.sh"
+    with path.open("wb") as stream:
+        stream.truncate(16 * compute_job.SETUP_BYTES)
+    start()
+    try:
+        with pytest.raises(ValidationError):
+            compute_job.setup_script(path)
+        _, peak = get_traced_memory()
+    finally:
+        stop()
+    assert peak < 4 * compute_job.SETUP_BYTES

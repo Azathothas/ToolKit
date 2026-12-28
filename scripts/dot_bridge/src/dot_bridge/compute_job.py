@@ -398,7 +398,8 @@ SETUP_BYTES = 1 << 20
 def setup_script(path):
     """The script for a new machine, read before the start so that a wrong name costs no machine."""
     try:
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(SETUP_BYTES + 1)
     except OSError as exc:
         raise ValidationError(
             f"--setup cannot read {path}: {exc.strerror or exc}. Choose a readable local script."
