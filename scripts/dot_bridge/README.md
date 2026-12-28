@@ -2923,7 +2923,7 @@ dot_bridge compute copy dev:/workspace/file ./file
 | `DST` | `required` | `destination` |
 | `--to DST` | `optional, repeatable` | `Copy to this place too. Repeat it. Up to four copies run at once.` |
 | `--via {relay,rendezvous,pc}` | `optional` | `The way between two other machines. Without it: the relay, and rendezvous if the relay does not work.` |
-| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: 2 for each processor over the relay (at most 16), else 1.` |
+| `--streams {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}` | `optional` | `Connections at once. Without it: up to 16 over the relay, else 1.` |
 
 ### compute ssh-config
 
@@ -7411,7 +7411,7 @@ Quote each operand with spaces as one PowerShell argument. Use single quotes for
 | PC to several leases | `dot_bridge compute copy ./data dev:/workspace/data --to build:/workspace/data` |
 
 A PC copy uses SSH from this PC. Between two other machines, the file goes over the public relay
-relay.example, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
+of podnet, straight from one to the other. SSH carries only setup and progress through the PC, so keep the
 command running there. The first line says which way the copy takes, and the last line says how fast it was.
 `--via` chooses the way:
 
@@ -7430,7 +7430,7 @@ You can also stage a copy on the PC. For example, run
 `dot_bridge compute copy dev:/workspace/data ./staged-data`, then
 `dot_bridge compute copy ./staged-data other:/workspace/data`.
 An outside host needs a known host key and noninteractive login. Use its alias or `ssh://user@host:port/path`.
-SSH starts a temporary helper with Python 3.11 or later on Linux. The command supplies the helper.
+SSH starts a temporary helper with Python 3.10 or later on Linux. The command supplies the helper.
 
 With `--to`, all endpoint arguments must pass validation before any copy starts.
 Once transfers start, each copy is complete in itself, and up to four run at once. One that fails
@@ -7442,6 +7442,8 @@ the named directory. Copy handles regular files and directories and refuses sour
 Copy verifies and replaces each file separately. An interrupted tree can contain completed files alongside
 older files.
 
+A file that a program writes at the moment can arrive in a mixed state, for example a database. Stop the program first.
+
 Use a fresh destination directory when you need a separate copy. On POSIX, published files have
 mode 0600 and new directories are private. Copy uses destination timestamps. Restore executable bits or
 source timestamps separately if your workflow needs them. Quote paths with spaces in the shell, prefix a local
@@ -7450,11 +7452,12 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 A drive path such as `C:\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
 
-On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses two connections for each
-processor, at most 16, and fewer for little data. The other ways use one stream. `--streams` sets a value from 1 to 16.
+On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses 16 connections, and fewer
+for little data or on a machine with one or two processors. The other ways use one stream. `--streams` sets a value from 1 to 16.
 
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
+If a machine cannot be reached then, the copy tries for two minutes. A new attempt ends what the one before left running there.
 
 Repeat the same command to resume
 from the private partial file beside the destination. The receiver checks the SHA-256 of each reused piece, reads
