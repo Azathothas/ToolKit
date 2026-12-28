@@ -8,12 +8,22 @@ is the only list of machines. The state is in the worker folders of each machine
 the PC and a lead see the same workers. Each machine keeps its own way to the model and its own token: a lead asks the
 program there, and that never hands out a token.
 
-A lead keeps one file of its own, crew.json: what it started, and which end it has already reported. It is a memory for
-`wait` and for a machine that comes back empty, never a list of what exists.
+A lead keeps one file of its own, crew.json: what it started, and which end it has read. It is a memory for `wait` and
+for a machine that comes back empty, never a list of what exists.
+
+Work never runs twice because an answer got lost. A start has the id of its turn before it is sent, and its note stays
+in doubt until the machine or its sender has said what became of it:
+    starting   the program that sends it lives. Nobody else judges it.
+    unknown    it ended without an answer. Only the machine can tell, and it is asked once and for all (`settle`): it has
+               the turn, or it shuts the door for it.
+    sure       the machine has it.
+    never      it did not arrive, and it cannot arrive late.
+The same order given again finds the first start as long as its caller has not read what became of it.
 """
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import queue
@@ -41,6 +51,7 @@ LOOK_S = 45  # So long does one look at a machine wait for news.
 AGAIN_S = 5
 WAIT_S = 30 * 60
 PICKS = 8
+HOLD_S = 60  # So long does a start wait for another one of the same worker that is under way.
 SETTLE_S = 3  # A typed refusal can reach the machine a moment after the client has ended.
 STEPS = {
     "not set up": "On the PC: dot_bridge machine add {name} --lease {name} (or machine check {name}).",
@@ -57,6 +68,7 @@ class Problem(Exception):
     def __init__(self, text, code="validation_error", away=False, reason=None):
         super().__init__(text)
         self.code, self.away, self.reason = code, away, reason
+        self.after_cut = False  # An earlier copy of the same request got no answer, and it can still be at work.
 
 
 # --- who and where -----------------------------------------------------------------------------------------------
@@ -91,7 +103,7 @@ def one(name):
 
 @contextlib.contextmanager
 def memory():
-    """What this caller started: {"MACHINE/NAME": {id, turn, disk, told}}. A person at the shell has one for all."""
+    """What this caller started: {"MACHINE/NAME": note}. A person at the shell has one for all."""
     folder = me()[1] or ROOT / "tools"
     with agent.locked(folder, "crew.lock"):
         path = folder / "crew.json"
@@ -100,6 +112,39 @@ def memory():
         yield rows
         if json.dumps(rows) != before:
             agent.write(path, json.dumps(rows))
+
+
+def notes_of(machine=None, *, untold=False):
+    with memory() as rows:
+        found = {key: dict(note) for key, note in rows.items()}
+    return {
+        key: note
+        for key, note in found.items()
+        if (machine is None or key.partition("/")[0] == machine) and not (untold and note.get("told"))
+    }
+
+
+def change(key, turn, **fields):
+    """Only the note of this very turn. A later start of the same worker has a note of its own."""
+    with memory() as rows:
+        if key in rows and rows[key]["turn"] == turn:
+            rows[key].update(fields)
+
+
+def phase(note):
+    if note.get("never"):
+        return "never"
+    if note.get("sure", True):
+        return "sure"
+    return "starting" if agent.alive(note.get("sender")) else "unknown"
+
+
+def client_lives():
+    """Whether the client that asked is still there. What it cannot read any more must not count as told."""
+    turn, folder = os.environ.get(agent.TURN_ENV, ""), me()[1]
+    path = next(folder.glob(f"turns/[0-9]*-{turn}"), None) if folder else None
+    child = agent.read_json(path / "state.json").get("child") if path else None
+    return child is None or agent.alive(child)
 
 
 # --- one question to one machine ---------------------------------------------------------------------------------
@@ -129,11 +174,13 @@ def ask(name, op, /, wait=0, **request):
             if "result" in answer:
                 return answer["result"]
             if "error" in answer:
-                raise refused(name, answer["error"])
+                problem = refused(name, answer["error"])
+                problem.after_cut = again > 0
+                raise problem
         said = rules.printable(done.stderr.decode(errors="replace").strip()[-300:]) or f"ssh exit {done.returncode}"
         if done.returncode not in (0, 255) and not lines:
             break
-    text = f"Machine {name} does not answer ({said}). Work that runs there goes on. Try again."
+    text = f"Machine {name} does not answer ({said}). Work that runs there goes on."
     raise Problem(text, "machine_unreachable", away=True)
 
 
@@ -202,22 +249,65 @@ def last_line(worker):
     return rules.printable(worker.get("last_log") or "")[:200]
 
 
-def lost(machine, name, note, disk):
-    """A worker that this caller started and that its machine does not know any more. disk None: it is not set up."""
-    if note.get("disk"):
-        turn = dict(state="lost", new_disk=note["disk"] != disk)
+def gone(machine, name, note, disk, closed=()):
+    """A worker of this caller that its machine does not list. disk None: the machine is not even set up."""
+    if note.get("never") or not note.get("disk"):
+        turn = dict(state="dropped")
+    elif note["id"] in closed:
+        turn = dict(state="closed")
     else:
-        turn = dict(state="dropped")  # The machine never confirmed the start, and it does not have it.
-    _, _, reason, text = stopped(machine, name, turn, {})
-    return dict(kind="worker", machine=machine, name=name, state="failed", code=reason, why=text, last_line="")
+        turn = dict(state="lost", new_disk=note["disk"] != disk)
+    worker = dict(workdir=note.get("files") or "its folder")
+    status, _, reason, text = stopped(machine, name, turn, worker)
+    if turn["state"] == "dropped":
+        text = f"The start did not arrive, and it cannot arrive late. Nothing ran for it. Send it to {machine} again."
+    return plain(machine, name, status, reason, text)
+
+
+def plain(machine, name, state, code, why):
+    return dict(kind="worker", machine=machine, name=name, state=state, code=code, why=why, last_line="")
+
+
+def left(machine, name):
+    text = f"{machine} is not in this group any more, so nothing from here reaches it. Its worker may still run. "
+    return plain(machine, name, "unknown", "left_group", text + f"On the PC: dot_bridge machine status {machine}")
+
+
+def doubt(machine, name):
+    text = f"{machine} gave no answer to the start of {name}. It may be running. "
+    return text + f"Look with: dot_bridge machine status {machine}. The same command again starts nothing twice."
+
+
+def settle(machine, name):
+    """The note of this worker after the machine has said whether an unanswered start is there. It says so for good:
+    a start that it does not have can never begin late. A Problem that is `away` leaves the doubt."""
+    key = f"{machine}/{name}"
+    note = notes_of(machine).get(key)
+    if note is None or phase(note) != "unknown":
+        return note
+    who = dict(worker=note["id"]) if note.get("id") else dict(called=name)
+    try:
+        said = ask(machine, "lookup", turn=note["turn"], **who)
+    except Problem as exc:
+        if exc.away or not (exc.code == "unknown_id" or exc.reason == "not set up"):
+            raise
+        said = dict(found=False)
+    if said["found"]:
+        seen = said["worker"]
+        found = dict(id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time())
+        change(key, note["turn"], sure=True, sender=None, **found)
+    else:
+        change(key, note["turn"], sure=True, sender=None, never=True, doubt=False)
+    return notes_of(machine).get(key)
 
 
 # --- commands ----------------------------------------------------------------------------------------------------
 
 
-def text_of(path):
+def text_of(args):
+    path = args.prompt_file
     try:
-        text = sys.stdin.read() if path == "-" else Path(path).expanduser().read_text(encoding="utf-8-sig")
+        text = args.given() if path == "-" else Path(path).expanduser().read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise Problem(f"Cannot read the prompt file: {exc}") from None
     if not text.strip():
@@ -233,48 +323,121 @@ def own_settings():
     return {key: asked.get(key) for key in ("model", "effort")}
 
 
-def begin(machine, name, request):
-    """Remember it first: if this caller dies now, its successor still finds the worker."""
-    key, turn = f"{machine}/{name}", secrets.token_hex(16)
-    with memory() as rows:
-        before = rows.get(key)
-        note = dict(before) if before and request.get("called") else dict(id=request.get("worker"))
-        rows[key] = dict(note, turn=turn, told=False, at=time.time())
+def order_of(*parts):
+    """The same command gives the same mark."""
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def hold(key):
+    """Wait for another start of this worker that is under way."""
+    end = time.monotonic() + HOLD_S
+    while (note := notes_of().get(key)) and phase(note) == "starting":
+        if time.monotonic() > end:
+            text = f"Another start of {key} is still under way. Call: dot_bridge machine status {key.partition('/')[0]}"
+            raise Problem(text, "start_under_way", away=True)
+        time.sleep(0.3)
+
+
+def earlier(order, machine=None):
+    """(machine, name, note) of a start with this order whose caller has not read what became of it."""
+    for key, note in notes_of(machine).items():
+        if note.get("order") == order and note.get("doubt"):
+            turn = note["turn"]
+            hold(key)
+            note = notes_of().get(key) or {}
+            if note.get("turn") == turn and not note.get("never"):
+                return (*key.split("/", 1), note)
+    return None
+
+
+def reserve(machine, name, request, order):
+    """(new turn id, the note before it). The note is there before the start is sent."""
+    key = f"{machine}/{name}"
+    while True:
+        hold(key)
+        try:
+            settle(machine, name)
+        except Problem as exc:
+            raise Problem(f"{doubt(machine, name)} Nothing new was sent. ({exc})", "start_unknown", away=True) from None
+        with memory() as rows:
+            before = rows.get(key)
+            if before and phase(before) in ("starting", "unknown"):
+                continue  # Another start came in between.
+            note = dict(before) if before and request.get("called") else dict(id=request.get("worker"))
+            for old in ("never", "files"):
+                note.pop(old, None)
+            turn = secrets.token_hex(16)
+            note.update(turn=turn, order=order, doubt=True, told=False, sure=False, at=time.time())
+            rows[key] = dict(note, sender=agent.proof(os.getpid()))
+            return turn, before
+
+
+def begin(machine, name, request, order, first=None):
+    """Send one start. `first`: the note of an earlier one with the same order, which goes out again under its ids."""
+    key = f"{machine}/{name}"
+    if first:
+        turn, before = first["turn"], None
+        request = dict(request, **({} if request.get("called") else dict(worker=first["id"])))
+        change(key, turn, sure=False, sender=agent.proof(os.getpid()))
+    else:
+        turn, before = reserve(machine, name, request, order)
     try:
         reply = ask(machine, "start", wait=20, turn=turn, by=sender(), **request)
     except Problem as exc:
-        if not exc.away:
-            with memory() as rows:
-                if rows.get(key, {}).get("turn") == turn:
-                    rows.pop(key)
-                    rows.update({key: before} if before else {})
+        if exc.away:
+            raise Problem(f"{doubt(machine, name)} ({exc})", "start_unknown", away=True) from None
+        if first or exc.after_cut:
+            # Another copy of this start got no answer. It must not begin after we have said that nothing ran.
+            change(key, turn, sure=False, sender=None)
+            try:
+                arrived = not (settle(machine, name) or {}).get("never")
+            except Problem:
+                arrived = True
+            if arrived:
+                raise Problem(f"{doubt(machine, name)} ({exc})", "start_unknown", away=True) from None
+            if first and exc.code == "not_submitted":  # The door was shut before, so nothing of it ran.
+                return begin(machine, name, request, order)
+        with memory() as rows:
+            if rows.get(key, {}).get("turn") == turn:
+                rows.pop(key)
+                rows.update({key: before} if before else {})
         raise
+    finally:
+        change(key, turn, sender=None)
     seen = reply["worker"]
-    with memory() as rows:
-        rows[key].update(id=seen["id"], disk=seen.get("disk"))
+    change(key, turn, sure=True, id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time())
     state = next((row["state"] for row in seen["turns"] if row["id"] == turn), "queued")
-    return dict(
-        kind="worker", machine=machine, name=name, state=state, workdir=reply.get("workdir"), files=seen["files"]
-    )
+    out = dict(kind="worker", machine=machine, name=name, state=state)
+    out.update(workdir=reply.get("workdir"), files=seen["files"])
+    if first:
+        out["detail"] = "This order was sent before and got no answer. This is that worker. Nothing was started twice."
+    if beside := reply.get("beside"):
+        out["warning"] = f"{', '.join(beside)} works in the same folder now."
+    # The caller has read it: from here on the same order is a new one.
+    return out, 0, lambda: change(key, turn, doubt=False)
 
 
 def run(args):
     if not NAME.fullmatch(args.worker):
         raise Problem("A worker name has 1 to 64 letters, digits, dots, underscores or hyphens.")
-    prompt, own = text_of(args.prompt_file), own_settings()
+    prompt, own = text_of(args), own_settings()
     if args.model and args.model != own["model"]:
         own = {}  # The effort of another model may not exist there.
-    request = dict(worker=secrets.token_hex(16), name=args.worker, prompt=prompt, workdir=args.workdir)
+    request = dict(name=args.worker, prompt=prompt, workdir=args.workdir)
     request.update(model=args.model or own.get("model"), effort=args.effort or own.get("effort"))
     request.update(lead=args.lead, weight=rules.LIGHT if args.light else rules.HEAVY)
+    order = order_of("run", *(request[key] for key in sorted(request)))
+    if first := earlier(order, one(args.name) if args.name else None):
+        return begin(*first[:2], request, order, first[2])
     if args.name:
-        return begin(one(args.name), args.worker, request), 0
+        return begin(one(args.name), args.worker, dict(request, worker=secrets.token_hex(16)), order)
     out = set()
     for _ in range(PICKS):
-        choice = pick(args.light, out)
+        choice = pick(args.worker, args.light, out)
         try:
-            done = begin(choice["machine"], args.worker, dict(request, room=choice["used"]))
-            return dict(done, placement=choice), 0
+            new = dict(request, worker=secrets.token_hex(16), room=choice["used"])
+            done, code, after = begin(choice["machine"], args.worker, new, order)
+            return dict(done, placement=choice), code, after
         except Problem as exc:
             # Only a refusal of the machine itself leads to another one. After a cut the work can be there.
             if exc.away or not exc.code.startswith("machine_"):
@@ -284,12 +447,15 @@ def run(args):
     raise Problem("Other starts took every free machine. Try again.", "machine_busy")
 
 
-def pick(light, out):
-    """The idle machine of the group, by the same rule as on the PC."""
+def pick(worker, light, out):
+    """The idle machine of the group, by the same rule as on the PC. Without a machine a name counts for all of them."""
     choices, problems = [], []
     for name, seen in each([name for name in machines() if name not in out], lambda name: ask(name, "list")).items():
         if isinstance(seen, Problem):
             problems.append(str(seen))
+        elif any(row["name"] == worker for row in seen["workers"]):
+            text = f"{worker} is on {name} already. Send to it, take another name, or say on which machine."
+            raise Problem(text, "name_in_use")
         elif seen["tunnel_down_s"] is not None:
             problems.append(f"{name} has no tunnel to the PC.")
         else:
@@ -305,38 +471,78 @@ def pick(light, out):
 
 
 def send(args):
-    if args.handover:
-        request = dict(prompt=text_of(args.prompt_file), handover=args.worker)
-        for name in rules.successors(args.worker):
-            try:
-                return begin(one(args.name), name, dict(request, worker=secrets.token_hex(16), name=name)), 0
-            except Problem as exc:
-                if exc.code != "name_in_use":
-                    raise
-        raise Problem(f"Too many workers are named like {args.worker}. Use run with a new name.", "name_in_use")
-    return begin(one(args.name), args.worker, dict(called=args.worker, prompt=text_of(args.prompt_file))), 0
+    machine, prompt = one(args.name), text_of(args)
+    order = order_of("handover" if args.handover else "send", args.worker, prompt)
+    first = earlier(order, machine)
+    if not args.handover:
+        return begin(machine, args.worker, dict(called=args.worker, prompt=prompt), order, first and first[2])
+    request = dict(prompt=prompt, handover=args.worker)
+    if first:
+        return begin(machine, first[1], dict(request, name=first[1]), order, first[2])
+    for name in rules.successors(args.worker):
+        try:
+            return begin(machine, name, dict(request, worker=secrets.token_hex(16), name=name), order)
+        except Problem as exc:
+            if exc.code != "name_in_use":
+                raise
+    raise Problem(f"Too many workers are named like {args.worker}. Use run with a new name.", "name_in_use")
 
 
 def status(args):
     names = [one(args.name)] if args.name else machines()
-    rows, errors, disks = [], {}, {}
-    for name, seen in each(names, lambda name: ask(name, "list")).items():
+    noted = {
+        key: note for key, note in notes_of(untold=True).items() if not args.name or key.startswith(args.name + "/")
+    }
+    rows, unsure = [], {}
+
+    def clear(key):
+        """What became of a start without an answer, before the list is read."""
+        try:
+            return settle(*key.split("/", 1))
+        except Problem:
+            return None
+
+    for key, note in noted.items():
+        machine, _, name = key.partition("/")
+        if machine not in names:
+            rows.append(left(machine, name))
+        elif phase(note) == "unknown":
+            unsure[key] = note
+    for key, note in each(list(unsure), clear).items():
+        if note is None:
+            rows.append(plain(*key.split("/", 1), "unknown", "start_unknown", doubt(*key.split("/", 1))))
+    errors, disks, closed, turns = {}, {}, set(), set()
+    mine = {
+        name: [note["id"] for key, note in noted.items() if key.startswith(name + "/") and note.get("id")]
+        for name in names
+    }
+    for name, seen in each(names, lambda name: ask(name, "list", mine=mine[name])).items():
         if isinstance(seen, Problem):
             errors[f"worker/{name}"] = str(seen)
             if seen.reason == "not set up":
                 disks[name] = None
         else:
             disks[name] = seen["disk"]
+            closed.update(seen["closed"])
             rows += [row_of(name, worker, seen) for worker in seen["workers"]]
-    known = {row["id"] for row in rows}
-    with memory() as notes:
-        for key, note in notes.items():
-            machine, _, name = key.partition("/")
-            if machine in disks and not note.get("told") and note.get("id") and note["id"] not in known:
-                rows.append(lost(machine, name, note, disks[machine]))
+            turns.update(turn["id"] for worker in seen["workers"] for turn in worker["turns"])
+    known = {row.get("id") for row in rows}
+    for key, note in notes_of(untold=True).items():
+        machine, _, name = key.partition("/")
+        if key not in noted or machine not in disks or note["turn"] in turns:
+            continue
+        if phase(note) == "starting":
+            rows.append(starting(machine, name, note))
+        elif phase(note) == "never" or (phase(note) == "sure" and note["id"] not in known):
+            rows.append(gone(machine, name, note, disks[machine], closed))
     if args.as_json:
         return dict(work=rows, errors=errors), int(bool(errors))
     return "\n".join([rules.table(rows), *(f"{key}: {why}" for key, why in errors.items())]), int(bool(errors))
+
+
+def starting(machine, name, note):
+    age = max(0, time.time() - note.get("at", time.time()))
+    return plain(machine, name, "starting", None, f"Its start is under way for {age:.0f} s.")
 
 
 def answer(args):
@@ -349,22 +555,34 @@ def answer(args):
         return dict(row, why=f"It still works. Call: machine wait worker/{args.name}/{args.worker}"), STILL_RUNS
     text = turn.get("answer") or ""
     if turn.get("answer_bytes", 0) > agent.ANSWER_CAP:
-        print(f"Only the first {agent.ANSWER_CAP} bytes. The whole file is in {worker['files']}.", file=sys.stderr)
+        aside(args, f"Only the first {agent.ANSWER_CAP} bytes. The whole file is in {worker['files']}.")
+    key = f"{args.name}/{args.worker}"
+    noted = notes_of().get(key, {}).get("turn")
+
+    def read():
+        if noted in [turn["id"] for turn in worker["turns"]]:
+            change(key, noted, told=True, doubt=False)
+
     if args.as_json:
-        return dict(row, text=text), 0
+        return dict(row, text=text), 0, read
     if row["state"] != "completed":
-        print(row["why"], file=sys.stderr)
-    return text or row["why"], 0
+        aside(args, row["why"])
+    return text or row["why"], 0, read
+
+
+def aside(args, text):
+    """For a person beside the answer. It must not mix with it."""
+    args.beside.append(text)
 
 
 def kill(args):
     reply = ask(one(args.name), "stop", called=args.worker)
-    with memory() as rows:
-        if note := rows.get(f"{args.name}/{args.worker}"):
-            note["told"] = True  # Its lead knows about this end.
+    key = f"{args.name}/{args.worker}"
+    turn = notes_of().get(key, {}).get("turn")
     left = f" {reply['processes_left']} programs that it left behind still run." if reply.get("processes_left") else ""
     said = "Stopped. machine send goes on with the same conversation." if reply["stopped"] else "Nothing ran."
-    return dict(kind="worker", machine=args.name, name=args.worker, stopped=reply["stopped"], detail=said + left), 0
+    out = dict(kind="worker", machine=args.name, name=args.worker, stopped=reply["stopped"], detail=said + left)
+    return out, 0, lambda: change(key, turn, told=True, doubt=False)  # Its lead knows about this end.
 
 
 def seconds(text):
@@ -375,11 +593,10 @@ def seconds(text):
 
 
 def wait(args):
-    """The first end of one of several workers, on any machine. Without names: of those that this caller started, and
-    each end is told once."""
+    """The first end of one of several workers, on any machine. Without names: of those that this caller started. Such
+    an end is told until somebody has read it, and then never again."""
     end = time.monotonic() + (seconds(args.timeout) if args.timeout else WAIT_S)
-    with memory() as rows:
-        notes = {key: dict(note) for key, note in rows.items()}
+    groups = {}
     if args.work:
         try:
             groups = {machine: names for (_, machine), names in rules.selected(args.work, ("worker",)).items()}
@@ -388,87 +605,141 @@ def wait(args):
         for machine in groups:
             one(machine)
     else:
-        groups = {}
-        for key, note in notes.items():
+        for key in notes_of(untold=True):
             machine, _, name = key.partition("/")
-            if not note.get("told"):
-                groups.setdefault(machine, set()).add(name)
+            groups.setdefault(machine, set()).add(name)
         if not groups:
             return dict(ended=[], detail="None of your workers runs, and each end was reported."), 0
     found, away, over = queue.Queue(), {}, threading.Event()
     for machine, names in groups.items():
-        known = {name: notes.get(f"{machine}/{name}") for name in names}
-        given = (machine, known, not args.work, end, found, away, over)
+        given = (machine, names, not args.work, end, found, away, over)
         threading.Thread(target=follow, args=given, daemon=True).start()
-    ended, errors = [], []
-    while len(errors) < len(groups):
+    ended, problems, done = [], [], 0
+    until = end
+    while done < len(groups) and time.monotonic() < until:
         try:
-            item = found.get(timeout=1 if ended else max(0, end - time.monotonic()))
+            rows, problem = found.get(timeout=max(0, min(1, until - time.monotonic())))
         except queue.Empty:
-            break
-        (errors if isinstance(item, Problem) else ended).extend([item] if isinstance(item, Problem) else item)
+            if not client_lives():
+                raise Problem("The client that asked is gone. Nothing was told.", "client_gone") from None
+            continue
+        done += 1
+        ended += rows
+        problems += [problem] if problem else []
+        if ended:
+            until = min(until, time.monotonic() + 1)
     over.set()
-    with memory() as rows:
+    out = dict(ended=[{k: v for k, v in row.items() if k != "note"} for row in ended])
+    known = {f"{row['machine']}/{row['name']}" for row in ended}
+    unsure = [
+        doubt(*key.split("/", 1))
+        for key, note in notes_of(untold=True).items()
+        if key not in known
+        and key.partition("/")[2] in groups.get(key.partition("/")[0], ())
+        and phase(note) == "unknown"
+    ]
+    if problems or away or unsure:
+        out["problems"] = [*problems, *away.values(), *unsure]
+
+    def told():
         for row in ended:
-            key = f"{row['machine']}/{row['name']}"
-            # A send that came meanwhile has a new turn, and its end was not told.
-            if key in rows and rows[key]["turn"] == notes.get(key, {}).get("turn"):
-                rows[key]["told"] = True
-    problems = [*(str(exc) for exc in errors), *away.values()]
-    out = dict(ended=ended, **({"problems": problems} if problems else {}))
+            if row.get("note"):
+                change(f"{row['machine']}/{row['name']}", row["note"], told=True, doubt=False)
+
     if ended:
-        return out, 0
-    if len(errors) == len(groups):
-        return out, 1
+        return out, 0, told
+    if done == len(groups):
+        return out, int(bool(problems))
     return dict(out, detail="Nothing has ended yet. Call wait again."), STILL_RUNS
 
 
-def follow(machine, known, own, end, found, away, over):
+def follow(machine, names, own, end, found, away, over):
     """Look at one machine until one of these workers ends there. A machine that is away is asked again.
 
-    `own`: the caller means the workers that it started, not whoever has these names now.
+    `own`: the caller means the workers that it started, not whoever has these names now. Puts (rows, problem) once.
     """
     watch = {}
-    while not over.is_set() and (left := end - time.monotonic()) > 0:
+    while not over.is_set() and (rest := end - time.monotonic()) > 0:
+        if own and machine not in agent.group()[1]:
+            notes = notes_of(machine)
+            known = {name: notes.get(f"{machine}/{name}", {}).get("turn") for name in sorted(names)}
+            rows = [dict(left(machine, name), note=turn) for name, turn in known.items()]
+            found.put((rows, None))
+            return
         try:
-            seen = ask(machine, "list", wait=min(LOOK_S, int(left)) if watch else 0, names=sorted(known), watch=watch)
+            for name in names:
+                settle(machine, name)
+            notes = {key.partition("/")[2]: row for key, row in notes_of(machine).items()}
+            mine = [notes[name]["id"] for name in names if name in notes and notes[name].get("id")]
+            seen = ask(
+                machine,
+                "list",
+                wait=min(LOOK_S, int(rest)) if watch else 0,
+                names=sorted(names),
+                watch=watch,
+                mine=mine,
+            )
         except Problem as exc:
-            if exc.reason == "not set up" and (gone := {n: note for n, note in known.items() if note}):
-                found.put([lost(machine, name, note, None) for name, note in gone.items()])
-                return
-            if not exc.away:
-                found.put(exc)
-                return
-            away[machine] = str(exc)
-            over.wait(min(AGAIN_S, max(0, left)))
-            continue
-        away.pop(machine, None)
-        rows = {worker["name"]: worker for worker in seen["workers"]}
-        ended, watch = [], {}
-        for name, note in known.items():
-            worker = rows.get(name)
-            other = own and worker and note.get("id") not in (None, worker["id"])
-            if note and (worker is None or other):
-                ended.append(lost(machine, name, note, seen["disk"]))
-            elif own and note["turn"] not in [turn["id"] for turn in worker["turns"]]:
-                ended.append(lost(machine, name, dict(note, disk=None), None))  # A send that never arrived.
-            elif worker is None:
-                found.put(Problem(f"No worker {name} is on {machine}. See machine status.", "unknown_id"))
-                return
-            elif (turn := current(worker))["state"] in agent.FINAL:
-                ended.append(row_of(machine, worker, seen))
-                fresh = seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S
-                if ended[-1]["code"] == "client_failed" and fresh:
-                    watch = None  # The typed refusal can still be on its way.
-                    break
+            if exc.reason == "not set up":
+                seen = dict(workers=[], disk=None, closed=[], clock=0)
+            elif exc.away:
+                away[machine] = str(exc)
+                over.wait(min(AGAIN_S, max(0, rest)))
+                continue
             else:
-                watch[worker["id"]] = turn["id"]
-        if watch is None:
+                found.put(([], str(exc)))
+                return
+        away.pop(machine, None)
+        notes = {key.partition("/")[2]: row for key, row in notes_of(machine).items()}
+        workers = {worker["name"]: worker for worker in seen["workers"]}
+        ended, watch, again = [], {}, False
+        for name in sorted(names):
+            row, problem = judge(machine, name, notes.get(name), workers.get(name), seen, own)
+            if problem:
+                found.put(([], problem))
+                return
+            if row == "again":
+                again = True
+            elif isinstance(row, tuple):
+                watch.update([row])
+            elif row:
+                ended.append(row)
+        if ended:
+            found.put((ended, None))
+            return
+        if again:
             watch = {}
             over.wait(1)
-        elif ended:
-            found.put(ended)
+        elif not watch:  # Its start was refused meanwhile, and the command that sent it says why.
+            found.put(([], None))
             return
+
+
+def judge(machine, name, note, worker, seen, own):
+    """(row of an end | (worker, turn) to watch | "again": look once more soon | None, problem) of one worker."""
+    state = phase(note) if note else None
+    if state in ("starting", "unknown"):
+        return "again", None
+    turns = [turn["id"] for turn in worker["turns"]] if worker else []
+    mark = dict(note=note["turn"]) if note else {}
+    if note is None and worker is None:
+        return None, None if own else f"No worker {name} is on {machine}. See machine status."
+    if note and (state == "never" and own or worker is None or own and note["id"] != worker["id"]):
+        # The list can be older than the note: a start that was confirmed a moment ago.
+        if state == "sure" and time.time() - note.get("at", 0) < SETTLE_S:
+            return "again", None
+        return dict(gone(machine, name, note, seen["disk"], seen["closed"]), **mark), None
+    if own and note["turn"] not in turns:
+        if len(turns) < agent.LISTED_TURNS and time.time() - note.get("at", 0) < SETTLE_S:
+            return "again", None
+        if len(turns) < agent.LISTED_TURNS:
+            return dict(gone(machine, name, dict(note, never=True), None), **mark), None
+    if (turn := current(worker))["state"] not in agent.FINAL:
+        return (worker["id"], turn["id"]), None
+    row = row_of(machine, worker, seen)
+    if row["code"] == "client_failed" and seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
+        return "again", None  # The typed refusal can still be on its way.
+    return dict(row, **mark), None
 
 
 def listing(args):
@@ -528,11 +799,17 @@ def serve():
 
     def call(message):
         given = (message.get("params") or {}).get("arguments") or {}
-        argv = [sys.executable, "-IB", __file__, "machine", *map(str, given.get("args") or ())]
-        done = subprocess.run(argv, input=str(given.get("prompt") or ""), capture_output=True, text=True)
-        text = "\n".join(part for part in (done.stdout.strip(), done.stderr.strip()) if part)
-        failed = done.returncode not in (0, STILL_RUNS)
-        reply(message, result=dict(content=[dict(type="text", text=text)], isError=failed))
+        try:
+            words, prompt = map(str, given.get("args") or ()), str(given.get("prompt") or "")
+            text, beside, code, after = execute(words, lambda: prompt)
+        except Exception as exc:  # The client waits for an answer in every case.
+            text, beside, code, after = f"{type(exc).__name__}: {exc}", [], 1, lambda: None
+        text = "\n".join(part for part in (text, *beside) if part)
+        failed = code not in (0, STILL_RUNS)
+        with contextlib.suppress(OSError, ValueError):  # The client is gone: then nothing was told.
+            reply(message, result=dict(content=[dict(type="text", text=text)], isError=failed))
+            if client_lives():
+                after()
 
     for line in sys.stdin:
         try:
@@ -559,13 +836,25 @@ def serve():
 # --- the command line --------------------------------------------------------------------------------------------
 
 
+class Said(Exception):
+    """The help text. The tool of the client must not find it between its messages."""
+
+
+class Words(argparse.ArgumentParser):
+    def error(self, message):
+        raise Problem(f"{message}\n{self.format_usage().strip()}", "usage")
+
+    def print_help(self, file=None):
+        raise Said(self.format_help())
+
+
 def parser():
-    top = argparse.ArgumentParser(
+    top = Words(
         prog="dot_bridge machine",
         description="Start and follow workers on the machines of this group, from this machine. The PC sees the same "
         "workers. A lead waits in a loop: call wait again until none of its workers runs.",
     )
-    json_flag = argparse.ArgumentParser(add_help=False)
+    json_flag = Words(add_help=False)
     json_flag.add_argument("--json", dest="as_json", action="store_true")
     sub = top.add_subparsers(dest="action", required=True)
 
@@ -611,31 +900,47 @@ def other_program(argv):
     return 2
 
 
+def execute(argv, given):
+    """(text, lines beside it, exit code, what to do once somebody has read the text) of one command."""
+    beside, as_json = [], False
+    actions = dict(run=run, send=send, status=status, answer=answer, kill=kill, wait=wait, list=listing)
+    try:
+        args = parser().parse_args(list(argv))
+        args.given, args.beside, as_json = given, beside, args.as_json
+        result, code, *after = actions[args.action](args)
+    except Said as exc:
+        return str(exc).rstrip(), beside, 0, lambda: None
+    except Problem as exc:
+        text = json.dumps(dict(code=exc.code, error=str(exc), retryable=exc.away)) if as_json else ""
+        return text, [] if as_json else [f"{exc.code}: {exc}"], 2 if exc.code == "usage" else 1, lambda: None
+    if as_json or not (isinstance(result, str) or "ended" in result):
+        text = json.dumps(result, indent=2)
+    elif isinstance(result, str):
+        text = result
+    else:
+        said = [rules.table(result["ended"])] if result["ended"] else [result.get("detail")]
+        text = "\n".join(filter(None, [*said, *result.get("problems", ())]))
+    return text, beside, code, after[0] if after else lambda: None
+
+
 def main(argv):
     if argv[:1] == ["mcp"]:
         serve()
         return 0
     if argv[:1] != ["machine"]:
         return other_program(argv)
-    args = parser().parse_args(argv[1:])
-    actions = dict(run=run, send=send, status=status, answer=answer, kill=kill, wait=wait, list=listing)
+    text, beside, code, after = execute(argv[1:], sys.stdin.read)
     try:
-        result, code = actions[args.action](args)
-    except Problem as exc:
-        if args.as_json:
-            print(json.dumps(dict(code=exc.code, error=str(exc), retryable=exc.away)))
-        else:
-            print(f"{exc.code}: {exc}", file=sys.stderr)
+        for line in beside:
+            print(line, file=sys.stderr)
+        if text:
+            print(text)
+        sys.stdout.flush()
+    except OSError:  # Nobody reads it. What was not read was not told.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
         return 1
-    if args.as_json:
-        print(json.dumps(result, indent=2))
-    elif isinstance(result, str):
-        print(result)
-    elif "ended" in result:
-        said = [rules.table(result["ended"])] if result["ended"] else [result.get("detail")]
-        print("\n".join(filter(None, [*said, *result.get("problems", ())])))
-    else:
-        print(json.dumps(result, indent=2))
+    if client_lives():
+        after()
     return code
 
 
