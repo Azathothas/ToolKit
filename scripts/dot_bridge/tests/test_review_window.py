@@ -109,3 +109,21 @@ def test_legacy_rebuild_waits_for_the_catalog(h, monkeypatch, empty):
         assert len(h.asb.forks) == 1
     assert client.work(25) == "finished after 1"
     assert len(h.asb.forks) == 2
+
+
+def test_tool_result_can_omit_the_initial_window(tmp_path, monkeypatch):
+    from test_pool_recovery import Gateway
+
+    gateway = Gateway(tmp_path, monkeypatch)
+    try:
+        client = Client(gateway).say()
+        client.body["context_window"] = 128000
+        assert client.take(client.send())
+        gateway.restart()
+        del client.body["context_window"]
+        assert client.work() == "finished after 1"
+        assert len(gateway.asb.forks) == 1
+        assert len(gateway.service.taken) == 1
+        assert gateway.asb.forks[0]["config"]["model_context_window"] == 128000
+    finally:
+        gateway.stop()

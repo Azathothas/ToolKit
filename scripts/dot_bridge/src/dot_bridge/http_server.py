@@ -4228,8 +4228,11 @@ def create_http_server(
                 if codex:
                     self._codex_quota, self._codex_member = getattr(bundle, "quota", None), ctx.codex_home
                 window = windows.get((member.account, request.model), request.context_window)
-                request.context_window = window
-                request.new_window = partial(member_window, ctx, bundle, request.model, request.effort)
+                # A selected catalog default must not override a paused or saved worker.
+                # Only a window supplied by the request belongs in request.context_window.
+                request.new_window = (
+                    (lambda: window) if window else partial(member_window, ctx, bundle, request.model, request.effort)
+                )
                 request.full_history = attempt.failover or request.untrimmed
                 # A repeat can read a saved answer without consulting a changed catalog.
                 if request.full_history and not resume:
