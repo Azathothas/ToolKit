@@ -240,6 +240,8 @@ def bring_up(manager, args, fleet, name, handle, note, stop):
     member.name = member.config_name = member.setup_file = None
     member.more_names, member.progress, member.fleet = [], lambda text: note(name, text), fleet.ident
     member.lease_name, member.resume = (None, handle) if handle else (name, None)
+    if handle:
+        member.add_configuration = False
     with manager_for(manager.home, member) as target:
         if path := member.tailscale_credential_file:
             target.tailscale_credential_file = path
@@ -250,6 +252,7 @@ def bring_up(manager, args, fleet, name, handle, note, stop):
                 break
             note(name, f"again on the same machine after {report.get('reason')}")
             member.lease_name, member.resume = None, report["handle"]
+            member.add_configuration = False
             report, code = start(target, member, None)
     return report, code
 

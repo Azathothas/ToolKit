@@ -691,3 +691,25 @@ def test_cancel_keeps_list_open_on_unreadable_inventory(cloud):
     path.write_bytes(before)
     assert cloud.up("--cancel", out["id"])[1] == 0
     assert cloud.ended == ["work-1"]
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_configuration_addition_is_only_requested_for_fresh_leases(cloud, monkeypatch, retry):
+    launch = compute_admission.launch
+    calls = []
+
+    def observe(manager, args):
+        calls.append((bool(args.resume), args.add_configuration))
+        return launch(manager, args)
+
+    monkeypatch.setattr(compute_admission, "launch", observe)
+    if retry:
+        cloud.broken["work-1"] = 1
+    else:
+        cloud.at = ("start", "work-1")
+    out, code = cloud.up("work", "--count", "1", "--over", "1", "--add-configuration")
+    if not retry:
+        assert code == 130
+        out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-1"]
+    assert calls == [(False, True), (True, False)]
