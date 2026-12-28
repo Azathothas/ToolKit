@@ -80,3 +80,22 @@ def test_rewritten_log_blocks_retirement(machine, end, monkeypatch, change):
     monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
     ended, _, omissions = end()
     assert not ended and any(name == str(path) and partial for name, _, partial in omissions)
+
+
+@pytest.mark.parametrize("folder", ["objects/ab", "objects/pack", "worktrees/fix/objects/reports"])
+def test_file_added_in_a_bare_store_keeps_lease(machine, end, tmp_path, monkeypatch, folder):
+    from dot_bridge import compute_save
+
+    app = bare_clone(machine, tmp_path)
+    place = app / folder
+    place.mkdir(parents=True, exist_ok=True)
+    path = place / "late-notes"
+    verify = compute_save.verify_repos
+
+    def meanwhile(*args):
+        path.write_text("only copy")
+        return verify(*args)
+
+    monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
+    ended, _, omissions = end()
+    assert not ended and any(name == str(path) and partial for name, _, partial in omissions)

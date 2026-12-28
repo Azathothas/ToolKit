@@ -528,8 +528,22 @@ def survey(scan, until):
             for rest, _, _ in [(folder, 0, 0), *stack]:
                 skip(rest, "not looked at, because the time for the look was over", True)
             break
+        home_of = next((top for top in (folder, *folder.parents) if top in bares), None) if bares else None
+        inner = folder.relative_to(home_of).parts if home_of else ()
+        fanout = len(inner) == 2 and inner[0] == "objects" and re.fullmatch("[0-9a-f]{2}", inner[1])
         try:
-            info, names = folder.lstat(), sorted(os.listdir(folder))
+            info = folder.lstat()
+            loose_objects = False
+            if fanout:
+                with os.scandir(folder) as contents:
+                    items = list(contents)
+                names = sorted(item.name for item in items)
+                loose_objects = all(
+                    re.fullmatch("[0-9a-f]{38}([0-9a-f]{24})?", item.name) and item.is_file(follow_symlinks=False)
+                    for item in items
+                )
+            else:
+                names = sorted(os.listdir(folder))
         except OSError as exc:
             try:
                 old = folder.lstat().st_ctime_ns <= start and (temp or below(folder, home, BROUGHT))
@@ -538,20 +552,11 @@ def survey(scan, until):
             if not old:
                 skip(folder, exc.strerror or "unreadable", True)
             continue
-        home_of = next((top for top in (folder, *folder.parents) if top in bares), None) if bares else None
-        inner = folder.relative_to(home_of).parts if home_of else ()
-        store = "objects" in inner[:1] or inner[:1] in (("worktrees",), ("modules",)) and "objects" in inner
-        if (
-            len(inner) == 2
-            and inner[0] == "objects"
-            and re.fullmatch("[0-9a-f]{2}", inner[1])
-            and all(re.fullmatch("[0-9a-f]{38}([0-9a-f]{24})?", name) for name in names)
-            and all(item.is_file(follow_symlinks=False) for item in os.scandir(folder))
-        ):
+        if mode != "search" and not temp:
+            observed[str(folder)], entries[str(folder)] = signature(info), names
+        if loose_objects:
             note(folder, "Git metadata", False)
             continue
-        if mode != "search" and not temp and not store:
-            observed[str(folder)], entries[str(folder)] = signature(info), names
         bare = {"HEAD", "objects", "refs"} <= set(names) and not (inner and store_of(folder))
         if bare or ".git" in names:
             scan["check"](folder, bare)
