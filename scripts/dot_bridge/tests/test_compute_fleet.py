@@ -744,3 +744,17 @@ def test_successful_setup_is_recorded_before_check(cloud, monkeypatch, tmp_path)
     monkeypatch.setattr(look, "check", inspect)
     out, code = cloud.up("work", "--count", "3", "--over", "3", "--setup", str(script))
     assert code == 0 and checkpoints == [0, 0, 0]
+
+
+def test_continue_finishes_group_assignment_after_delivery(cloud, monkeypatch):
+    original = compute_fleet.hand_over
+
+    def stop_after_delivery(manager, fleet, handle):
+        original(manager, fleet, handle)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(compute_fleet, "hand_over", stop_after_delivery)
+    out, code = cloud.up("work", "--count", "1", "--over", "1", "--group", "team")
+    assert code == 130 and not cloud.groups
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and cloud.groups == [(out["machines"][0]["handle"], "team")]

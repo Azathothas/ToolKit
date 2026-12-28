@@ -99,6 +99,9 @@ class Fleet:
             and len(set(giving.values())) == len(giving)
             and isinstance(options, dict)
             and {"keep", "group", "ttl", "plain", "persistent_tailnet", "tailscale_credential_file"} <= options.keys()
+            and isinstance(data.get("joining", {}), dict)
+            and data.get("joining", {}).keys() <= giving.keys()
+            and all(isinstance(group, str) for group in data.get("joining", {}).values())
             and isinstance(data.get("setup_done"), dict)
             and "setup" in data
             and (data["setup"] is None or isinstance(data["setup"], str))
@@ -525,7 +528,13 @@ class Call:
             if name not in rows:
                 self.why[name] = "it ended, or somebody took it, while the others were checked"
         names = [name for name in names if name in rows]
+        from .compute_group import asked
+
         giving.update({name: rows[name][0] for name in names})
+        joining = self.fleet.data.setdefault("joining", {})
+        group = asked(self.manager.home, self.fleet.data["options"]["group"])
+        if group is not None:
+            joining.update(dict.fromkeys(names, group))
         self.fleet.save()  # First the intention, then the record of each lease: `given` needs both.
         for name in names:
             try:
@@ -533,19 +542,32 @@ class Call:
             except (BridgeError, Timeout, OSError) as exc:
                 self.why[name] = "it could not be given out: " + ": ".join(look.failure(exc).values())
                 del giving[name]
+                joining.pop(name, None)
         self.fleet.save()
-        self.join([name for name in names if name in giving])
+        self.join()
 
-    def join(self, names):
-        from .compute_group import arrive, asked
+    def join(self):
+        from .compute_group import arrive
 
-        if (group := asked(self.manager.home, self.fleet.data["options"]["group"])) is None:
-            return
-        for name in names:
-            try:
-                arrive(self.manager, self.fleet.data["giving"][name], group, lambda text: None, {})
-            except (BridgeError, Timeout, OSError) as exc:
-                self.why[name] = f"not yet in the group {group}: {look.failure(exc)['detail']}"
+        joining = self.fleet.data.get("joining", {})
+        for name, group in list(joining.items()):
+            handle = self.fleet.data["giving"][name]
+            row = self.manager.record(handle)
+            member = (row or {}).get("compute") or {}
+            if member.get("fleet") == self.fleet.ident:
+                continue  # Handover did not commit.
+            if row and row.get("state") == "running" and not member.get("fleet_was") and not member.get("group"):
+                try:
+                    result = {}
+                    arrive(self.manager, handle, group, lambda text: None, result)
+                    if "group" in result and result["group"] is None:
+                        self.why[name] = result["advice"][-1]
+                        continue
+                except (BridgeError, Timeout, OSError) as exc:
+                    self.why[name] = f"not yet in the group {group}: {look.failure(exc)['detail']}"
+                    continue
+            del joining[name]
+            self.fleet.save()
 
     def end(self, names):
         rows = mine(self.manager, self.fleet.ident)
@@ -570,6 +592,7 @@ class Call:
         def missing():
             return data["count"] - len(given(self.manager, self.fleet))
 
+        self.join()  # A previous process may have stopped just after handover.
         if missing() > 0:
             self.start_all(missing())
             order = self.candidates()
@@ -580,8 +603,9 @@ class Call:
         # processor never fits.
         self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
         left = mine(self.manager, self.fleet.ident)
-        self.fleet.save(state="done" if enough and not left else "open")
-        return self.report(), int(not enough)
+        pending = bool(data.get("joining"))
+        self.fleet.save(state="done" if enough and not left and not pending else "open")
+        return self.report(), int(not enough or pending)
 
     # --- what is true now
 
@@ -645,7 +669,7 @@ class Call:
             "machines": machines,
         }
         up = [*prefix(self.manager), "up"]
-        if rows or len(out) < data["count"]:
+        if rows or len(out) < data["count"] or data.get("joining"):
             report["continue_argv"] = [*up, "--continue", self.fleet.ident]
         if rows:
             report["cancel_argv"] = [*up, "--cancel", self.fleet.ident]
@@ -745,7 +769,7 @@ def cancel(manager, fleet, args, say):
     call = Call(manager, args, fleet, None, say)
     held = mine(manager, fleet.ident)
     # Remove unfinished handovers before ending their leases. Their absence after an end cannot prove delivery.
-    fleet.save(giving={name: handle for name, handle in fleet.data["giving"].items() if name not in held})
+    fleet.save(giving={name: handle for name, handle in fleet.data["giving"].items() if name not in held}, joining={})
     call.end(list(held))
     left, code = mine(manager, fleet.ident), int(bool(call.why))
     fleet.save(state="open" if left else "cancelled")
