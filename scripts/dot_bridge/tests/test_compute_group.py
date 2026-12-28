@@ -164,6 +164,7 @@ def test_the_secret_of_a_pair_is_only_in_private_files(owner, capsys):
     [
         {"state": "cleanup_pending"},
         {"replaced": True},
+        {"replaced": {"reason": "new_disk"}},
         {"grant": 1000.0},
         {"group": {"name": "other"}},
         {"group": {"name": "team", "leaving": True}},
@@ -423,6 +424,17 @@ def test_the_list_of_the_owner(owner):
     assert code == 0 and [one["machine"] for one in report["members"]] == ["dev"]
     assert compute_group.table(report) == "dev (current): In the group team."
     assert owner.run("group", "other")[0]["members"] == []
+
+
+def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
+    owner.run("group", "dev", "--join", "team")
+    row = owner.m.record(HANDLE)
+    row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
+    owner.m._store(HANDLE, row)
+    report = owner.run("group")[0]
+    assert report["members"][0]["state"] == "not ready"
+    text = compute_group.table(report)
+    assert "In the group team. NEW DISK: everything that was on it is gone" in text and "tries it again" not in text
 
 
 def test_a_guest_reads_the_list_from_a_private_file_of_its_container(monkeypatch):

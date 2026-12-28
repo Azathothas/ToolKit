@@ -49,6 +49,7 @@ WAYS = {
 PC_STREAMS = 2  # More would take the line of this PC from the sessions beside the copy.
 _pc_turn = threading.BoundedSemaphore(PC_STREAMS)
 UNREACHED = 69
+NEW_DISK = 79  # As for every compute command.
 
 
 @dataclass
@@ -477,9 +478,20 @@ def routes(manager):
         def argv(end):
             if end.kind == "local":
                 return [sys.executable, "-I", "-m", "dot_bridge.copy_peer"]
+            if end.kind == "lease":
+                same_disk(manager, end.host)
             return [*reach(end, forward), end.host, launch]
 
         yield argv, forward
+
+
+def same_disk(manager, host):
+    """Before each start and before each reconnection: on an empty disk nothing is there that a copy could go on with."""
+    try:
+        row = manager.record(compute_session.resolve_handle(manager, host))
+    except BridgeError:
+        return  # The login says what is wrong with the name.
+    compute_session.require_same_disk((row or {}).get("compute") or {})
 
 
 def outside(end):
@@ -541,7 +553,6 @@ def one(ends, argv, forward, streams, show=show_progress, say=None, stop=None, v
 
 
 def attempts(way, ends, argv, forward, streams, show, say, stop):
-    commands = [argv(end) for end in ends]
     if way != RELAY:
         streams = streams or 1
     if way == PC and streams > PC_STREAMS:
@@ -552,6 +563,7 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)
         opening = {RELAY: over_relay, PC: over_pc, RENDEZVOUS: lambda: pairing(streams), None: contextlib.nullcontext}
+        commands = [argv(end) for end in ends]
         try:
             with opening[way]() as grant:
                 result = transfer(ends, commands, forward, grant, streams, show, stop=stop)
@@ -681,7 +693,8 @@ def several(args, pairs, argv, forward):
             )
             result = {**found, "exit_code": 0} if found else {"exit_code": code, "reason": "connection_lost"}
         except (BridgeError, ValueError, OSError, RuntimeError) as exc:
-            result = {"exit_code": 1, "reason": rdvlib.redact(str(exc))}
+            new = isinstance(exc, compute_session.NewDisk)
+            result = {"exit_code": NEW_DISK if new else 1, "reason": rdvlib.redact(str(exc))}
         with lock:
             state[name] = {"destination": name, **result}
             left = sum("exit_code" not in s for s in state.values())
@@ -716,7 +729,8 @@ def several(args, pairs, argv, forward):
         tell(
             f"{len(results) - len(failed)} of {len(results)} are complete. For the rest: {command_text(words, powershell=powershell)}"
         )
-    code = 0 if not failed else 75 if all(r["exit_code"] == 75 for r in failed) else 1
+    codes = {r["exit_code"] for r in failed}
+    code = 0 if not failed else codes.pop() if len(codes) == 1 else 1
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
 
 
@@ -757,6 +771,8 @@ def command(manager, args):
             return (result if args.as_json else None), code
     except KeyboardInterrupt:
         return None, 130
+    except compute_session.NewDisk as exc:
+        return {"reason": compute_session.NEW_DISK, "detail": str(exc)}, 1
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"compute copy: {rdvlib.redact(str(exc))}", file=sys.stderr)
         return None, 1

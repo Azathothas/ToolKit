@@ -82,6 +82,8 @@ def views(member):
 
 def line(view):
     """`shared with bob until 2026-12-26T16:00:00Z, 2 sessions now, last login 5m ago`."""
+    if view["state"] == "new disk":
+        return f"The share with {view['to']} does not work any more. {view['detail']}"
     if view["state"] == "ending":
         return f"The share with {view['to']} is over. The machine has not confirmed that yet."
     if view["state"] == "not ready":
@@ -467,12 +469,19 @@ def tell_before_end(manager, lease, say):
 
 
 def listing(home, rows):
-    found = [
-        {"machine": (row["compute"].get("alias") or handle), "handle": handle, **view}
-        for handle, row in rows.items()
-        if isinstance(row.get("compute"), dict) and row.get("state") == "running"
-        for view in views(row["compute"])
-    ]
+    from .compute_session import NewDisk, require_same_disk
+
+    found = []
+    for handle, row in rows.items():
+        if not isinstance(row.get("compute"), dict) or row.get("state") != "running":
+            continue
+        gone = {}
+        try:
+            require_same_disk(row["compute"])
+        except NewDisk as exc:  # The door was on the disk, so nobody comes in any more.
+            gone = {"state": "new disk", "sessions": 0, "detail": str(exc)}
+        machine = {"machine": row["compute"].get("alias") or handle, "handle": handle}
+        found += [{**machine, **view, **gone} for view in views(row["compute"])]
     return {"schema": "compute-share/1", "profile": str(home), "shares": found}
 
 

@@ -366,6 +366,16 @@ def tend(manager, worker, row):
             attempt(look, manager, worker)
 
 
+def new_disk(member):
+    """Its key and its door were on the disk. `members` leaves it out, and here the owner sees why."""
+    from .compute_session import NewDisk, require_same_disk
+
+    try:
+        require_same_disk(member)
+    except NewDisk as exc:
+        return str(exc)
+
+
 # --- the owner's commands ------------------------------------------------------------------------------------
 
 
@@ -375,7 +385,7 @@ def view(member):
     if not note:
         return None
     waiting = "leaving" if note.get("leaving") else "joining" if not note.get("client") else None
-    why = note.get("failed") or note.get("why")
+    why = note.get("failed") or note.get("why") or new_disk(member)
     return {
         "name": note["name"],
         "state": waiting or ("not ready" if why else "ready"),
@@ -389,7 +399,9 @@ def line(found):
     """`In the group team with box2 and box3.`"""
     text = {"leaving": "It leaves the group ", "joining": "It joins the group "}.get(found["state"], "In the group ")
     text += found["name"] + (f" with {', '.join(found['with'])}" if found["with"] else "")
-    if found["detail"]:
+    if (found["detail"] or "").startswith("NEW DISK"):
+        text += f". {found['detail'].rstrip('.')}"
+    elif found["detail"]:
         text += f". Not ready: {found['detail'].rstrip('.')}. The lease timer tries it again"
     return text + "."
 

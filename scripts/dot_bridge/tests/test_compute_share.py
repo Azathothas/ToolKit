@@ -573,6 +573,17 @@ def test_the_listing_for_a_person(owner, monkeypatch, capsys):
     assert "dev: Shared with bob until" in capsys.readouterr().out
 
 
+def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
+    owner.run("dev", "--to", "bob")
+    row = owner.m.record(HANDLE)
+    row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
+    owner.m._store(HANDLE, row)
+    report = owner.run()[0]
+    assert [one["state"] for one in report["shares"]] == ["new disk"]
+    said = compute_share.table(report)
+    assert "bob does not work any more. NEW DISK: everything that was on it is gone" in said
+
+
 def test_the_list_asks_the_machine_who_is_there_now(owner):
     """The lease timer asks each four minutes. A login of now would not be in the list until then."""
     owner.run("dev", "--to", "bob")

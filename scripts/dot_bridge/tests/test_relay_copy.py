@@ -441,6 +441,30 @@ def test_a_name_is_a_lease_or_one_of_the_ssh_configuration():
         assert (found.kind, found.host) == (kind, host), value
 
 
+def test_a_copy_does_not_go_on_with_an_empty_disk(tmp_path, monkeypatch, capsys):
+    """The machine is found with a new disk after the first break. Nothing is started there a second time."""
+    from dot_bridge import cli
+
+    handle, tries = "env-" + "a" * 32, []
+    row = {"compute": {"alias": "dev"}}
+    manager = SimpleNamespace(records=lambda: {handle: row}, record=lambda worker: row, home=tmp_path)
+    monkeypatch.setattr(copy.compute_session, "ssh_config", lambda home: "")
+    monkeypatch.setattr(copy, "time", SimpleNamespace(sleep=lambda seconds: None, monotonic=time.monotonic))
+
+    def transfer(*words, **options):
+        tries.append(1)
+        row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
+        raise copy.TransferError("cut", [0, 75], moved=True)
+
+    monkeypatch.setattr(copy, "transfer", transfer)
+    words = ["compute", "copy", "./file", "dev:/data"]
+    report, code = copy.command(manager, _build_parser().parse_args(words))
+    assert code and report["reason"] == "new_disk" and report["detail"].startswith("NEW DISK") and len(tries) == 1
+    report, code = copy.command(manager, _build_parser().parse_args([*words, "--to", "dev.dbr:/other", "--json"]))
+    assert code == cli.NEW_DISK_EXIT == copy.NEW_DISK and len(tries) == 1
+    assert all("NEW DISK" in one["reason"] for one in report["receivers"])
+
+
 @pytest.fixture
 def two_hosts(ssh_config, monkeypatch, tmp_path):  # noqa: F811
     """`compute copy` with the user's configuration of ssh: both names lead to the same local server."""
