@@ -804,3 +804,8 @@ def test_audited_worker_and_pool_paragraph_lengths():
     ):
         paragraph = next(p for p in text.split("\n\n") if p.startswith(start))
         assert len(re.split(r"(?<=[.!?])\s+", paragraph.strip())) <= 6, start
+
+
+def test_quiet_window_guide_has_a_clean_paragraph_break():
+    paragraph = reference.COMPUTE.split("Before a timed measurement,")[1].split("\n\n")[0]
+    assert paragraph == paragraph.rstrip()
