@@ -654,12 +654,15 @@ class SlidingWindowLimiter:
         self.limit = max(1, limit)
         self.window_seconds = window_seconds
         self._lock = threading.Lock()
-        self._hits: dict[str, collections.deque[float]] = {}
+        self._hits: collections.OrderedDict[str, collections.deque[float]] = collections.OrderedDict()
 
     def allow(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
-        ts = time.monotonic() if now is None else now
-        cutoff = ts - self.window_seconds
         with self._lock:
+            ts = time.monotonic() if now is None else now
+            cutoff = ts - self.window_seconds
+            # Keys are ordered by their last accepted hit. Expired clients need never return.
+            while self._hits and next(iter(self._hits.values()))[-1] <= cutoff:
+                self._hits.popitem(last=False)
             bucket = self._hits.setdefault(key, collections.deque())
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
@@ -667,6 +670,7 @@ class SlidingWindowLimiter:
                 retry_after = max(1, int(self.window_seconds - (ts - bucket[0])) + 1)
                 return False, retry_after
             bucket.append(ts)
+            self._hits.move_to_end(key)
             return True, 0
 
 
