@@ -125,11 +125,11 @@ def one_pass(name: str, selected: list[str], out: Path, work: Path, limit: float
     return result
 
 
-def run(shard: int, of: int, out: Path) -> int:
+def run(shard: int, of: int, out: Path, work: Path | None = None) -> int:
     started = time.monotonic()
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    work = Path(PACKAGE.anchor if WINDOWS else "/tmp") / "dbt" / str(shard)
+    work = (work or Path(PACKAGE.anchor if WINDOWS else "/tmp") / "dbt").resolve() / str(shard)
     files = split(test_files(), seconds(), of)[shard - 1]
     first = one_pass("first", files, out, work, BUDGET_S)
     alone = None
@@ -205,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--shard", type=int, required=True)
         sub.add_argument("--of", type=int, required=True)
     commands.choices["run"].add_argument("--out", type=Path, required=True)
+    commands.choices["run"].add_argument("--work", type=Path, help="Short folder for the homes of the tests")
     sub = commands.add_parser("report")
     sub.add_argument("folder", type=Path)
     sub.add_argument("expected", nargs="+", metavar="SYSTEM:SHARDS")
@@ -216,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         print("\n".join(split(test_files(), seconds(), args.of)[args.shard - 1]))
         return 0
-    return run(args.shard, args.of, args.out)
+    return run(args.shard, args.of, args.out, args.work)
 
 
 if __name__ == "__main__":
