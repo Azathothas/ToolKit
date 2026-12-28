@@ -209,3 +209,27 @@ def test_next_message_with_damaged_marker(gateway, damage):
     assert streamed_text(reply, PATH) == "next"
     assert h.asb.interrupts == [turn]
     assert not marker.exists()
+
+
+def test_accept_loop_never_enumerates_detached_records(tmp_path, monkeypatch):
+    import threading
+    from pathlib import Path
+
+    server = Mock(closing=threading.Event(), drain_requested=None, _next_sweep=0, _reaper=None)
+    server.state.mcp_lock = threading.Lock()
+    server.state.mcp_ending = set()
+    server.state.mcp_idle = {}
+    server.state.reader_profiles = {tmp_path: None}
+    monkeypatch.setattr("dot_bridge.gateway_restart.check_control", lambda server: None)
+    caller = threading.current_thread()
+    glob = Path.glob
+
+    def check(path, *args, **kwargs):
+        if path.name == "detached":
+            assert threading.current_thread() is not caller
+        return glob(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", check)
+    http_server.GatewayServer.service_actions(server)
+    server._reaper.join(2)
+    server.state.expire_sessions.assert_called_once()

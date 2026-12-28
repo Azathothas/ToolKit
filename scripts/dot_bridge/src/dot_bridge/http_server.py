@@ -1392,11 +1392,9 @@ class GatewayServer(BridgeHTTPServer):
                 due = self.state.mcp_ending or any(
                     now - since >= _MCP_SESSION_IDLE_S for since in self.state.mcp_idle.values()
                 )
-            if due or any(
-                next((home / ".dot_bridge" / "replay" / "detached").glob("*"), None)
-                for home in self.state.reader_profiles
-            ):
-                # Pool shutdown may involve remote work. Keep the accept loop available.
+            if due or self.state.reader_profiles:
+                # Even the first glob result can require reading the whole directory.
+                # Keep that and any remote cleanup off the accept loop.
                 self._reaper = threading.Thread(target=self.state.expire_sessions, daemon=True)
                 self._reaper.start()
 
