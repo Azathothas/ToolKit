@@ -277,6 +277,7 @@
       "probe_skipped": "Specify the Chat configuration folder with --claude-desktop-dir."
     }
   },
+  "client_entries": {},
   "mcp_config": {
     "config_path": "profile/config.toml",
     "exists": false,
