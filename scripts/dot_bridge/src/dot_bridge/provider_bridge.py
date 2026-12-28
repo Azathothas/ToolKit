@@ -1785,6 +1785,20 @@ def worker_timeout_message(seconds: float) -> str:
     )
 
 
+def _handed_over(bind, seconds, *, paused=False):
+    """A gateway that ends hands its conversations over within a moment. Wait for that. It keeps the worker."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            return bind()
+        except BridgeError as exc:
+            # None: another failure. False: another process has the worker, and a turn of it is open.
+            idle = getattr(exc, "idle", None)
+            if idle is None or not (idle or paused) or time.monotonic() >= end:
+                raise
+        time.sleep(0.1)
+
+
 def _stop_reader(handle):
     """Stop only this generation. Never wait on an unbounded interrupt RPC."""
     from .upstream import request_deadline
@@ -3754,8 +3768,9 @@ class WorkerBridge:
                     response_id=receipt.response_id,
                 )
             if live is None:
-                try:
-                    session = st.pool.acquire(
+
+                def take_over():
+                    return st.pool.acquire(
                         binding.worker_key or binding.key,
                         model=req.model,
                         effort=req.effort,
@@ -3766,6 +3781,10 @@ class WorkerBridge:
                         environment=environment,
                         binding=paused,
                     )
+
+                try:
+                    # The result can be here before the gateway that sent the call has let go of its worker.
+                    session = _handed_over(take_over, HAND_OVER_WAIT_S, paused=True)
                 except BridgeError as exc:
                     if exc.code == "worker_lost":
                         raise TurnLost() from exc
@@ -3999,15 +4018,7 @@ class WorkerBridge:
                 raise _rebuild_limit(lost)
 
         def acquire():
-            # A gateway that ends hands its conversations over within a moment. That keeps the worker.
-            end = time.monotonic() + (0 if rebuild else HAND_OVER_WAIT_S)
-            while True:
-                try:
-                    return bind()
-                except BridgeError as exc:
-                    if not getattr(exc, "idle", False) or time.monotonic() >= end:
-                        raise
-                time.sleep(0.1)
+            return _handed_over(bind, 0 if rebuild else HAND_OVER_WAIT_S)
 
         def bind():
             return st.pool.acquire(

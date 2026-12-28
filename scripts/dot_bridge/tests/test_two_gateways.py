@@ -31,7 +31,7 @@ DEADLINE = 4  # seconds that an open tool call may wait for its result
 class Gateways:
     """`dot_bridge serve` on one home and port, started as an operator starts it."""
 
-    def __init__(self, root, monkeypatch, wait="1"):
+    def __init__(self, root, monkeypatch, wait="1", deadline=DEADLINE):
         self.root, self.home, self.port = root, root / "home", free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.remote, port = host()
@@ -58,7 +58,7 @@ class Gateways:
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(start), os.environ["PYTHONPATH"]]))
         monkeypatch.setenv("CG_PROFILES_CONFIG", str(profiles))
         monkeypatch.setenv("TWO_GATEWAYS_WAIT", wait)
-        monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(DEADLINE))
+        monkeypatch.setenv("TWO_GATEWAYS_DEADLINE", str(deadline))
         self.proc = None
         self.start()
 
@@ -294,7 +294,7 @@ def test_twelve_clients_keep_their_order_over_a_restart(two, killed, wait):
 @pytest.mark.parametrize("way", ["graceful", "graceful, short drain", "stop and start"])
 def test_waiting_conversations_survive_a_restart(two, way, opens):
     """The account of all conversations is at its limit, and the other one is closed until later."""
-    gateways = two()
+    gateways = two(deadline=900)
     gateways.shares.set("account", "b", 0, None)
     clients, answers, failed = [client(gateways, n).say() for n in range(1, 7)], {}, []
     for one in clients:
@@ -303,7 +303,11 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
     for one in clients[3:]:  # These three have their answer and a new message. The others send a tool result.
         assert not one.take(one.send(30))
         one.say()
-    first = len(gateways.remote.asb.forks)
+
+    def workers():  # Without that of the small test turn.
+        return {turn["thread"] for name in "ab" for turn in gateways.turns(name)}
+
+    first = workers()
     gateways.limit("a")
     gateways.shares.set("account", "b", 0, time.time() + 500)
 
@@ -337,9 +341,9 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
     assert not failed
     assert set(answers.values()) == {"finished after 1"}
     assert all(max(one.ran.count(step) for step in one.ran) == 1 for one in clients)
-    repeats = {one.number: len(one.failures) for one in clients}
+    repeats = {one.number: one.failures for one in clients}
     assert (not any(repeats.values())) == (way == "graceful"), repeats
-    made = len(gateways.remote.asb.forks) - first
+    made = len(workers() - first)
     # The first workers go on where they were. At another account each conversation needs a new one.
     assert made == (0 if opens == "first account" else 6), made
     assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
