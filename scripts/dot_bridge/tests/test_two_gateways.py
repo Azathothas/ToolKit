@@ -23,7 +23,7 @@ from test_pool_recovery import Client, same_window
 
 from dot_bridge import dot_limits
 from dot_bridge.gateway_restart import request_restart
-from dot_bridge.gateway_share import Shares
+from dot_bridge.gateway_share import CODEX, Shares
 
 DEADLINE = 4  # seconds that an open tool call may wait for its result
 
@@ -66,7 +66,7 @@ class Gateways:
         marker = self.home / f".dot_bridge/restart-{self.port}.json"
         marker.unlink(missing_ok=True)
         words = f"serve --port {self.port} --token {TOKEN} --dot-pool fixture --pool-slots 20 --worker-max 24"
-        words += " --limit-wait 600"
+        words += " --limit-wait 600 --allow-codex-credits --codex-model gpt-6.3-astra"
         command = [sys.executable, "-m", "dot_bridge", "--codex-home", str(self.home), *words.split()]
         with open(self.root / "gateway.log", "ab") as log:
             self.proc = subprocess.Popen(command, stdout=log, stderr=log)
@@ -347,6 +347,42 @@ def test_waiting_conversations_survive_a_restart(two, way, opens):
     # The first workers go on where they were. At another account each conversation needs a new one.
     assert made == (0 if opens == "first account" else 6), made
     assert len(gateways.turns("b")) >= (0 if opens == "first account" else 6)
+
+
+@pytest.mark.parametrize("at", ["a tool call", "an answer", "a running turn"])
+@pytest.mark.parametrize("way", ["graceful", "stop and start"])
+def test_a_conversation_on_codex_credits_survives_a_restart(two, way, at):
+    gateways = two(deadline=900)
+    gateways.shares.set(*CODEX, 1, None)
+    one = client(gateways, 1)
+    one.body["model"] = "gpt-6.3-astra"
+    one.say()
+    answers = []
+    if at == "a running turn":
+        gateways.service.silent = True
+        threading.Thread(target=lambda: answers.append(one.work(90)), daemon=True).start()
+        until(lambda: gateways.service.running(), 30)
+    else:
+        assert one.take(one.send(30))
+        if at == "an answer":
+            assert not one.take(one.send(30))
+            one.say()
+    if way == "graceful":
+        gateways.restart()
+    else:
+        gateways.stop()
+        gateways.start()
+    if at == "a running turn":
+        gateways.service.wake(old=True)
+        until(lambda: answers, 60)
+    else:
+        answers.append(one.work(60))
+    assert answers == ["finished after 1"], one.failures
+    assert max(one.ran.count(step) for step in one.ran) == 1
+    assert all("prewarm" in row for row in gateways.remote.asb.forks)
+    # Nobody else gets the one place in between, and the restart loses none.
+    with gateways.shares.transaction() as db:
+        assert db.execute("SELECT count(*) FROM visits WHERE kind='codex'").fetchone() == (1,)
 
 
 def test_a_request_that_does_not_wait_overtakes_nobody(two):
