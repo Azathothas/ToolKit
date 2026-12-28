@@ -6966,9 +6966,20 @@ until all three meet the threshold on one release.
 
 ### Verification, 2026-12-28
 
-The table stops at 0.1.6. Later scores on record: Codex CLI 9.9/10 on 0.1.13, a CLI audit of 7.8/10 on
-0.1.10, and a blind trial of 7.7/10 on 0.1.18. No round of 0.2.0 is recorded. The tool names in the
-premise are those before 0.2.0 (`agent_*` is now `worker_*`).
+The table in the premise stops at 0.1.6. The later reports, read on this date:
+
+| Release | Codex score | Opus score | Operator score |
+| --- | --- | --- | --- |
+| 0.1.7 | 6.0 | 8.0 | 6 |
+| 0.1.8 | 6.0 | 8.7 | 6 |
+| 0.1.9 | 8.6 | 8.4 | 8 |
+| 0.1.10 | 9.8 | none found | 7 |
+| 0.1.11 | 9.7 | 8.6 | 7 |
+| 0.1.12 | 9.6 | 8.6 | none found |
+| 0.1.13 | 9.9 | none found | none found |
+
+A CLI audit scored 0.1.10 at 7.8/10 and a blind trial scored 0.1.18 at 7.7/10. No round of 0.2.0 is
+recorded. The tool names in the premise are those before 0.2.0 (`agent_*` is now `worker_*`).
 
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
