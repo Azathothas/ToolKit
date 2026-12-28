@@ -1920,6 +1920,7 @@ When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-po
 For a standalone listener use `dot_bridge serve --pool-profiles p1,p2 --share-history --pool-slots 4 --token-file TOKEN_FILE`.
 Give `--pool-profiles` at least two distinct profile names. Use it with `--share-history` and one unbound bearer.
 The pool lists models from its members even when the gateway home has no sign-in.
+
 For new conversations the listener prefers the eligible member with room whose estimated window ends first.
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
@@ -2483,6 +2484,7 @@ Create nightly.sh on the PC first. In PowerShell, use
 
 Run `dot_bridge machine status` to list workers and jobs in this profile. Copy selectors from the WORK column.
 Use `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m` to wait for the first selected item to end.
+
 Give a positive whole number of up to seven digits. Use seconds or add `s`, `m`, `h` or `d`.
 The default timeout is 24 hours. Standard error reports when a machine goes away or returns.
 
@@ -2498,7 +2500,9 @@ From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` wa
 
 Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel, or eight with `--add-configuration`. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
-Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
+Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. 
+
+Job lists, worker polls and program repair also skip the quiet machine. A machine call can report `lease_quiet`. Retry after the quiet deadline. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
 Several leases go in one command: `dot_bridge compute quiet dev test --until 2027-01-01T12:00Z` and `dot_bridge compute extend dev test --to-most`. Each gives one table with the old and the new end. `--to-most` renews now up to the most that the service grants, seen as 6 hours. If the end does not move, the reason is `lease_at_most` with exit 0, or `lease_not_extended` with exit 1. A renewal on request also works in quiet time. It asks only the service, so nothing runs on the machine and nobody logs in.
 

@@ -374,7 +374,7 @@ def cli_text(spec, owner=None):
         if key == "machine run":
             out.append(
                 "Use up to 64 ASCII characters for a machine or worker name. "
-                "Start with a letter or digit. Later characters may also include periods, underscores and hyphens. "
+                "Start with a letter or digit. Later characters may also include periods, underscores and hyphens.\n\n"
                 "Save a nonempty UTF-8 prompt file on this computer. "
                 "Use an absolute remote path or a path starting with `~/` for `--dir`. "
                 "Omit `--model` to use the selected worker model. "
@@ -474,7 +474,7 @@ def cli_text(spec, owner=None):
         if key == "mcp":
             out.append(
                 "Run `dot_bridge mcp --profiles a,b,c` or register it with `dot_bridge install-mcp --profiles a,b,c`. "
-                "Use configured names separated by commas. Here each name must resolve to a distinct home. Omit `auto` from this list. A worker keeps its account for life. "
+                "Use configured names separated by commas. Here each name must resolve to a distinct home. Omit `auto` from this list.\n\nA worker keeps its account for life. "
                 "Choose a profile at spawn or use the default `auto`. The receipt gives the profile and reason."
                 "\n\n"
                 "Automatic selection uses local limit and load observations. A keyed spawn saves its chosen home before submission. "

@@ -788,3 +788,19 @@ def test_release_notes_explain_unchanged_grants():
     text = (docs.BRIDGE / "NOTES-new.md").read_text()
     for term in ("--to-most", "lease_at_most", "lease_not_extended"):
         assert term in text
+
+
+def test_audited_worker_and_pool_paragraph_lengths():
+    from types import SimpleNamespace
+
+    cli_text = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
+    for text, start in (
+        (cli_text, "Use up to 64 ASCII"),
+        (cli_text, "Run `dot_bridge mcp --profiles a,b,c`"),
+        (reference.CLIENTS, "For a standalone listener"),
+        (reference.COMPUTE, "The command chooses free names"),
+        (reference.COMPUTE, "Run `dot_bridge machine status` to list"),
+        (reference.COMPUTE, "Before a timed measurement"),
+    ):
+        paragraph = next(p for p in text.split("\n\n") if p.startswith(start))
+        assert len(re.split(r"(?<=[.!?])\s+", paragraph.strip())) <= 6, start
