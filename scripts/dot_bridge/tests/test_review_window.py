@@ -35,3 +35,22 @@ def test_move_refuses_an_indivisible_history(h, kind):
             break
     assert len(h.where()) == 1, [(len(row["text"]), "older attachment" in row["text"]) for row in h.asb.added]
     assert "does not fit" in client.message, client.failures
+
+
+def test_used_thread_needs_a_readable_frontier(h):
+    client = Client(h).say()
+    assert client.work() == "finished after 1"
+    h.restart()
+    h.asb.list_turns = lambda *args, **kwargs: {"data": {}}
+    client.say().post()
+    assert len(h.asb.added) == 1
+
+
+def test_later_page_must_not_omit_the_list():
+    from types import SimpleNamespace
+    from dot_bridge import replay
+    from dot_bridge.errors import BridgeError
+
+    client = SimpleNamespace(list_turns=lambda *args, **kwargs: {"data": {}})
+    with pytest.raises(BridgeError):
+        replay._page(client, "thread", 100, "second")

@@ -151,7 +151,7 @@ def _frontier_error(delay=2):
     return exc
 
 
-def _page(asb, thread, limit, cursor=None):
+def _page(asb, thread, limit, cursor=None, *, new_thread=False):
     from .asb import ADMISSION_OUTCOMES, _scope_id
 
     page = asb.list_turns(thread, limit=limit, sort_direction="desc", **({"cursor": cursor} if cursor else {}))
@@ -160,7 +160,7 @@ def _page(asb, thread, limit, cursor=None):
         raise invalid
     data = page.get("data")
     rows = data.get("values") if isinstance(data, dict) else page.get("turns")
-    if data == {}:
+    if new_thread and not cursor and page == {"data": {}}:
         rows = []  # The service leaves an empty list out. A new thread has this page.
     if not isinstance(rows, list):
         raise invalid
@@ -189,12 +189,12 @@ def _page(asb, thread, limit, cursor=None):
     return rows, next_page
 
 
-def recent_turns(session):
+def recent_turns(session, *, new_thread=False):
     """Capture the pre-dispatch frontier. An incomplete page cannot prove an empty history."""
     from .upstream import request_deadline
 
     with request_deadline(time.monotonic() + 5):
-        rows, more = _page(session.pool.asb, session.thread_id, 2)
+        rows, more = _page(session.pool.asb, session.thread_id, 2, new_thread=new_thread)
     # An explicit refusal has no turn. A follow-up on the same worker must skip it.
     turns = [row for row in rows if row.get("id")]
     if (more and (len(rows) < 2 or not turns)) or len({r["id"] for r in turns}) != len(turns):

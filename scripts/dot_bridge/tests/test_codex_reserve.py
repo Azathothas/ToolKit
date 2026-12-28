@@ -96,7 +96,7 @@ def test_other_pages_without_a_list_prove_nothing(page):
     with pytest.raises(BridgeError):
         replay.recent_turns(session)
     client.list_turns = lambda *args, **kwargs: {"data": {}}
-    assert replay.recent_turns(session) == []
+    assert replay.recent_turns(session, new_thread=True) == []
 
 
 def test_three_conversations_at_a_time_over_all_accounts(reserve):

@@ -261,6 +261,8 @@ class FakeAsb:
         self.turn_seq += 1
         turn = f"turn-{self.turn_seq}"
         self.added.append({"thread": tid, "text": text, "turn": turn, **kw})
+        if self.meta.get(tid, {}).get("originator") == "Codex Desktop":
+            self.listed_turns.setdefault(tid, []).insert(0, {"id": turn})
         for ev in self.script(tid, turn, text):
             self.feed(tid).put(ev)
         return {"turn": {"id": turn}, "admissionOutcome": asb_mod.ADMISSION_STARTED}

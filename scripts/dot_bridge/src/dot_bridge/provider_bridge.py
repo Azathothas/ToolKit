@@ -4109,7 +4109,9 @@ class WorkerBridge:
         checkpoint = req.receipt
         if checkpoint:
             try:
-                previous = replay.recent_turns(session)
+                previous = replay.recent_turns(
+                    session, new_thread=session.origin == "prewarm" and binding.thread_tag != tag
+                )
             except BridgeError as exc:
                 if isinstance(exc, ThreadNotFoundError) and state == "matched":
                     raise TurnLost() from exc
