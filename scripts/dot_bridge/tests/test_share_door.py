@@ -297,6 +297,46 @@ def test_a_number_that_went_to_another_process_is_not_hit(monkeypatch, roots):
         other.wait()
 
 
+def test_a_job_that_exits_after_the_last_signal_is_not_reported(monkeypatch):
+    # One job cannot be killed. Its keeper can have a short-lived helper on any scan.
+    held = max(os.getpid(), os.getppid()) + 1
+    births = {held: "held"}
+    helpers = 0
+
+    def find():
+        nonlocal helpers
+        helpers += 1
+        helper = held + helpers
+        births[helper] = "helper"
+        return set(births)
+
+    def strike(pid, born, number):
+        if pid != held:
+            del births[pid]
+
+    monkeypatch.setattr(share_door, "birth", births.get)
+    monkeypatch.setattr(share_door, "descendants", set)
+    monkeypatch.setattr(share_door, "strike", strike)
+    monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
+    assert share_door.end(find) == (helpers, {held})
+
+
+def test_a_new_child_is_found_before_cleanup_reports_success(monkeypatch):
+    first = max(os.getpid(), os.getppid()) + 1
+    current = first
+
+    def leave_child(pid, born, number):
+        nonlocal current
+        assert pid == current
+        current += 1
+
+    monkeypatch.setattr(share_door, "birth", lambda pid: "running" if pid == current else None)
+    monkeypatch.setattr(share_door, "descendants", set)
+    monkeypatch.setattr(share_door, "strike", leave_child)
+    monkeypatch.setattr(share_door.time, "sleep", lambda seconds: None)
+    assert share_door.end(lambda: {current}) == (current - first, {current})
+
+
 def test_a_job_that_does_not_end_is_told_and_the_next_look_tries_again(tmp_path, monkeypatch):
     """As one of root on a machine whose sudo asks for a password. The door is shut all the same."""
     folder = tmp_path / A

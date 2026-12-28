@@ -203,7 +203,13 @@ def end(find, spared=set):
                 argv = ["sudo", "-n", sys.executable, "-IB", "-c", source(), "strike", *refused]
                 subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL)
         time.sleep(0.1)
-    return len(seen) - len(running), set(running)
+    # A process from the last scan can exit during the final signal or wait.
+    left = {pid for pid, born in running.items() if birth(pid) == born}
+    ended = len(seen) - len(left)
+    if running and not left:
+        # The last targets ended. One of them may have left a child during that wait.
+        left = {pid for pid in find() - mine - spared() if birth(pid)}
+    return ended, left
 
 
 def out_of_reach(pid):
