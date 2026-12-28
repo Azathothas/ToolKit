@@ -535,10 +535,10 @@ def prose(path):
 
 def test_each_gateway_action_has_words_in_the_generated_guides(spec):
     """An option table is no explanation. Text that stands only in a generated file is gone after the next --write."""
-    choices = next(row for row in spec.cli["gateway"].options if "start" in row[0] and "autostart" in row[0])[0]
-    actions = set(choices.strip("{}").split(",")) - {"share"}
+    (about,) = [row[1] for row in spec.cli["gateway"].options if row[0] == "action"]
+    actions = set(about.partition("choices ")[2].split(", ")) - {"share"}
+    assert {"start", "stop", "restart"} < actions
     actions |= {"restart --graceful", "share set", "share list", "share remove"}
-    assert len(actions) >= 11
     guides = [docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-operator" / "SKILL.md"]
     for guide in guides:
         text = prose(guide)

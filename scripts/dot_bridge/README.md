@@ -6816,6 +6816,7 @@ An MCP session belongs to the process that made it. The new process answers HTTP
 Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
 After the old process ends, take its unfinished workers with `worker_adopt`.
 A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
 
 ### Limit the conversations of one client
 
