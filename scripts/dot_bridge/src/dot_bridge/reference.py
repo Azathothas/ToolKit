@@ -2595,6 +2595,9 @@ while ($true) {
 
 ### A saved lease could not finish retirement
 
+With multiple leases, save each lease separately before running `compute down`.
+For retirement, `--include-credentials` requires `--save`.
+
 With `saved_source_changed`, files changed after the save. Retirement was cancelled. Repeat the save to capture those changes.
 With `saved_source_unverified`, the bridge could not confirm the saved files. Retirement was cancelled. Repeat the save.
 

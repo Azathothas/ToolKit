@@ -59,3 +59,8 @@ def test_copy_stream_defaults():
 
     assert f"up to {MOST} connections by default" in reference.COMPUTE
     assert f"caps an explicit request at {PC_STREAMS} streams" in reference.COMPUTE
+
+
+def test_retirement_guide_explains_save_scope():
+    assert "With multiple leases, save each lease separately" in reference.COMPUTE
+    assert "For retirement, `--include-credentials` requires `--save`." in reference.COMPUTE
