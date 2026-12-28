@@ -178,11 +178,17 @@ START = (
     + """
 from filelock import FileLock, Timeout
 from dot_bridge import cloud_worker_env as c
-go, configs, stores = Path(sys.argv[3]), json.loads(sys.stdin.readline()), []
+go, configs, stores, stage = Path(sys.argv[3]), json.loads(sys.stdin.readline()), [], sys.argv[4]
+def hold():
+    go.with_name("reached").touch()
+    time.sleep(600)
 c.SOURCE_DIR = Path("cloud_worker").resolve()
 def unary(method, request=None, **kw):
     name = method.split("/")[-1]
     if name == "CreateOnboardingDraft":
+        go.with_name("asked").touch()
+        if stage == "unanswered":
+            hold()
         return {"draftId": "draft1", "environmentId": "machine1"}
     return {"data": {"values": configs}} if name == "ListConfigs" else {"config": configs[0]}
 def wait(self, env, **kw):
@@ -196,7 +202,10 @@ def noted(self, worker, row):
             stores.append([(row or {}).get("state"), False])
     except Timeout:
         stores.append([(row or {}).get("state"), True])
-    return store(self, worker, row)
+    out = store(self, worker, row)
+    if stage == "before":
+        hold()
+    return out
 e.Environments._store, e.Environments._wait = noted, wait
 try:
     from dot_bridge import found_container
@@ -210,19 +219,27 @@ print(json.dumps([worker, stores]))"""
 
 
 @pytest.mark.parametrize("release", OLD)
-@pytest.mark.parametrize("killed", [False, True])
+@pytest.mark.parametrize("killed", ["no", "before", "unanswered", "made"])
 def test_a_start_that_is_still_under_way_is_never_taken(tmp_path, releases, release, killed):
+    """`killed`: the stage in which the old process ends. It has not asked for a machine yet, it has no answer, or it
+    has its machine. Each start is held in its stage, so a slow computer does not choose another one."""
     folder, home, go = releases(release), tmp_path / "home", tmp_path / "go"
     (tmp_path / "setup").mkdir()
     script, skill, _ = setup_of(tmp_path / "setup", TAG + release)
     offer = config("dot-bridge vm-pool 2", "two", install_script=script, start_skill=skill)
     asb = Listed(offer)
     manager = env_access.Environments(home, FakeBackend(), asb)
-    proc = process(folder, START, folder / "src", home, go)
+    proc = process(folder, START, folder / "src", home, go, killed)
     proc.stdin.write(json.dumps([offer]) + "\n")
     proc.stdin.flush()
-    looks, end = 0, time.monotonic() + 60
-    while looks < 25:
+    looks, end = 0, time.monotonic() + 120
+
+    def staged():
+        if killed in ("before", "unanswered"):
+            return (tmp_path / "reached").exists()
+        return any(row.get("environment_id") == "machine1" for row in manager.records().values())
+
+    while looks < 25 or not staged():
         assert time.monotonic() < end and proc.poll() is None, proc.stderr.read()[-2000:]
         for worker in manager.records():
             before = manager.records()[worker]
@@ -230,15 +247,23 @@ def test_a_start_that_is_still_under_way_is_never_taken(tmp_path, releases, rele
             assert before["state"] == "starting" and report["active"] == [worker] and not report["released"]
             assert manager.records()[worker]["state"] == "starting" and not asb.stopped
             looks += 1
-    if killed:
+    if killed != "no":
         # Nobody works on it any more. This release finishes it, as the old one would.
         proc.kill()
         proc.communicate()
+        assert (tmp_path / "asked").exists() == (killed != "before")
+        if killed == "unanswered":
+            # A machine can be there, and nobody knows it yet. The lease stays until that is known.
+            for _ in range(3):
+                report = manager.gc()
+                assert report["pending"] == [worker] and not report["released"] and not asb.stopped
+            assert manager.records()[worker]["create_intent"]
+            return
         while manager.records():
             assert time.monotonic() < end
             manager.gc()
             time.sleep(0.1)
-        assert asb.stopped == {"machine1"}
+        assert asb.stopped == ({"machine1"} if killed == "made" else set())
         return
     go.touch()
     worker, stores = answer(proc)
