@@ -383,7 +383,9 @@ def test_the_two_boot_lines_are_one():
 
     assert machine_crew.BOOT == machine_link.BOOT
     # The group writes these files, and a lead reads them.
-    assert compute_group.PLACE == "~/" + machine_agent.GROUP and group_door.TOP == Path.home() / machine_agent.GROUP
+    assert compute_group.PLACE == "~/" + machine_agent.GROUP
+    # group_door took the home of whoever imported it first, and that can be another test.
+    assert group_door.TOP.as_posix().endswith("/" + machine_agent.GROUP)
     source = Path(group_door.__file__).read_text(encoding="utf8")
     assert 'TOP / "pairs"' in source and '("authorized_keys", "known_hosts", "name")' in source
 
