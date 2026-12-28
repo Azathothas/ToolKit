@@ -7868,21 +7868,33 @@ The receipt lists what was left out. More than 10 entries for one reason are sum
 directory names each one. A partial save exits with 2 and keeps the lease running, including with `--yes`. Its `detail`
 says what is missing and gives the command that goes on. A failed save exits with 1.
 
-Tools and settings that came with the machine are not saved, and they do not make a save partial. They are files in the
-folders of the installation (`~/.local`, `~/.cargo`, `~/.config` and the like) that nobody changed since the lease
-began. A tool that you install or change there is saved or named. Sockets and the bridge's own state do not make a save
-partial either. Credential-like files do.
+Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
+`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
+because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
+and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
+If it is a `.log` file or belongs to a running job of the bridge, it does not make the save partial.
 
-Folders that a tool makes again from saved files are never saved, not even with changes that you made in them by hand:
-`node_modules`, `.venv` and `venv` with a `pyvenv.cfg`, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`,
-`.ruff_cache`, `.mypy_cache`, `~/.cache` and the caches of npm, Cargo and Go. The receipt names each with its size, and they do not
-make a save partial. Other files that Git ignores, and folders such as `build`, `dist`, `out` and `bin`, are saved like your own work.
+Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
+changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
+saved files. Those are never saved, not even with changes that you made in them by hand:
+`node_modules` beside a `package.json`, `.venv` and `venv` with a `pyvenv.cfg` beside a `pyproject.toml`, `uv.lock`, `Pipfile` or
+requirements file, `target` beside a `Cargo.toml`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`, `~/.cache` and the
+caches of npm, Cargo and Go. A Git repository inside them is saved if it has a commit, stash or file of its own.
+
+Hooks of a repository, and settings that can run a program or that Git does not need, are kept as files to read below
+`patches/REPOSITORY/.saved`. The restore does not put them into force.
+
+A save takes /workspace, the home directory and, after all that, your new files in `/tmp`, `/var/tmp` and `/dev/shm`. Files of
+the platform, links, sockets and empty lock files there are left out. It names what it finds elsewhere and does not take it:
+volumes and running containers, and new files in `/srv`, `/opt`, `/mnt`, `/media`, `/root`, `/usr/local`, `/var/www`, the usual
+database directories and directories of your own below `/`. Unless they are empty, they make the save partial. The receipt
+counts stopped containers. Changes in `/etc` and installed system packages are not looked at.
 
 Bridge limit (fixed): 256 MiB for one save and 128 MiB for one file. A second copy of the same content does not count.
-/workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, and in each of
+/workspace and Git repositories go first, then the home directory, then files that Git ignores, then tools, then temporary files, and in each of
 them the small files first. What a limit drops makes the save partial.
-Of a repository's own settings, the user, remotes and branches are saved. Remote addresses that contain a login and all
-other settings are only named.
+Of a repository's own settings, the user, remotes and branches are restored. Remote addresses that contain a login are only
+named.
 
 A completed save with routine exclusions reports
 `saved_with_exclusions`. Declared outputs normally travel through retirement. Use `dot_bridge compute save dev --include-outputs`
@@ -7890,7 +7902,7 @@ to put them in the offline save. Credential screening uses filename patterns. Fi
 secrets.
 
 Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
-to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
+to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 
 If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
