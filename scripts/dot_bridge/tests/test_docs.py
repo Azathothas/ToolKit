@@ -729,3 +729,7 @@ def test_combined_server_guide_explains_distinct_homes():
 
 def test_guide_explains_lost_parallel_tool_replies():
     assert "parallel tool replies" in reference.CLIENTS and "completed calls" in reference.CLIENTS
+
+
+def test_compute_guide_mentions_existing_portal_keeper():
+    assert "existing portal keeper" in reference.COMPUTE

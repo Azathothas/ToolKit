@@ -2409,6 +2409,8 @@ It never replaces or deletes a machine. `dot_bridge events` tells the wave as on
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
 renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
 
+Repeated portal checks reuse the existing portal keeper. They start one if it is missing.
+
 The port of a machine can be another one after a new disk. Keep no copy of it in your own programs, and use NAME.dbr.
 `compute proxy` reads the record at each connection, and a saved `ssh-config` file calls `compute proxy`. The door of a
 share for another PC has a port of its own, which stays the same after a restart.
