@@ -1303,13 +1303,13 @@ def test_a_rebuilt_worker_keeps_the_window_of_the_first(h):
     """Generation 1 had 828,400 tokens, and generation 2, after a cut, 258,400."""
     client = Client(h).say()
     assert client.work() == "finished after 1"
-    lost(h, client.say())
-    h.service.unlisted = False
-    assert client.work() == "finished after 1"
+    lost(h, client.say())  # The service does not list the turn, so only a new worker can go on.
+    assert client.work(20) == "finished after 1"
+    assert len(h.asb.forks) == 2
     lost(h, client.say())
     h.stop()  # A new process knows only the records on the disk.
     h.start()
-    assert client.work() == "finished after 1"
+    assert client.work(20) == "finished after 1"
     assert len(h.asb.forks) == 3
 
 
@@ -1332,7 +1332,7 @@ def test_a_large_history_moves_whole_or_not_at_all(h, size, fits):
     else:
         for _ in range(3):
             client.post()
-        assert (400, "invalid_request") in {f[:2] for f in client.failures}, client.failures
+        assert (400, "validation_error") in {f[:2] for f in client.failures}, client.failures
         assert "does not fit" in client.message and set(h.where()) == {first}
 
 
