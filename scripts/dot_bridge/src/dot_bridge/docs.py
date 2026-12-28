@@ -357,6 +357,13 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "machine run":
+            out.append(
+                "Save a nonempty UTF-8 prompt file on this computer. "
+                "Use an absolute remote path or a path starting with `~/` for `--dir`. "
+                "Omit `--model` to use the selected worker model. "
+                "Omit `--effort` to use the configured worker effort."
+            )
         if key == "update":
             out.append(
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
