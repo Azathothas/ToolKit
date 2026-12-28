@@ -357,6 +357,13 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "update":
+            out.append(
+                "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
+                "The updater checks saved MCP entries with custom names in known client files. "
+                "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
+                "Run `dot_bridge doctor` for the reason a saved entry cannot start."
+            )
         if key == "events":
             out.append(
                 "For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. "

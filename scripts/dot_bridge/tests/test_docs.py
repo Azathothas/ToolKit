@@ -593,3 +593,12 @@ def test_events_guide_explains_partial_duration():
     section = docs.cli_text(spec).split("### events\n")[1].split("### ")[0]
     assert "oldest retained event" in section
     assert "one to ten digits" in section
+
+
+def test_update_guide_covers_custom_entries():
+    from types import SimpleNamespace
+
+    text = docs.cli_text(SimpleNamespace(cli=doc_spec.commands()))
+    section = text.split("### update\n")[1].split("### ")[0]
+    assert "entries with custom names" in section
+    assert "update --dry-run" in (docs.BRIDGE / "NOTES-new.md").read_text()
