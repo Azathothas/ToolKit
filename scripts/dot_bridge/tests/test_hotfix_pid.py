@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -43,13 +44,13 @@ def start(home, script=b"exit 0\n", *, own_pid=False):
 def test_a_reused_pid_never_blocks_the_installer(tmp_path, command):
     state = tmp_path / ".local/state/dot-bridge-cloud-worker"
     state.mkdir(parents=True)
-    other = subprocess.Popen(command) if command else None
+    other = subprocess.Popen(command, start_new_session=True) if command else None
     (state / "bootstrap.pid").write_text(f"{other.pid if other else ''}\n")
     try:
         result = start(tmp_path)
     finally:
         if other:
-            other.kill()
+            os.killpg(other.pid, signal.SIGKILL)  # Also the sleep below the shell.
             other.wait()
     assert (result.returncode, result.stdout) == (0, "STATE=started\n"), result.stderr
     assert not (state / "bootstrap.pid").exists()
@@ -69,12 +70,12 @@ def test_a_live_installer_still_blocks_a_second_one(tmp_path):
     state = tmp_path / ".local/state/dot-bridge-cloud-worker"
     state.mkdir(parents=True)
     # The command line that 0.1.5 used for its detached installer.
-    running = subprocess.Popen(["sh", "-c", "sleep 60; :", "/tmp/dot-bridge-cw-install.sh"])
+    running = subprocess.Popen(["sh", "-c", "sleep 60; :", "/tmp/dot-bridge-cw-install.sh"], start_new_session=True)
     (state / "bootstrap.pid").write_text(f"{running.pid}\n")
     try:
         result = start(tmp_path)
     finally:
-        running.kill()
+        os.killpg(running.pid, signal.SIGKILL)
         running.wait()
     assert (result.returncode, result.stdout) == (1, "STATE=running\n")
 

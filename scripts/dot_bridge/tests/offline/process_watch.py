@@ -107,6 +107,8 @@ def start():
 
 def detach(pid, run):
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+    # The watcher of a run inside a test of another run must not carry the mark of that one: it ends by itself.
+    pipes["env"] = {key: value for key, value in os.environ.items() if key not in (MARK, TEST)}
     argv = [sys.executable, "-I", __file__, "watch", pid, run]
     if os.name != "nt":
         subprocess.Popen(argv, **pipes, start_new_session=True, cwd="/")
