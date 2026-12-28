@@ -117,17 +117,36 @@ def _being_replaced(path: Path) -> bool:
     that from a file that does not exist. One that a dead writer left is old."""
     if sys.platform != "win32":
         return False
+    import ctypes
+    from ctypes import wintypes
+
+    # Let the filesystem filter names instead of enumerating every sibling
+    # in Python for every absent receipt. The search respects volume casing.
     path = Path(path)
-    try:
-        with os.scandir(path.parent) as rows:
-            return any(
-                row.name.startswith(f".{path.name}.")
-                and row.name.endswith(".tmp")
-                and abs(time.time() - row.stat().st_mtime) < 2 * REPLACED_S
-                for row in rows
-            )
-    except OSError:
+    prefix = f".{path.name}."
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.FindFirstFileW.restype = wintypes.HANDLE
+    entry = wintypes.WIN32_FIND_DATAW()
+    pattern = str(path.parent / (prefix + "*.tmp"))
+    handle = kernel.FindFirstFileW(pattern, ctypes.byref(entry))
+    if handle == wintypes.HANDLE(-1).value:
         return False
+    try:
+        while True:
+            name = entry.cFileName
+            # mkstemp adds one undotted token. A writer of a longer
+            # filename with the same prefix must not delay this reader.
+            token = name[len(prefix) : -4]
+            if token and "." not in token and not entry.dwFileAttributes & 0x10:
+                try:
+                    if abs(time.time() - (path.parent / name).stat().st_mtime) < 2 * REPLACED_S:
+                        return True
+                except OSError:
+                    pass  # One writer finished. Another may still be replacing it.
+            if not kernel.FindNextFileW(wintypes.HANDLE(handle), ctypes.byref(entry)):
+                return False
+    finally:
+        kernel.FindClose(wintypes.HANDLE(handle))
 
 
 def read_shared(path: Path, encoding: str = "utf-8") -> str:

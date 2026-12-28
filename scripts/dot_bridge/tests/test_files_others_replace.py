@@ -238,3 +238,51 @@ def test_missing_file_is_opened_once(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         fileio.read_shared(path)
     assert attempts == [path]
+
+
+@pytest.mark.parametrize(
+    "names, expected",
+    [
+        ([], False),
+        ([".a.json.more.x1.tmp"], False),
+        ([".A.JSON.x1.tmp"], True),
+        ([".a.json.old.tmp", ".a.json.new.tmp"], True),
+    ],
+)
+def test_replacement_search_filters_on_disk(tmp_path, monkeypatch, names, expected):
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    path = tmp_path / "a.json"
+    for name in names:
+        (tmp_path / name).touch()
+        if "old" in name:
+            os.utime(tmp_path / name, (1, 1))
+
+    # Exercise the same native search on Windows. Elsewhere model its
+    # case-insensitive results and check that no full listing is requested.
+    searches = []
+    if sys.platform != "win32":
+        from ctypes import wintypes
+
+        rows = iter(names)
+
+        def advance(handle, data):
+            name = next(rows, None)
+            if not name:
+                return False
+            data._obj.cFileName = name
+            return True
+
+        def first(pattern, data):
+            searches.append(pattern)
+            return 42 if advance(None, data) else wintypes.HANDLE(-1).value
+
+        kernel = SimpleNamespace(FindFirstFileW=Mock(side_effect=first), FindNextFileW=advance, FindClose=Mock())
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False)
+        monkeypatch.setattr(fileio, "sys", SimpleNamespace(platform="win32"))
+    assert fileio._being_replaced(path) is expected
+    if sys.platform != "win32":
+        assert searches == [str(tmp_path / ".a.json.*.tmp")]
+        assert kernel.FindClose.call_count == bool(names)
