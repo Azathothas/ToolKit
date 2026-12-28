@@ -365,3 +365,29 @@ def test_repeat_pin_of_the_public_base_version_uses_the_build_aware_updater(upda
     monkeypatch.setattr(distribution, "build_commit", lambda: "a" * 40)
     monkeypatch.setattr(release_layout.subprocess, "call", lambda *_: pytest.fail("forwarded to the old updater"))
     release_layout.forward("dot_bridge")
+
+
+def test_recover_install_killed_after_first_marker(tmp_path):
+    import subprocess
+    import sys
+
+    versions = tmp_path / VERSIONS
+    versions.mkdir()
+    folder = versions / "dot-bridge-v2.0.0"
+    # Terminate after the first marker reaches disk, before the installer process starts.
+    script = """
+import os, sys
+from pathlib import Path
+from dot_bridge.updater import install_version
+touch = Path.touch
+def stop(path, *args, **kwargs):
+    touch(path, *args, **kwargs)
+    os._exit(91)
+Path.touch = stop
+install_version(Path(sys.argv[1]), [])
+"""
+    done = subprocess.run([sys.executable, "-c", script, str(folder)], timeout=30)
+    assert done.returncode == 91
+    updater.recover(versions)
+    assert not folder.exists()
+    assert selected(versions) is None
