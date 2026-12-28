@@ -1044,3 +1044,27 @@ def test_receiver_rechecks_published_files_before_confirming_a_tree(tmp_path):
         copy_files.receive([Source()], tmp_path, {"entries": rows}, events.append)
     assert (tmp_path / "output").read_bytes() == b"edit"
     assert not any(event.get("published") for event in events)
+
+
+@pytest.mark.parametrize("status", [75, 1])
+def test_peer_exits_after_ready_before_receiving_manifest(folders, status):
+    source, target = folders
+    ends = [copy.Endpoint("lease", str(source)), copy.Endpoint("local", str(target))]
+    sender = """
+import os, sys
+stream = sys.stdin.buffer
+stream.read(int(stream.readline()))
+stream.readline()
+os.close(0)
+print('{}', flush=True)
+"""
+    if status == 1:
+        sender += """print('{"error":"source read failed","exit":1}', flush=True)\n"""
+    sender += f"sys.exit({status})"
+    receiver = "import sys; sys.stdin.buffer.readline(); print('{}', flush=True); sys.stdin.buffer.readline()"
+    commands = [[sys.executable, "-c", program] for program in (sender, receiver)]
+    with pytest.raises(copy.TransferError) as caught:
+        copy.transfer(ends, commands, None, None, 1)
+    assert caught.value.retryable == (status == 75)
+    if status == 1:
+        assert "source read failed" in str(caught.value)

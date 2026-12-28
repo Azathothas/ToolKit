@@ -378,7 +378,18 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
             ready.append(word)
         seen["ready"] = True
         for i, proc in enumerate(processes):
-            send(proc, ready[1 - i])
+            try:
+                send(proc, ready[1 - i])
+            except BrokenPipeError:
+                # The peer may already have reported the reason on its output.
+                while (word := heard(proc, progress)) is not None:
+                    if "error" in word:
+                        raise TransferError(reason_of(word, ends[i]), [word["exit"]], worked=True) from None
+                raise TransferError(
+                    "The endpoint closed its control pipe before the copy started. Repeat the copy.",
+                    [proc.wait()],
+                    worked=True,
+                ) from None
         if way == PC:
             stack.enter_context(carried(ends, forward, ready, streams, secret, processes))
 
