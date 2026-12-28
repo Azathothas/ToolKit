@@ -127,7 +127,9 @@ class Sums:
 
     def put(self, index, offset, digest):
         with self.lock:
-            known = self.files.setdefault(index, bytearray(32 * -(-self.sizes[index] // PIECE)))
+            if index not in self.files:
+                self.files[index] = bytearray(32 * -(-self.sizes[index] // PIECE))
+            known = self.files[index]
             at = 32 * (offset // PIECE)
             known[at : at + 32] = digest
 

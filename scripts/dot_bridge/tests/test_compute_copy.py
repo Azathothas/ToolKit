@@ -1068,3 +1068,20 @@ print('{}', flush=True)
     assert caught.value.retryable == (status == 75)
     if status == 1:
         assert "source read failed" in str(caught.value)
+
+
+def test_large_file_digest_table_is_allocated_once(monkeypatch):
+    from dot_bridge import copy_files
+
+    allocated = []
+
+    def allocate(size):
+        allocated.append(size)
+        return bytearray(size)
+
+    monkeypatch.setattr(copy_files, "bytearray", allocate, raising=False)
+    size = 20 << 30
+    sums = copy_files.Sums([size])
+    for offset in (0, copy_files.PIECE, size - copy_files.PIECE):
+        sums.put(0, offset, bytes(32))
+    assert sum(allocated) <= 32 * (size // copy_files.PIECE)
