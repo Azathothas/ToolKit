@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from ports import free_port
 
 from dot_bridge import cli, compute_copy as copy, msys_paths
 from dot_bridge.cli import _build_parser
@@ -169,9 +170,7 @@ def ssh_config(tmp_path):
         pytest.skip("needs OpenSSH server")
     for key in ("host", "client"):
         subprocess.run(["ssh-keygen", "-qt", "ed25519", "-C", "", "-N", "", "-f", tmp_path / key], check=True)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = free_port()
     cfg = tmp_path / "sshd"
     cfg.write_text(
         f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {tmp_path}/host\nAuthorizedKeysFile {tmp_path}/client.pub\nStrictModes no\nPidFile none\nPasswordAuthentication no\n"
