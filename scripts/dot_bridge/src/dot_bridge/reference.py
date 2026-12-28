@@ -1937,7 +1937,9 @@ A named pool prefers the least busy eligible member, then the least recently use
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
 estimated limit. The default is eight slots per member and one second of queuing.
 
-MCP ownership stays separate. Environments, outstanding calls and scoped files stay pinned.
+MCP ownership stays separate. Environments, unanswered calls and scoped files stay pinned.
+A continuation can move when its member is blocked and another has room.
+Send the complete portable history, including the call and its result.
 
 The gateway skips members with a recorded worker block when work can move.
 A portable turn can move after a confirmed quota rejection or a proven empty model refusal before output.

@@ -560,3 +560,8 @@ def test_restart_guide_gives_drain_limits():
 
 def test_pool_slot_guide_gives_minimum():
     assert "`--pool-slots` accepts integers of 1 or more" in reference.CLIENTS
+
+
+def test_pool_guide_explains_returned_tool_results():
+    assert "the call and its result" in reference.CLIENTS
+    assert "the call and its result" in (docs.BRIDGE / "NOTES-new.md").read_text()

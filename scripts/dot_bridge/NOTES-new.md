@@ -63,6 +63,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ### Gateway and profiles
 
+- If a pool member hits its usage limit, another available member can continue from complete portable history containing the call and its result.
+
 - Run `dot_bridge gateway restart --graceful` to keep the listening socket during restart. Existing requests get four hours to finish by default.
 
 - Use one local MCP server for several homes with `dot_bridge install-mcp --profiles p1,p2`. Substitute configured profile names. A worker or lease keeps its owning profile.
