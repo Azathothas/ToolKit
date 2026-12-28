@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -63,8 +64,13 @@ def _provision_codex(target: Path, plan: _CodexPlan) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as stage:
         archive = Path(stage) / asset
-        with urllib.request.urlopen(spec["url"], timeout=120) as response, archive.open("wb") as output:
-            shutil.copyfileobj(response, output)
+        try:
+            with urllib.request.urlopen(spec["url"], timeout=120) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise ValidationError(
+                "Codex CLI download failed. Check the connection to the release site before retrying `dot_bridge post-install`."
+            ) from exc
         with archive.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != spec["sha256"]:
                 raise ValidationError("Codex download failed checksum verification.")
