@@ -458,3 +458,16 @@ def test_the_entry_of_a_deleted_profile_removes_itself(desk, monkeypatch):
 def test_no_test_can_register_the_timer_of_this_pc():
     with pytest.raises(RuntimeError, match="register no lease timer"):
         subprocess.run(["schtasks.exe", "/Create", "/TN", user_scheduler.user_id("x", user_scheduler.LEASES)])
+
+
+def test_disable_before_registration_takes_the_lock(desk, monkeypatch):
+    lock = compute_autostart.lock
+
+    def disable_first(home):
+        monkeypatch.setattr(compute_autostart, "lock", lock)
+        compute_autostart.disable(home)
+        return lock(home)
+
+    monkeypatch.setattr(compute_autostart, "lock", disable_first)
+    assert compute_autostart.register(desk.home, desk.say) == compute_autostart.OFF
+    assert not desk.entries
