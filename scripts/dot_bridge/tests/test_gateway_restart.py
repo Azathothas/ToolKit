@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -96,8 +97,6 @@ def test_handoff_preserves_slow_request(tmp_path, managed):
         if managed:
             (root / f"stop-{instance}").touch()
         elif os.name != "nt":
-            import signal
-
             proc.send_signal(signal.SIGINT)
         else:
             proc.terminate()
@@ -172,21 +171,42 @@ def served(tmp_path):
         yield port, lambda **options: request_restart(tmp_path, port, **options)
         assert httpx.get(url + "/healthz", timeout=30, trust_env=False).status_code == 200
     finally:
-        proc.terminate()
+        if os.name == "nt":
+            proc.terminate()
+        else:
+            proc.send_signal(signal.SIGINT)  # Let the supervisor reap both generations.
         proc.wait(timeout=60)
 
 
-@pytest.fixture
-def slow_start(tmp_path, monkeypatch):
-    """Each server process of a gateway needs three seconds more to start, as on a busy computer."""
+def worker_startup(tmp_path, monkeypatch, setup):
     folder = tmp_path / "slow"
     folder.mkdir()
     (folder / "sitecustomize.py").write_text(
         "import sys, time, db_offline_guard\n"
         "db_offline_guard.install()\n"
-        "if any('gateway_restart import _worker' in word for word in sys.orig_argv): time.sleep(3)\n"
+        "if any('gateway_restart import _worker' in word for word in sys.orig_argv):\n" + setup
     )
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(folder), os.environ["PYTHONPATH"]]))
+
+
+@pytest.fixture
+def slow_start(tmp_path, monkeypatch):
+    worker_startup(tmp_path, monkeypatch, "    time.sleep(3)\n")
+
+
+@pytest.fixture
+def slow_drain(tmp_path, monkeypatch):
+    # Stop the old accept loop between receiving the drain command and marking its connections as retiring.
+    worker_startup(
+        tmp_path,
+        monkeypatch,
+        "    from dot_bridge import gateway_restart\n"
+        "    class SlowDrain(gateway_restart.Drain):\n"
+        "        def __init__(self, seconds):\n"
+        "            time.sleep(3.5)\n"
+        "            super().__init__(seconds)\n"
+        "    gateway_restart.Drain = SlowDrain\n",
+    )
 
 
 def test_a_busy_computer_can_restart_its_gateway(slow_start, served):
@@ -229,7 +249,7 @@ def rpc(connection, method, session=None):
     return reply, json.loads(reply.read())
 
 
-def test_an_open_connection_moves_to_the_new_process(served):
+def test_an_open_connection_moves_to_the_new_process(slow_drain, served):
     port, restart = served
     kept = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     reply, _ = rpc(kept, "initialize")
@@ -251,6 +271,51 @@ def test_an_open_connection_moves_to_the_new_process(served):
     assert rpc(kept, "ping", reply.headers["Mcp-Session-Id"])[0].status == 200
     kept.close()
     assert httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).json()["started_at"] > started
+
+
+def test_a_connection_accepted_by_the_other_gateway_cannot_block_the_control_loop(monkeypatch):
+    from socketserver import BaseRequestHandler, TCPServer
+    from unittest.mock import Mock
+
+    from dot_bridge import gateway_restart
+
+    control = Mock()
+    control.recv_bytes.return_value = b"accept"
+    monkeypatch.setattr(gateway_restart, "_control", control)
+    with TCPServer(("127.0.0.1", 0), BaseRequestHandler) as server:
+
+        def competing_accept(poll_interval):
+            # Both loops saw the listener readable. The other generation wins the only queued connection.
+            with server.socket.accept()[0]:
+                server._handle_request_noblock()
+
+        monkeypatch.setattr(server, "serve_forever", competing_accept)
+        with socket.create_connection(server.server_address), ThreadPoolExecutor(1) as threads:
+            serving = threads.submit(gateway_restart.serve, server)
+            try:
+                serving.result(timeout=5)
+            finally:
+                if not serving.done():
+                    with socket.create_connection(server.server_address):
+                        pass
+
+
+def test_restart_reports_a_serving_successor_with_an_unconfirmed_drain(tmp_path, monkeypatch):
+    from dot_bridge import gateway_restart
+
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    marker = root / "restart-12345.json"
+    record = dict(pid=os.getpid(), started=psutil.Process().create_time(), generation="old")
+    marker.write_text(json.dumps(record))
+
+    def publish_replacement(path, *args, **kwargs):
+        assert path == root / "restart-old"
+        marker.write_text(json.dumps(dict(record, generation="new", previous_draining=False)))
+
+    monkeypatch.setattr(gateway_restart, "atomic_write_text", publish_replacement)
+    with pytest.raises(gateway.BridgeError, match="replacement started but the old gateway did not confirm draining"):
+        gateway_restart.request_restart(tmp_path, 12345)
 
 
 @pytest.mark.parametrize("seconds", [-1, 86401, float("nan")])

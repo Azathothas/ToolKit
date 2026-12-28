@@ -109,6 +109,9 @@ def serve(server):
     if _control is None:
         server.serve_forever()
         return
+    # Both generations can see the same readable listener. If the other accepts first,
+    # socketserver must return to service_actions to read the next control message.
+    server.socket.setblocking(False)
     _control.send_bytes(b"ready to accept")
     if _control.recv_bytes() != b"accept":
         return
@@ -197,7 +200,7 @@ class Generation:
         # A timed-out candidate cannot have accepted anything before this commit.
         self.control.send_bytes(b"accept")
 
-    def replace(self, args, deadline, drain):
+    def replace(self, args, deadline):
         self.control.send_bytes(b"socket")
         _wait(self.control, deadline)
         with _receive_socket(self.control) as listener:
@@ -206,15 +209,19 @@ class Generation:
             _wait(pending.control, deadline)
             pending.control.recv_bytes()
             pending.start(deadline)
-            with suppress(OSError):
-                self.control.send_bytes(f"drain {drain}".encode())
-            if self.control.poll(2):
-                with suppress(EOFError):
-                    self.control.recv_bytes()
             return pending
         except BaseException:
             pending.resources.close()
             raise
+
+    def begin_drain(self, seconds, deadline):
+        try:
+            self.control.send_bytes(f"drain {seconds}".encode())
+            if self.control.poll(max(0, deadline - time.monotonic())):
+                return self.control.recv_bytes() == b"draining"
+        except (OSError, EOFError):
+            pass
+        return self.proc.poll() is not None
 
 
 def supervise(args, home):
@@ -242,13 +249,16 @@ def supervise(args, home):
                     asked, _, drain = request.read_text().partition(" ")
                     drain = float(drain) if drain else DRAIN_SECONDS
                     deadline = min(float(asked), time.monotonic() + HANDOFF_SECONDS)
-                    replacement = active.replace(args, deadline, drain)
+                    replacement = active.replace(args, deadline)
                 except (EOFError, OSError, ValueError, BridgeError) as exc:
                     print(f"Gateway replacement failed: {exc}", file=sys.stderr)
                 else:
                     # Its own deadline comes first. Then it closes its connections and its workers.
-                    draining.append((active, time.monotonic() + drain + CLOSE_SECONDS))
-                    active = replacement
+                    stop_by = time.monotonic() + drain + CLOSE_SECONDS
+                    previous, active = active, replacement
+                    draining.append((previous, stop_by))
+                    # The successor already accepts. Keep it even if retirement cannot be confirmed.
+                    record["previous_draining"] = previous.begin_drain(drain, min(deadline, stop_by))
                     record["generation"] = secrets.token_hex(16)
                     atomic_write_text(marker, json.dumps(record), private=True)
                 finally:
@@ -292,7 +302,12 @@ def request_restart(home, port=None, drain=None):
         while time.monotonic() < end:
             try:
                 pending = request.exists()
-                if json.loads(marker.read_text())["generation"] != record["generation"]:
+                updated = json.loads(marker.read_text())
+                if updated["generation"] != record["generation"]:
+                    if updated.get("previous_draining") is False:
+                        raise BridgeError(
+                            "The replacement started but the old gateway did not confirm draining. Check gateway status."
+                        )
                     return dict(restarted=True, port=int(marker.stem.split("-")[1]), drain_seconds=drain)
             except FileNotFoundError:
                 break
