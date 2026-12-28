@@ -560,6 +560,38 @@ def test_a_shorter_text_is_the_same_program(pc):
     assert compute_save.tight("    not a program (") == "    not a program ("
 
 
+def test_many_tips_are_checked_with_few_processes(tmp_path, monkeypatch):
+    """A command of Windows has room for some hundred names, and each process costs there."""
+    import hashlib
+
+    repo, objects = tmp_path / "repo", tmp_path / "save/objects"
+    objects.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--bare", str(repo)], check=True)
+    parts = [
+        b"commit refs/heads/b%d\ncommitter t <t@e.invalid> %d +0000\ndata 1\nx\n" % (n, 1700000000 + n)
+        for n in range(1500)
+    ]
+    subprocess.run(["git", "-C", repo, "fast-import", "--quiet"], input=b"".join(parts), check=True)
+    subprocess.run(["git", "-C", repo, "bundle", "create", "-q", str(tmp_path / "all"), "--all"], check=True)
+    data = (tmp_path / "all").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    (objects / digest).write_bytes(data)
+    out = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname) %(objectname)"], capture_output=True)
+    refs = dict(line.split(" ") for line in out.stdout.decode().splitlines())
+    row = dict(format="sha1", refs=refs, stashes=[], head="", branch="refs/heads/odd,name", shallow=[])
+    row["bundles"] = [dict(sha256=digest)]
+    calls, run = [], subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kw: (calls.append(args[0]), run(*args, **kw))[1])
+    compute_save.verify_repos({"repositories": [row]}, objects)
+    assert len(calls) < 10 and max(len(subprocess.list2cmdline(map(str, argv))) for argv in calls) < 2000
+    for bad in (
+        {"refs": {**refs, "refs/heads/a.lock": refs["refs/heads/b0"]}},
+        {"refs": {"refs/heads/b": "0" * 39 + "1"}},
+    ):
+        with pytest.raises((subprocess.CalledProcessError, ValueError, Exception)):
+            compute_save.verify_repos({"repositories": [{**row, **bad}]}, objects)
+
+
 def test_the_two_texts_make_one_program(pc):
     """The rules stand before what uses them, and neither asks for a file that is not on the machine."""
     import ast

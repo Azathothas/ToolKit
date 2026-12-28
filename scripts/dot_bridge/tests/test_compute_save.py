@@ -1685,6 +1685,164 @@ def test_the_maintenance_of_git_during_a_save(machine, tmp_path, monkeypatch):
     assert code == 0, receipt
 
 
+def history(repo, count, start=0):
+    """So many commits on the branch, each with a file of its own."""
+    parts = []
+    for n in range(start, start + count):
+        note, text = b"commit %d\n" % n, b"text %d\n" % n
+        parts.append(
+            b"commit refs/heads/main\ncommitter t <t@e.invalid> %d +0000\ndata %d\n%s"
+            % (1700000000 + n, len(note), note)
+        )
+        parts.append(b"from refs/heads/main^0\n" if n == start else b"")
+        parts.append(b"M 100644 inline d%d/f%d\ndata %d\n%s\n" % (n % 7, n, len(text), text))
+    subprocess.run(["git", "-C", repo, "fast-import", "--quiet", "--force"], input=b"".join(parts), check=True)
+    git(repo, "reset", "-q", "--hard")
+
+
+@pytest.mark.parametrize("remote", ["none", "half", "all"])
+def test_the_number_of_git_processes_does_not_grow_with_the_history(machine, tmp_path, remote):
+    repo = repository(machine.work / "app", tmp_path / "remote")
+    log = tmp_path / "processes"
+    machine.instrument.program = f"""
+class Counted(subprocess.Popen):
+    def __init__(self, *args, **kw):
+        with open({str(log)!r}, "a") as out:
+            print("x", file=out)
+        super().__init__(*args, **kw)
+subprocess.Popen = Counted
+"""
+    used = []
+    for count in (4, 5, 60):  # The first save has no commit yet that only the reflog knows.
+        history(repo, count, start=count * 100)
+        if remote != "none":
+            git(repo, "push", "-q", "origin", "main~2:refs/heads/main" if remote == "half" else "main")
+            git(repo, "fetch", "-q")
+        else:
+            git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        log.write_text("")
+        code, receipt = machine.save()
+        assert code == 0, receipt
+        used.append(len(log.read_text().splitlines()))
+    assert used[2] <= used[1] + 2 and used[2] < 80, used
+    after = tmp_path / "after"
+    after.mkdir()
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    for args in (("log", "--format=%H"), ("status", "-b", "--porcelain"), ("fsck",)):
+        assert git_bytes(after / "workspace/app", *args) == git_bytes(repo, *args)
+
+
+@pytest.mark.parametrize("kind", ["twice", "merge", "deleted", "pushed"])
+def test_the_name_of_a_credential_in_the_stream_of_the_history(machine, tmp_path, kind):
+    repo = repository(machine.work / "app", tmp_path / "remote")
+    (repo / "plain.txt").write_text("the same bytes")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "plain")
+    if kind == "merge":  # Only the merge itself brings the file.
+        git(repo, "checkout", "-qb", "side", "HEAD~1")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "side")
+        git(repo, "merge", "-q", "--no-commit", "--no-ff", "main")
+    (repo / "deep").mkdir()
+    (repo / "deep/server.pem").write_text("the same bytes")
+    git(repo, "add", "-f", ".")
+    git(repo, "commit", "-qm", "oops")
+    git(repo, "rm", "-q", "deep/server.pem")
+    git(repo, "commit", "-qm", "gone")
+    if kind == "pushed":
+        git(repo, "push", "-q", "origin", "main")
+        git(repo, "fetch", "-q")
+        (repo / "plain.txt").write_text("mine")
+        git(repo, "commit", "-qam", "mine")
+    code, receipt = machine.save()
+    lost = {row["path"]: row["reason"] for row in receipt["excluded"] if row["partial"]}
+    if kind == "pushed":  # Whoever has the remote has it.
+        assert code == 0 and not lost, receipt
+    else:
+        assert code == 2 and lost[str(repo / "deep/server.pem")] == "credential in Git history", receipt
+    assert machine.save("--include-credentials")[0] == 0
+
+
+@pytest.mark.parametrize("why", ["size", "time"])
+def test_a_long_history_of_the_remote_is_cut_and_the_own_work_is_saved(machine, tmp_path, why):
+    repo = repository(machine.work / "app", tmp_path / "remote")
+    for n in range(3):
+        (repo / "data").write_bytes(os.urandom(200_000))
+        git(repo, "add", "data")
+        git(repo, "commit", "-qm", f"data {n}")
+    git(repo, "rm", "-q", "data")
+    git(repo, "commit", "-qm", "without")
+    git(repo, "push", "-q", "origin", "main", "HEAD~2:refs/heads/old")
+    git(repo, "fetch", "-q")
+    for n in range(2):
+        (repo / "a").write_text(f"own {n}")
+        git(repo, "commit", "-qam", f"own {n}")
+    git(repo, "tag", "-a", "mine", "-m", "mine", "HEAD~1")
+    (repo / "a").write_text("a stash")
+    git(repo, "stash")
+    (repo / "note").write_text("work")
+    if why == "size":
+        machine.instrument.program = "FILE_LIMIT = 300_000"
+    else:
+        machine.instrument.program = """
+real = Collection.git
+def slow(self, repo, *args, **kw):
+    if args[0] == "bundle" and "base" in str(args[2]):
+        raise subprocess.TimeoutExpired("git", 1)
+    return real(self, repo, *args, **kw)
+Collection.git = slow
+"""
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    (row,) = [row for row in receipt["excluded"] if "on the remote" in row["reason"]]
+    assert row == dict(path=str(repo), reason="older history, which is on the remote", partial=False)
+    after = tmp_path / "after"
+    after.mkdir()
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    app = after / "workspace/app"
+    assert git_bytes(app, "log", "--format=%s") == b"own 1\nown 0\nwithout\n"
+    for args in (
+        ("status", "-b", "--porcelain"),
+        ("rev-parse", "HEAD", "mine", "stash"),
+        ("stash", "list", "--format=%gs"),
+    ):
+        assert git_bytes(app, *args) == git_bytes(repo, *args)
+    assert (app / "note").read_text() == "work"
+    git(app, "fsck")
+    git(app, "fetch", "-q", "--unshallow")
+    assert git_bytes(app, "rev-list", "HEAD") == git_bytes(repo, "rev-list", "HEAD")
+
+
+def test_new_and_changed_files_come_before_any_history(machine):
+    """A history that takes all the time does not cost the work of today its place."""
+    repo = repository(machine.work / "app")
+    (repo / "a").write_text("changed")
+    (repo / "new").write_text("new")
+    machine.instrument.program = """
+def late(self, *args):
+    self.until = 0
+    raise subprocess.TimeoutExpired("git", 1)
+Collection.history = late
+Collection.within = contextmanager(lambda self, part: (yield))
+"""
+    code, receipt = machine.save()
+    assert code == 2 and str(repo) in {row["path"] for row in receipt["excluded"] if "time limit" in row["reason"]}
+    saved = json.loads((machine.dest / "manifest.json").read_bytes())
+    texts = b"".join((machine.dest / "objects" / row["sha256"]).read_bytes() for row in saved["files"])
+    assert {"workspace/app/new", "patches/workspace/app/unstaged.patch"} <= saved_paths(
+        machine
+    ) and b"+changed" in texts
+
+
+def test_a_history_that_only_the_machine_has_is_never_cut(machine):
+    repo = repository(machine.work / "app")
+    (repo / "data").write_bytes(os.urandom(400_000))
+    git(repo, "add", "data")
+    git(repo, "commit", "-qm", "data")
+    machine.instrument.program = "FILE_LIMIT = 300_000"
+    code, receipt = machine.save()
+    assert code == 2 and "one-file size limit in Git history" in receipt["omissions"], receipt
+
+
 def test_the_restore_makes_its_folder(machine, tmp_path):
     (machine.work / "note").write_text("work")
     assert machine.save()[0] == 0
