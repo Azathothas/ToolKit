@@ -286,7 +286,9 @@ def made_by_git(scan, path):
         if path.is_symlink() or not path.is_file():
             return parts[0] == "hooks" and len(parts) == 2 and path.is_symlink()  # Kept with the other hooks.
         if name in scan["fresh"]:
-            return path.read_bytes() == scan["fresh"][name]
+            expected = scan["fresh"][name]
+            with path.open("rb") as stream:
+                return stream.read(len(expected) + 1) == expected
         if name.endswith(".sample") or not GIT_FORM.fullmatch(name):
             return False
         if parts[0] not in ("refs", "logs") and not name.endswith("HEAD"):

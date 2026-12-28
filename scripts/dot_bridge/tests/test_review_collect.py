@@ -1,5 +1,6 @@
 """Independent restore comparisons for files in and beside bare Git stores."""
 
+import json
 import sys
 
 import pytest
@@ -38,3 +39,17 @@ def test_hash_named_directory_in_bare_store(machine, tmp_path):  # noqa: F811
     after.mkdir()
     subprocess.run([machine.dest / "restore.sh", after], check=True)
     assert (after / "workspace/app" / path).read_bytes() == (app / path).read_bytes()
+
+
+def test_large_custom_bare_description(machine, tmp_path):  # noqa: F811
+    app = bare_clone(machine, tmp_path)
+    target = app / "description"
+    with target.open("wb") as stream:
+        stream.truncate(50 * 1024**3)
+    machine.instrument.program = "import resource\nresource.setrlimit(resource.RLIMIT_AS, (256 * 1024**2,) * 2)"
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    assert any(
+        row["path"] == str(target) and row["reason"] == "one-file size limit" and row["partial"]
+        for row in json.loads((machine.dest / "manifest.json").read_bytes())["skipped"]
+    )
