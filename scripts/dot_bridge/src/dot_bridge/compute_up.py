@@ -93,7 +93,12 @@ def command(manager, args):
                 exit_code=1,
             )
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    # Before anything starts. A missing configuration takes minutes, so more names go on side by side then.
+    from .compute_configurations import BUILDS_AT_ONCE, forecast
+
+    if line := forecast(manager, len(names), adding=args.add_configuration):
+        print(f"dot_bridge compute up: {line}", file=sys.stderr, flush=True)
+    with ThreadPoolExecutor(max_workers=BUILDS_AT_ONCE if args.add_configuration else 4) as pool:
         futures = [pool.submit(copy_context().run, one, name) for name in names]
         reports = [future.result() for future in futures]
     return {"machines": reports}, int(any(row["exit_code"] for row in reports))
