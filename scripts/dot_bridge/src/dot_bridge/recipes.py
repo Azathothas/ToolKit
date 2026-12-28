@@ -604,6 +604,9 @@ Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (
 Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
 
+`machine status` gives the reason of each stop: credit limit with the time when it opens again, restarted machine,
+new disk, refusal by policy, result too large. `machine send` goes on after a limit and after a restart.
+
 Then ask for
 `worker_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
 Such a worker spends Dot credits and does not use the managed slot.
@@ -625,6 +628,17 @@ Machines are for the owner of this profile. Other people reach them only through
 `--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
 Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
 So give that access only to people who may have a shell on your machines.
+
+### A lead worker
+
+A worker on one machine can start and follow workers on other machines, without this PC in between.
+Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, and register each one with
+`dot_bridge machine add NAME --lease NAME`. Then run `dot_bridge machine run NAME boss order.md --lead`.
+Inside its turn the lead uses `dot_bridge machine run`, `status`, `wait`, `answer`, `send`, `kill` and `list` for the
+machines of the group. Its first order lists them. This PC shows the same workers in `machine status`.
+Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
+Each machine keeps its own token and its own tunnel to the gateway on this PC.
+The machines of a group trust each other: a lead has a shell on every one.
 """
 GUIDES["dot-bridge-operator"] += """
 ## Fleet sessions

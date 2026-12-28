@@ -935,7 +935,7 @@ FILES = {
         "~/.dot_bridge/machine/{pc}-{name}/ on the machine",
         "Machines",
         "machine_agent",
-        "Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts.",
+        "Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).",
     ),
     "D/fleet/{name}/state.json": FileFamily(
         "D/fleet/{name}/state.json", "Fleet", "fleet", "Private session, activity and watchdog state"
