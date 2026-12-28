@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=c9bbb884ee77fa783164f4fb9681fbdb88b196a99a944645c20a0563e1bba462 -->
+<!-- bridge-sha256: PinnedSha256=bfa5f47d9f6416505ddf4269f82f2c5eeb6fecbdeb2a0ddaf0bd08cdd3152a5a -->
 
 # dot-bridge
 
@@ -14,8 +14,6 @@ Before delegation, check tools/list and bridge_capabilities if available. Verify
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
 Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
-
-Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
