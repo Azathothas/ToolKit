@@ -352,3 +352,51 @@ def test_the_two_boot_lines_are_one():
     from dot_bridge import machine_crew
 
     assert machine_crew.BOOT == machine_link.BOOT
+
+
+def test_run_without_a_machine_takes_the_idle_one(farm):
+    """Heavy work spreads over the machines first, and light work shares one."""
+    crew = Crew(farm, "m1", "m2", "m3")
+    who, hold = model_of(crew), f"UNTIL {farm.folder / 'go'}"
+    first = crew("m1", "run", "a", crew.order("m1", hold), *who)
+    second = crew("m1", "run", "b", crew.order("m1", hold), *who)
+    third = crew("m1", "run", "c", crew.order("m1", hold), "--light", *who)
+    assert len({row["machine"] for row in (first, second, third)}) == 3
+    assert first["placement"]["used"] == 0 and "load" in first["placement"]["why"]
+    fourth = crew("m1", "run", "d", crew.order("m1", hold), "--light", *who)
+    assert fourth["machine"] == third["machine"] and fourth["placement"]["used"] == 1
+    fifth = crew("m1", "run", "e", crew.order("m1", hold), *who)
+    assert fifth["placement"]["full"] and "one more" in fifth["placement"]["why"]
+
+
+def test_two_leads_at_once_do_not_choose_the_same_idle_machine(farm):
+    crew = Crew(farm, "m1", "m2")
+    who, hold = model_of(crew), f"UNTIL {farm.folder / 'go'}"
+    both = [crew.start(at, "run", name, crew.order(at, hold), *who) for at, name in (("m1", "a"), ("m2", "b"))]
+    done = [json.loads(child.communicate(timeout=60)[0]) for child in both]
+    assert {row["machine"] for row in done} == {"m1", "m2"}, done
+
+
+def test_the_pc_counts_the_workers_of_a_lead_when_it_chooses(crew, monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import work_placement
+
+    farm, who = crew.farm, model_of(crew)
+    crew("m2", "run", "m1", "a", crew.order("m2", f"UNTIL {farm.folder / 'go'}"), *who)
+    manager = SimpleNamespace(home=farm.home, records=dict)
+    choice = work_placement.choose(manager, True)
+    assert choice["machine"] == "m2", choice
+    crew("m1", "run", "m2", "b", crew.order("m1", f"UNTIL {farm.folder / 'go'}"), "--light", *who)
+    assert work_placement.choose(manager, True, light=True)["machine"] == "m2"
+
+
+def test_the_rank_of_machines():
+    from dot_bridge.machine_rules import HEAVY, LIGHT, rank
+
+    assert not rank(0, False, 4, 0.1, 10, "a")[0] and rank(LIGHT, False, 4, 0.1, 10, "a")[0]
+    assert not rank(2 * LIGHT, True, 4, 0.1, 10, "a")[0] and rank(3 * LIGHT, True, 4, 0.1, 10, "a")[0]
+    assert not rank(HEAVY, False, 8, 0.1, 10, "a")[0]
+    # Something that no worker started can fill a machine too, and an unknown load is no load.
+    assert rank(0, True, 4, 3.9, 10, "a")[0] and not rank(0, True, 4, None, None, "a")[0]
+    assert min(rank(0, True, 4, 2.0, 10, "a"), rank(0, True, 4, 0.1, 10, "b"))[-1] == "b"

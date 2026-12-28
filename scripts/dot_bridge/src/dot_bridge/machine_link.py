@@ -363,7 +363,7 @@ def _list(value, request):
         out.update({key: words(row.get(key), 100) for key in ("model", "effort")}, lead=row.get("lead") is True)
         out.update(workdir=words(row.get("workdir"), 1000), prompt=words(row.get("prompt"), 160))
         rows.append(dict(out, at=number(row.get("at"), 1, 4e9)))
-    return dict(workers=rows)
+    return dict(workers=rows, units=whole(value.get("units"), 0, 10**6) or 0)
 
 
 def _start(value, request):

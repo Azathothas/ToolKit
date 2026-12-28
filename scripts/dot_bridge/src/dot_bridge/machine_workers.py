@@ -134,6 +134,13 @@ def running_on(home, machine):
     return [row["name"] for row in _rows(home) if row["machine"] == machine and _active(row)]
 
 
+def units_on(home, machine, *, ask=False):
+    """How much works there, in the units of machine_rules. The machine also counts what a lead started."""
+    rows = [row for row in _rows(home) if row["machine"] == machine and _active(row)]
+    mine = sum(row.get("weight") or machine_rules.HEAVY for row in rows)
+    return max(mine, machines.call(home, machine, "list", timeout=LEARN_S)["units"]) if ask else mine
+
+
 def _refuse(args, allowed, tool):
     if extra := sorted(key for key, value in args.items() if key not in allowed and value not in (None, False, [])):
         raise ValidationError(
@@ -255,7 +262,7 @@ class MachineWorkers:
         if workdir and not workdir.startswith(("/", "~/")):
             raise ValidationError("workdir must be an absolute path on the machine, or start with ~/.")
 
-    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False):
+    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False, light=False):
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
@@ -300,6 +307,7 @@ class MachineWorkers:
                 keys={key: print_} if key else {},
                 replaces=replaces,
                 lead=lead,
+                weight=machine_rules.LIGHT if light else machine_rules.HEAVY,
                 **(settings or self._settings(args)),
             )
             turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"))
@@ -356,6 +364,7 @@ class MachineWorkers:
                 name=row.get("there") or row["name"],
                 replaces=row.get("replaces"),
                 lead=row.get("lead") is True,
+                weight=row.get("weight"),
                 follows=any(item.get("confirmed") for item in row["turns"]),
                 workdir=row["workdir"],
                 prompt=text,
@@ -1299,7 +1308,7 @@ def cli_command(home, args):
         if action == "run":
             params.update(environment="machine", machine=args.name, prompt=prompt)
             params.update({key: getattr(args, key) for key in ("workdir", "model", "effort") if getattr(args, key)})
-            return workers.spawn(params, ctx, wait_for_submission=True, lead=args.lead)
+            return workers.spawn(params, ctx, wait_for_submission=True, lead=args.lead, light=args.light)
         row = workers.named(args.name, params["name"])
         if row["machine"] != args.name:
             raise ValidationError(f"Worker {args.worker} belongs to another machine.")

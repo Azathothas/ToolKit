@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""What the PC and a lead on a machine must say in the same way: why a turn stopped, and the table of the work.
+"""What the PC and a lead on a machine must do in the same way: say why a turn stopped, show the work, choose a machine.
 
 This file runs on the PC and, as a copy, on the machines. Python 3.10 standard library only, on every system.
 
@@ -14,7 +14,8 @@ LEAD = """You lead workers on other machines of your group: {others}.
 Each worker has its own machine and its own conversation. It goes on when you end, and your user sees it too.
 
 {command} status                               every worker on every machine, with the reason of each stop
-{command} run MACHINE NAME ORDER.md --dir '~/folder'     start one. ORDER.md is a file on this machine
+{command} run [MACHINE] NAME ORDER.md --dir '~/folder'     start one. ORDER.md is a file on this machine.
+                                               Without MACHINE the idle one takes it. --light: only reads or writes text
 {command} wait --timeout 25m                   returns when any worker that you started ends, and says why
 {command} answer MACHINE NAME                  its whole last answer
 {command} send MACHINE NAME MORE.md            go on in the same conversation, also after a limit or a restart
@@ -28,6 +29,26 @@ Your order:
 
 """
 TOO_LARGE = ("payload_too_large", "media_too_large", "context_window_too_large")
+
+
+# One heavy worker or job for each 4 processors, or three light workers. A loaded machine is full in any case.
+HEAVY, LIGHT = 3, 1
+LIGHT_HELP = (
+    "It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker "
+    "or three light ones for each 4 processors before another one is full."
+)
+BUSY_LOAD = 0.9
+
+
+def rank(used, light, cpus, load, memory, name):
+    """The machine with the smallest rank gets the work. The first part says whether it is over its share there.
+
+    `used`: HEAVY or LIGHT for everything that runs on it. Nothing here refuses work: a full machine is only the last.
+    """
+    cpus = cpus or 1
+    room, each = HEAVY * max(1, cpus // 4), load / cpus if load is not None else float("inf")
+    over = used + (LIGHT if light else HEAVY) > room or BUSY_LOAD <= each < float("inf")
+    return over, used / room, each, memory if memory is not None else 101, name
 
 
 def opens(refusal):

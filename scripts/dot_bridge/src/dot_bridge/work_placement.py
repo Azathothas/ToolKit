@@ -6,11 +6,11 @@ from contextlib import contextmanager
 
 from filelock import FileLock
 
-from . import compute_job, compute_machine, machines
+from . import compute_job, compute_machine, machine_rules, machines
 from .compute_draft import other_build
 from .compute_session import SUFFIX
 from .errors import BridgeError, ValidationError
-from .machine_workers import running_on
+from .machine_workers import running_on, units_on
 
 
 @contextmanager
@@ -26,23 +26,24 @@ def manager_for(home, args):
 
 
 @contextmanager
-def placement(manager, *, worker=False):
+def placement(manager, *, worker=False, light=False):
     # Hold until the start is visible to the next CLI process, across both types of work.
     with FileLock(machines.folder(manager.home) / "placement.lock"):
-        yield choose(manager, worker)
+        yield choose(manager, worker, light)
 
 
-def choose(manager, worker):
+def choose(manager, worker, light=False):
     from time import time
 
     registered = machines.load(manager.home)
-    counts = {}
+    counts, units = {}, {}
     candidates = []
     rows = manager.records()
     for name, reg in registered.items():
         handle = reg["host"].removesuffix(SUFFIX) if reg.get("lease") else None
         identity = handle or reg["host"]
         counts[identity] = counts.get(identity, 0) + len(running_on(manager.home, name))
+        units[identity] = units.get(identity, 0) + units_on(manager.home, name)
         if worker:
             candidates.append((name, handle, identity))
     if not worker:
@@ -72,18 +73,16 @@ def choose(manager, worker):
                 if not facts.get("gateway") or not facts.get("client"):
                     return None
                 load = facts.get("load_1m")
+            used = max(units.get(identity, 0), units_on(manager.home, name, ask=True) if worker else 0)
         except BridgeError:
             return None
         workers = counts.get(identity, 0)
         memory = facts.get("memory_used_percent")
         cpus = facts.get("cpus") or 1
         why = f"{name}: {jobs} running jobs, {workers} active workers, load {load if load is not None else 'unknown'} on {cpus} CPUs, memory used {str(memory) + '%' if memory is not None else 'unknown'}."
-        score = (
-            jobs + workers,
-            load / cpus if load is not None else float("inf"),
-            memory if memory is not None else 101,
-            name,
-        )
+        score = machine_rules.rank(used + jobs * machine_rules.HEAVY, light, cpus, load, memory, name)
+        if score[0]:
+            why += " Over one heavy worker or job, or three light workers, for each 4 CPUs."
         return score, dict(
             machine=name, jobs=jobs, workers=workers, load_1m=load, cpus=cpus, memory_used_percent=memory, why=why
         )

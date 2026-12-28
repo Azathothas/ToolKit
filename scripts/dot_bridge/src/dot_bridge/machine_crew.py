@@ -40,6 +40,7 @@ STILL_RUNS = 75  # As `machine wait` on the PC.
 LOOK_S = 45  # So long does one look at a machine wait for news.
 AGAIN_S = 5
 WAIT_S = 30 * 60
+PICKS = 8
 SETTLE_S = 3  # A typed refusal can reach the machine a moment after the client has ended.
 STEPS = {
     "not set up": "On the PC: dot_bridge machine add {name} --lease {name} (or machine check {name}).",
@@ -256,12 +257,47 @@ def begin(machine, name, request):
 def run(args):
     if not NAME.fullmatch(args.worker):
         raise Problem("A worker name has 1 to 64 letters, digits, dots, underscores or hyphens.")
-    prompt, machine, own = text_of(args.prompt_file), one(args.name), own_settings()
+    prompt, own = text_of(args.prompt_file), own_settings()
     if args.model and args.model != own["model"]:
         own = {}  # The effort of another model may not exist there.
     request = dict(worker=secrets.token_hex(16), name=args.worker, prompt=prompt, workdir=args.workdir)
     request.update(model=args.model or own.get("model"), effort=args.effort or own.get("effort"))
-    return begin(machine, args.worker, dict(request, lead=args.lead)), 0
+    request.update(lead=args.lead, weight=rules.LIGHT if args.light else rules.HEAVY)
+    if args.name:
+        return begin(one(args.name), args.worker, request), 0
+    out = set()
+    for _ in range(PICKS):
+        choice = pick(args.light, out)
+        try:
+            done = begin(choice["machine"], args.worker, dict(request, room=choice["used"]))
+            return dict(done, placement=choice), 0
+        except Problem as exc:
+            # Only a refusal of the machine itself leads to another one. After a cut the work can be there.
+            if exc.away or not exc.code.startswith("machine_"):
+                raise
+            if exc.code != "machine_busy":
+                out.add(choice["machine"])
+    raise Problem("Other starts took every free machine. Try again.", "machine_busy")
+
+
+def pick(light, out):
+    """The idle machine of the group, by the same rule as on the PC."""
+    choices, problems = [], []
+    for name, seen in each([name for name in machines() if name not in out], lambda name: ask(name, "list")).items():
+        if isinstance(seen, Problem):
+            problems.append(str(seen))
+        elif seen["tunnel_down_s"] is not None:
+            problems.append(f"{name} has no tunnel to the PC.")
+        else:
+            used, load, memory = (seen[key] for key in ("units", "load_1m", "memory_used_percent"))
+            choices.append((rules.rank(used, light, seen["cpus"], load, memory, name), used, seen))
+    if not choices:
+        raise Problem("No machine of the group can take work now. " + " ".join(problems), "machine_not_ready")
+    rank, used, seen = min(choices, key=lambda row: row[0])
+    why = f"{rank[-1]}: load {seen['load_1m']:.1f} on {seen['cpus']} CPUs, {used} of the share in use."
+    if rank[0]:
+        why += " Every machine has its full share. This start is one more."
+    return dict(machine=rank[-1], used=used, full=rank[0], why=why)
 
 
 def send(args):
@@ -456,7 +492,7 @@ def listing(args):
 TOOL = dict(
     name="machine",
     description="Lead workers on the other machines of your group. args are the words of `dot_bridge machine`: "
-    "status | list | run MACHINE NAME - [--dir FOLDER] | wait [--timeout 25m] | answer MACHINE NAME | "
+    "status | list | run [MACHINE] NAME - [--dir FOLDER] [--light] | wait [--timeout 25m] | answer MACHINE NAME | "
     "send MACHINE NAME - | kill MACHINE NAME. For run and send give the order as text in prompt. "
     "While your workers run, call wait in a loop and do not end your turn.",
     inputSchema=dict(
@@ -528,13 +564,14 @@ def parser():
         "name", metavar="MACHINE", nargs="?"
     )
     command = add("run", "Start a detached worker with a prompt file of this machine. - reads standard input.")
-    command.add_argument("name", metavar="MACHINE")
+    command.add_argument("name", metavar="MACHINE", nargs="?", help="Default: the idle machine of the group.")
     command.add_argument("worker", metavar="WORKER")
     command.add_argument("prompt_file", metavar="PROMPT_FILE")
     command.add_argument("--workdir", "--dir", help="Working directory on that machine.")
     command.add_argument("--model", help="Default: the model of the lead.")
     command.add_argument("--effort")
     command.add_argument("--lead", action="store_true", help="The new worker leads others itself.")
+    command.add_argument("--light", action="store_true", help=rules.LIGHT_HELP)
     for name, help_text in (
         ("answer", "Read the last answer of a worker."),
         ("send", "Go on in the same conversation, also after a limit or a restart."),

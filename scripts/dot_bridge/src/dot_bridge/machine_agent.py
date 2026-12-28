@@ -53,6 +53,8 @@ PLACES = ".dot_bridge/machine"
 GROUP = ".local/state/dot-bridge-group"
 CREW = "machine_crew.py"
 LISTED_TURNS = 50
+HEAVY = 3  # machine_rules.HEAVY. So much counts a worker that says nothing about itself.
+STARTS_S = 15
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
 UMASK = 0o022
@@ -529,8 +531,23 @@ def claim(root, folder, request):
             who = f"by {by.get('worker') or 'a person'} on {by.get('machine')}" if by else "by the PC"
             text = f"The name {request['name']} is in use on this machine, started {who}. Take another name."
             raise Refusal("name_in_use", text)
-    keys = ("name", "by", "lead")
+    # The caller chose this machine for its free room. Somebody else can have taken that in the meantime.
+    if request.get("room") is not None and units(root) > request["room"]:
+        raise Refusal("machine_busy", "Another worker started here a moment ago. Choose again.")
+    keys = ("name", "by", "lead", "weight")
     write(folder / "worker.json", json.dumps(dict({key: request.get(key) for key in keys}, at=time.time())))
+
+
+def units(root):
+    """How much runs here. Reads only: a caller can hold the lock of one worker, and must not wait for another's."""
+    total = 0
+    for folder, note in workers_of(root):
+        last = turns_of(folder)[-1][2]
+        if read_json(last / "state.json").get("state") not in FINAL and (
+            alive(read_json(folder / "runner.json")) or time.time() - last.stat().st_mtime < STARTS_S
+        ):
+            total += note.get("weight") or HEAVY
+    return total
 
 
 def group():
@@ -794,7 +811,8 @@ def op_list(request):
     ]
     tunnel, now = tunnel_state(root), time.time()
     down = None if tunnel.get("port") else max(0, now - (tunnel.get("down_since") or tunnel.get("at") or now))
-    return dict(workers=rows, disk=disk_of(root), clock=now, tunnel_down_s=down, **pressure(), **space(root))
+    facts = dict(units=units(root), disk=disk_of(root), clock=now, tunnel_down_s=down)
+    return dict(workers=rows, **facts, **pressure(), **space(root))
 
 
 def listed(folder, note, answer=False):

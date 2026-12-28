@@ -39,6 +39,7 @@ from .machine_link import (
     ssh_diagnostic,
     tools,
 )
+from .machine_rules import LIGHT_HELP
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
@@ -118,6 +119,7 @@ def add_parser(parser, parent):
                 help="Let this worker start and follow workers on the other machines of its group (compute group). "
                 "Its order gets the commands and the advice to wait in a loop.",
             )
+            command.add_argument("--light", action="store_true", help=LIGHT_HELP)
     wait = sub.add_parser("wait", parents=[parent], help="Return when any selected worker or job ends.")
     wait.add_argument(
         "work",
@@ -797,7 +799,7 @@ def run(args, home, emit):
         if action == "run" and args.name is None:
             from .work_placement import manager_for, placement
 
-            with manager_for(home, args) as manager, placement(manager, worker=True) as choice:
+            with manager_for(home, args) as manager, placement(manager, worker=True, light=args.light) as choice:
                 args.name = choice["machine"]
                 result = dict(cli_command(home, args), placement=choice)
         else:
