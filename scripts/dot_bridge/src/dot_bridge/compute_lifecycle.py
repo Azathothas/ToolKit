@@ -214,10 +214,12 @@ FOREVER = float("inf")
 
 
 def another_machine(member):
-    """Nobody renews a machine that is not ours any more. One with a new disk is ours, and its owner decides."""
+    """Nobody renews a machine that is not ours any more. One with a new disk is ours, and its owner decides. The same
+    for one that started again and never had a mark: in doubt a lease is renewed."""
     from .compute_session import has_new_disk
 
-    return bool(member.get("replaced")) and not has_new_disk(member)
+    found = member.get("replaced")
+    return bool(found) and not has_new_disk(member) and not found.get("unmarked")
 
 
 def kept_until(row):
@@ -518,8 +520,10 @@ def compute_extend(manager, lease, ttl=None):
                 raise evidence.failure
             evidence.apply(manager, worker, row)
             code = getattr(evidence.failure, "code", None)
-            if isinstance(evidence.failure, Replaced) or (
-                classify_failure(evidence.failure) == Outcome.REFUSED and code != "environment_unverified"
+            ours = isinstance(evidence.failure, Replaced) and not another_machine(member)
+            if not ours and (
+                isinstance(evidence.failure, Replaced)
+                or (classify_failure(evidence.failure) == Outcome.REFUSED and code != "environment_unverified")
             ):
                 raise evidence.failure
             # Renewal is a service grant. A machine that cannot answer, restarted or needs a repair must not lose it

@@ -265,36 +265,64 @@ NEW_DISK_TEXT = (
 )
 
 
-class NewDisk(Replaced):
-    """The machine of this lease runs, and neither our host key nor the name of its workspace is on its disk."""
+# For a machine that never got a mark, because it could not write one or an older version started it.
+MAYBE_NEW_DISK_TEXT = (
+    "NEW DISK? The disk may be new: it has no mark to compare, and what the bridge had put on it is missing. The "
+    "service started this machine again, and there is no login. The lease is renewed as before. dot_bridge compute "
+    "down NAME copies the outputs if they are there and ends the lease, and compute up NAME starts a new one."
+)
+NO_MARK = "The disk may be the same one or a new one: it has no mark to compare. The lease is renewed as before."
 
-    def __init__(self, changed=(), name="NAME"):
-        text = NEW_DISK_TEXT.replace("NAME", name)
-        super().__init__(text, code=NEW_DISK, details={"reason": NEW_DISK, "changed": list(changed)})
+
+class NewDisk(Replaced):
+    """The machine of this lease runs, and neither our host key nor the name of its workspace is on its disk.
+    `marked` is false if no name was ever stored: then only the missing key speaks for a new disk."""
+
+    def __init__(self, changed=(), name="NAME", marked=True):
+        text = (NEW_DISK_TEXT if marked else MAYBE_NEW_DISK_TEXT).replace("NAME", name)
+        details = {"reason": NEW_DISK, "changed": list(changed), **({} if marked else {"unmarked": True})}
+        super().__init__(text, code=NEW_DISK, details=details)
+
+    @classmethod
+    def of(cls, member):
+        """The one that is recorded."""
+        found = member["replaced"]
+        return cls(found.get("changed", ()), alias_of(member) or "NAME", not found.get("unmarked"))
 
 
 def has_new_disk(member):
     return (member.get("replaced") or {}).get("reason") == NEW_DISK
 
 
+def is_surely_empty(member):
+    """The stored mark is gone, so nothing of the user is there. Without a mark somebody has to look first."""
+    return has_new_disk(member) and not member["replaced"].get("unmarked")
+
+
 def require_same_disk(member):
     """For everybody who uses files on a machine: go on, or raise NewDisk. The lease timer compares the marks of the
     disk after each return of the machine (`same_machine`, `ask_disk`), and this asks what it found."""
     if has_new_disk(member):
-        raise NewDisk(member["replaced"].get("changed", ()), alias_of(member) or "NAME")
+        raise NewDisk.of(member)
 
 
 def ask_disk(manager, worker, row):
     """The files of the guest are missing on its container. Raise NewDisk if the name of the workspace is, too."""
     from .compute_admission import FAILURES
 
-    known = row["compute"].get("workspace_id")
+    member = row["compute"]
+    known, name = member.get("workspace_id"), alias_of(member) or "NAME"
     try:
-        seen = read_identity(manager, row, worker) if known else {}
+        seen = read_identity(manager, row, worker)
+        # Without a mark: is the disk of the guest still there? It is the largest file and the last one to be lost.
+        look = ["sh", "-c", '[ ! -e "$1" ] || echo there', "_", f"/workspace/{worker}/vm/root.ext4"]
+        gone = not known and not seen.get("workspace") and shell(manager, row, look) != "there"
     except FAILURES:
         return  # Nobody knows. The next visit asks again.
     if known and seen.get("workspace") != known:
-        raise NewDisk(["workspace", "guest"], alias_of(row["compute"]) or "NAME")
+        raise NewDisk(["workspace", "guest"], name)
+    if gone:
+        raise NewDisk(["guest"], name, marked=False)
 
 
 class Restarted(BridgeError):
@@ -357,6 +385,13 @@ raise SystemExit(1)
 """
 
 
+def replacement(changed, unmarked=False):
+    """`unmarked`: only a new boot, and no mark says whether the disk is the same one. In doubt the lease goes on."""
+    text = "The lease machine or its SSH daemon was replaced."
+    details = {"reason": "replaced", "changed": list(changed), **({"unmarked": True} if unmarked else {})}
+    return Replaced(f"{text} {NO_MARK}" if unmarked else text, code="environment_replaced", details=details)
+
+
 def known_disk(member):
     return {"workspace_id": member.get("workspace_id"), "alias": alias_of(member)}
 
@@ -387,14 +422,14 @@ def same_machine(member, seen):
                 details={"reason": "restarted", "changed": changed},
             )
         changed.append("workspace")
-    if {"boot_id", "host_key"} <= set(changed) and seen.get("workspace") != member.get("workspace_id"):
-        raise NewDisk([*changed, "workspace"], alias_of(member) or "NAME")
+    marked, name = bool(member.get("workspace_id")), alias_of(member) or "NAME"
+    if {"boot_id", "host_key"} <= set(changed):
+        if not marked:
+            raise NewDisk(changed, name, marked=False)
+        if seen.get("workspace") != member["workspace_id"]:
+            raise NewDisk([*changed, "workspace"], name)
     if changed:
-        raise Replaced(
-            "The lease machine or its SSH daemon was replaced.",
-            code="environment_replaced",
-            details={"reason": "replaced", "changed": changed},
-        )
+        raise replacement(changed, unmarked=not marked and "boot_id" in changed)
 
 
 def late_key(member, seen):

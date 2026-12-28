@@ -128,6 +128,75 @@ def test_a_guest_without_its_kit_has_a_new_disk_only_if_its_mark_is_gone_too(gue
     assert guest.passes == 0 and ("machine.new_disk" in kinds(guest.m.home)) is new
 
 
+@pytest.mark.parametrize("key", [None, "kept"], ids=["the key is gone too", "only a new boot"])
+def test_a_machine_without_a_mark_is_renewed_and_says_what_is_known(machine, key):  # noqa: F811
+    """A machine that could not store a mark. In doubt its lease goes on, and nobody calls its files gone."""
+    m = machine.m
+    row = m.record(HANDLE)
+    row["compute"].pop("workspace_id", None)
+    m._store(HANDLE, row)
+    if key is None:
+        wiped(machine)
+    else:
+        machine.restart("boot-2")
+        machine.seen["workspace"] = None
+        machine.visit()
+    row = m.record(HANDLE)
+    row["compute"].update(grant=time.time() + 3000, ttl_seconds=86_400, renewal={}, keep={"until": None, "set_at": 1.0})
+    m._store(HANDLE, row)
+    assert lifecycle.timer_renewal_due(m.record(HANDLE), time.time(), maintenance.VISIT_WORK_S)
+    assert lifecycle.kept_until(m.record(HANDLE)) == lifecycle.FOREVER
+    said = str(admission.replaced_error(row["compute"]))
+    assert "it has no mark to compare" in said and "The lease is renewed as before" in said and "is gone." not in said
+    assert not session.is_surely_empty(row["compute"])  # So `compute down` looks for the outputs.
+    told = "machine.disk_unknown" if key is None else "machine.replaced"
+    assert told in kinds(m.home) and "machine.new_disk" not in kinds(m.home)
+    assert compute_machine.condition(row) == ("new disk" if key is None else "replaced")
+    assert session.failure(admission.replaced_error(row["compute"]))[2] == session.REFUSED
+    row["compute"]["replaced"].pop("unmarked")
+    row["compute"]["replaced"]["reason"] = "replaced"
+    assert not lifecycle.timer_renewal_due(row, time.time(), maintenance.VISIT_WORK_S)  # Surely another machine.
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["the disk of the guest is there", "it is gone"])
+def test_a_guest_without_a_mark_and_without_its_kit(guest, there):  # noqa: F811
+    real = guest.execute
+    row = guest.m.record(HANDLE)
+    row["compute"].pop("workspace_id")
+    guest.m._store(HANDLE, row)
+
+    def execute(env, argv, **options):
+        if argv[3:4] == [compute_guest.VERIFY]:
+            missing = "FileNotFoundError: guest kit file missing"
+            return {"exit_code": compute_guest.KIT_CHANGED_EXIT, "stdout": "", "stderr": missing}
+        if argv[-1].endswith("/vm/root.ext4"):
+            return {"exit_code": 0, "stdout": "there\n" if there else "", "stderr": ""}
+        reply = real(env, argv, **options)
+        if session.GUEST_IDENTITY in argv:
+            reply["stdout"] = json.dumps({**json.loads(reply["stdout"]), "workspace": None})
+        return reply
+
+    guest.m.service.execute.side_effect = execute
+    guest.now += 200
+    guest.visit()
+    assert session.has_new_disk(guest.member) is not there and not session.is_surely_empty(guest.member)
+    assert guest.passes == 0 and guest.m.record(HANDLE)["state"] == "running"
+
+
+def test_extend_renews_a_machine_with_a_new_disk(running, monkeypatch):  # noqa: F811
+    m, row, now = running.m, m_row(running), running.now[0]
+    row["compute"]["ssh"] = {"port": 20480, "host_key": None, "boot_id": "b"}
+    m._store(HANDLE, row)
+    ends = [int(now) + 4000]
+    m.asb.unary.side_effect = lambda method, *a, **k: (
+        spec(row, ends[-1]) if "Read" in method else ends.append(int(now) + 21_600) or {}
+    )
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=session.NewDisk(["boot_id"], "dev")))
+    out, _ = lifecycle.compute_extend(m, HANDLE, "3h")
+    assert out["expires_at"] == lifecycle.utc(int(now) + 21_600) and out["condition"] == "new disk", out
+    assert "NEW DISK" in out["warning"]
+
+
 def test_the_exit_code_of_a_new_disk_is_its_own(live, monkeypatch, capsys):  # noqa: F811
     m = live.m
     monkeypatch.setattr("dot_bridge.env_access.Environments", lambda *a: m)

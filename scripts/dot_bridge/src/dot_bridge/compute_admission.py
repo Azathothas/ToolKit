@@ -801,14 +801,9 @@ def valid_ticket(member, token):
 
 def replaced_error(member):
     if compute_session.has_new_disk(member):
-        return compute_session.NewDisk(
-            member["replaced"].get("changed", ()), compute_session.alias_of(member) or "NAME"
-        )
-    return compute_session.Replaced(
-        "The lease machine or its SSH daemon was replaced.",
-        code="environment_replaced",
-        details={"reason": "replaced", "changed": (member.get("replaced") or {}).get("changed", [])},
-    )
+        return compute_session.NewDisk.of(member)
+    found = member.get("replaced") or {}
+    return compute_session.replacement(found.get("changed", []), found.get("unmarked") is True)
 
 
 class AdmissionChanged(LeaseRowChanged):

@@ -30,6 +30,7 @@ MESSAGES = {
     "machine.restarted": "machine restarted (count {})",
     "machine.replaced": "machine was replaced",
     "machine.new_disk": "NEW DISK: everything that was on it is gone",
+    "machine.disk_unknown": "the disk may be new: it has no mark to compare. The lease is renewed as before",
     "service.outage": "the service restarts machines, {} of them until now. The lease timer repairs each one again and "
     "again",
     "service.outage_ended": "the service restarted no machine for 30 minutes",

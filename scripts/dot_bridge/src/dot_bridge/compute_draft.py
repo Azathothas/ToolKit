@@ -685,7 +685,7 @@ def draft_ended(manager, row, status):
 
 def stop(manager, worker, row):
     from .compute_admission import authority_check
-    from .compute_session import has_new_disk
+    from .compute_session import is_surely_empty
     from .env_access import lifecycle
     from .found_container import confirm, text
 
@@ -718,7 +718,7 @@ def stop(manager, worker, row):
     replaced = bool(row["compute"].get("replaced"))
     # Why no final copy can be taken, if so. A machine that has ended has no files to read.
     skip = bool(row["compute"].get("skip_final_copy"))
-    lost = "skipped_by_user" if skip else "new_disk" if has_new_disk(row["compute"]) else None
+    lost = "skipped_by_user" if skip else "new_disk" if is_surely_empty(row["compute"]) else None
     terminal_loss = False
     step("checking the service's record of the lease")
     if guest or row["compute"].get("checkpoint_required"):

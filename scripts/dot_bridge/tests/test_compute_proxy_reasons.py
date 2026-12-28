@@ -80,6 +80,7 @@ PASSES = {
 NEEDS_SOMEBODY = {
     "environment_replaced": """
         The lease machine or its SSH daemon was replaced.
+
         The UML guest identity changed.
         The UML guest tailnet identity changed.""",
     "lease_ended": """
