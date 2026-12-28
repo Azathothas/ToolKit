@@ -416,7 +416,7 @@ def configured(stack):
         "dot_bridge.updater.release": lambda tag: "dot-bridge-v0.9.2",
         "dot_bridge.updater.install_root": lambda: Path("tool").resolve(),
         "dot_bridge.updater.public_launcher": lambda root: launcher,
-        "dot_bridge.updater.base_version": lambda *a: "0.9.1",
+        "dot_bridge.updater.base_version": lambda *a: ("0.9.1", None),
         "dot_bridge.updater.path_launcher": lambda: launcher,
         "dot_bridge.updater.resolve_profile": lambda **kw: ctx,
         "dot_bridge.autostart.installed_command": lambda: launcher,
