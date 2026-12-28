@@ -534,7 +534,7 @@ def test_no_answer_of_a_machine_gets_through_unchecked():
     listed = dict(
         worker, turns=[dict(turn, by=lead)], name="n", named=True, by=lead, lead=True, model="m", effort="low"
     )
-    listed.update(workdir="/w", prompt="p", at=1.0)
+    listed.update(workdir="/w", prompt="p", at=1.0, request_tokens=5)
     facts = dict(dir="/d", python="3", architecture="x", client="/c", client_version="1", companion=True, free_mb=1)
     facts.update(
         cpus=1, gateway=True, gateway_reason="", client_alive_interval="0", ends_user_processes=False, clock=1.0

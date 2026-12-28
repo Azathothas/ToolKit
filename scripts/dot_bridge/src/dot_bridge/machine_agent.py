@@ -55,6 +55,7 @@ CREW = "machine_crew.py"
 LISTED_TURNS = 50
 HEAVY = 3  # machine_rules.HEAVY. So much counts a worker that says nothing about itself.
 STARTS_S = 15
+GIT_CAP = 4000
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
 UMASK = 0o022
@@ -777,6 +778,22 @@ def next_lines(path, offset):
     return b"", offset
 
 
+def conversation(folder):
+    """How long the conversation is: the client writes the tokens of each model request into its session file."""
+    thread = thread_of(folder)
+    places = (folder.parent.parent / "client-home" / "sessions").rglob(f"*{thread}*.jsonl") if thread else ()
+    try:
+        path = max(places, key=lambda p: p.stat().st_mtime, default=None)
+    except OSError:
+        path = None
+    for line in reversed(tail(path, 1 << 20).splitlines() if path else ()):
+        if '"token_count"' in line:
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                info = json.loads(line)["payload"]["info"]
+                return dict(request_tokens=info["last_token_usage"]["input_tokens"])
+    return {}
+
+
 def op_poll(request):
     root = root_of(request)
     end = time.monotonic() + request.get("wait", 0)
@@ -790,6 +807,8 @@ def op_poll(request):
             news = news or bool(row.get("events", {}).get("data"))
         left = end - time.monotonic()
         if news or left <= 0:
+            for row in rows:
+                row.update(conversation(worker_folder(root, row["id"])))
             return dict(workers=rows, tunnel=bool(tunnel_state(root).get("port")))
         time.sleep(min(0.3, left))
 
@@ -834,6 +853,7 @@ def listed(folder, note, answer=False):
         with contextlib.suppress(OSError), open(path / "prompt.md", encoding="utf8", errors="replace") as stream:
             row["prompt"] = stream.read(160)
     row.update({key: asked.get(key) for key in ("model", "effort", "workdir")}, turns=turns)
+    row.update(conversation(folder))
     named = {key: note.get(key) for key in ("by", "lead", "at")}
     return dict(row, name=name_of(folder, note), named=bool(note.get("name")), **named)
 
@@ -900,6 +920,8 @@ def start_turn(root, folder, request):
     with locked(folder):
         if done := replayed():
             return done
+    if request.get("handover"):
+        request = taken_over(root, request)
     earlier = turns_of(folder)
     if request.get("follows") and not earlier:
         raise Refusal("worker_lost", "The files of this worker are gone from the machine.")
@@ -953,6 +975,47 @@ def start_turn(root, folder, request):
                 break
             time.sleep(0.1)
     return dict(replayed=False, workdir=str(workdir), worker=now)
+
+
+def taken_over(root, request):
+    """A new worker in the folder of an old one. It gets pointers to the old answer and orders, not the conversation."""
+    name = request["handover"]
+    old = worker_folder(root, name if re.fullmatch("[0-9a-f]{32}", name) else called(root, name))
+    if not turns_of(old):
+        raise Refusal("worker_lost", "The files of the old worker are gone from the machine.")
+    with locked(old):
+        if not settle(old):
+            raise Refusal(
+                "validation_error", "The old worker still works in that folder. Wait for it, or kill it first."
+            )
+        paths = [path for _, _, path in turns_of(old)]
+        last = read_json(paths[-1] / "request.json")
+    workdir = request.get("workdir") or last["workdir"]
+    answers = [path / "answer.md" for path in paths if (path / "answer.md").is_file()]
+    note = read_json(old / "worker.json")
+    title = name_of(old, note)
+    request = dict(request, **{key: request.get(key) or note.get(key) for key in ("lead", "weight")})
+    text = f"You take over the work of {title} in {workdir}. That conversation became long, so you begin without it.\n"
+    text += f"Its last answer: {answers[-1] if answers else 'none'}\nIts orders, the oldest first:\n"
+    text += "".join(f"  {path / 'prompt.md'}\n" for path in paths[-20:])
+    text += f"Read the last answer first, and look at the files themselves before you rely on it.\n{git_state(workdir)}"
+    found = {key: request.get(key) or last.get(key) for key in ("model", "effort")}
+    return dict(request, **found, workdir=workdir, prompt=f"{text}\nYour order:\n\n{request['prompt']}")
+
+
+def git_state(folder):
+    """Branch, changed files and the last commits, or nothing outside of a git folder."""
+    said = []
+    for words in (("status", "--short", "--branch"), ("log", "-5", "--oneline")):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            argv = ["git", "-C", folder, *words]
+            env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, env=env)
+            if done.returncode == 0:
+                out = done.stdout.decode("utf8", "replace")
+                cut = "\n(more: run it yourself)" if len(out) > GIT_CAP else ""
+                said.append(f"git {' '.join(words)}:\n{out[:GIT_CAP].rstrip()}{cut}\n")
+    return "".join(said)
 
 
 def from_lead(root, earlier, request):

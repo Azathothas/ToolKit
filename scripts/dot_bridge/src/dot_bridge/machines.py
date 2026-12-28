@@ -39,7 +39,7 @@ from .machine_link import (
     ssh_diagnostic,
     tools,
 )
-from .machine_rules import LIGHT_HELP
+from .machine_rules import HANDOVER_HELP, LIGHT_HELP
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
@@ -109,6 +109,8 @@ def add_parser(parser, parent):
             command.add_argument("worker", metavar="WORKER")
         if action in ("run", "send"):
             command.add_argument("prompt_file", type=Path, metavar="PROMPT_FILE")
+        if action == "send":
+            command.add_argument("--handover", action="store_true", help=HANDOVER_HELP)
         if action == "run":
             command.add_argument("--workdir", "--dir", help="Working directory on the machine.")
             command.add_argument("--model")

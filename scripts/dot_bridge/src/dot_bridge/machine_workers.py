@@ -262,7 +262,7 @@ class MachineWorkers:
         if workdir and not workdir.startswith(("/", "~/")):
             raise ValidationError("workdir must be an absolute path on the machine, or start with ~/.")
 
-    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False, light=False):
+    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False, light=False, handover=None):
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
@@ -308,12 +308,29 @@ class MachineWorkers:
                 replaces=replaces,
                 lead=lead,
                 weight=machine_rules.LIGHT if light else machine_rules.HEAVY,
+                handover=handover,
                 **(settings or self._settings(args)),
             )
             turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"))
             box["row"] = row
         self._submit(row, turn, args["prompt"], False)
         return self._reply(row, turn, ctx, first=True, wait_for_submission=wait_for_submission)
+
+    def hand_over(self, row, text, ctx):
+        """Go on with a new worker in the same folder. It costs a fraction of a long conversation."""
+        if _active(row):
+            raise ValidationError(f"{row['name']} still works in that folder. Wait for it, or kill it first.")
+        args = dict(environment="machine", machine=row["machine"], workdir=row["workdir"], prompt=text)
+        args.update(model=row["model"], effort=row["effort"])
+        light = row.get("weight") == machine_rules.LIGHT
+        given = dict(wait_for_submission=True, lead=row.get("lead") is True, light=light, handover=row["id"])
+        for name in machine_rules.successors(row["name"]):
+            try:
+                return dict(self.spawn(dict(args, name=name), ctx, **given), took_over=row["name"])
+            except BridgeError as exc:
+                if exc.code != "name_in_use":
+                    raise
+        raise BridgeError(f"Too many workers are named like {row['name']}.", code="name_in_use")
 
     def _add_turn(self, row, text, key, timeout_s):
         import psutil
@@ -365,6 +382,7 @@ class MachineWorkers:
                 replaces=row.get("replaces"),
                 lead=row.get("lead") is True,
                 weight=row.get("weight"),
+                handover=None if any(item.get("confirmed") for item in row["turns"]) else row.get("handover"),
                 follows=any(item.get("confirmed") for item in row["turns"]),
                 workdir=row["workdir"],
                 prompt=text,
@@ -598,6 +616,8 @@ class MachineWorkers:
                 new_disk = bool(row.get("disk") and seen.get("disk") and row["disk"] != seen["disk"])
                 if seen["exists"]:
                     row["disk"] = seen.get("disk")
+                if "request_tokens" in seen:
+                    row["request_tokens"] = seen["request_tokens"]
                 if workdir:
                     row["workdir"] = workdir
                 for turn in _active(row):
@@ -834,6 +854,13 @@ class MachineWorkers:
         used = [turn["usage"] for turn in turns if isinstance(turn.get("usage"), dict)]
         if used:
             out["usage_total"] = used[-1]
+        if row.get("request_tokens") is not None:
+            out["request_tokens"] = row["request_tokens"]
+            if row["request_tokens"] >= machine_rules.LONG:
+                out["advice"] = (
+                    "Each request sends this whole conversation again. For more work start a new worker in the same "
+                    f"folder: dot_bridge machine send {row['machine']} {row['name']} FILE --handover."
+                )
         if waiting := [turn["turn"] for turn in _active(row) if turn is not now]:
             out["queued_turns"] = waiting
         if _active(row):
@@ -1313,6 +1340,8 @@ def cli_command(home, args):
         if row["machine"] != args.name:
             raise ValidationError(f"Worker {args.worker} belongs to another machine.")
         params.update(name=row["name"], expected_generation_id=row["id"])
+        if action == "send" and args.handover:
+            return workers.hand_over(next(iter(workers._fresh([row])), row), prompt, ctx)
         if action == "send":
             return workers.send(dict(params, message=prompt), ctx, wait_for_submission=True)
         if action == "answer":

@@ -19,6 +19,7 @@ Each worker has its own machine and its own conversation. It goes on when you en
 {command} wait --timeout 25m                   returns when any worker that you started ends, and says why
 {command} answer MACHINE NAME                  its whole last answer
 {command} send MACHINE NAME MORE.md            go on in the same conversation, also after a limit or a restart
+                                               --handover: a new worker in the same folder, for a LONG conversation
 {command} kill MACHINE NAME                    stop it. send goes on later
 
 Wait in a loop: while one of your workers runs, do not end your turn. Call wait again after each worker that ended,
@@ -33,11 +34,19 @@ TOO_LARGE = ("payload_too_large", "media_too_large", "context_window_too_large")
 
 # One heavy worker or job for each 4 processors, or three light workers. A loaded machine is full in any case.
 HEAVY, LIGHT = 3, 1
+HANDOVER_HELP = (
+    "Start a new worker in the same folder instead, with this order, the way to the old answer and the git state. "
+    "It costs less when the table shows LONG. The old worker must have ended, and it stays."
+)
 LIGHT_HELP = (
     "It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker "
     "or three light ones for each 4 processors before another one is full."
 )
 BUSY_LOAD = 0.9
+
+
+# From here on a new worker is worth it. One user saw 669,000 tokens for each request, and a tenth after a handover.
+LONG = 250_000
 
 
 def rank(used, light, cpus, load, memory, name):
@@ -110,13 +119,29 @@ def printable(text):
 
 
 def table(rows):
-    """The WORK column holds what `machine wait` takes."""
-    cells = [("WORK", "STATE", "WHY", "LAST LINE")]
+    """The WORK column holds what `machine wait` takes. TOKENS is what each model request of the worker costs now."""
+    cells, long = [("WORK", "STATE", "TOKENS", "WHY", "LAST LINE")], False
     for row in rows:
-        work = "/".join(row[key] for key in ("kind", "machine", "name"))
-        cells.append(tuple(map(printable, (work, row["state"], row["why"], row["last_line"]))))
-    widths = [max(len(row[i]) for row in cells) for i in range(3)]
-    return "\n".join("  ".join([*(v.ljust(w) for v, w in zip(row, widths)), row[3]]).rstrip() for row in cells)
+        work, tokens = "/".join(row[key] for key in ("kind", "machine", "name")), row.get("request_tokens")
+        long = long or (tokens or 0) >= LONG
+        count = "-" if tokens is None else f"{tokens:,}{' LONG' if tokens >= LONG else ''}"
+        cells.append(tuple(map(printable, (work, row["state"], count, row["why"], row["last_line"]))))
+    widths = [max(len(row[i]) for row in cells) for i in range(4)]
+    lines = ["  ".join([*(v.ljust(w) for v, w in zip(row, widths)), row[4]]).rstrip() for row in cells]
+    if long:
+        lines.append(
+            "LONG: each request sends that much again. machine send MACHINE NAME FILE --handover goes on with a new "
+            "worker in the same folder, for about a tenth."
+        )
+    return "\n".join(lines)
+
+
+def successors(name, number=2):
+    """The names that a handover tries: part, part-2, part-3."""
+    head, _, tail = name.rpartition("-")
+    if head and tail.isdigit() and 1 < int(tail) < 1000:
+        name, number = head, int(tail) + 1
+    return [f"{name[:58]}-{n}" for n in range(number, number + 50)]
 
 
 def selected(works, kinds):

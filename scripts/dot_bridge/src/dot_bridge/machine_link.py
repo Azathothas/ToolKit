@@ -324,6 +324,8 @@ def _worker(value, worker):
         out["files"] = folder
     if isinstance(disk := value.get("disk"), str) and _HEX.fullmatch(disk):
         out["disk"] = disk
+    if (tokens := whole(value.get("request_tokens"))) is not None:
+        out["request_tokens"] = tokens
     if value.get("events") is not None:
         news = _dict(value["events"])
         offset = whole(news.get("offset"))

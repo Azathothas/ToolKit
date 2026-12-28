@@ -25,7 +25,7 @@ def shown(machine, w):
         state=w["status"],
         last_line=w.get("last_line") or "",
         why=w.get("error") or ("The turn finished." if w["status"] == "completed" else ""),
-        **{key: w[key] for key in ("reason", "started_by") if w.get(key)},
+        **{key: w[key] for key in ("reason", "started_by", "request_tokens") if w.get(key)},
     )
 
 

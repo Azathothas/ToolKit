@@ -168,6 +168,8 @@ def current(worker):
 def row_of(machine, worker, seen):
     turn, name = current(worker), worker["name"]
     row = dict(kind="worker", machine=machine, name=name, id=worker["id"], turn=turn["id"], last_line=last_line(worker))
+    if worker.get("request_tokens") is not None:
+        row["request_tokens"] = worker["request_tokens"]
     by = worker.get("by") or {}
     row["started_by"] = f"{by.get('worker') or 'a person'} on {by.get('machine')}" if by else "the PC"
     if turn["state"] not in agent.FINAL:
@@ -301,6 +303,15 @@ def pick(light, out):
 
 
 def send(args):
+    if args.handover:
+        request = dict(prompt=text_of(args.prompt_file), handover=args.worker)
+        for name in rules.successors(args.worker):
+            try:
+                return begin(one(args.name), name, dict(request, worker=secrets.token_hex(16), name=name)), 0
+            except Problem as exc:
+                if exc.code != "name_in_use":
+                    raise
+        raise Problem(f"Too many workers are named like {args.worker}. Use run with a new name.", "name_in_use")
     return begin(one(args.name), args.worker, dict(called=args.worker, prompt=text_of(args.prompt_file))), 0
 
 
@@ -493,7 +504,7 @@ TOOL = dict(
     name="machine",
     description="Lead workers on the other machines of your group. args are the words of `dot_bridge machine`: "
     "status | list | run [MACHINE] NAME - [--dir FOLDER] [--light] | wait [--timeout 25m] | answer MACHINE NAME | "
-    "send MACHINE NAME - | kill MACHINE NAME. For run and send give the order as text in prompt. "
+    "send MACHINE NAME - [--handover] | kill MACHINE NAME. For run and send give the order as text in prompt. "
     "While your workers run, call wait in a loop and do not end your turn.",
     inputSchema=dict(
         type="object",
@@ -582,6 +593,7 @@ def parser():
         command.add_argument("worker", metavar="WORKER")
         if name == "send":
             command.add_argument("prompt_file", metavar="PROMPT_FILE")
+            command.add_argument("--handover", action="store_true", help=rules.HANDOVER_HELP)
     command = add("wait", "Return when any of these workers ends, by default any that you started. Call it in a loop.")
     command.add_argument("work", nargs="*", metavar="worker/MACHINE/NAME")
     command.add_argument("--timeout", metavar="DURATION", help="Default 30m. Exit code 75: nothing has ended yet.")

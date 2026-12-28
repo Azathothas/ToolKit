@@ -400,3 +400,59 @@ def test_the_rank_of_machines():
     # Something that no worker started can fill a machine too, and an unknown load is no load.
     assert rank(0, True, 4, 3.9, 10, "a")[0] and not rank(0, True, 4, None, None, "a")[0]
     assert min(rank(0, True, 4, 2.0, 10, "a"), rank(0, True, 4, 0.1, 10, "b"))[-1] == "b"
+
+
+def test_a_handover_starts_a_new_worker_in_the_same_folder(crew):
+    """The table shows what each request of a long conversation costs, and a new worker goes on without it."""
+    farm, who = crew.farm, model_of(crew)
+    work = farm.folder / "project"
+    git = f"git -C {work} -c user.name=t -c user.email=t@t"
+    text = f"SH git init -q {work} && {git} commit -q --allow-empty -m begun && echo x > {work}/changed\nTOKENS 669000"
+    crew("m1", "run", "m2", "part", crew.order("m1", text), "--dir", str(work), *who)
+    crew("m1", "wait", "--timeout", "30s")
+    assert crew.row("m2", "part")["request_tokens"] == 669000
+    env = dict(os.environ, HOME=str(crew.home("m1")), PATH=f"{crew.home('m1') / 'bin'}:/usr/bin:/bin")
+    table = subprocess.run([crew.program("m1"), "machine", "status"], env=env, capture_output=True, text=True).stdout
+    assert "669,000 LONG" in table and "--handover" in table
+    new = crew("m1", "send", "m2", "part", crew.order("m1", "MODEL the next step"), "--handover")
+    assert (new["name"], new["workdir"]) == ("part-2", str(work))
+    crew("m1", "wait", "--timeout", "30s")
+    answer = crew("m1", "answer", "m2", "part-2")["text"]
+    assert "message 1 in " + str(work) in answer and "model says the next step" in answer
+    (given,) = [p for p in crew.home("m2").rglob("0001-*/input.md") if "You take over" in p.read_text()]
+    given = given.read_text()
+    old = next(line.partition(": ")[2] for line in given.splitlines() if line.startswith("Its last answer"))
+    assert "message 1" in Path(old).read_text() and "?? changed" in given and "begun" in given
+    assert given.endswith("Your order:\n\nMODEL the next step") and "TOKENS 669000" not in given
+    # The old conversation stays, and the PC can do the same with a worker that a lead started.
+    assert crew.row("m2", "part")["state"] == "completed"
+    order = farm.folder / "next.md"
+    order.write_text("MODEL from the PC")
+    assert crew.pc("status", "m2")[0]["request_tokens"] == 669000
+    third = crew.pc("send", "m2", "part-2", str(order), "--handover")
+    assert (third["name"], third["took_over"], third["workdir"]) == ("part-3", "part-2", str(work))
+    assert "model says from the PC" in farm.one("part-3")["text"]
+    farm.good("send", name="part-3", message="more")
+    farm.one("part-3")
+    assert sum("You take over" in p.read_text() for p in crew.home("m2").rglob("input.md")) == 2
+
+
+def test_two_workers_never_get_one_folder_by_a_handover(crew):
+    farm = crew.farm
+    crew("m1", "run", "m2", "part", crew.order("m1", f"UNTIL {farm.folder / 'go'}"), *model_of(crew))
+    refused = crew("m1", "send", "m2", "part", crew.order("m1", farm.count("next")), "--handover", code=1)
+    assert "still works in that folder" in refused["error"] and not farm.runs("next")
+    farm.spawn("own", "m1", f"UNTIL {farm.folder / 'go'}")
+    order = farm.folder / "next.md"
+    order.write_text(farm.count("next"))
+    from dot_bridge.cli import main
+
+    assert main(["--codex-home", str(farm.home), "machine", "send", "m1", "own", str(order), "--handover"]) != 0
+    assert not farm.runs("next")
+
+
+def test_the_names_after_a_handover():
+    from dot_bridge.machine_rules import successors
+
+    assert successors("part")[:2] == ["part-2", "part-3"] and successors("part-2")[0] == "part-3"
+    assert successors("fix-2026")[0] == "fix-2026-2" and len(successors("x" * 64)[-1]) <= 64

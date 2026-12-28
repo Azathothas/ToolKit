@@ -7,6 +7,7 @@ DETACH      leave a child in a session of its own             MODEL TEXT  one re
 FAIL TEXT   end the turn as failed                            SILENT      end without any event
 UNTIL FILE  work until this file exists
 BIG BYTES   an answer of control characters, the worst case for JSON
+TOKENS N    the size of the last model request, written where the real client writes it
 SH COMMAND  run a command like the client's shell tool, and put its output into the answer
 """
 
@@ -100,6 +101,13 @@ def main():
                 time.sleep(0.05)
         elif order == "BIG":
             said.append("\x01" * int(rest))
+        elif order == "TOKENS":
+            place = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/28"
+            place.mkdir(parents=True, exist_ok=True)
+            info = dict(total_token_usage=dict(input_tokens=10**7), last_token_usage=dict(input_tokens=int(rest)))
+            event = dict(type="event_msg", payload=dict(type="token_count", info=info))
+            with open(place / f"rollout-2026-12-28T10-00-00-{thread}.jsonl", "a") as stream:
+                stream.write(json.dumps(event) + "\n" + json.dumps(dict(type="event_msg")) + "\n")
         elif order == "SH":
             done = subprocess.run(rest, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True)
             said.append(f"[{done.returncode}] {done.stdout}{done.stderr}")
