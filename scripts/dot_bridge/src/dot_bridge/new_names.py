@@ -59,7 +59,10 @@ def command_hint(prog: str, words: list[str], issue: dict) -> str | None:
     """The sentence for a refused command line that uses an old name."""
     rejected = issue.get("rejected_value")
     argument = issue.get("argument")
-    if argument in ("--tool-set", "--mcp-tool-set") and rejected in TOOL_SETS:
+    if argument == "--mcp-tool-set" and rejected in TOOL_SETS:
+        new = TOOL_SETS[rejected]
+        return f"The tool set {rejected} is now {new}, the default. Use --mcp-tool-set {new} or leave the option out"
+    if argument == "--tool-set" and rejected in TOOL_SETS:
         return (
             f"The tool set {rejected} is now {TOOL_SETS[rejected]}, the default. To repair a saved client entry, run "
             "dot_bridge install-mcp for that client and restart it"
