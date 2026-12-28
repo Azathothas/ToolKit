@@ -1957,6 +1957,11 @@ If the check is inconclusive, a later request may establish the member's state.
 Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete
 paired history within 64 MiB.
 
+After 2 consecutive confirmed turn failures, the gateway can replace a broken thread using complete history.
+An unresolved tool call stays with its worker. Repeating the same request allows only one replacement thread.
+If the final text item is missing, the bridge checks the original turn history for the answer.
+When the service rejects an oversized tool result, the worker can receive a short notice and continue.
+
 A lost answer blocks only its own conversation. While the member can find the turn, a repeat follows it there.
 If nothing was sent or the turn is over, the conversation goes on at once.
 

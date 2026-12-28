@@ -669,3 +669,9 @@ def test_media_guide_distinguishes_history_from_new_inputs():
 
     assert f"{MAX_PARTS} source attachments" in reference.CLIENTS
     assert "older attachments" in reference.CLIENTS
+
+
+def test_guide_gives_the_confirmed_thread_failure_threshold():
+    from dot_bridge.provider_bridge import BROKEN_THREAD_TURNS
+
+    assert f"{BROKEN_THREAD_TURNS} consecutive confirmed turn failures" in reference.CLIENTS
