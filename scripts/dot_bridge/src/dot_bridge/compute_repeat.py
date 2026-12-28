@@ -4,11 +4,13 @@
 Repeated are reads, checks and requests that provably did not reach the service. A request to create a machine whose
 reply was lost is never sent again: the first one can have made the machine."""
 
+import math
 import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 
 from filelock import FileLock, Timeout
 
@@ -57,6 +59,7 @@ def minutes(say):
             step = f": {now['step']}" if now.get("step") not in (None, "starting") else ""
             spent = max(1, round((time.monotonic() - since) / 60))
             usually = f" (usually {usual})" if usual else ""
+            what = what() if callable(what) else what
             try:
                 say(f"Still {what}{step}, {spent} min so far{usually}")
             except Exception:  # noqa: BLE001 - a closed terminal never ends the start
@@ -74,7 +77,9 @@ def minutes(say):
 
 
 def phase(what, usual=None):
-    """The long part that begins now, or None after it. Its steps (compute_record.step) are named with it."""
+    """The long part that begins now, or None after it. Its steps (compute_record.step) are named with it.
+
+    `what` is a text, or a function that gives the text of the present minute."""
     if (now := waiting.get()) is not None:
         now.update(phase=(what, time.monotonic(), usual), step=None)
 
@@ -99,22 +104,113 @@ def at_once(text):
             now["say"](text)
 
 
-def take(path, timeout_s):
-    """The lock at `path`. If another process has it, a user who waits reads that at once, and then each minute.
-
-    Only a build leaves a note (compute_record.noted). Without one it can also be a short look of the lease timer."""
-    lock = FileLock(str(path))
-    try:
-        return lock.acquire(timeout=0)
-    except Timeout:
-        if waiting.get() is None:
-            return lock.acquire(timeout=timeout_s)
+def held_by(path):
+    """(what holds the lock at `path`, who that is, its note). Only a build leaves a note (compute_record.noted).
+    Without one it can also be a short look of the lease timer."""
     held = holder(path)
-    other = "build" if held else "command"
-    who = f" (process {held['pid']}, since {datetime.fromtimestamp(held['since'], UTC):%H:%M} UTC)" if held else ""
-    with meanwhile(f"waiting for another {other} of this profile"):
-        at_once(f"Another {other} of this profile is running{who}; this one starts after it")
-        return lock.acquire(timeout=timeout_s)
+    if not held:
+        return "command", "", None
+    return "build", f" (process {held['pid']}, since {datetime.fromtimestamp(held['since'], UTC):%H:%M} UTC)", held
+
+
+def _ahead(line, mine):
+    """The tickets before `mine` whose owners still live. The caller holds the register lock of this line."""
+    ahead = []
+    for ticket in sorted(line.glob("*.ticket")):
+        if mine is not None and ticket.name >= mine.name:
+            break
+        try:
+            with FileLock(str(ticket), timeout=0):
+                pass
+        except Timeout:
+            ahead.append(ticket)
+            continue
+        ticket.unlink(missing_ok=True)  # Its owner ended without taking it along.
+    return ahead
+
+
+class _Place:
+    """One caller in the line for the lock at `path`.
+
+    A ticket is a file that its owner keeps locked, so the end of a process gives its place up. Numbers are given, dead
+    tickets removed and the lock taken only under the register lock. So nobody passes the first one."""
+
+    def __init__(self, path):
+        self.lock = FileLock(str(path))
+        self.line = path.with_suffix(".queue")
+        self.ticket = self.held = self.guard = None
+
+    def look(self):
+        """The place in the line, or 0 if the lock is taken now."""
+        with self.register():
+            ahead = _ahead(self.line, self.ticket)
+            if not ahead:
+                with suppress(Timeout):
+                    self.held = self.lock.acquire(timeout=0)
+                    return 0
+            if self.ticket is None:
+                self.ticket = self.line / f"{int(ahead[-1].stem) + 1 if ahead else 1:08d}.ticket"
+                self.guard = FileLock(str(self.ticket))
+                self.guard.acquire(timeout=0)
+            return len(ahead) + 1
+
+    def register(self):
+        self.line.mkdir(parents=True, exist_ok=True)
+        return FileLock(str(self.line / "register.lock")).acquire(poll_interval=0.01)
+
+    def leave(self):
+        if self.ticket is not None:
+            with self.register():
+                self.guard.release()
+                self.ticket.unlink(missing_ok=True)
+
+
+def take(path, timeout_s, *, typical_s=None, pause=time.sleep, quiet_s=0):
+    """The lock at `path`, in the order of arrival. If another process has it, a user who waits reads that at once
+    (or after `quiet_s`), with the place in the line, and then each minute. `typical_s`: how long one build usually
+    holds it, for the likely time of the wait."""
+    path = Path(path)
+    end, began, wait = time.monotonic() + timeout_s, time.monotonic(), 0.05
+    turn = _Place(path)
+    if not turn.line.exists():  # Nobody ever waited here.
+        with suppress(Timeout):
+            return turn.lock.acquire(timeout=0)
+    try:
+        place = turn.look()
+        if not place:
+            return turn.held
+        what, who, note = held_by(path)
+
+        def standing():
+            text = f"place {max(1, place)} in the line"
+            if typical_s is None or (note is None and place == 1):
+                return text
+            spent = time.time() - note["since"] if note else 0
+            left = (place - 1) * typical_s + max(60, typical_s - spent)
+            return f"{text}, about {math.ceil(left / 60)} min to wait"
+
+        told = None
+        with meanwhile(lambda: f"waiting for another {what} of this profile, {standing()}"):
+            while place:
+                if time.monotonic() >= end:
+                    raise Timeout(str(path))
+                if note is None:  # The note comes a moment after the lock.
+                    what, who, note = held_by(path)
+                if place != told and time.monotonic() - began >= quiet_s:
+                    if told is None:
+                        at_once(
+                            f"Another {what} of this profile is running{who}; this one starts after it: {standing()}"
+                        )
+                    else:
+                        what, who, note = held_by(path)
+                        at_once(f"Now {standing()}")
+                    told = place
+                pause(min(wait, max(0.01, end - time.monotonic())))
+                wait = min(1.0, wait * 1.3)
+                place = turn.look()
+        return turn.held
+    finally:
+        turn.leave()
 
 
 def momentary(exc):

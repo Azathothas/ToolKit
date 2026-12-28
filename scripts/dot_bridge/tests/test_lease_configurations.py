@@ -443,10 +443,12 @@ def test_a_build_that_waits_for_another_one_says_so(tmp_path, monkeypatch, verb,
         cwe._publication_lock_path(tmp_path, options.get("config_name")),
         pytest.raises((Timeout, BridgeError)),
     )
+    monkeypatch.setattr(cwe, "LINE_WAIT_S", 0.4)
     with taken(lock), compute_repeat.minutes(said.append), refused:
-        cwe.cloudenv_command(service, tmp_path, verb, timeout_s=0.4, **options)
-    assert said[0] == "Another command of this profile is running; this one starts after it"
-    assert set(said[1:]) == {"Still waiting for another command of this profile, 1 min so far"}
+        cwe.cloudenv_command(service, tmp_path, verb, **options)
+    place = "place 1 in the line"
+    assert said[0] == f"Another command of this profile is running; this one starts after it: {place}"
+    assert set(said[1:]) == {f"Still waiting for another command of this profile, {place}, 1 min so far"}
 
 
 def test_the_line_names_the_other_build_and_changes_to_the_image(tmp_path, monkeypatch):
@@ -463,9 +465,12 @@ def test_the_line_names_the_other_build_and_changes_to_the_image(tmp_path, monke
         time.sleep(0.15)
         assert len(said) == count  # The image is made. What comes now has another name.
     assert said[0] == (
-        f"Another build of this profile is running (process {os.getpid()}, since {since}); this one starts after it"
+        f"Another build of this profile is running (process {os.getpid()}, since {since}); this one starts after it: "
+        "place 1 in the line, about 8 min to wait"
     )
-    assert said[1] == "Still waiting for another build of this profile, 1 min so far"
+    assert said[1] == (
+        "Still waiting for another build of this profile, place 1 in the line, about 8 min to wait, 1 min so far"
+    )
     assert said[-1] == "Still making the image, 1 min so far (usually 4 to 6)"
     assert len(set(said)) == 3 and not note.exists()
 
@@ -482,7 +487,9 @@ def test_a_start_says_that_it_waits_for_another_one_that_adds_a_configuration(ac
                 free.set()
 
         account.up("--add-configuration", progress=progress)
-    line = account.said.index("Another command of this profile is running; this one starts after it")
+    line = account.said.index(
+        "Another command of this profile is running; this one starts after it: place 1 in the line"
+    )
     assert "Adding" in account.said[line + 1] and account.created
 
 

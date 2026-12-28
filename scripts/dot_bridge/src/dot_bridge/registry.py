@@ -1076,6 +1076,12 @@ FILES = {
     "D/cloud-config.lock": FileFamily(
         "D/cloud-config.lock", "Workers and cloud", "cloud_worker_env", "Publication lock"
     ),
+    "D/{lock}.queue/{register.lock|number.ticket}": FileFamily(
+        "D/{lock}.queue/{register.lock|number.ticket}",
+        "Workers and cloud",
+        "compute_repeat",
+        "The line of those who wait for a publication lock. Each waiter keeps its ticket locked",
+    ),
     "D/cloud-config.work": FileFamily(
         "D/cloud-config.work", "Workers and cloud", "compute_record", "Which process builds an image now"
     ),
