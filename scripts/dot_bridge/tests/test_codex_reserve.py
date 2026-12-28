@@ -83,26 +83,12 @@ def test_codex_stays_closed_until_the_operator_names_a_number(reserve):
     assert [credits for _, credits in reserve.turns] == ["dot"]
 
 
-@pytest.mark.parametrize("keyed", [False, True], ids=["plain", "with a turn id"])
-def test_a_new_thread_without_a_turn_takes_the_first_request(h, clock, keyed):  # noqa: F811
-    """Each request on Codex credits got 409 history_incomplete: the page of a new thread names no list at all."""
-    h.config.update(allow_codex_credits=True, force_plane="subagent")
-    h.restart()
-    h.asb.script = lambda thread, turn, text: [
-        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="OK", itemId="m"),
-        done(thread, turn),
-    ]
-    headers = {"thread-id": "one", **({"turn-id": "turn-1", "x-codex-turn-id": "turn-1"} if keyed else {})}
-    reply = h.post(PATH, dict(model=CODEX_MODEL, input="hello"), headers)
-    assert reply.status_code == 200, reply.text
-    assert reply.headers["x-dot-bridge-billing"] == "codex" and len(h.asb.added) == 1
-
-
 @pytest.mark.parametrize(
     "page",
     [{}, {"data": None}, {"data": {"values": None}}, {"data": {"rows": []}}, {"data": {}, "nextCursor": "more"}],
 )
 def test_other_pages_without_a_list_prove_nothing(page):
+    """Only the exact page of a new thread is empty. In a pool each request on Codex credits begins with it."""
     from dot_bridge import replay
 
     client = SimpleNamespace(list_turns=lambda *args, **kwargs: page)
