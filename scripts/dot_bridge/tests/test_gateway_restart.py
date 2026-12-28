@@ -458,3 +458,44 @@ def test_a_slow_start_of_the_new_process_costs_no_request(tmp_path):
         proc.wait(timeout=15)
     if os.name == "posix":
         assert not (tmp_path / ".dot_bridge" / f"restart-{port}.json").exists()
+
+
+def test_default_access_log_bounds_disk_and_keeps_recent_rows(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from provider_harness import Harness
+    from dot_bridge import acceptance, fileio, log_review
+
+    monkeypatch.setattr(fileio, "ACCESS_ROTATE_BYTES", 1200, raising=False)
+    path = tmp_path / "codex/.dot_bridge/gateway-access.jsonl"
+    h = Harness(tmp_path, log_file=path)
+    try:
+        with httpx.Client(base_url=h.base, trust_env=False) as client:
+            for n in range(35):
+                assert client.get("/healthz", headers={"X-Request-Id": f"rotate-{n}"}).status_code == 200
+        archive = path.with_name(path.name + ".previous")
+        assert archive.exists()
+        assert max(path.stat().st_size, archive.stat().st_size) < 1600
+        retained = [json.loads(line) for p in (archive, path) for line in p.read_bytes().splitlines()]
+        ids = [int(row["req_id"].removeprefix("rotate-")) for row in retained]
+        assert 0 < ids[0] < 34 and ids == list(range(ids[0], 35))
+        assert acceptance.access_entries(h.home, 0) == retained
+        assert sum(log_review.gateway_summary(path, None)["status"].values()) == len(retained)
+        row = {"pool_revision": "v1", "pool_index": 0, "status": 200}
+        archive.write_text(json.dumps(row) + "\n")
+        assert gateway._recent_pool_requests(path, SimpleNamespace(revision="v1", labels=["one"])) == [
+            {"member": "one", "status": 200}
+        ]
+    finally:
+        h.stop()
+
+
+def test_custom_access_log_keeps_its_rotation_policy(tmp_path, monkeypatch):
+    from dot_bridge import fileio
+
+    path = tmp_path / "custom.jsonl"
+    monkeypatch.setattr(fileio, "ACCESS_ROTATE_BYTES", 1)
+    for n in range(8):
+        fileio.append_access(path, f"{n}\n".encode())
+    assert list(map(int, fileio.access_lines(path))) == list(range(8))
+    assert list(tmp_path.iterdir()) == [path]

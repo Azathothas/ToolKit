@@ -14,7 +14,7 @@ import psutil
 from filelock import FileLock, Timeout
 
 from .errors import redact_text
-from .fileio import _ensure_private_dir, append_shared, atomic_write_text
+from .fileio import _ensure_private_dir, access_lines, append_access, atomic_write_text
 
 ROUTES = {"responses": "/v1/responses", "chat": "/v1/chat/completions", "messages": "/v1/messages"}
 
@@ -80,11 +80,10 @@ class StreamLog:
         # Only scan when there are orphaned requests, and retain only their attempt ids.
         if missing:
             with suppress(FileNotFoundError):
-                with self.path.open("rb") as rows:
-                    for line in rows:
-                        if b'"stream_attempt"' in line:
-                            with suppress(ValueError, TypeError, AttributeError, RecursionError):
-                                missing.discard(json.loads(line).get("stream_attempt"))
+                for line in access_lines(self.path):
+                    if b'"stream_attempt"' in line:
+                        with suppress(ValueError, TypeError, AttributeError, RecursionError):
+                            missing.discard(json.loads(line).get("stream_attempt"))
         for marker in markers:
             with suppress(OSError, KeyError, ValueError, TypeError):
                 if marker.stem in missing:
@@ -101,7 +100,7 @@ class StreamLog:
                         reason="listener_exited",
                         operator_action="Check the prior turn result before submitting again.",
                     )
-                    append_shared(self.path, (json.dumps(row) + "\n").encode())
+                    append_access(self.path, (json.dumps(row) + "\n").encode())
                 marker.unlink()
         for owner in owners:
             for tmp in owner.glob(".*.json.*.tmp"):

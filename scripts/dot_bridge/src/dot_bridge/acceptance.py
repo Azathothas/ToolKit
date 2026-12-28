@@ -195,19 +195,17 @@ def access_entries(home: Path, since: float) -> list[dict[str, Any]]:
     """Gateway access-log entries written at or after `since` (epoch seconds)."""
     import datetime as dt
 
+    from .fileio import access_lines
+
     path = Path(home) / ".dot_bridge" / "gateway-access.jsonl"
     out: list[dict[str, Any]] = []
     try:
-        with path.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            fh.seek(max(0, size - 2 * 1024 * 1024))
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+        lines = list(access_lines(path, limit=2 * 1024 * 1024))
     except OSError:
         return out
     for line in lines:
         try:
-            entry = json.loads(line)
+            entry = json.loads(line.decode("utf-8", errors="replace"))
             ts = dt.datetime.fromisoformat(str(entry.get("ts")).replace("Z", "+00:00")).timestamp()
         except (ValueError, TypeError, AttributeError):
             continue

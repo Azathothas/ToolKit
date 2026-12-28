@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import TypeVar
 
@@ -233,6 +234,60 @@ def append_shared(path: Path, data: bytes) -> None:
             raise OSError(errno.ENOSPC, "Short append", str(path))
     finally:
         os.close(fd)
+
+
+ACCESS_ROTATE_BYTES = 32 * 1024 * 1024
+
+
+def _access_archive(path: Path) -> Path | None:
+    # Custom log files retain their caller's rotation policy.
+    if path.name == "gateway-access.jsonl" and path.parent.name == ".dot_bridge" and not path.is_symlink():
+        return path.with_name(path.name + ".previous")
+    return None
+
+
+def append_access(path: Path, data: bytes) -> None:
+    from filelock import FileLock, Timeout
+
+    archive = _access_archive(path)
+    if archive:
+        # Ordinary appends need no lock. Even if another process is appending during a
+        # rename, its open handle still points to the retained generation.
+        with suppress(OSError, Timeout):
+            if path.stat().st_size >= ACCESS_ROTATE_BYTES:
+                with FileLock(str(path) + ".rotate.lock", timeout=0):
+                    if path.stat().st_size >= ACCESS_ROTATE_BYTES:
+                        atomic_replace(path, archive, attempts=1)
+    append_shared(path, data)
+
+
+def access_lines(path: Path, *, limit: int | None = None):
+    """Read both retained generations in order, optionally just the last limit bytes."""
+    archive = _access_archive(path)
+    with ExitStack() as opened:
+        streams = []
+        for name in (path, archive):
+            if name is not None:
+                with suppress(FileNotFoundError):
+                    stream = opened.enter_context(name.open("rb"))
+                    # Rotation between the two opens can return the same generation twice.
+                    if not streams or not os.path.sameopenfile(stream.fileno(), streams[0].fileno()):
+                        streams.append(stream)
+        if not streams:
+            raise FileNotFoundError(path)
+        if limit is None:
+            for stream in reversed(streams):
+                yield from stream
+        else:
+            tails = []
+            for stream in streams:
+                size = stream.seek(0, os.SEEK_END)
+                take = min(size, limit)
+                stream.seek(size - take)
+                tails.append(stream.read(take))
+                limit -= take
+            for tail in reversed(tails):
+                yield from tail.splitlines(keepends=True)
 
 
 def atomic_replace(

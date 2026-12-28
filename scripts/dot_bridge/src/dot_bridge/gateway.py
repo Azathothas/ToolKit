@@ -1791,12 +1791,10 @@ def _managed_pool(home, name):
 def _recent_pool_requests(path, pool):
     # Bound status cost independently of the lifetime of this gateway. Resolve only
     # slots from this revision, even if the same pool name was reused or reordered.
+    from .fileio import access_lines
+
     try:
-        with path.open("rb") as stream:
-            limit = 256 * 1024
-            size = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, size - limit))
-            lines = stream.read(limit).splitlines()
+        lines = list(access_lines(path, limit=256 * 1024))
     except OSError:
         return []
     recent = []

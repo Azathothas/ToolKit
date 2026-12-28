@@ -95,7 +95,7 @@ from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
 from .stream_log import StreamLog, attempt_id
-from .fileio import append_shared
+from .fileio import append_access
 from .errors import (
     GATEWAY_SIGN_IN,
     GATEWAY_SIGN_IN_FAILED,
@@ -1201,7 +1201,7 @@ class _ServerState:
                     log_path = Path(self.config.log_file).expanduser()
                     log_path.parent.mkdir(parents=True, exist_ok=True)
                     # The process that retires after a restart, or another gateway, can write at the same moment.
-                    append_shared(log_path, line.encode("utf-8"))
+                    append_access(log_path, line.encode("utf-8"))
                 except OSError:
                     pass
 
