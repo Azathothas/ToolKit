@@ -468,12 +468,18 @@ class Call:
         if not ready:
             return []
         self.say(f"measuring {count_text(len(ready))}{' at the same time' * (len(ready) > 1)}, twice each")
+        from .compute_repeat import momentary
+
         failed = self.measure(ready, rows)
-        if failed:
-            self.say(f"measuring {count_text(len(failed))} again")
+        retry = [name for name, exc in failed.items() if momentary(exc)]
+        if retry:
+            self.say(f"measuring {count_text(len(retry))} again")
             self.stop.wait(AGAIN_S)
-            failed = self.measure(failed, rows)
-        self.why.update(failed)
+            for name in retry:
+                del failed[name]
+            failed.update(self.measure(retry, rows))
+        for name, exc in failed.items():
+            self.why[name] = "not measured: " + ": ".join(look.failure(exc).values())
         wanted = [text.casefold() for text in self.fleet.data["cpu"]]
         fits = []
         for name in ready:
@@ -490,14 +496,10 @@ class Call:
         return sorted(fits, key=self.speed_of)
 
     def measure(self, names, rows):
-        """{name: why} for those that could not be measured."""
+        """Exceptions for machines that could not be measured."""
         done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], names, len(names))
         self.speeds.update({name: speed for name, speed in done.items() if not isinstance(speed, Exception)})
-        return {
-            name: "not measured: " + ": ".join(look.failure(result).values())
-            for name, result in done.items()
-            if isinstance(result, Exception)
-        }
+        return {name: result for name, result in done.items() if isinstance(result, Exception)}
 
     def choose(self, order, wanted):
         """Set up and check the fastest, and take them from `order`. A bad one makes room for the next. Returns the

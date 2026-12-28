@@ -788,3 +788,22 @@ def test_a_user_taking_a_lease_during_handover_does_not_fill_the_order(cloud):
     out, code = cloud.up("--continue", out["id"])
     assert code == 0 and out["given_out"] == ["work-2"]
     assert out["kept"] == ["work-1"] and not cloud.ended
+
+
+def test_measurement_retry_uses_the_error_code(cloud, monkeypatch):
+    calls = []
+    real = look.measure
+
+    def measured(manager, handle):
+        name = manager.record(handle)["compute"]["alias"]
+        calls.append(name)
+        if name == "work-1":
+            raise BridgeError("temporarily unavailable", code="invalid_input")
+        if calls.count(name) == 1:
+            raise BridgeError("invalid input", code="upstream_unavailable")
+        return real(manager, handle)
+
+    monkeypatch.setattr(look, "measure", measured)
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 0 and out["given_out"] == ["work-2"]
+    assert calls.count("work-1") == 1 and calls.count("work-2") == 2
