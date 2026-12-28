@@ -1488,7 +1488,7 @@ For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 
 ### How is it going?
 
 Use the same profile that started the work. For the first row, ask the client to use the named tools.
-For terminal commands, substitute your own names and put a follow-up in `next.md`.
+For terminal commands, substitute your own names and create a file named next.md with your follow-up.
 
 | What you started | Look | Message | Stop | Who pays |
 | --- | --- | --- | --- | --- |
