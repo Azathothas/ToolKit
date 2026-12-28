@@ -4436,7 +4436,7 @@ def main(argv: list[str] | None = None) -> int:
                 if code and isinstance(report, dict) and report.get("reason") == "new_disk":
                     code = NEW_DISK_EXIT  # Found out by this command itself.
                 if args.compute_action == "status" and report.get("reason") == "no_active_record":
-                    from .compute_copy import missing_lease_text
+                    from .compute_session import missing_lease_text
                     from .compute_machine import wants_table
 
                     if wants_table(args):

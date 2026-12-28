@@ -793,10 +793,6 @@ def several(args, pairs, argv, forward):
     return ({"source": args.source, "receivers": results} if args.as_json else None), 130 if stop.is_set() else code
 
 
-def missing_lease_text(name):
-    return f"No lease named {name} in this profile — check `dot_bridge compute list --offline`."
-
-
 def command(manager, args):
     try:
         places = [args.destination, *(getattr(args, "copy_to", None) or ())]
@@ -832,10 +828,7 @@ def command(manager, args):
                 aliases = compute_session.guest_aliases(rows)
                 for name in sorted(leases):
                     if name not in aliases and not rows.get(name, {}).get("compute"):
-                        raise BridgeError(
-                            missing_lease_text(name),
-                            code=compute_session.NO_ACTIVE_RECORD,
-                        )
+                        raise compute_session.missing_lease(name)
         with routes(manager) as (argv, forward):
             if len(pairs) > 1:
                 return several(args, pairs, argv, forward)

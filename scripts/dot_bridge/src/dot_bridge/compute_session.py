@@ -853,15 +853,25 @@ def guest_aliases(rows):
     return result
 
 
+def missing_lease_text(name):
+    return f"No lease named {name} in this profile — check `dot_bridge compute list --offline`."
+
+
+def missing_lease(name, *, for_login=False):
+    text = (
+        f"No lease of this profile is named {name}. dot_bridge compute list lists the names."
+        if for_login
+        else missing_lease_text(name)
+    )
+    return BridgeError(text, code=NO_ACTIVE_RECORD)
+
+
 def resolve_handle(manager, host):
     value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
         worker = guest_aliases(manager.records()).get(value)
         if not worker:
-            raise BridgeError(
-                f"No lease of this profile is named {value}. dot_bridge compute list lists the names.",
-                code=NO_ACTIVE_RECORD,
-            )
+            raise missing_lease(value, for_login=True)
         return worker
     return handle_of(host)
 
