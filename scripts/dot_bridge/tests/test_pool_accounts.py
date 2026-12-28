@@ -158,7 +158,8 @@ def test_the_old_turn_ends_when_its_tool_result_moves(h, clock, monkeypatch, tmp
     assert [s[:2] for s in served] == [("a", "turn"), ("b", "turn")]
     assert sum("unique-result" in str(message["text"]) for message in h.asb.added) == 1
     if reader != "in another process, no interrupt":
-        assert driver.status == "interrupted" or until(lambda: driver.status == "interrupted")
+        assert h.asb.interrupts == [driver.turn_id]  # The service has ended the turn, wherever its reader is.
+        until(lambda: driver.status in ("interrupted", "failed"))
     time.sleep(3.5)  # The deadline of the call is over now.
     assert not h.asb.responses, "the first worker got a second answer to its call"
     assert driver.status in ("interrupted", "failed")
@@ -212,7 +213,8 @@ def test_a_client_that_left_holds_nobody_up(h, clock, monkeypatch, tmp_path):  #
     assert completed(h.post(PATH, CAP["body"], person(1)))["output_text"] == "DONE"
     headers = {"Authorization": f"Bearer {TOKEN}", **person(2)}
     with httpx.stream("POST", h.base + PATH, json=CAP["body"], headers=headers, timeout=10) as reply:
-        next(reply.iter_lines())
+        lines = reply.iter_lines()  # Without a name it would be closed at once, and the connection with it.
+        next(lines)
         until(lambda: waits(h).get("waiting") == 1)
     until(lambda: not waits(h))
     shares.set("account", "b", 2, None)
