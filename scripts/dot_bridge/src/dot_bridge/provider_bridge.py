@@ -2893,8 +2893,6 @@ class WorkerBridge:
         pool_admission: bool = False,
     ) -> Exchange:
         """Bind, compute the delta, admit the turn (or continue it). Raises typed errors before any output."""
-        if pool_admission and plane != "worker":
-            raise ValidationError("Pool admission requires a Dot worker.")
         if plane not in PLANE_ORIGINS:
             raise ValidationError(f"Plane {plane!r} does not use workers.")
         if billing_of(plane) == "codex":
