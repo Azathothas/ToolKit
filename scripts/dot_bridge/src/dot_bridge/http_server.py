@@ -3769,8 +3769,7 @@ def create_http_server(
             )
             analytics.set_conversation(log["conv"])
             project_id = str(body.get("project_id") or "") or None
-            pooled = self._codex_route()
-            if (title is not None or project_id or plane != "worker" and not pooled) and not self._admit_producer(wire):
+            if (title is not None or project_id or plane == "room") and not self._admit_producer(wire):
                 return
             if billing_of(plane) == "codex" and title is None:
                 try:

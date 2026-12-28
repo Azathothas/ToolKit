@@ -13,7 +13,7 @@ import pytest
 from provider_harness import TOKEN, Harness, sse_events
 from test_answer_breaks import VERSION, streamed_text
 from test_fix22_g4 import rows
-from test_fix24_turns import ANSWER, PATHS, request
+from test_fix24_turns import ANSWER, PATHS, Turn, consume, request
 from test_fix32_g1 import setup_pool
 from test_fix41_recovery import fast as fast
 from test_worker_plane import done, notif
@@ -267,4 +267,100 @@ def test_client_that_reads_too_slowly_is_told_at_once(h, monkeypatch):
         client.settimeout(5)
         while client.recv(1 << 20):
             pass
+    assert len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize("plane", ["worker", "subagent", "pool"])
+@pytest.mark.parametrize("state", ["running", "attach", "completed", "unknown"])
+def test_repeat_after_reader_timeout(h, monkeypatch, plane, state):
+    """The tunnel closes after partial text. The same POST arrives after the last reader left."""
+    monkeypatch.setattr("dot_bridge.replay.READER_GRACE_S", 0)
+    if plane == "pool":
+        setup_pool(h, monkeypatch)
+    if plane == "subagent":
+        h.config.update(force_plane=plane, allow_codex_credits=True)
+        h.restart()
+    path = PATHS[0]
+    body = request(path, True)
+    if state == "completed":
+        scenario = Turn(h.asb, "ordinary")
+        for stage in ("first", "second"):
+            previous = h.post(path, body, {**HEADERS, "idempotency-key": stage})
+            consume(previous, path, body)
+        h.asb.on_tool = lambda *_: [scenario.delta(2, "Found ")]
+    headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with httpx.stream("POST", h.base + path, json=body, headers=headers, timeout=10) as reply:
+        first = ""
+        deadline = time.monotonic() + 10
+        for part in reply.iter_text():
+            assert time.monotonic() < deadline
+            first += part
+            if "Found" in first:
+                break
+        assert "Found" in first
+    response_id = sse_events(first)[0]["response"]["id"]
+    row = rows(h, 3 if state == "completed" else 1)[-1]
+    assert row["status"] == 499
+    assert row["error_code"] == "stream_lost", row
+    [turn] = h.asb.added
+    thread, turn_id = turn["thread"], turn["turn"]
+    h.asb.script = lambda t, u, _: [done(t, u)]  # A duplicate start must fail the test promptly.
+    if state == "unknown":
+        monkeypatch.setattr("dot_bridge.replay.POLL_S", 0.1)
+        h.asb.listed_turns[thread] = []
+        for _ in range(6):
+            retry = h.post(path, body, HEADERS)
+            assert retry.status_code == 503, retry.text
+            error = retry.json()["error"]
+            assert error["code"] == "upstream_unavailable"
+            assert error["reconcile_after"] == int(retry.headers["Retry-After"]) > 0
+    if state in ("running", "attach"):
+        running = dict(id=turn_id, status="TURN_STATUS_IN_PROGRESS")
+        h.asb.listed_turns[thread] = [running] if state == "running" else []
+
+        def reattach(t, **kwargs):
+            assert t == thread
+            kwargs["on_connected"]()
+            yield notif("itemAgentMessageDelta", threadId=t, turnId=turn_id, delta=ANSWER, itemId="m")
+            yield done(t, turn_id)
+
+        h.asb.attach = reattach
+    else:
+        heal(h)
+        if state == "completed":
+            h.restart()
+    retry = h.post(path, body, HEADERS)
+    assert retry.status_code == 200, retry.text
+    assert streamed_text(retry, path) == ANSWER
+    assert sse_events(retry.text)[-1]["response"]["id"] == response_id
+    assert not h.asb.interrupts
+    assert streamed_text(h.post(path, body, HEADERS), path) == ANSWER
+    assert len(h.asb.added) == 1
+    if state == "completed":
+        assert [rid for rid, _, _ in h.asb.responses] == ["r0", "r1"]
+
+
+def test_repeat_can_join_the_only_producer_on_subagent(h, monkeypatch):
+    h.config.update(force_plane="subagent", allow_codex_credits=True, max_concurrent=1)
+    h.restart()
+    joined = threading.Event()
+    follow = LiveStream.follow
+
+    def observed(self, handler):
+        joined.set()
+        return follow(self, handler)
+
+    monkeypatch.setattr(LiveStream, "follow", observed)
+    first = Reader(h, PATHS[0])
+    assert first.begun.wait(10)
+    other = Reader(h, PATHS[0])
+    followed = joined.wait(3)
+    [turn] = h.asb.added
+    heal(h)
+    h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
+    for reader in (first, other):
+        reader.join(10)
+        assert not reader.is_alive() and reader.status == 200
+    assert followed and first.text == other.text
+    assert sse_events(other.text)[-1]["type"] == "response.completed"
     assert len(h.asb.added) == 1

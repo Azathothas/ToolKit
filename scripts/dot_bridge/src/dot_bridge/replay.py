@@ -100,7 +100,7 @@ def payload_digest(req, body, *, messages=None):
 
 
 def fingerprint(req, body, headers, principal, plane, *, account=None, messages=None, live=False):
-    if req.wire not in ("responses", "messages", "chat") or plane != "worker":
+    if req.wire not in ("responses", "messages", "chat") or plane not in ("worker", "subagent"):
         return None
     identity = request_identity(req, headers)
     if not identity and live and req.conv_id and req.conv_source == "header":
@@ -792,6 +792,16 @@ class Receipt:
         delta = math.ceil(self.data.get("reconcile_at", 0) - time.time())
         return delta if 0 < delta <= 4 else 0
 
+    def detached(self):
+        """A reader timed out on an admitted turn. Older gateways also called this abandoned."""
+        return (
+            self.data.get("state") == "active"
+            and self.data.get("phase") == "admitted"
+            and bool(self.data.get("turn_id"))
+            and self.data.get("abandoned")
+            and not self.data.get("stalled")
+        )
+
     def delivery_blocked(self, result):
         if self.data.get("phase") not in ("tool_delivery", "pause_verification"):
             return False
@@ -835,9 +845,15 @@ class Receipt:
         stage = {"tool_delivery": "Tool result delivery", "pause_verification": "Tool pause verification"}.get(
             self.data.get("phase"), "Submission"
         )
+        message = (
+            "The stream ended and the service has not confirmed the original turn's status. "
+            f"Retry the same request after {delay} second{'s' if delay != 1 else ''}."
+            if self.detached()
+            else f"{stage} outcome unknown. Retry the same request after {delay} seconds, several times if necessary. "
+            "Do not move it to a new conversation: the open turn can still run beside it."
+        )
         exc = BridgeError(
-            f"{stage} outcome unknown. Retry the same request after {delay} seconds, several times if necessary. "
-            "Do not move it to a new conversation: the open turn can still run beside it.",
+            message,
             code="upstream_unavailable",
             details={"reconcile_after": delay, "operator_action": self.command()},
         )
@@ -1200,7 +1216,7 @@ class LiveStream:
             now = time.monotonic()
             if self.gone_at is None:
                 self.gone_at = now
-            # Final: the producer now stops the turn, so nobody may join it any more.
+            # Final: the producer now leaves the stream, so nobody may join it any more.
             self.given_up = now - self.gone_at >= READER_GRACE_S
             return self.given_up
 
@@ -1541,7 +1557,7 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
             return {"status": "cleared", "cleared": True, "lookup": result.outcome}
         if confirm_not_admitted:
             raise ValueError("No verified refusal exists. Run dot_bridge replay status before resolving this request.")
-        if saved.get("abandoned") and (not saved.get("safe") or saved.get("rebuilt")):
+        if saved.get("abandoned") and not receipt.detached() and (not saved.get("safe") or saved.get("rebuilt")):
             raise ValueError(
                 "The interrupted request cannot resume. Check its result before starting a new conversation."
             )

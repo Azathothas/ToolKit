@@ -2267,14 +2267,21 @@ class Exchange:
     def abandon(self):
         if self.handle.status in TERMINAL_TURN_STATES:
             return
-        self._mark_abandoned()
         self.error_code = "stream_lost"
-        _stop_reader(self.handle)
-
-    def _mark_abandoned(self):
         receipt = self.req.receipt
         if receipt and receipt.data:
-            receipt.save(**(receipt.data | {"abandoned": True, "safe": receipt.safe and not self._output_seen}))
+            # A repeat needs a fresh replay from the beginning, including already consumed events.
+            receipt.save(**(receipt.data | {"abandoned": bool(receipt.data.get("turn_id")), "safe": False}))
+            self.handle._driver.detach()
+        else:
+            _stop_reader(self.handle)
+
+    def _mark_stalled(self):
+        receipt = self.req.receipt
+        if receipt and receipt.data:
+            receipt.save(
+                **(receipt.data | {"abandoned": True, "stalled": True, "safe": receipt.safe and not self._output_seen})
+            )
 
     def stream(self, keepalive_s: float) -> Iterator[Out]:
         pending: list[ToolCall] = []
@@ -2502,7 +2509,7 @@ class Exchange:
         try:
             if self.handle.error_code == "turn_stalled":
                 self.recovery = "silence_unconfirmed"
-                self._mark_abandoned()
+                self._mark_stalled()
             if client_gone and self.handle.status not in TERMINAL_TURN_STATES:
                 self.handle.interrupt()
                 self.final_status = "interrupted"
@@ -2971,9 +2978,14 @@ class WorkerBridge:
                 raise replay._frontier_error(delay)
             saved = {}
         whole_history = _whole_history(req)
+        detached = receipt and receipt.detached()
         if receipt:
             receipt.safe = (
-                plane == "worker" and environment.mode == "none" and whole_history and saved.get("safe", True) is True
+                not detached
+                and plane == "worker"
+                and environment.mode == "none"
+                and whole_history
+                and saved.get("safe", True) is True
             )
         if resume_only and not saved:
             raise _conflict("An active receipt is required to reattach.", "no_receipt")
@@ -2982,6 +2994,8 @@ class WorkerBridge:
                 raise receipt.unresolved()
             binding = st.store.get(saved["key"]) if saved.get("key") else None
             if not binding or binding.scope != binding_scope(owner, req.agent_name, req.lane):
+                if detached:
+                    raise receipt.unresolved(schedule=False)
                 if not receipt.due():
                     raise receipt.unresolved()
                 if not receipt.safe:
@@ -3003,7 +3017,11 @@ class WorkerBridge:
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
             evidence_start = time.time()
-            if saved and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned")):
+            if (
+                saved
+                and not detached
+                and (saved.get("state") == "submitting" or not saved.get("turn_id") or saved.get("abandoned"))
+            ):
                 expected = saved.get("prefix", [])
                 if (expected[-len(hashes) :] if req.previous_response_id else expected) != hashes:
                     raise _conflict("Submission history changed.", "receipt_history_changed")
@@ -3035,6 +3053,8 @@ class WorkerBridge:
                 try:
                     session = self._saved_worker(st, binding, req, plane, environment, saved)
                 except BridgeError as exc:
+                    if detached and exc.code in ("busy", "worker_lost"):
+                        raise receipt.unresolved(schedule=False) from exc
                     if exc.code != "worker_lost":
                         raise
                     self._rebuild(st, binding, req, environment, hashes, TurnLost())
@@ -3043,6 +3063,9 @@ class WorkerBridge:
                 if short_hash(session.thread_id, 32) != saved["thread_hash"]:
                     raise _conflict("Worker changed. Check the original thread.", "worker_changed")
                 binding.handle = session.recover_existing(saved["turn_id"], binding.answered, **_file_options(req))
+                if detached and not binding.handle._driver.wait_for_turn(replay.POLL_S):
+                    binding.handle._driver.detach()
+                    raise receipt.unresolved(schedule=False)
                 receipt.answered()
                 if (
                     reported
@@ -3324,6 +3347,15 @@ class WorkerBridge:
         # turn_finished comes from the local reader, before anything goes out.
         tried = bool((exc and code != "turn_finished") or paused.get("uncertain_since") or paused.get("acknowledged"))
         status = self._turn_evidence(st, binding, live)
+        if (
+            status == "not_found"
+            and receipt
+            and not receipt.pooled
+            and live.session.origin == PLANE_ORIGINS["subagent"]
+        ):
+            # A standalone prewarm thread used to continue from tool history without a receipt.
+            # Only a missing thread, never a missing call or reader, proves this pause is gone.
+            receipt.safe = True
         if status in ("in_progress", "completed"):
             if closed or tried and status == "completed":
                 if not receipt:
