@@ -98,11 +98,12 @@ def remade(path, home):
 
 def inside_remade(path, roots, home, seen={}):  # noqa: B006 - a memory of this one program
     """If the folder itself or one that holds it, up to its root, is made again by a tool."""
-    if path not in seen:
-        seen[path] = bool(remade(path, home)) or (
+    key = path, tuple(roots)  # A repository inside node_modules is asked for itself: its own root ends the search.
+    if key not in seen:
+        seen[key] = bool(remade(path, home)) or (
             path not in roots and path != path.parent and inside_remade(path.parent, roots, home)
         )
-    return seen[path]
+    return seen[key]
 
 
 def machine_start(scan):

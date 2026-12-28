@@ -564,6 +564,14 @@ def test_folders_that_a_tool_makes_again_are_named_and_no_reason_to_stay(machine
     assert not any(path.split("/")[2] in {name.split("/")[0] for name in REMADE} for path in saved_paths(machine))
 
 
+def test_a_repository_inside_node_modules_keeps_its_work(machine):
+    (machine.work / "app/node_modules").mkdir(parents=True)
+    repo = repository(machine.work / "app/node_modules/linked")
+    (repo / "draft").write_text("of the user")
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"workspace/app/node_modules/linked/draft"}
+
+
 def test_the_name_of_a_folder_alone_does_not_make_it_a_cache(machine, tmp_path):
     names = ("build/x", "dist/x", "out/x", "bin/x", "rootfs/x", "target/x", "venv/x", ".venv/x", ".cargo/config.toml")
     for name in names:
