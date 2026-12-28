@@ -639,3 +639,10 @@ def test_release_notes_cover_fleet_inspection():
     notes = (docs.BRIDGE / "NOTES-new.md").read_text()
     for command in ("compute check", "compute measure", "compute unsaved", "compute quiet", "--continue LIST"):
         assert command in notes and command in reference.COMPUTE
+
+
+def test_decoder_registry_matches_setting_behavior():
+    from dot_bridge import registry
+
+    text = registry.ENVIRONMENT["DOT_BRIDGE_MEDIA_DECODERS"].purpose
+    assert "above 32 use 32" in text and "zero" in text
