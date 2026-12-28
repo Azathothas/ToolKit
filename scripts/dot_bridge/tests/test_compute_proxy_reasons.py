@@ -86,7 +86,9 @@ NEEDS_SOMEBODY = {
         Compute lease is unavailable.
         The lease has ended and is being retired.""",
     "admission_incomplete": "Compute lease is unavailable.",
-    "machine_deleted": "Compute draft is unavailable: the service reports the machine as *",
+    "machine_deleted": """
+        Compute draft is unavailable: the service reports the machine as *
+        The service deleted the machine of this lease.""",
     "lease_ending": "Lease is nearing expiry*",
     "guest_kit_changed": "Guest kit operation failed. *",
     "guest_capacity_changed": "Recorded guest CPU, memory or task affinity changed. *",

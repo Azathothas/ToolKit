@@ -75,7 +75,10 @@ def lease_changes(worker, old, new, now):
         add("lease.ending")
     facts = new.get("machine") or {}
     before = old.get("machine") or {}
+    ticks = [(member.get("timer") or {}).get("last_tick") for member in (old, new)]
     if failure.get("contact_lost") and new_failure:
+        sample("lost", True, "machine.lost")
+    elif new.get("stopped_since") and ticks[1] != ticks[0]:  # The visit ends well: the service itself says "stopped".
         sample("lost", True, "machine.lost")
     elif new.get("first_look_missed_at") and new["first_look_missed_at"] != old.get("first_look_missed_at"):
         sample("lost", True, "machine.lost")

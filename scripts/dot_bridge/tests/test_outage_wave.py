@@ -51,6 +51,10 @@ GRANT_S = 6 * 3600
 PASSED = ("daemon", "complete_tables", "lease_listening", "lease_loopback_only", "lease_socket_owned")
 
 
+def TOLD(one):
+    return "machine.lost", f"m{one.number}"
+
+
 class Clock:
     """Threads that sleep on a clock of their own. It moves when all of them sleep, so hours pass in seconds."""
 
@@ -499,6 +503,17 @@ def test_the_evening_of_the_table(wave, record_property):
     assert 100 <= second - first <= 200, refused.asked
     kinds = Counter(row["kind"] for row in wave.events())
     assert "lease.renewal_failed" not in kinds, kinds
+
+    # The feed says within minutes that contact is lost, whatever the machine was doing.
+    late = {}
+    for one in machines.values():
+        said = [row["at"] - START for row in wave.events() if (row["kind"], row["subject"]) == TOLD(one)]
+        for lost, container in one.drops:
+            if container - lost > 300 and not (one is wiped and lost > one.wipe_at):
+                late[one.number, lost] = min((at - lost for at in said if at >= lost), default=END)
+    record_property("lost_told_after_most_s", max(late.values()))
+    print("lost told after", sorted(late.values()))
+    assert max(late.values()) <= 180, late
 
     # One event tells the evening, and one the disk.
     assert kinds["service.outage"] == 1 and kinds["machine.new_disk"] == 1 and not kinds["machine.replaced"], kinds

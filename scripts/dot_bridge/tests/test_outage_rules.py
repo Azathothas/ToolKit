@@ -73,8 +73,10 @@ def test_a_new_disk_is_a_state_an_event_and_a_text(machine, monkeypatch):  # noq
     ):
         out, code = call()
         assert code and out["reason"] == "new_disk" and "NEW DISK" in out["detail"], out
-    with pytest.raises(session.NewDisk):
+    with pytest.raises(session.NewDisk) as refused:
         session.require_same_disk(row["compute"])
+    # Stock ssh gets the reason and the code that tells a client to stop dialing.
+    assert (session.failure(refused.value)[0], session.failure(refused.value)[2]) == ("new_disk", session.REFUSED)
 
 
 def test_the_grant_of_a_machine_with_a_new_disk_goes_on_and_its_empty_disk_is_no_copy(machine, monkeypatch):  # noqa: F811
