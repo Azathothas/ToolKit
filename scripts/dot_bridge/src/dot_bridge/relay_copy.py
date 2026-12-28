@@ -78,31 +78,58 @@ def podnet(sha256, sources, busy):
         return path
     if (machine := os.uname().machine) != "x86_64":
         raise Unreached(f"podnet is built for x86_64, and this machine is {machine}")
-    new, why = path.with_name(f"{path.name}.{os.getpid()}"), "no source"  # Several copies can start at once.
-    try:
-        for source in sources:
-            limits = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20"]
-            limits += ["--speed-limit", "20000", "--speed-time", "30"]
-            argv = ["curl", "-fsSL", *limits, "-H", "Accept: application/octet-stream", "-o", str(new), source]
-            try:
-                child = subprocess.Popen(
-                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-                )
-            except FileNotFoundError:
-                raise Unreached("podnet could not be downloaded: curl is not installed") from None
-            while child.poll() is None:
-                busy()
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    child.wait(5)
-            why = told(child.stderr.read().decode(errors="replace")) if child.returncode else "its digest is wrong"
-            child.stderr.close()
-            if right(new):
-                new.chmod(0o700)
-                os.replace(new, path)
-                return path
-    finally:
-        new.unlink(missing_ok=True)
+    with one_download(busy) as lock:
+        new, why = path.with_suffix(".part"), "no source"
+        # The one before can have brought it, also one whose helper was killed: curl goes on alone and holds the lock.
+        if right(path):
+            return path
+        try:
+            for source in [None, *sources]:
+                if source:
+                    why = download(source, new, lock, busy)
+                if right(new):
+                    new.chmod(0o700)
+                    os.replace(new, path)
+                    return path
+        finally:
+            new.unlink(missing_ok=True)
     raise Unreached(f"podnet could not be downloaded: {why}")
+
+
+@contextlib.contextmanager
+def one_download(busy):
+    """One at a time on this machine, so the unfinished file has one name and is never left twice. The lock is on the
+    folder and passes to curl."""
+    lock = os.open(cache(), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                busy()
+                time.sleep(0.2)
+        yield lock
+    finally:
+        os.close(lock)
+
+
+def download(source, new, lock, busy):
+    """Bring one file. curl ends by itself if it gets less than 20 kB a second for 30 seconds. Returns what was wrong."""
+    limits = ["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20"]
+    limits += ["--speed-limit", "20000", "--speed-time", "30"]
+    argv = ["curl", "-fsSL", *limits, "-H", "Accept: application/octet-stream", "-o", str(new), source]
+    quiet = dict.fromkeys(("stdin", "stdout"), subprocess.DEVNULL)
+    try:
+        child = subprocess.Popen(argv, stderr=subprocess.PIPE, pass_fds=(lock,), **quiet)
+    except FileNotFoundError:
+        raise Unreached("podnet could not be downloaded: curl is not installed") from None
+    with child.stderr:
+        while child.poll() is None:
+            busy()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(5)
+        return told(child.stderr.read().decode(errors="replace")) if child.returncode else "its digest is wrong"
 
 
 def digest_of(file):

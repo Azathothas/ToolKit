@@ -485,6 +485,57 @@ def test_what_two_kills_at_once_left_is_removed_by_the_next_copy(hub):
         shutil.rmtree(left, ignore_errors=True)
 
 
+@pytest.fixture
+def curl(hub, tmp_path, monkeypatch):
+    """A curl that needs three seconds to bring the program."""
+    good, tools = tmp_path / "good", tmp_path / "tools"
+    hub.program.rename(good)
+    tools.mkdir()
+    (tools / "curl").write_text(
+        f'#!/bin/sh\necho x >> {tmp_path}/downloads\nwhile [ "$1" != -o ]; do shift; done\n'
+        f'head -c 1000 {good} > "$2"; sleep 3; cat {good} > "$2"\n'
+    )
+    (tools / "curl").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    hub.podnet["sources"] = ["https://example.invalid/podnet"]
+    hub.downloads = lambda: len((tmp_path / "downloads").read_text().split())
+    return hub
+
+
+def test_a_kill_during_the_download_leaves_no_second_file(curl):
+    fill(curl.src / "file", 10)
+    folder, killed = curl.program.parent, []
+    home = f"HOME={os.environ['HOME']}".encode() + b"\0"  # Only the helpers of this test.
+
+    def kill():
+        while not (parts := [f for f in folder.iterdir() if f.stat().st_size == 1000]):
+            time.sleep(0.01)
+        for line in Path("/proc").glob("[0-9]*/cmdline"):
+            with copy.contextlib.suppress(OSError):
+                if b"copy_peer.main()" in line.read_bytes() and home in (line.parent / "environ").read_bytes():
+                    os.kill(int(line.parent.name), signal.SIGKILL)
+                    killed.append(parts[0].name)
+
+    threading.Thread(target=kill, daemon=True).start()
+    with pytest.raises(copy.TransferError):
+        curl.run(via="relay")
+    assert killed and curl.run(via="relay")[1] == 0
+    time.sleep(3.5)  # The curl of the killed one would have ended by now.
+    assert [file.name for file in folder.iterdir()] == [curl.program.name]
+    assert snapshot(curl.dst) == snapshot(curl.src)
+
+
+def test_several_first_copies_at_once_download_once(curl):
+    from concurrent.futures import ThreadPoolExecutor
+
+    for number in range(3):
+        fill(curl.src / f"f{number}", 100)
+    with ThreadPoolExecutor(3) as pool:
+        done = list(pool.map(lambda n: curl.run(curl.src / f"f{n}", curl.dst / f"f{n}"), range(3)))
+    assert [code for _, code in done] == [0] * 3 and curl.downloads() == 1
+    assert [file.name for file in curl.program.parent.iterdir()] == [curl.program.name]
+
+
 def test_a_home_without_a_place_for_the_program_leads_to_the_next_way(hub):
     fill(hub.src / "file", 10)
     shutil.rmtree(hub.program.parent)
