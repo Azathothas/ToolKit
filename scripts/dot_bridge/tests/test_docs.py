@@ -692,3 +692,10 @@ def test_notes_give_the_upload_setting_and_range():
 def test_notes_distinguish_new_disk_from_reconnection():
     notes = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "exit code 79" in notes and "machine.new_disk" in notes
+
+
+def test_upload_guide_explains_the_slot_wait():
+    from dot_bridge.upload_slots import WAIT_S
+
+    assert f"After waiting {WAIT_S} seconds" in reference.COMPUTE
+    assert "without a slot" in reference.COMPUTE
