@@ -657,3 +657,8 @@ def test_doctor_guide_explains_running_gateway_checks():
 
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### doctor\n")[1].split("### ")[0]
     assert "serve_gateways" in section and "--local-only" in section
+
+
+def test_notes_distinguish_default_and_compute_tool_lists():
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "default single-profile worker tool list" in notes and "compute_job" in notes

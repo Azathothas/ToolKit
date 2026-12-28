@@ -121,7 +121,7 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 - Run `dot_bridge update --dry-run` to preview client repairs and gateway restarts. Custom entry names are supported.
 - If your first installation predates 0.2.0, run `dot_bridge doctor` for the replacement command when configuration updates are refused.
 
-- Existing single-profile clients keep their tool lists. Serving several profiles is opt-in.
+- The default single-profile worker tool list stays the same. The compute tool set gains `compute_job`. Serving several profiles is opt-in.
 - On Linux, installations of 0.1.17, 0.1.20 and 0.2.0 kept their workers and leases through a wheel upgrade and rollback in isolated homes. A running gateway answered its existing conversation after the upgrade. After rollback, a freshly started gateway continued a conversation written by the wheel.
 - Those three updaters accept only published tags with `--to`. The released 0.2.0 updater keeps its installed base when asked for its own tag, even if you intend to test a newer wheel with the same version number. For a local wheel use `sh install.sh --source /path/to/wheel.whl` from the installer directory. After a direct `uv tool install --force`, run `dot_bridge post-install` to repair saved client entries that still select the old agents tool set.
 - To return to the public 0.2.0 code, use `dot_bridge update --to dot-bridge-v0.2.0`. From a development wheel, check `dot_bridge version --json` after the switch. The public tag no longer reports the development commit. In the offline rollback test, 0.2.0 listed a lease with a completed job and preserved the saved job observation. Its CLI has no compute job command.
