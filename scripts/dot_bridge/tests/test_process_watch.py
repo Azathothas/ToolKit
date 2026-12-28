@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """A killed test run leaves no process behind, whatever its tests started and however they detached it."""
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -120,28 +121,38 @@ def test_a_run_that_ends_between_two_looks_is_cleaned_up(monkeypatch):
             left.kill()
 
 
+FAMILY = f"""
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-I", "-c", {SLEEP!r}])
+print(child.pid, flush=True)
+time.sleep(600)
+"""
+
+
 def test_a_program_of_somebody_else_is_never_taken(monkeypatch):
-    """Windows gives the number of a dead parent to a new process. Its older "child" belongs to somebody else."""
+    """The number of a process that has ended goes to a new one, on Windows at once. Two looks can lie then: the parent
+    that a process names, and the process that a number names."""
     sys.path.insert(0, str(TESTS / "offline"))
     import process_watch
 
     argv = [sys.executable, "-I", "-c", SLEEP]
-    with subprocess.Popen(argv) as run, subprocess.Popen(argv) as foreign:
+    with subprocess.Popen(argv) as older:
         time.sleep(0.05)
-        with subprocess.Popen(argv) as ours, subprocess.Popen(argv) as below:
-            links = {ours.pid: run.pid, foreign.pid: ours.pid, below.pid: ours.pid}
-            monkeypatch.setattr(process_watch, "parents", lambda: links, raising=False)
-            monkeypatch.setattr(psutil, "_ppid_map", lambda: links)
-            try:
+        with subprocess.Popen([sys.executable, "-I", "-c", FAMILY], stdout=subprocess.PIPE, text=True) as run:
+            child = int(run.stdout.readline())
+            time.sleep(0.05)
+            with subprocess.Popen(argv) as younger:
+                real = psutil._ppid_map()
+                links = {**real, older.pid: child, younger.pid: child}
+                monkeypatch.setattr(process_watch, "parents", lambda: links, raising=False)
+                monkeypatch.setattr(psutil, "_ppid_map", lambda: links)
                 known = {run.pid: psutil.Process(run.pid)}
-                process_watch.descendants(known)
-                assert set(known) == {run.pid, ours.pid, below.pid}
-                # The number of a process that has ended says nothing about the children of its successor.
-                ours.kill()
-                ours.wait()
-                del known[below.pid]
-                process_watch.descendants(known)
-                assert below.pid not in known and foreign.pid not in known
-            finally:
-                for proc in (run, foreign, ours, below):
-                    proc.kill()
+                try:
+                    process_watch.descendants(known)
+                    assert child in known and not {older.pid, younger.pid} & set(known)
+                finally:
+                    for proc in known.values():
+                        with contextlib.suppress(psutil.Error):
+                            proc.kill()
+                    younger.kill()
+                    older.kill()

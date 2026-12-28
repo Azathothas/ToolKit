@@ -18,6 +18,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import process_watch
 import psutil
 import pytest
 from conftest import make_test_jwt, write_auth_json
@@ -323,7 +324,9 @@ def test_the_end_of_the_whole_process_tree_does_not_lose_the_new_key(case):
         time.sleep(0.05)
     assert case.tokens.n == 1
     # What an app does when it closes a tool: every descendant that it can find.
-    for process in [*psutil.Process(first.pid).children(recursive=True), psutil.Process(first.pid)]:
+    family = {first.pid: psutil.Process(first.pid)}
+    process_watch.descendants(family)  # Not psutil's own list: that one can hold a program of somebody else.
+    for process in family.values():
         try:
             process.kill()
         except psutil.NoSuchProcess:

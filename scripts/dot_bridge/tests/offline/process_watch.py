@@ -53,7 +53,9 @@ def descendants(known):
     """Add the children of the known processes. `known` maps a process ID to its process, with its start time.
 
     Windows keeps the number of a dead parent and gives it away again. So a child counts only below a parent that
-    lives and is older than the child. Else a program of somebody else could be taken for one of this run and ended."""
+    lives and is older than the child. A number can also change hands between the look at the system and the moment
+    when the process is opened, so the opened one is asked for its parent again. psutil.Process.children checks
+    neither, and a program of somebody else was taken for one of this run and ended (exit code 15 on Windows)."""
     import psutil
 
     found, grown = parents(), True
@@ -65,7 +67,7 @@ def descendants(known):
                 continue
             try:
                 child = psutil.Process(pid)
-                if above.is_running() and above.create_time() <= child.create_time():
+                if above.is_running() and above.create_time() <= child.create_time() and child.ppid() == parent:
                     known[pid] = child
                     grown = True
             except (psutil.Error, OSError):
