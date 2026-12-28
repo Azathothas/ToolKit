@@ -2553,7 +2553,11 @@ $names = ($reply | ConvertFrom-Json).given_out
    memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
    only if all are good. After a restart by the service a machine can be on another host, so
    `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
-   It loads the machines for some seconds, so do not run it beside a job that you time.
+   Run measurements while timed jobs are idle.
+
+   During measurement, `env_command_failed` means the benchmark exited unsuccessfully.
+   With `env_bad_response`, the benchmark returned unusable measurements.
+   Check the affected lease with `dot_bridge compute status LEASE` before measuring again.
 4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
    machine send it on. The group gives it the names and the keys:
 

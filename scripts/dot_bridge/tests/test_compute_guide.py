@@ -86,3 +86,8 @@ def test_job_output_units_match_cli_and_tool_limits():
     assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
     assert f"{compute_job.PAGE_BYTES >> 10} KiB" in reference.COMPUTE
     assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE
+
+
+def test_measurement_errors_have_a_lease_diagnostic():
+    for code in ("env_command_failed", "env_bad_response"):
+        assert f"`{code}`" in reference.COMPUTE.split("**Look again later.**", 1)[1]
