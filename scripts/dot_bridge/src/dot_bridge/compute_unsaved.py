@@ -365,14 +365,13 @@ def gone(manager, worker, row):
 def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None, seen=None):
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
-    `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse.
-    `seen` takes what was found, for the words after the stop (compute_fleet_end.lost_text)."""
-    seen = {} if seen is None else seen
+    `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
     from .compute_session import resolve_handle
 
     if yes:
         return None
     worker = row = None
+    seen = {} if seen is None else seen  # Takes what was found, for the words after the stop (lost_text).
     try:
         worker = resolve_handle(manager, lease)
         row = manager.record(worker)
