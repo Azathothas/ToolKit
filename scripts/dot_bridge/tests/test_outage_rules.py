@@ -237,6 +237,35 @@ def test_each_command_that_meets_a_new_disk_says_so_and_exits_with_79(live, monk
     assert code == 79 and "NEW DISK" in said.out + said.err, (code, said.out[-600:], said.err[-600:])
 
 
+def test_an_unexpected_fault_names_the_step_and_the_next_command(live, monkeypatch):  # noqa: F811
+    """On a Windows PC `up --resume` said only "RuntimeError": what registers the lease timer had failed first."""
+    from dot_bridge import compute_up
+
+    m, said = live.m, []
+    broken = Mock(side_effect=RuntimeError("the scheduler is not there"))
+    monkeypatch.setattr(compute_up, "register", broken)
+    row = m.record(HANDLE)
+    row["compute"]["replaced"] = {"at": time.time(), "reason": "new_disk", "changed": ["boot_id"]}
+    m._store(HANDLE, row)
+    args = cli._build_parser().parse_args(["compute", "up", "--resume", HANDLE])
+    out, code = compute_up.command(m, args)
+    assert code and out["reason"] == "new_disk" and not broken.called
+    row = m.record(HANDLE)
+    row["compute"].pop("replaced")
+    m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "resume", Mock(side_effect=KeyError("grant")))
+    args = SimpleNamespace(resume=HANDLE, config_name=None, on_lease=broken, progress=said.append)
+    out, code = admission.launch(m, args)
+    assert any("was not registered" in text and "the scheduler is not there" in text for text in said), said
+    for detail in (
+        out["detail"],
+        lifecycle._refused({"handle": HANDLE}, RuntimeError())["detail"],
+        compute_errors.told(ConnectionError(), "copying", HANDLE),
+    ):
+        assert f"dot_bridge compute status {HANDLE}" in detail and "repeat the command" in detail, detail
+    assert out["detail"].startswith('The step "') and "KeyError" in out["detail"]
+
+
 def test_repair_puts_nothing_on_a_new_disk(live, monkeypatch):  # noqa: F811
     from dot_bridge import compute_host
 

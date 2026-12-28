@@ -66,6 +66,22 @@ def stderr_detail(raw, *, bake=False, limit=400):
     return printable(" ".join(line.split())[:limit])
 
 
+def told(exc, step=None, name=None):
+    """What a user reads of a failure. Our own messages say what happened. Any other exception says at most a word of
+    Python, so this names the step, the kind of the fault and the next command."""
+    text = stderr_detail(str(exc))
+    if isinstance(exc, BridgeError) or getattr(exc, "work", None) is not None:
+        return text
+    where = f'The step "{step}"' if step else "The command"
+    silent = classify_failure(exc) == Outcome.TRANSIENT
+    what = "got no answer" if silent else "met an unexpected fault"
+    look = f"dot_bridge compute status {name} shows the lease" if name else "dot_bridge compute list shows your leases"
+    after = (
+        "Then repeat the command." if silent else "Then repeat the command. If it fails again, run dot_bridge doctor."
+    )
+    return f"{where} {what} ({type(exc).__name__}{': ' + text if text else ''}). {look}. {after}"
+
+
 # Public reason shared by every compute verb for a missing local lease.
 NO_ACTIVE_RECORD = "no_active_record"
 

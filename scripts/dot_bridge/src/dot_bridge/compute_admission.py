@@ -31,6 +31,7 @@ from . import (
     compute_machine,
     compute_maintenance,
     compute_platform,
+    compute_record,
     compute_repeat,
     compute_session,
     compute_transport,
@@ -48,7 +49,15 @@ from .compute_draft import (
     state,
     unconfirmed_text,
 )
-from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
+from .compute_errors import (
+    NO_ACTIVE_RECORD,
+    ConfirmedRefusal,
+    Outcome,
+    classify_failure,
+    reason_of,
+    stderr_detail,
+    told,
+)
 from .compute_record import describe, other_program, step
 from .errors import BridgeError, redact_text
 from .upstream import current_deadline, request_deadline
@@ -2125,8 +2134,15 @@ def launched(manager, args):
                 publish_names(manager)
         from .compute_maintenance import spawn
 
+        if args.resume is not None and ((manager.record(worker) or {}).get("compute") or {}).get("replaced"):
+            raise replaced_error(manager.record(worker)["compute"])  # Before anything is set up for it on this PC.
         if (hook := getattr(args, "on_lease", None)) is not None and manager.record(worker) is not None:
-            hook()
+            try:
+                hook()
+            except FAILURES as exc:  # The machine is there. What this PC arranges beside it never ends its start.
+                say(
+                    f"The lease timer was not registered with the system. {told(exc, 'registering the lease timer', worker)}"
+                )
         if args.resume is not None:
             compute_repeat.phase(
                 "starting the machine",
@@ -2199,7 +2215,9 @@ def launched(manager, args):
         out.update(
             reason=reason,
             error_class=classify_failure(exc).value,
-            detail=redact_text(str(exc))[:400] or None,
+            detail=(redact_text(str(exc))[:400] or None)
+            if isinstance(exc, BridgeError)
+            else told(exc, (compute_record.waiting.get() or {}).get("step") or "starting the machine", worker),
             ssh_argv=None,
             attach_argv=None,
         )
@@ -2451,7 +2469,9 @@ def connect(manager, args, *, attempt=0):
             out,
             state="refused",
             reason=reason,
-            detail=redact_text(str(exc))[:400] or None,
+            detail=(redact_text(str(exc))[:400] or None)
+            if isinstance(exc, BridgeError)
+            else told(exc, "opening the session", worker),
             ssh_argv=None,
             attach_argv=None,
         )

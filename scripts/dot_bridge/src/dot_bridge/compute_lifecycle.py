@@ -41,6 +41,7 @@ from .compute_errors import (
     RenewalRefused,
     classify_failure,
     of_the_moment,
+    told,
 )
 from .compute_fleet_mark import spare
 from .compute_record import clock_text, describe, holder, soon_text, step
@@ -444,12 +445,10 @@ def handle_name(manager, lease):
 
 
 def _refused(out, exc):
-    from .compute_errors import stderr_detail
-
     out.update(
         state="refused",
         reason=getattr(exc, "code", type(exc).__name__),
-        detail=stderr_detail(str(exc)) or type(exc).__name__,
+        detail=told(exc, name=out.get("handle")) or type(exc).__name__,
         error_class="local_precondition" if isinstance(exc, RenewalPrecondition) else classify_failure(exc).value,
         clock_check_scope=CLOCK_CHECK_SCOPE,
     )
@@ -1596,7 +1595,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             # A status read of a live, allocated lease reports it degraded with the cause, never refused (CMP-23).
             state="pending" if out["recovery_argv"] else "degraded" if live else "refused",
             reason=getattr(exc, "code", "environment_unverified"),
-            detail=redact_text(str(exc))[:400],
+            detail=redact_text(str(exc))[:400] if isinstance(exc, BridgeError) else told(exc, name=worker),
             error_class=classify_failure(exc).value,
             cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
