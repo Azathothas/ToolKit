@@ -10,7 +10,7 @@ import pytest
 import test_h6_update
 from test_install_layout import ROOT, ask, folders, install, update, windows
 
-from dot_bridge import upgrade_install
+from dot_bridge import updater, upgrade_install
 from dot_bridge.release_layout import newest_build
 
 layout = test_h6_update.layout
@@ -110,3 +110,13 @@ def test_the_installer_goes_on_after_a_direct_uv_installation(user):
     run(*installer("-Source", ROOT), expected=(0, 10))
     assert pointer.read_text() != first
     assert json.loads(run(home / "bin/dot_bridge.exe", "version", "--json"))["version"]
+
+
+@windows
+def test_update_installs_into_a_folder_outside_the_code_page(tmp_path):
+    folder = tmp_path / NAMES[1] / "dot-bridge-v9.9.9"
+    folder.parent.mkdir()
+    uv = updater.find_uv() or "uv"
+    updater.install_version(folder, [uv, "tool", "install", "--python", sys.executable, str(ROOT)])
+    code = "import sys; print(ascii(sys._dot_bridge_lease.name))"
+    assert ask(updater.python_for(folder / "tools/dot-bridge"), "-c", code) == ascii(str(folder / "lease"))

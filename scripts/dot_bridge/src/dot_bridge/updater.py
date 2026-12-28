@@ -422,14 +422,17 @@ def install_version(folder, command):
     # Detached gateway interpreters also retain their version after the public launcher exits.
     python = python_for(folder / "tools/dot-bridge")
     site = Path(
+        # A path can have letters that the code page of Windows does not know.
         subprocess.check_output(
-            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+            [python, "-X", "utf8", "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            encoding="utf-8",
         ).strip()
     )
     (site / "_dot_bridge_version_lease.pth").write_text(
         f"import sys; sys._dot_bridge_lease=open({str(folder / 'lease')!r},'rb')"
         + ("; import fcntl; fcntl.flock(sys._dot_bridge_lease,fcntl.LOCK_SH)" if os.name == "posix" else "")
-        + "\n"
+        + "\n",
+        encoding="utf-8",
     )
     (folder / "installing").unlink()
 
