@@ -758,3 +758,22 @@ def test_continue_finishes_group_assignment_after_delivery(cloud, monkeypatch):
     assert code == 130 and not cloud.groups
     out, code = cloud.up("--continue", out["id"])
     assert code == 0 and cloud.groups == [(out["machines"][0]["handle"], "team")]
+
+
+def test_overlapping_plans_choose_disjoint_names_before_leasing(cloud):
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = threading.Barrier(2)
+
+    def plan_one():
+        args = cli._build_parser().parse_args(["compute", "up", "work", "--count", "2"])
+        barrier.wait(timeout=5)
+        return compute_fleet.begin(cloud.manager, args, lambda text: None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [future.result() for future in [pool.submit(plan_one), pool.submit(plan_one)]]
+    assert set(first.data["names"]).isdisjoint(second.data["names"])
+    for plan in (first, second):
+        out, code = cloud.up("--continue", plan.ident)
+        assert code == 0 and len(out["given_out"]) == 2
+    assert len(cloud.names()) == 4

@@ -256,12 +256,13 @@ def check_key(manager, options):
         ) from exc
 
 
-def new_names(manager, prefix, total):
+def new_names(manager, prefix, total, reserved=()):
     """PREFIX-1, PREFIX-2 and so on, without the names that a lease of this profile has."""
     from .compute_session import alias_of, lease_name
 
     rows = manager.records().values()
     taken = {alias_of(row["compute"]) for row in rows if isinstance(row.get("compute"), dict)}
+    taken.update(reserved)
     names, number = [], 0
     while len(names) < total:
         number += 1
@@ -857,7 +858,7 @@ def begin(manager, args, say):
             "began": time.time(),
             "count": args.count,
             "total": total,
-            "names": new_names(manager, prefix, total),
+            "names": [],
             "cpu": args.cpu or [],
             "tools": tools,
             "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
@@ -866,6 +867,15 @@ def begin(manager, args, say):
             "options": options,
         },
     )
-    fleet.save()
+    # Reserve the names before the first lease exists. A second planner can otherwise see the same free names.
+    with FileLock(str(folder(manager.home) / "names.lock")):
+        reserved = set()
+        for path in folder(manager.home).glob("*.json"):
+            with suppress(OSError, ValueError):
+                other = json.loads(path.read_bytes())
+                if isinstance(other, dict) and other.get("state") == "open" and isinstance(other.get("names"), list):
+                    reserved.update(name for name in other["names"] if isinstance(name, str))
+        fleet.data["names"] = new_names(manager, prefix, total, reserved)
+        fleet.save()
     say(f"the list of this call is {fleet.ident}")
     return fleet
