@@ -221,20 +221,27 @@ def test_a_machine_that_stands_still_keeps_its_session(peer, quick, size):
 
 
 def test_our_own_blocked_output_is_not_the_silence_of_the_peer(peer, quick):
-    release = threading.Event()
+    writing, sent = threading.Event(), threading.Event()
 
     class Slow(io.BytesIO):
         def write(self, data):
-            release.wait(30)
+            writing.set()
+            assert sent.wait(20)
             return super().write(data)
 
     def session(peer, sock):
         sock.sendall(frame(2, b"one"))
-        release.wait(30)
+        assert writing.wait(10)
+        # Leave the peer silent for longer than its budget while stdout is blocked.
+        # Pings are sent by the real watchdog's connection, even without a pong.
+        for _ in range(5):
+            assert read_frame(sock)[0] == 9
         sock.sendall(frame(2, b"two") + frame(8, b""))
+        sent.set()
+        while read_frame(sock)[0] != 8:
+            pass
 
     sink = Slow()
-    threading.Timer(2 * 60 / SPEED, release.set).start()
     assert pumped(quick(peer(session).port), Pipe(), sink, 30)[0]
     assert sink.getvalue() == b"onetwo"
 
