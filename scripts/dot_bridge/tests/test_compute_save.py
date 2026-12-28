@@ -2165,6 +2165,22 @@ def test_lfs_pointer_is_named_even_after_deletion(machine, tmp_path):
         assert git_bytes(after, *args) == git_bytes(project, *args)
 
 
+def test_lfs_payload_of_a_pushed_commit_is_named(machine, tmp_path):
+    repo = repository(machine.work / "app", tmp_path / "remote")
+    (repo / "asset").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 4\n")
+    git(repo, "add", "asset")
+    git(repo, "commit", "-qm", "pointer")
+    payload = repo / ".git/lfs/objects/00/00" / ("0" * 64)
+    payload.parent.mkdir(parents=True)
+    payload.write_text("data")
+    assert machine.save()[0] == 2
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "fetch", "-q")
+    code, receipt = machine.save()
+    (row,) = [row for row in receipt["excluded"] if "LFS" in row["reason"]]
+    assert code == 0 and row["path"] == str(repo / ".git/lfs/objects") and not row["partial"], receipt
+
+
 def test_nested_and_external_worktrees(machine, tmp_path):
     project = repository(machine.work / "app")
     seed = repository(tmp_path / "seed")

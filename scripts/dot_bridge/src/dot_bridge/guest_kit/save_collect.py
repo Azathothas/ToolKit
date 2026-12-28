@@ -807,6 +807,9 @@ class Collection:
 
     def git_folders(self):
         for store, repo in self.commons.items():
+            payload = store / "lfs/objects"
+            if any(names for _, _, names in os.walk(payload)):  # The history names each one that was never pushed.
+                self.omit(payload, "LFS payload of commits that are on the remote", False)
             try:
                 self.git_folder(repo, store)
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
