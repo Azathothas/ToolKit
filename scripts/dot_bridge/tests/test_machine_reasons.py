@@ -140,3 +140,19 @@ def test_a_worker_of_an_earlier_version_still_gets_its_reason(farm):
     end_host(farm.folder / "hosts")
     os.rename(host / "dir", host / "old")
     assert farm.one()["reason"] == "files_gone"
+
+
+def test_a_client_that_was_killed_alone_names_the_signal(farm):
+    """The kernel takes the largest program when memory ends, and that is the client and not its runner."""
+    import signal
+
+    from machine_harness import on_host
+
+    farm.add("m1")
+    farm.spawn(prompt=farm.count("w") + "SLEEP 60")
+    until(lambda: farm.runs("w"))
+    for pid in on_host(farm, "m1", "--json"):
+        os.kill(pid, signal.SIGKILL)
+    page = farm.one()
+    assert (page["error_code"], page["reason"]) == ("worker_failed", "killed_on_machine")
+    assert "signal 9" in page["error"]

@@ -109,6 +109,11 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
     if code and (not known or code in known):
         text = f"The gateway refused a request of this turn ({code}).{detail} {kept}"
         return "failed", code, "gateway_refused", text
+    if (turn.get("exit_code") or 0) < 0:
+        text = (
+            f"Something on the machine killed the client (signal {-turn['exit_code']}), for example a lack of memory."
+        )
+        return "failed", "worker_failed", "killed_on_machine", f"{text} {kept}"
     text = f"The client on the machine ended with exit code {turn.get('exit_code')}.{detail} {kept}"
     return "failed", "worker_failed", "client_failed", text
 
