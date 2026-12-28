@@ -480,14 +480,14 @@ def test_feed_guide_names_every_wait_condition():
 
 
 def test_multi_profile_guide_covers_install_and_rollback():
-    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     section = guide.split("### Move existing worker entries", 1)[-1].split("\n#", 1)[0]
     for required in ("config.toml", "mcpServers", "--target claude-code", "--uninstall", "restore", "reconnect"):
         assert required in section
 
 
 def test_multi_profile_guide_explains_replaying_a_lease_start():
-    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     section = guide.split("With `--tool-set compute` or `--tool-set full`", 1)[1].split(
         "### Move existing worker entries", 1
     )[0]
