@@ -15,7 +15,17 @@ from .doc_examples import bind_profiles, citations, examples
 from .doc_spec import HERE, ROOT, extract, usage_rows
 from .documentation import HINT, stamped
 from .recipes import GUIDES, OWNERS
-from .reference import CLIENTS, COMPUTE, FACT_EXEMPT, FEATURES, MUTATION_POLICY, OUTBOUND, TOOL_GROUPS, manual_prose
+from .reference import (
+    CLIENTS,
+    COMPUTE,
+    FACT_EXEMPT,
+    FEATURES,
+    GATEWAY_RUN,
+    MUTATION_POLICY,
+    OUTBOUND,
+    TOOL_GROUPS,
+    manual_prose,
+)
 from .wire import DEFAULT_WIRE, MAX_WIRE_BYTES
 
 SKILLS = ROOT / "skills"
@@ -1083,7 +1093,7 @@ def network_text(spec, *, manual=False):
         table(
             ["Method", "Path", "Access", "Behavior"], [(r.method, r.path, r.access, r.behavior) for r in spec.routes]
         ),
-        *([CLIENTS, COMPUTE] if manual else []),
+        *([CLIENTS, "## Run a gateway", GATEWAY_RUN, COMPUTE] if manual else []),
         "## Service dependencies",
         table(["Verb", "Endpoint", "Source"], OUTBOUND),
         "## Wire overrides",

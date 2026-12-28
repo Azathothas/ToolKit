@@ -733,11 +733,7 @@ An expired cursor returns `validation_error` and exits 1. With `--json`, stderr 
 
 The gateway binds `127.0.0.1:18426` by default and refuses to start without a bearer token. A non-loopback `--host` starts with a warning, because the token then travels over plain HTTP.
 
-A gateway binds its port before it opens worker records. A second gateway that does not get the port changes nothing. Two gateways, also of different releases from 0.1.20 on, can use one profile home on two ports. Send each conversation to one of them. When its gateway ends, the other one goes on with the same worker. A request that finds an idle worker held by the other gateway waits 3 seconds. Then it continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
-
-`dot_bridge gateway restart --graceful` starts a new process on the same socket. The old one finishes the requests that it accepted, for up to 4 hours. Set another time with `--drain-seconds`. It gives each conversation to the new process as soon as no request uses it, and closes kept connections after their next answer. An MCP client gets HTTP 404 for its old session and starts a new one, as the MCP rules say. Its unfinished workers wait for `worker_adopt` after the old process ends.
-
-`/healthz` names the version and the start time of the process to callers on the same computer. An older release refuses to serve a home that a newer one served last. To go back on purpose, add `--allow-older-release` once.
+See [Restart a gateway without a pause](#restart-a-gateway-without-a-pause), [Limit the conversations of one client](#limit-the-conversations-of-one-client) and [Two gateways or two releases on one profile](#two-gateways-or-two-releases-on-one-profile).
 
 Tokens come from `--token-file`, `--token-sha256`, `--token` or `DOT_BRIDGE_HTTP_TOKEN`. They compare as SHA-256 digests in constant time. `PROFILE=TOKEN` pins a token to one profile.
 
@@ -6602,6 +6598,12 @@ Every 45 seconds without an event, the worker checks the original turn.
 A running turn continues. The worker reconnects a lost attachment and delivers confirmed results or errors.
 Three consecutive missing or unreadable checks trigger recovery. A running result or turn event resets the count.
 
+A background tool can report progress and later report completion with the same call ID.
+Send the later output in the conversation as usual. The first result answers the tool call.
+The worker sees each later output, also an error or an attachment, as a message in the conversation.
+The Messages API accepts a later `tool_result` in the same way.
+While the call is still open, a success and an error for it in one request are refused. Send one result.
+
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
 The default is 14,400 seconds of worker time. Client tool waits have a separate limit.
 Hedge branches share one request deadline. The gateway interrupts timed-out turns and names the limit in the error.
@@ -6794,6 +6796,61 @@ one to 24 hours.
 Direct OAuth requires separate permission. Reauthentication stops maintenance until restart. Shutdown waits for issued
 rotations.
 
+
+## Run a gateway
+
+### Restart a gateway without a pause
+
+Run `dot_bridge gateway restart --graceful` to load new code, tokens or files into a running gateway.
+It works for a managed gateway and for `serve`. Use another terminal and the same profile.
+With several listeners, choose one with `--port PORT`. The new process starts with the original arguments
+on the same listening socket, so no connection is refused.
+It has two seconds to get ready. If it does not, the old process keeps serving.
+
+The old process finishes the requests that it accepted. It ends when they have ended, after 4 hours at the latest.
+Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
+It gives each conversation to the new process as soon as no request uses it. The worker stays the same.
+A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
+
+An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
+Initialize a new session, as the MCP rules say. Check the outcome of a pending tool call before you send it again.
+After the old process ends, take its unfinished workers with `worker_adopt`.
+A gateway that a release up to 0.2.0 started needs one ordinary restart first.
+
+### Limit the conversations of one client
+
+Give each client a bearer of its own, alone in a token file with its own name.
+`dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
+The bearer of a managed gateway has the name `managed-token`.
+Raw tokens, files with several entries and entries for a profile work as before, without a name.
+
+Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
+For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
+Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+See all limits with `dot_bridge gateway share list`.
+End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
+A change applies to the next turn. No restart is needed, and a restart keeps the limits.
+
+A conversation takes a place for three minutes after its last turn began.
+It can return within fifteen minutes, even if the limit is zero by then. So `--max 0` lets open work finish.
+A new conversation over the limit gets HTTP 429 with the name, the maximum, the end and the time to retry.
+With an open end and a maximum of zero, that time is one minute.
+In `/mcp`, each session counts as one conversation of its client.
+
+### Two gateways or two releases on one profile
+
+A gateway takes its port before it opens any record. A second one that does not get the port changes nothing.
+It names the process, version and start of the living gateway. A supervisor can leave that one running.
+`/healthz` gives `version` and `started_at` to callers on the same computer. A release up to 0.2.0 gives neither.
+
+Two gateways can use one profile on two ports, also this release beside 0.1.20 or 0.2.0.
+Send each conversation to one of them. After its gateway ends, the other one goes on with the same worker.
+A request whose worker is idle in the other gateway waits three seconds.
+It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
+Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
+
+An older release refuses to start on a profile that a newer one served last, with the code `older_release`.
+To go back on purpose, add `--allow-older-release` once to `serve` or `dot_bridge gateway start`.
 
 ## Compute only with native subagents
 

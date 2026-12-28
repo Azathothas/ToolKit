@@ -2,13 +2,14 @@
 """Drift mutations use real readers and isolated client homes."""
 
 import json
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-from dot_bridge import agent_spec, cli, doc_spec, docs, documentation
+from dot_bridge import agent_spec, cli, doc_spec, docs, documentation, reference
 from dot_bridge.doc_audit import audit, python_references, script_references
 from dot_bridge.doc_examples import bind_profiles, citations, examples, validate_call
 from dot_bridge.errors import ValidationError
@@ -524,3 +525,24 @@ def test_retirement_explains_a_clean_scan_and_how_to_keep_work():
     assert "compute down dev --save" in section
     assert "clean scan" in section
     assert section.index("--save") < section.index("--yes")
+
+
+def prose(path):
+    """The sentences of a guide, without its tables, code blocks and headings."""
+    text = re.sub(r"(?ms)^```.*?^```", "", path.read_text(encoding="utf8"))
+    return "\n".join(line for line in text.splitlines() if not line.startswith(("|", "#", "<!--")))
+
+
+def test_each_gateway_action_has_words_in_the_generated_guides(spec):
+    """An option table is no explanation. Text that stands only in a generated file is gone after the next --write."""
+    choices = next(row for row in spec.cli["gateway"].options if "start" in row[0] and "autostart" in row[0])[0]
+    actions = set(choices.strip("{}").split(",")) - {"share"}
+    actions |= {"restart --graceful", "share set", "share list", "share remove"}
+    assert len(actions) >= 11
+    guides = [docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-operator" / "SKILL.md"]
+    for guide in guides:
+        text = prose(guide)
+        assert [action for action in sorted(actions) if f"gateway {action}" not in text] == [], guide
+    # The words come from the source of the guides, not from an edit of the result.
+    for words in ("gateway restart --graceful", "--drain-seconds", "gateway share set", "gateway share remove"):
+        assert words in reference.GATEWAY_RUN
