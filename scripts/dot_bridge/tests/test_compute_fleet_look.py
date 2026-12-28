@@ -306,6 +306,21 @@ def test_down_says_after_a_yes_at_the_terminal_what_was_lost(ask, monkeypatch, c
     assert "3.4 GB in /workspace" in json.loads(capsys.readouterr().out)["not_saved"]
 
 
+def test_the_outputs_that_the_end_copies_are_not_called_lost(ask, capsys):
+    held = {
+        **NOTHING,
+        "files": [["/workspace/outputs/model.bin", 10**9], ["/workspace/out/x.bin", 10**8]],
+        "large_files": 2,
+    }
+    ask.m.service.execute.side_effect = answers(held, EMPTY)
+    assert ask.main("--yes") == 0
+    lost = json.loads(capsys.readouterr().out)["not_saved"]
+    assert "/workspace/out/x.bin 100.0 MB" in lost and "outputs/model.bin" not in lost
+    ask.m.service.execute.side_effect = answers(held, EMPTY)
+    assert ask.main("--yes", "--skip-copy") == 0
+    assert "/workspace/outputs/model.bin 1.0 GB" in json.loads(capsys.readouterr().out)["not_saved"]
+
+
 def test_down_with_nothing_left_says_nothing(ask, capsys):
     ask.m.service.execute.side_effect = answers(NOTHING, EMPTY)
     assert ask.main("--yes") == 0 and "not_saved" not in json.loads(capsys.readouterr().out)

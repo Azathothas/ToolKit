@@ -73,7 +73,8 @@ for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
     except OSError: continue
     for folder,inner,names in os.walk(root):
         if time.monotonic()>until: missed.append(root); break
-        inner[:]=[n for n in inner if n not in skip and os.path.join(folder,n) not in ("/workspace",home)]
+        if {"HEAD","objects","refs"}<=set(inner+names): inner[:]=[]; continue  # A bare repository. The other look asks Git.
+        inner[:]=[n for n in inner if n not in skip and n!=".git" and os.path.join(folder,n) not in ("/workspace",home)]
         for name in names:
             path=os.path.join(folder,name)
             try: info=os.lstat(path)
@@ -81,7 +82,19 @@ for root in dict.fromkeys([home,"/workspace","/srv","/opt","/mnt","/tmp"]):
             if info.st_dev!=device or info.st_size<20*10**6 or max(info.st_mtime,info.st_ctime)<=since: continue
             if info.st_mode&0o170000!=0o100000 or (info.st_dev,info.st_ino) in seen: continue
             seen.add((info.st_dev,info.st_ino)); files.append([path,min(info.st_size,info.st_blocks*512)])
-files.sort(key=lambda f:-f[1])
+# A file that Git has is no loss: the other look tells changes and commits that no remote has.
+repos={}
+for path,_ in files:
+    top=os.path.dirname(path)
+    while top!="/" and not os.path.exists(top+"/.git"): top=os.path.dirname(top)
+    if top!="/": repos.setdefault(top,[]).append(os.path.relpath(path,top))
+tracked=set()
+for top,names in repos.items():
+    for at in range(0,len(names),200):
+        try: known=run("git","--literal-pathspecs","-c","safe.directory=*","-c","core.fsmonitor=false","-C",top,"ls-files","-z","--",*names[at:at+200])
+        except (OSError,TimeoutError,subprocess.TimeoutExpired): continue  # Then they count.
+        tracked.update(os.path.join(top,name) for name in "\n".join(known).split("\0") if name)
+files=sorted((f for f in files if f[0] not in tracked),key=lambda f:-f[1])
 jobs=[]
 for path in glob.glob(home+"/.local/state/dot-bridge/jobs/*/job.json"):
     try: over=os.stat(os.path.join(os.path.dirname(path),"end.json")).st_size>0
@@ -146,6 +159,7 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
     if state == "unknown":
         out["why"] = "these parts could not be looked at: " + ", ".join(found.get("unfinished") or ["the rest"])
     left = QUICK_S - (time.monotonic() - began) if quick else None
+    out["copied"] = [f"/workspace/{name}" for name in outputs]  # The end itself copies these.
     out["holdings"], why = holdings(manager, row, left)
     if why:
         out["holdings_unknown"] = why
@@ -166,8 +180,17 @@ def held(seen, *, jobs="running"):
         f"volume {name} {'of unknown size' if size is None else size_text(size)}"
         for name, size in found.get("volumes") or ()
     ]
-    roots = tuple(root.rstrip("/") + "/" for root in (seen.get("unsaved") or {}).get("looked_in") or ())
-    out += [f"{path} {size_text(size)}" for path, size in found.get("files") or () if not path.startswith(roots)]
+    # Each large file by its name, also one that the look for unsaved work leaves out: below `build` or `out`, or one that
+    # Git ignores. Only what the end copies, and what that look names itself, is not said again.
+    named = {item["path"] for item in (seen.get("unsaved") or {}).get("data") or ()}
+    copied = tuple(root + "/" for root in seen.get("copied") or ())
+    out += [
+        f"{path} {size_text(size)}"
+        for path, size in found.get("files") or ()
+        if path not in named and not path.startswith(copied)
+    ]
+    if (more := found.get("large_files", 0) - len(found.get("files") or ())) > 0:
+        out.append(f"{more} more large files")
     return out
 
 
