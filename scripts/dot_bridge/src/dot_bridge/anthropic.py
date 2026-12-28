@@ -257,7 +257,7 @@ class _History:
 
     def convert(self, messages: list, max_history_bytes: int = media.DEFAULT_HISTORY_BYTES) -> list[Obj]:
         from .documents import image_cache_scope
-        from .provider_bridge import _RequestPictures
+        from .provider_bridge import LATER_RESULT, _RequestPictures
 
         pictures = _RequestPictures(image_cache_scope.get())
         for raw in messages:
@@ -296,11 +296,14 @@ class _History:
                     cid = _call_id(wire_id)
                     if self.seen.get(cid) == wire_id and wire_id not in self.pending:
                         # A background tool has already answered. Keep its update in message order.
-                        label = "tool error" if _boolean(block.get("is_error", False)) else "tool output"
+                        failed = _boolean(block.get("is_error", False))
+                        label = "tool error" if failed else "tool output"
                         parts.append(text_part(f"[Later {label} for call {cid}]"))
                         for child in _blocks(block.get("content", "")):
                             parts.extend(self._parts(child, "user"))
-                        items.append(_packed({"type": "message", "role": "user"}, "content", parts))
+                        # The bridge refuses the update if the call still waits and its answer has the other status.
+                        mark = {LATER_RESULT: {"call_id": cid, "is_error": failed}}
+                        items.append(_packed({"type": "message", "role": "user", **mark}, "content", parts))
                         parts = []
                         continue
                     if parts:

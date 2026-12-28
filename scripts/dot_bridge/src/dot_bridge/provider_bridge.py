@@ -109,7 +109,9 @@ CLOUD_ENV_ERRORS: dict[str, type[BridgeError]] = {
     "cloud_env_offline": CloudEnvOfflineError,
 }
 # Item fields that differ between two serialisations of the same item.
-VOLATILE_ITEM_KEYS = frozenset({"id", "status", "encrypted_content"})
+# The Messages API turns a second result of a call into a user message. The mark names its call and status.
+LATER_RESULT = "later_result"
+VOLATILE_ITEM_KEYS = frozenset({"id", "status", "encrypted_content", LATER_RESULT})
 OUTPUT_TYPES = frozenset({"function_call_output", "custom_tool_call_output"})
 CALL_TYPES = frozenset({"function_call", "custom_tool_call"})
 IMAGE_NOTICE = "[Empty image placeholder]"
@@ -4102,6 +4104,7 @@ class WorkerBridge:
 
         The first result of a waiting call answers it. Clients also report later output under the ID of an
         earlier call, for example from a background cell. Such an item stays in the list as context.
+        A waiting call cannot be both a success and an error: nobody knows which of the two is its answer.
         """
         pending = binding.paused.get("calls") or binding.calls
         declared = {i["call_id"] for i in [*(history or ()), *suffix] if i.get("type") in CALL_TYPES}
@@ -4123,7 +4126,19 @@ class WorkerBridge:
         historical = set()
         later = False
         items = []
+        failed = {}
+
+        def one_status(cid, is_error):
+            if cid in pending and failed.setdefault(cid, is_error) != is_error:
+                error = ValidationError(
+                    "One waiting tool call has both a success and an error as its result. Send one result for it."
+                )
+                error.reason = "contradictory_tool_result"
+                raise error
+
         for item in suffix:
+            if isinstance(mark := item.get(LATER_RESULT), dict):
+                one_status(mark.get("call_id"), mark.get("is_error"))
             if item.get("type") not in OUTPUT_TYPES:
                 items.append(item)
                 continue
@@ -4133,6 +4148,7 @@ class WorkerBridge:
             if fingerprints in copies:
                 continue
             copies.append(fingerprints)
+            one_status(cid, item.get("is_error", False))
             if cid in pending:
                 accepted.setdefault(cid, fingerprints[0])
                 items.append(item)
