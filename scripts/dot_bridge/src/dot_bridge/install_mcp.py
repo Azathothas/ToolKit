@@ -811,7 +811,7 @@ def update_codex_config(
     """Safely update `$CODEX_HOME/config.toml` preserving comments with backup + atomic replace."""
     resolved_home = codex_home.expanduser().resolve()
     config_path = registered_path(resolved_home, "H/config.toml")
-    if bootstrap and config_path.is_symlink():
+    if config_path.is_symlink():
         raise ValidationError("Review linked config.toml before running setup.")
     existed = config_path.is_file()
     original_text = ""

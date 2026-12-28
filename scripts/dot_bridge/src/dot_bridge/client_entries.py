@@ -143,6 +143,8 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
     from .hosts import _config
     from .install_mcp import _backup_file
 
+    if path.is_symlink():
+        raise ValidationError(f"Configuration is a link. Review {path} before repairing it.")
     if not path.is_file():
         return []
     rows, changes = _plan(_groups(_config(path)), launcher, managed)
@@ -158,7 +160,7 @@ def repair_claude_file(path, launcher, *, apply, managed=True, locked=False):
             servers[name] = new
 
         def check_original():
-            if read_shared_bytes(path) != raw:
+            if path.is_symlink() or read_shared_bytes(path) != raw:
                 raise ValidationError(f"Claude configuration changed during repair: {path}")
 
         check_original()
@@ -231,7 +233,7 @@ def claude_files(homes):
             recorded.append(folder)
     default = Path.home() / ".claude"
     folders = claude_code_dirs(recorded, all_profiles=True)
-    return list(dict.fromkeys(claude_path("claude-code", d or default).resolve() for d in folders))
+    return list(dict.fromkeys(claude_path("claude-code", d or default) for d in folders))
 
 
 def repair_known(homes, launcher, *, apply, skip=()):

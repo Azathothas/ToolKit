@@ -214,3 +214,26 @@ def test_doctor_keeps_json_valid_for_a_help_entry(accounts, isolated_env, capsys
     cli.main(["--codex-home", str(homes["work"]), "--json", "doctor", "--local-only"])
     notes = json.loads(capsys.readouterr().out)["advisories"]
     assert any("manual" in note and "does not start" in note for note in notes if note)
+
+
+@pytest.mark.parametrize("client", ["toml", "json"])
+def test_install_preserves_linked_client_file(accounts, isolated_env, client):
+    from dot_bridge.errors import ValidationError
+
+    launcher, homes = accounts
+    home = homes["work"]
+    target = isolated_env / "custom-config"
+    path = home / "config.toml" if client == "toml" else isolated_env / ".claude.json"
+    original = b"# hand written\n" if client == "toml" else b'{"mcpServers":{}}\r\n'
+    target.write_bytes(original)
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("creating symlinks requires platform support")
+    with pytest.raises(ValidationError, match="(?i)link"):
+        if client == "toml":
+            install_mcp.update_codex_config(home, command=str(launcher))
+        else:
+            ctx = ProfileContext("work", home, "test")
+            hosts.install_claude(ctx, "claude-code", None, "user", None, False, False, command=str(launcher))
+    assert path.is_symlink() and target.read_bytes() == original
