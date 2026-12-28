@@ -760,3 +760,8 @@ def test_machine_run_guide_gives_worker_name_limits():
 def test_release_notes_give_the_group_connection_limit():
     notes = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert "64 connections per lease" in notes and "64 connections per lease" in reference.COMPUTE
+
+
+def test_pool_guide_names_the_member_catalog_source():
+    assert "lists models from its members" in reference.CLIENTS
+    assert "gateway home has no sign-in" in (docs.BRIDGE / "NOTES-new.md").read_text()

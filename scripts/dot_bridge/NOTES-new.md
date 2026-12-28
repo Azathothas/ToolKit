@@ -78,6 +78,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ### Gateway and profiles
 
+- A pool lists models from its members when the gateway home has no sign-in. New conversations favor an available member whose estimated window ends soonest.
+
 - Check `profile_errors` on combined reads. Retry the omitted home by profile name. Named worker retries stay with their owning home.
 
 - Create several configurations with `dot_bridge configuration create --count 6`. Eight builds can run at once by default.
