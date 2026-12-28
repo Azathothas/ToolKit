@@ -936,8 +936,9 @@ def test_empty_pool_member_moves_even_with_wait_disabled(h, clock, monkeypatch, 
     assert served == [("a", "turn", True), ("b", "turn", False)]
 
 
-@pytest.mark.parametrize("route", ["chat/completions", "messages"])
+@pytest.mark.parametrize("route", ["responses", "chat/completions", "messages"])
 def test_partial_quota_closes_without_protocol_terminal(h, route):
+    """The client then asks again and can get another account. Only the row names the limit."""
     refusal = h.service.refuse
     h.service.refuse = lambda thread, turn: [
         notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="partial", itemId="m"),
@@ -949,13 +950,19 @@ def test_partial_quota_closes_without_protocol_terminal(h, route):
         {
             "model": SIMPLE["model"],
             "stream": True,
-            "messages": [{"role": "user", "content": "check"}],
+            "input" if route == "responses" else "messages": [{"role": "user", "content": "check"}],
             "max_tokens": 64,
         },
         {"anthropic-version": "2023-06-01"},
     )
     assert response.status_code == 200 and "partial" in response.text
-    assert all(s not in response.text for s in ("dot_worker_limit", '"error"', "message_stop", "[DONE]"))
+    ends = ("dot_worker_limit", "message_stop", "[DONE]", "response.completed", "response.failed", "event: error")
+    assert not any(end in response.text for end in ends)
+    end = time.monotonic() + 5
+    while not (row := [r for r in map(json.loads, h.log_path.open(encoding="utf8")) if r["path"] == "/v1/" + route]):
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    assert (row[-1]["error_code"], row[-1]["outcome"]) == ("dot_worker_limit", "failed")
 
 
 def test_pool_learns_scoped_service_model_refusal_then_uses_other_member(h, clock, monkeypatch, tmp_path):

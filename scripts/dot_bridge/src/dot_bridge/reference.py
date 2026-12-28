@@ -178,6 +178,7 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
+If the limit comes after the first words, the stream ends without a last event, so that the client asks again and a pool answers from its next account. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|

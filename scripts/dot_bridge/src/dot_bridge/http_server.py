@@ -4852,7 +4852,9 @@ def create_http_server(
                     ex.abandon()
                     raise ConnectionAbortedError
                 if delivered and self._stream_started and out.kind == "end" and out.code in _WORKER_QUOTA_CODES:
-                    # EOF before the protocol terminal makes this an interrupted answer.
+                    # The one stream that ends without its last event, on purpose. A client asks again after such an
+                    # end, and behind a pool the next account answers. A named limit would end its work for good.
+                    # The row of this request names the code.
                     self.close_connection = True
                     raise _PartialQuota
                 if out.kind == "end" and out.code == PolicyRefusal.code and self._refusals:
