@@ -225,7 +225,15 @@ def test_missing_status_at_terminal(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("installed", [True, False])
 @pytest.mark.parametrize(
     "words",
-    [["models", "--workers"], ["dot", "read"], ["local-work", "register"], ["contract"], ["quota"], ["dot", "watch"]],
+    [
+        ["models", "--workers"],
+        ["dot", "read"],
+        ["local-work", "register"],
+        ["contract"],
+        ["quota"],
+        ["dot", "watch"],
+        ["models", "defaults", "--model", "example", "--dry-run"],
+    ],
 )
 def test_one_profile_step(tmp_path, capfd, monkeypatch, words, installed):
     from dot_bridge import cli, runtime_env
