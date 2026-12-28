@@ -6,7 +6,7 @@ from .events import publish
 
 def lease_changes(worker, old, new, now):
     from .compute_machine import MEMORY_WARN_PERCENT, percent
-    from .compute_session import LISTENER_ENDED, alias_of, has_new_disk
+    from .compute_session import LISTENER_ENDED, alias_of, has_new_disk, is_surely_empty
 
     subject = alias_of(new) or worker
     saved = old.get("event_state")
@@ -49,8 +49,10 @@ def lease_changes(worker, old, new, now):
     if restarts(new) > restarts(old):
         add("machine.restarted", restarts(new))
     if new.get("replaced") and not old.get("replaced"):
-        doubt = has_new_disk(new) and new["replaced"].get("unmarked")
-        add("machine.disk_unknown" if doubt else "machine.new_disk" if has_new_disk(new) else "machine.replaced")
+        if has_new_disk(new):
+            add("machine.new_disk" if is_surely_empty(new) else "machine.disk_unknown")
+        else:
+            add("machine.replaced")
     grant = new.get("grant")
     renewal = new.get("renewal") or {}
     if renewal != old.get("renewal") and (

@@ -429,6 +429,7 @@ def test_the_list_of_the_owner(owner):
 def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
     owner.run("group", "dev", "--join", "team")
     row = owner.m.record(HANDLE)
+    row["compute"]["workspace_id"] = "ab" * 16
     row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
     owner.m._store(HANDLE, row)
     report = owner.run("group")[0]

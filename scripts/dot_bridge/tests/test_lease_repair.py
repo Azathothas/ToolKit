@@ -1202,8 +1202,14 @@ def replaced_lease(lease, **compute):  # noqa: F811
     return lease.m
 
 
-def test_a_replaced_machine_is_salvaged_and_retired(lease):  # noqa: F811
+@pytest.mark.parametrize("legacy_disk", [False, True])
+def test_a_replaced_machine_is_salvaged_and_retired(lease, legacy_disk):  # noqa: F811
     m, payload = replaced_lease(lease), zip_bytes()
+    if legacy_disk:
+        row = m.record(HANDLE)
+        row["compute"].pop("workspace_id", None)
+        row["compute"]["replaced"]["reason"] = "new_disk"
+        m._store(HANDLE, row)
     collection(lease, payload)
     out, code = lifecycle.command(m, "down", HANDLE)
     assert code == 0 and out["state"] == "released", out

@@ -288,7 +288,7 @@ class NewDisk(Replaced):
     def of(cls, member):
         """The one that is recorded."""
         found = member["replaced"]
-        return cls(found.get("changed", ()), alias_of(member) or "NAME", not found.get("unmarked"))
+        return cls(found.get("changed", ()), alias_of(member) or "NAME", is_surely_empty(member))
 
 
 def has_new_disk(member):
@@ -297,7 +297,8 @@ def has_new_disk(member):
 
 def is_surely_empty(member):
     """The stored mark is gone, so nothing of the user is there. Without a mark somebody has to look first."""
-    return has_new_disk(member) and not member["replaced"].get("unmarked")
+    # Older replacement records lack the unmarked flag. The original mark must exist in the record.
+    return has_new_disk(member) and bool(member.get("workspace_id")) and not member["replaced"].get("unmarked")
 
 
 def require_same_disk(member):

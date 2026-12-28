@@ -576,6 +576,7 @@ def test_the_listing_for_a_person(owner, monkeypatch, capsys):
 def test_the_list_says_that_a_machine_came_back_with_an_empty_disk(owner):
     owner.run("dev", "--to", "bob")
     row = owner.m.record(HANDLE)
+    row["compute"]["workspace_id"] = "ab" * 16
     row["compute"]["replaced"] = {"reason": "new_disk", "changed": ["workspace"]}
     owner.m._store(HANDLE, row)
     report = owner.run()[0]

@@ -17,7 +17,7 @@ from test_lease_locks import live  # noqa: F401
 from test_safe_stop import EMPTY, WORK, box  # noqa: F401
 
 from dot_bridge import cli, compute_calls, compute_fleet_end, compute_guest, compute_lifecycle, compute_machine
-from dot_bridge import compute_admission, compute_session, compute_top
+from dot_bridge import compute_admission, compute_session, compute_top, events
 from dot_bridge import compute_fleet_look as look
 from dot_bridge.errors import BridgeError
 
@@ -250,6 +250,7 @@ def test_a_new_disk_that_the_timer_found_needs_no_login(ask, monkeypatch, capsys
     monkeypatch.setattr("dot_bridge.compute_session.require_same_disk", found, raising=False)
     assert ask.run("check", "dev") == 1 and not ask.logins
     assert "NEW DISK" in capsys.readouterr().out
+    ask.change(workspace_id="ab" * 16, replaced={"reason": compute_session.NEW_DISK})
     assert compute_fleet_end.remains(ask.m, "dev")["state"] == "gone" and not ask.asked
 
 
@@ -269,6 +270,29 @@ def answers(held, work):
         return {"exit_code": 0, "stdout": json.dumps(held if compute_fleet_end.HOLDINGS in argv else work)}
 
     return reply
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_fleet_searches_a_disk_without_a_mark(ask, quick):
+    ask.change(replaced={"reason": compute_session.NEW_DISK, "unmarked": True})
+    ask.m.service.execute.side_effect = answers(NOTHING, WORK)
+    seen = compute_fleet_end.remains(ask.m, "dev", quick=quick)
+    assert seen["state"] == "found" and seen["unsaved"]["repositories"] == WORK["repositories"]
+
+
+@pytest.mark.parametrize("flags", [{"unmarked": True}, {}], ids=["unmarked", "legacy"])
+def test_down_asks_before_ending_a_disk_without_a_mark(ask, capsys, flags):
+    row = ask.m.record(HANDLE)
+    row["compute"].pop("workspace_id", None)
+    row["compute"]["replaced"] = {"reason": compute_session.NEW_DISK, **flags}
+    ask.m._store(HANDLE, row)
+    ask.m.service.execute.side_effect = answers(NOTHING, WORK)
+    assert ask.main() == 1 and not ask.stopped
+    assert json.loads(capsys.readouterr().out)["reason"] == "unsaved_work"
+    assert "machine.disk_unknown" in {event["kind"] for event in events.read(ask.m.home, None)}
+    assert "it has no mark to compare" in str(compute_session.NewDisk.of(row["compute"]))
+    assert ask.main("--yes") == 0 and ask.stopped
+    assert "NOT saved" in json.loads(capsys.readouterr().out)["not_saved"]
 
 
 def test_unsaved_shows_one_table_and_ends_nothing(ask, capsys):

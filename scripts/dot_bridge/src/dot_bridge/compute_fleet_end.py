@@ -133,14 +133,14 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
 
     worker, row, began = None, None, time.monotonic()
     try:
-        from .compute_session import resolve_handle
+        from .compute_session import is_surely_empty, resolve_handle
 
         worker = resolve_handle(manager, lease)
         row = manager.record(worker)
         member = (row or {}).get("compute")
         if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
             return {"state": "gone", "handle": worker}  # Ended, or its end was decided before.
-        if fleet_look.lost_disk(row):
+        if is_surely_empty(member):
             return {"state": "gone", "handle": worker}  # Its disk is new and empty.
         outputs = [] if skip_copy else member.get("outputs", ["outputs"])
         if quick:
