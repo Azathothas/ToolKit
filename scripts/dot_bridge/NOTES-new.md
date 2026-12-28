@@ -68,6 +68,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ### Gateway and profiles
 
+- Check `profile_errors` on combined reads. Retry the omitted home by profile name. Named worker retries stay with their owning home.
+
 - Create several configurations with `dot_bridge configuration create --count 6`. Eight builds can run at once by default.
 
 - Use `dot_bridge gateway share set --client NAME --max 3` to limit active conversations immediately. Use `--account PROFILE` for a pool member.

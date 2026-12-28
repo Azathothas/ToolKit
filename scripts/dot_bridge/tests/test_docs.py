@@ -609,3 +609,8 @@ def test_release_notes_name_worker_and_daily_limits():
     for code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded"):
         assert code in text
         assert code in reference.GATEWAY_GUIDE
+
+
+def test_release_notes_explain_omitted_profiles():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "profile_errors" in text
