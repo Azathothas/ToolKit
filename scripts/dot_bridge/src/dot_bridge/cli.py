@@ -4163,8 +4163,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "compute" and args.compute_action == "each":
             from .compute_each import each
+            from .compute_machine import NO_SELECTION, wants_table
 
             report, code = each(pctx, args)
+            if not code and not report["machines"] and wants_table(args):
+                print(NO_SELECTION)
+                return code
             _emit(report, as_json=True)
             return NEW_DISK_EXIT if any(row.get("state") == "new disk" for row in report["machines"]) else code
 

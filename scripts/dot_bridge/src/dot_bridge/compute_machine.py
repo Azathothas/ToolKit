@@ -689,6 +689,9 @@ def table(report):
     return "\n".join(lines)
 
 
+NO_SELECTION = "No leases selected. Nothing ran. Run `dot_bridge compute top`."
+
+
 def wants_table(args):
     """A person at a terminal reads a table. Programs keep the JSON report, with or without --json."""
     return not args.as_json and sys.stdout.isatty()

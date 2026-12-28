@@ -176,3 +176,20 @@ def test_intro_copy_targets_a_lease_even_before_setup():
     empty = SimpleNamespace(records=lambda: {})
     for source in [shlex.split(first)[0], shlex.split(recipe)[2]]:
         assert endpoint(source, empty).kind == "lease"
+
+
+@pytest.mark.parametrize("words", [["each", "--", "uptime"], ["job", "list"]])
+def test_no_selection_is_explicit_only_at_terminal(tmp_path, words, monkeypatch, capsys):
+    import sys
+    import json
+    from dot_bridge import cli
+
+    args = ["--codex-home", str(tmp_path), "compute", *words]
+    for terminal, flags in [(False, []), (True, ["--json"]), (True, [])]:
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+        assert cli.main(flags + args) == 0
+        text = capsys.readouterr().out
+        if terminal and not flags:
+            assert "No leases selected. Nothing ran." in text and "dot_bridge compute top" in text
+        else:
+            assert json.loads(text)["machines"] == []

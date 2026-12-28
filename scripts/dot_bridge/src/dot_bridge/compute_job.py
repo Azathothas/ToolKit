@@ -286,6 +286,10 @@ def verdict(job, now=None):
 
 
 def table(machines):
+    if not machines:
+        from .compute_machine import NO_SELECTION
+
+        return NO_SELECTION
     rows = [("MACHINE", "JOB", "STATE", "LAST LINE")]
     for machine in machines:
         if "jobs" not in machine:
