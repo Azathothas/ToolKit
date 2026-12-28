@@ -659,3 +659,34 @@ def test_listing_at_the_service_gets_network_time(tmp_path, monkeypatch):
         assert report["profile_errors"] == {"p1": "busy"}  # The other home answered, so this one hangs.
     finally:
         server.close()
+
+
+def test_keyed_receipt_checks_the_login_in_its_home(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import compute_calls
+    from test_mcp_compute import call
+
+    first, _ = multi(tmp_path, 2, tool_set="compute")
+    second, _ = multi(tmp_path, 2, tool_set="compute")
+    home = first.profiles["p1"].codex_home
+    attempts = []
+
+    def start(manager, **kwargs):
+        attempts.append(manager.home)
+        return {"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0
+
+    monkeypatch.setattr(compute_calls, "up", start)
+    args = dict(profile="p1", plain=True, request_key="same")
+    try:
+        write_auth_json(home, user_id="first")
+        assert call(first, "compute_up", **args)[0]["handle"] == HANDLE
+        write_auth_json(home, user_id="second")
+        out, failed = call(second, "compute_up", **args)
+        assert failed and out["code"] == "request_key_conflict" and "handle" not in out
+        write_auth_json(home, user_id="first")
+        out, failed = call(second, "compute_up", **args)
+        assert not failed and out["replayed"] and out["handle"] == HANDLE
+        assert attempts == [home]
+    finally:
+        first.close()
+        second.close()

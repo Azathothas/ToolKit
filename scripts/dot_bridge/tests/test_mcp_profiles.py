@@ -1109,3 +1109,34 @@ def test_revoked_profile_is_unavailable_before_and_after_inspection(tmp_path):
         assert server.router._choose(labels, {}, None)[0] == "p1"
     finally:
         server.close()
+
+
+def test_keyed_worker_retry_checks_the_login_in_its_home(tmp_path, monkeypatch):
+    from conftest import write_auth_json
+    from dot_bridge import machine_workers
+    from dot_bridge.auth import load_auth_file
+    from dot_bridge.errors import BridgeError
+
+    first, _ = multi(tmp_path, 2)
+    second, _ = multi(tmp_path, 2)
+    home = first.profiles["p1"].codex_home
+    attempts = []
+
+    def uncertain(team, action, args, ctx, **kwargs):
+        attempts.append(load_auth_file(ctx.profile_ctx.codex_home).account_id)
+        raise BridgeError("Lost reply.", code="worker_failed")
+
+    monkeypatch.setattr(machine_workers, "call", uncertain)
+    args = dict(name="job", profile="p1", prompt="work", request_key="same", backend="codex")
+    try:
+        write_auth_json(home, account_id="first")
+        assert invoke(first, "spawn", **args)["code"] == "worker_failed"
+        write_auth_json(home, account_id="second")
+        assert invoke(second, "spawn", **args)["code"] == "request_key_conflict"
+        assert attempts == ["first"]
+        write_auth_json(home, account_id="first")
+        assert invoke(second, "spawn", **args)["code"] == "worker_failed"
+        assert attempts == ["first", "first"]
+    finally:
+        first.close()
+        second.close()

@@ -395,6 +395,14 @@ class ProfileRouter:
             reason = "only responding profile"
         return ordered[0]["profile"], reason
 
+    @staticmethod
+    def check_bound_login(record, home):
+        if "login" in record and dot_limits.scope(home) != record["login"]:
+            raise BridgeError(
+                "The sign-in for this request key has changed. Restore the original sign-in before retrying.",
+                code="request_key_conflict",
+            )
+
     @contextmanager
     def _binding(self, key, name):
         if not key:
@@ -465,6 +473,7 @@ class ProfileRouter:
                 saved = next((label for label, p in self.profiles.items() if str(p.codex_home) == saved_home), None)
                 if saved not in candidates:
                     raise ValidationError("The original request_key belongs to a different profile.")
+                self.check_bound_login(record, self.profiles[saved].codex_home)
                 candidates, replay = [saved], True
             refused = []
             while candidates:
@@ -487,7 +496,8 @@ class ProfileRouter:
                 ctx.profile_reason = reason
                 try:
                     if save and not replay:
-                        save(str(ctx.profile_ctx.codex_home))
+                        home = ctx.profile_ctx.codex_home
+                        save(str(home), login=dot_limits.scope(home))
                     if not ctx.profile_ctx.codex_home.is_dir():
                         raise SignInMissing("Profile home is missing.")
                     if not (occupied or replay or args.get("force")) and args.get("backend", "dots") == "dots":
