@@ -500,6 +500,12 @@ def require_gateway(home):
             raise BridgeError("The foreground worker gateway is busy. Retry shortly.", code="gateway_busy")
         if proof:
             return dict(row["settings"], port=row["port"])
+    if pool_home(home):
+        raise BridgeError(
+            "The gateway of this profile does not run, and the profile has no sign-in to start one of its own. "
+            "Start dot_bridge serve again for it.",
+            code="gateway_busy",
+        )
     settings = _saved_settings(home)
     require_dot_settings(settings)
     row = read_json(root / "managed.json")
@@ -511,12 +517,6 @@ def require_gateway(home):
         require_dot_settings(row)
         require_dot_settings(row.get("settings") or {})
         return {**settings, **(row.get("settings") or {}), "port": row["port"]}
-    if pool_home(home):
-        raise BridgeError(
-            "The gateway of this profile does not run, and the profile has no sign-in to start one of its own. "
-            "Start dot_bridge serve again for it.",
-            code="gateway_busy",
-        )
     return manage(home, "start", machine_start=True)["settings"]
 
 

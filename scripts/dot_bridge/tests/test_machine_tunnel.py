@@ -799,7 +799,8 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
 
 
 @linux
-def test_the_home_of_a_pool_starts_no_gateway_of_its_own(place, monkeypatch):
+@pytest.mark.parametrize("managed_running", [False, True])
+def test_the_home_of_a_pool_starts_no_gateway_of_its_own(place, monkeypatch, managed_running):
     """The home of a pool. While its gateway was away for a moment, another one answered every worker with HTTP 401."""
     import asyncio
 
@@ -809,7 +810,8 @@ def test_the_home_of_a_pool_starts_no_gateway_of_its_own(place, monkeypatch):
     (place.home / "auth.json").unlink()
     (root / "dot-pools.json").write_text("[]")
     assert machine_supervisor.Gateway(place.home).record() is None  # One of an earlier day can still run.
-    (root / "managed.json").unlink()
+    if not managed_running:
+        (root / "managed.json").unlink()
     monkeypatch.setattr(gateway, "manage", lambda *a, **k: pytest.fail("started another gateway"))
     with pytest.raises(BridgeError) as refused:
         machines.require_gateway(place.home)
