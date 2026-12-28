@@ -234,6 +234,24 @@ def test_two_failures_in_a_row_begin_nothing_more(cloud, monkeypatch):
         assert not cwe._snapshot_pending(cloud.manager.home, name).exists()
 
 
+def test_an_interrupt_finishes_what_runs_and_begins_nothing_more(cloud, monkeypatch):
+    real, seen = configurations.wait, []
+
+    def wait(jobs, timeout):
+        if not seen and cloud.now:  # The first build runs.
+            seen.append(1)
+            raise KeyboardInterrupt
+        return real(jobs, timeout=0.02)
+
+    monkeypatch.setattr(configurations, "wait", wait)
+    said = []
+    report, code = configurations.create_many(cloud.manager, 3, said.append, at_once=1)
+    states = [row["state"] for row in report["configurations"]]
+    assert code == 130 and seen and states == ["ready", "not_started", "not_started"]
+    assert proved(cloud, BASE) and len(cloud.approved) == 1 and any(line.startswith("Stopping.") for line in said)
+    assert report["next_call"].endswith("--count 2")
+
+
 @pytest.mark.parametrize("made", [False, True])
 def test_an_addition_of_another_version_does_not_block_the_next_one(cloud, made):
     """After an upgrade the guest inputs differ. `create` refuses to go on with such a build, and it was chosen first."""
