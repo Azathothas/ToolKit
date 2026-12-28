@@ -728,3 +728,19 @@ def test_a_damaged_open_list_is_refused_before_touching_leases(cloud, damage):
         with pytest.raises(BridgeError, match="restore a verified copy"):
             cloud.up(flag, fleet.ident)
     assert cloud.names(tagged=True) == ["work-1"] and not cloud.ended
+
+
+def test_successful_setup_is_recorded_before_check(cloud, monkeypatch, tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text("true")
+    original = look.check
+    checkpoints = []
+
+    def inspect(manager, handle, tools):
+        [ident] = compute_fleet.open_lists(cloud.home)
+        checkpoints.append(compute_fleet.Fleet.read(cloud.home, ident).data["setup_done"].get(handle))
+        return original(manager, handle, tools)
+
+    monkeypatch.setattr(look, "check", inspect)
+    out, code = cloud.up("work", "--count", "3", "--over", "3", "--setup", str(script))
+    assert code == 0 and checkpoints == [0, 0, 0]

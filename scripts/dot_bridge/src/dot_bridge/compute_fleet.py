@@ -57,6 +57,7 @@ class Fleet:
 
     def __init__(self, home, ident, data):
         self.home, self.ident, self.data = home, ident, data
+        self._write_lock = threading.RLock()
 
     @property
     def path(self):
@@ -134,8 +135,14 @@ class Fleet:
         return cls(home, ident, data)
 
     def save(self, **changes):
-        self.data.update(changes)
-        atomic_write_text(self.path, json.dumps(self.data, indent=1))
+        with self._write_lock:
+            self.data.update(changes)
+            atomic_write_text(self.path, json.dumps(self.data, indent=1))
+
+    def record_setup(self, handle, code):
+        with self._write_lock:
+            self.data["setup_done"][handle] = code
+            self.save()
 
     @contextmanager
     def alone(self):
@@ -301,7 +308,7 @@ def finish(manager, fleet, name, handle, script, note):
 
         note(name, "setup")
         done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script)
-        fleet.data["setup_done"][handle] = done.get("exit_code")
+        fleet.record_setup(handle, done.get("exit_code"))
         if done.get("exit_code") != 0:
             why = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail") or done.get("state")
             fault = f"its setup did not end well: {printable(why)}. See dot_bridge compute job log {name} setup"
