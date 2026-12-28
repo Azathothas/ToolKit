@@ -37,3 +37,11 @@ def test_job_wait_duration():
     assert seconds_of("9999999d") == 9_999_999 * 86400
     assert "9,999,999" in reference.COMPUTE
     assert "Without a timeout, the CLI sets no time limit." in reference.COMPUTE
+
+
+def test_job_error_recovery():
+    from dot_bridge.registry import FAILURES
+
+    assert "group" in FAILURES["unsafe_folder"].recovery
+    assert "compute status LEASE" in FAILURES["job_failed"].recovery
+    assert "compute job list LEASE" in FAILURES["job_refused"].recovery

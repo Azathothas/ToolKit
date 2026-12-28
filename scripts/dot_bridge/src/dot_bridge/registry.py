@@ -1508,21 +1508,33 @@ FAILURES = {
     "lease_busy": Failure("other", "compute", "Check the reported holder or timer and retry when idle."),
     "job_runs": Failure("other", "compute", "Stop the job that runs, or start the new one under another name."),
     "no_such_job": Failure("other", "compute", "Look at the names with compute job list LEASE."),
-    "another_run": Failure("other", "compute", "The name belongs to a newer job. Look at compute job list LEASE."),
+    "another_run": Failure(
+        "other",
+        "compute",
+        "The original run was removed or replaced. Find the retained names with dot_bridge compute job list LEASE.",
+    ),
     "not_started": Failure(
         "other", "compute", "Check the executable, its working directory and free space for the job record."
     ),
     "still_runs": Failure("other", "compute", "Inspect the job with compute job list LEASE after an unconfirmed stop."),
     "no_such_folder": Failure("other", "compute", "Make the folder on the lease, or choose another --dir."),
-    "unsafe_folder": Failure("other", "compute", "Check who owns the folder of the jobs on the lease."),
+    "unsafe_folder": Failure(
+        "other", "compute", "Use a real job directory owned by the login user. Remove group and other write permission."
+    ),
     "invalid_name": Failure(
         "other",
         "compute",
         "Start with an ASCII letter or digit. Use up to 48 ASCII letters, digits, hyphens or underscores. For retained runs, use the name from compute job list.",
     ),
     "invalid_command": Failure("other", "compute", "Put the program and its arguments after --."),
-    "job_refused": Failure("other", "compute", "Read the reason in the message."),
-    "job_failed": Failure("other", "compute", "The machine did not answer as expected. Check it with compute status."),
+    "job_refused": Failure(
+        "other",
+        "compute",
+        "The machine refused the request without a specific code. Check the recorded jobs with dot_bridge compute job list LEASE.",
+    ),
+    "job_failed": Failure(
+        "other", "compute", "The machine returned an invalid job reply. Run dot_bridge compute status LEASE."
+    ),
     "compute_slot_held": Failure(
         "other", "compute_configurations", "Use another configuration or wait for the current holder to finish."
     ),
