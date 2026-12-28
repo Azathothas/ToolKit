@@ -99,3 +99,28 @@ def test_a_home_without_room_for_limits_admits(tmp_path):
     broken.path.write_text("not a database, and long enough to be recognized as a damaged file" * 20)
     with pytest.raises(BridgeError):
         broken.admit([("client", "client")], "first")
+
+
+@pytest.mark.parametrize("batch", [("new", "returning"), ("returning", "new")])
+def test_returning_conversation_takes_its_place_before_new_batch_members(tmp_path, batch):
+    from dot_bridge.gateway_share import ACTIVE, ShareLimit, Shares
+
+    limits = Shares(tmp_path)
+    client = ("client", "client")
+    limits.set(*client, 1, None)
+    limits.admit([client], "returning", now=100)
+
+    with pytest.raises(ShareLimit):
+        limits.admit_many([client], batch, now=100 + ACTIVE)
+    # A refused batch must leave the free place available.
+    limits.admit([client], "other", now=100 + ACTIVE)
+
+
+def test_subject_iterator_applies_to_every_conversation(tmp_path):
+    from dot_bridge.gateway_share import ShareLimit, Shares
+
+    limits = Shares(tmp_path)
+    client = ("client", "client")
+    limits.set(*client, 1, None)
+    with pytest.raises(ShareLimit):
+        limits.admit_many(iter([client]), ["one", "two"], now=100)
