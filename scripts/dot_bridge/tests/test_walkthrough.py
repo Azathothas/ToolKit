@@ -34,3 +34,14 @@ def test_watch_missing_login_stops_immediately(as_json, capsys):
     output = capsys.readouterr().out
     assert "codex login" in output
     assert "reconnect" not in output
+
+
+def test_stop_without_lease_preserves_refusal(monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import compute_job
+
+    refusal = {"state": "refused", "reason": "no_active_record", "detail": "Run dot_bridge compute list."}
+    monkeypatch.setattr(compute_job, "ask", lambda *args, **kwargs: (refusal, 1))
+    args = SimpleNamespace(job_action="stop", name="check", lease="missing", as_json=False)
+    assert compute_job.command(None, args) == (refusal, 1)

@@ -628,7 +628,7 @@ def command(manager, args, *, after_json=None):
     if args.job_action == "wait":
         return _wait(manager, args)
     found, code = ask(manager, args.lease, "stop", name=args.name)
-    if "state" not in found or args.as_json:
+    if code or "state" not in found or args.as_json:
         return found, code
     sys.stdout.write(f"{args.name} {verdict(found)}.{' It had ended before.' if found.get('already') else ''}\n")
     return None, 0
