@@ -177,8 +177,9 @@ Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
+
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
-If the limit comes after the first words, the stream ends without a last event, so that the client asks again and a pool answers from its next account. The access log names `dot_worker_limit`.
+If the limit comes after the first words, the stream ends without a last event. The client then asks again, and a pool answers from its next account. The access log names `dot_worker_limit`.
 
 | Limit | Before the stream | In a stream |
 |---|---|---|
@@ -467,8 +468,8 @@ def manual_prose(text):
             "4. Use the workers or full MCP tool set. One call starts up to four independently named workers",
             "4. From PowerShell in the local project directory, stage the input first with "
             "`dot_bridge compute copy . dev:/workspace/project`. Use a fresh destination and check the copy succeeded. "
-            "Give each assignment the absolute input path /workspace/project and its own output directory under "
-            "/workspace/outputs. Enter the following call in the MCP client with the workers or full tool set. "
+            "Give each assignment /workspace/project as its absolute input path. "
+            "Under /workspace/outputs, give each one its own output directory. Enter the following call in the MCP client with the workers or full tool set. "
             "One call starts up to four independently named workers",
         ),
         (
@@ -1614,37 +1615,45 @@ GATEWAY_RUN = """### Restart a gateway without a pause
 
 A running gateway can load new code, tokens or files. Run `dot_bridge gateway restart --graceful` for that.
 It works for a managed gateway and for `serve`. Use another terminal and the same profile.
+
 With several listeners, choose one with `--port PORT`. The new process starts with the original arguments.
 It uses the same listening socket, so no connection is refused.
 It has two seconds to get ready. If it does not, the old process keeps serving.
 
 The old process finishes the requests that it accepted. It ends when they have ended. The latest it ends is after 4 hours.
 Set another limit with `--drain-seconds SECONDS`. Requests that still run then are cut.
+
 It moves each idle conversation to the new process. A conversation is idle when no request uses it. The worker stays the same.
 A kept connection gets one more answer with `Connection: close`. The next connection reaches the new process.
 
 An MCP session belongs to the process that made it. The new process answers HTTP 404 `session_not_found`.
-Initialize a new session, as the MCP rules say. Before you send a pending tool call again, check its outcome.
+Initialize a new session, as the MCP rules say.
+
+Before you send a pending tool call again, check its outcome.
 After the old process ends, take its unfinished workers with `worker_adopt`.
 Some gateways were started by releases up to 0.2.0. Such a gateway needs one ordinary restart first.
+
 The bearer of a managed gateway stays the same. `dot_bridge gateway token` prints it for a client that reads it by command. Keep it out of logs.
 
 ### Limit the conversations of one client
 
 Give each client a bearer of its own. Put it alone in a token file with its own name.
 `dot_bridge serve --token-file client.token` names that bearer `client`. Repeat `--token-file` for more clients.
+
 The bearer of a managed gateway has the name `managed-token`.
 Raw tokens and files with several entries work as before. Entries for a profile do too. None of these has a name.
 
 Run `dot_bridge gateway share set --client NAME --max 3` in the profile of the gateway.
 For a member of a pool, use `--account PROFILE` in place of `--client NAME`.
 Add `--until 2027-01-31T18:00:00Z` to end the limit by itself.
+
 See all limits with `dot_bridge gateway share list`.
 End one with `dot_bridge gateway share remove --client NAME` or `--account PROFILE`.
 A change applies to the next turn. No restart is needed, and a restart keeps the limits.
 
 A conversation takes a place for three minutes. The time starts when its last turn began.
 It can return within fifteen minutes. That also holds if the limit is zero by then. So `--max 0` lets open work finish.
+
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
 In `/mcp`, each session counts as one conversation of its client.
@@ -1657,6 +1666,7 @@ It names the process, version and start of the living gateway. A supervisor can 
 
 Two gateways can use one profile on two ports. Release 0.1.20 works beside this one. So does 0.2.0.
 Send each conversation to one of them. Its gateway can end. The other one then goes on with the same worker.
+
 A worker can be idle in the other gateway. A request for it waits three seconds.
 It then continues from its full history on a new worker. While a turn runs there, it gets HTTP 429 `busy`.
 Limits of `gateway share` hold only in a release that knows them. Give each gateway its own `--log-file`.
@@ -1857,6 +1867,7 @@ A background tool can report progress and later report completion with the same 
 Send the later output in the conversation as usual. The first result answers the tool call.
 The worker sees each later output, also an error or an attachment, as a message in the conversation.
 The Messages API accepts a later `tool_result` in the same way.
+
 While the call is still open, a success and an error for it in one request are refused. Send one result.
 
 For HTTP, set `--worker-turn-timeout` on `serve`, `gateway start` or `gateway configure --port PORT`.
@@ -2097,6 +2108,7 @@ R8 needs a fresh profile timer tick. Use an installed OpenSSH client for the SSH
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      The command shows the whole line. Take it as it is.
+
      On Windows the user SSH configuration is `$HOME/.ssh/config`. Check the effective configuration with
      `ssh -G dev.dbr`, then connect with `ssh dev.dbr`. Type `exit` to return to PowerShell.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
@@ -2350,21 +2362,27 @@ request for a container is sent again only if it never reached the service, so o
 
 A restart keeps the SSH key and the lease, and in almost all cases the disk. It ends running programs, background jobs
 and /dev/shm, and a guest starts again from its disk. Status and ls say so with the time and the number of restarts.
-Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. On a plain
+Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage.
+
+On a plain
 machine, run `sync` at build checkpoints without root. For a newly created or renamed file, programs should fsync the
 file and its parent directory. New guest kits begin writeback after about five seconds. If only the bridge's SSH server
 in a plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
 After each return the bridge compares two marks on the disk: the name of its workspace and the SSH host key. If both are
 gone, the state is `new_disk`, the event is `machine.new_disk` and each compute command exits with 79. The text begins
-with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. The timer keeps the
+with "NEW DISK: everything that was on it is gone". No login, job or copy goes on there by itself. 
+
+The timer keeps the
 grant, so you decide: `compute down NAME`, then `compute up NAME`. Seen once in 50 restarts. Keep what matters elsewhere,
 for example with `compute save`.
 
 The service can restart many machines in one evening. On 27 December 2026 it was 49 times on 14 machines, 3 to 72
 minutes each, and most went away again after about 20 minutes. There is nothing to do meanwhile. The timer looks again
 within 1 to 2 minutes, repairs a machine as often as it comes back while the grant lasts, and renews the grant also
-while the machine is away. It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
+while the machine is away. 
+
+It never replaces or deletes a machine. `dot_bridge events` tells the wave as one
 `service.outage` and its end as `service.outage_ended`, beside the events of each machine. If the service refuses one
 renewal for the moment, the reason is `renewal_refused`. The lease goes on, and the timer asks again after 2 minutes.
 
@@ -2426,7 +2444,10 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
+
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. 
+
+Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
 From 44 hours of lease age, `dot_bridge compute list` and `dot_bridge doctor` warn that outages may be more frequent. Five outages were observed at lease ages of 46 to 62 hours, including one just 3.6 hours after restart. A younger machine is not safe: others were restarted at an age of 13 hours. For long work, use `compute save` and start a fresh machine.
 
@@ -2440,9 +2461,13 @@ The timer spreads the renewals of many leases over the hours before their ends. 
 
 `compute down` puts a lease into the state `closing` at once, and `events` says `lease.closing`. A program that watches your machines then raises no alarm.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing. `compute job start --cpu 9V74 -- COMMAND` chooses only among machines whose processor has this text. `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. `compute top` also counts the jobs and workers that run on each machine, such as `2j 1w`.
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. 
 
-At most 8 uploads of files to machines run at once from this PC, over all programs of the user. `DOT_BRIDGE_UPLOADS_AT_ONCE` changes the number (1 to 64). A broken upload goes again after a pause.
+Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+
+Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`.
+
+At most 8 uploads of files to machines run at once from this PC, over all programs of the user. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to change the number (1 to 64). A broken upload goes again after a pause.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
@@ -2472,7 +2497,9 @@ a job and the processes in its group. A program that makes a session of its own,
 
 A job ends with its first process, and what that left in the background (`program &`) ends with it. Start a server that
 stays with `systemctl` or `docker run -d`. For a service launched with `setsid`, redirect its input and output and wait
-for the service to confirm startup before the script exits. If the machine restarts, the job does not
+for the service to confirm startup before the script exits. 
+
+If the machine restarts, the job does not
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
@@ -2524,7 +2551,7 @@ foreach ($name in $names) {
 }
 ```
 
-6. **Bring results off the machines every 10 minutes.** The service can restart a machine or give it an empty disk at
+6. **Bring results off the machines every 10 minutes**. The service can restart a machine or give it an empty disk at
    any time. Let the job write finished files to `/workspace/results`:
 
 ```powershell
@@ -2544,6 +2571,8 @@ while ($true) {
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
+
+
 In the examples, data must already exist on the source. The names dev, other and build refer to ready
 leases in the same profile. Any other name before the colon is one of your SSH configuration, such as host, box1 and box2. A single-letter lease
 name on Windows needs the .dbr suffix in a copy operand, for example `a.dbr:/workspace/data`.
@@ -2596,8 +2625,10 @@ name that starts with a dash with `./`, and use `%0A` for a newline in an SSH UR
 
 A drive path such as `C:\\Work` is local in Windows PowerShell. With a one-letter lease name, use `a.dbr:/path`.
 Windows also accepts `a:/path` when this profile has that lease and the drive letter is unused.
+
 On other machines use Linux paths. A path without a leading slash starts in the home folder. Over the relay, a copy uses two connections for each
 processor, at most 16, and fewer for little data. The other ways use one stream. `--streams` sets a value from 1 to 16.
+
 Stderr shows verified bytes, total bytes and the payload rate. With several destinations, the terminal shows their progress together on one line.
 Narrow terminals show the combined byte count and number finished. After an interruption the copy reconnects by itself and stops after three interruptions without progress.
 
@@ -2999,6 +3030,8 @@ the outputs count as unsaved too.
 Save unfinished work with `dot_bridge compute save dev`, or save and end the lease with
 `dot_bridge compute down dev --save`. Both use PROFILE/.dot_bridge/saves/HANDLE. To choose a directory, run
 `dot_bridge compute save dev ./recovery` or `dot_bridge compute down dev --save ./recovery`.
+
+
 Save prints its current step, transferred bytes, total bytes to fetch and transfer rate on stderr. The JSON receipt goes to stdout.
 After an interruption, repeat the command with the same directory to reuse verified blocks.
 Create an empty directory and run the receipt's `restore_argv` with that directory in place of EMPTY_DIRECTORY.

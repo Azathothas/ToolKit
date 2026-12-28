@@ -615,6 +615,7 @@ It has all rights of the machine's user. Say in the prompt what it must not touc
 
 The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
 A turn has no time limit unless you set `timeout_s`.
+
 After a restart of the machine it reports `interrupted`. Files written in the last minute may be lost or empty. Run sync or fsync important files before an outage. Use `worker_send` to continue.
 `worker_close` stops a running job and keeps its files.
 
@@ -637,6 +638,7 @@ Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, 
 `dot_bridge machine add NAME --lease NAME`. Then run `dot_bridge machine run NAME boss order.md --lead`.
 Inside its turn the lead has the same machine commands (run, status, wait, answer, send, kill and list) for the
 machines of the group. Its first order shows them. This PC shows the same workers in `machine status`.
+
 Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
 After a start without an answer the state is unknown, because the worker can be running. `dot_bridge machine status`
 settles it, and the same command again starts nothing twice. The workers of one handover never run in one folder together.
