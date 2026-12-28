@@ -116,6 +116,9 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Before you upgrade
 
+- Two gateway releases can use separate ports in one profile. Send each conversation to one listener.
+- A release that detects a newer gateway record refuses startup with `older_release`. For a deliberate rollback, pass `--allow-older-release` on that start.
+
 - Inspect `serve_gateways` in `dot_bridge doctor --local-only --json` for running listeners that need different arguments on restart.
 
 - Run `dot_bridge update --dry-run` to preview client repairs and gateway restarts. Custom entry names are supported.

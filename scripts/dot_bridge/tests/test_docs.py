@@ -675,3 +675,8 @@ def test_guide_gives_the_confirmed_thread_failure_threshold():
     from dot_bridge.provider_bridge import BROKEN_THREAD_TURNS
 
     assert f"{BROKEN_THREAD_TURNS} consecutive confirmed turn failures" in reference.CLIENTS
+
+
+def test_upgrade_notes_explain_the_older_release_refusal():
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "older_release" in notes and "--allow-older-release" in notes
