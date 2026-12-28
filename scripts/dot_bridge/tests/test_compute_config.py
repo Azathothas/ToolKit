@@ -429,7 +429,7 @@ def test_compute_tailnet_override_and_preallocation_check(tmp_path, monkeypatch)
 def test_guide_explains_what_a_configuration_costs():
     from pathlib import Path
 
-    guide = (Path(__file__).parents[1] / "README.md").read_text()
+    guide = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf8")
     page = guide.split("### How compute configurations are built\n", 1)[1].split("\n### ", 1)[0]
     for term in ("cloud-config.lock", "configuration pool add", "--add-configuration", "an image of its own"):
         assert term in page

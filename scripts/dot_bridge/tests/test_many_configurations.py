@@ -38,10 +38,11 @@ class Cloud:
             self.make(name)
 
     def make(self, name):
-        ident = f"asenvcfg_c{len(self.configs)}"
-        self.configs[ident] = ready_config(id=ident, name=name, version_id=f"{ident}-v1", version_revision=1)
-        self.configs[ident]["latest_ready_version_id"] = f"{ident}-v1"
-        return self.configs[ident]
+        with self.lock:  # A test calls this beside the builds. Two at once would get the same id.
+            ident = f"asenvcfg_c{len(self.configs)}"
+            self.configs[ident] = ready_config(id=ident, name=name, version_id=f"{ident}-v1", version_revision=1)
+            self.configs[ident]["latest_ready_version_id"] = f"{ident}-v1"
+            return self.configs[ident]
 
     def baked(self, machine):
         """The long part: the machine of this build installs."""
