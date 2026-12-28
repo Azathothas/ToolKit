@@ -193,3 +193,11 @@ def test_recorded_refusal_without_reset_reports_a_retry_time(reserve):
     assert error["code"] == "usage_limit_exceeded"
     assert "recorded Codex usage limit" in error["message"] and "Retry at " in error["message"]
     assert 0 < int(reply.headers["retry-after"]) <= codex_limits.UNKNOWN_S
+
+
+def test_closing_codex_explains_running_work(tmp_path, capsys):
+    assert cli.main(["--codex-home", str(tmp_path), "gateway", "share", "set", "--codex", "--max", "0"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["shares"] == [{"codex": "all", "max": 0, "until": None}]
+    assert "New Codex conversations are closed" in result["message"]
+    assert "Running turns can finish" in result["message"]

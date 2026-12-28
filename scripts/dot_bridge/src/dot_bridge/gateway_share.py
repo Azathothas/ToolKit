@@ -237,4 +237,10 @@ def command(home, args):
             if args.maximum is not None or args.until is not None:
                 raise ValidationError("--max and --until require gateway share set.")
             shares.remove(kind, name)
-    return {"shares": shares.list()}
+    result = {"shares": shares.list()}
+    if op == "set" and args.codex and args.maximum == 0:
+        result["message"] = (
+            "New Codex conversations are closed while this limit is zero. Running turns can finish. "
+            "An existing conversation can continue while it holds a place."
+        )
+    return result
