@@ -2239,6 +2239,9 @@ COMPUTE = (
     + """
 ## Standalone compute and checkpoints
 
+The shipped guest image retains a known limitation from 0.2.0.
+Programs with very many memory areas can read incorrect data from a mapped file.
+
 For a start-to-finish example of `compute copy`, jobs, `compute each` and offline save, see [Try a lease from PowerShell](#try-a-lease-from-powershell).
 The sections below describe individual operations on a ready lease. Retirement ends that lease.
 
