@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -61,11 +62,70 @@ def retry_sharing_violation(operation: Callable[[], _T], *, attempts: int = REPL
             time.sleep(REPLACE_BACKOFF_SECONDS * attempt)
 
 
+def open_shared(path: Path) -> int:
+    """A descriptor for reading that lets others replace the file meanwhile.
+
+    open() on Windows does not share deletion. Several programs that read one file again and again then keep its
+    writer out until that gives up."""
+    if sys.platform != "win32":
+        return os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    # GENERIC_READ; read, write and delete sharing; OPEN_EXISTING.
+    handle = kernel.CreateFileW(str(path), wintypes.DWORD(0x80000000), 7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        code = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(code).strip(), str(path), code)
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+
+
 def read_shared(path: Path) -> str:
     """The text of a file that another process may replace at this moment."""
-    read: list[str] = []
-    retry_sharing_violation(lambda: read.append(path.read_text(encoding="utf-8")), attempts=READ_ATTEMPTS)
-    return read[0]
+
+    def read() -> str:
+        with open(open_shared(path), encoding="utf-8") as stream:
+            return stream.read()
+
+    return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+
+
+def _replace_open(src: Path | str, dst: Path | str) -> bool:
+    """Replace a file that readers have open with delete sharing (open_shared). They keep the old contents.
+
+    os.replace refuses that on some builds of Windows (error 5 on build 20348). The rename with POSIX semantics does
+    it, as in upgrade_install.publish. False: a reader without delete sharing has the file, or an old file system."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class Rename(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("RootDirectory", wintypes.HANDLE),
+            ("FileNameLength", wintypes.DWORD),
+            ("FileName", wintypes.WCHAR * 1),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    handle = kernel.CreateFileW(str(src), 0x10000, 7, None, 3, 0, None)  # DELETE access, all sharing.
+    if handle == wintypes.HANDLE(-1).value:
+        return False
+    try:
+        name = os.path.abspath(dst).encode("utf-16le")
+        buf = ctypes.create_string_buffer(max(ctypes.sizeof(Rename), Rename.FileName.offset + len(name) + 2))
+        info = Rename.from_buffer(buf)
+        info.Flags = 3  # FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        info.FileNameLength = len(name)
+        ctypes.memmove(ctypes.addressof(buf) + Rename.FileName.offset, name, len(name))
+        return bool(kernel.SetFileInformationByHandle(wintypes.HANDLE(handle), 22, buf, len(buf)))
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
 def append_shared(path: Path, data: bytes) -> None:
@@ -112,10 +172,18 @@ def atomic_replace(
 ) -> None:
     """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
 
+    denied = []
+
     def replace():
         if before_replace is not None:
             before_replace()
-        os.replace(src, dst)
+        try:
+            os.replace(src, dst)
+        except OSError as exc:
+            denied.append(exc)
+            # The first refusal is mostly a reader that is gone a moment later.
+            if len(denied) < 2 or getattr(exc, "winerror", None) != 5 or not _replace_open(src, dst):
+                raise
 
     retry_sharing_violation(replace, attempts=attempts)
 

@@ -20,7 +20,7 @@ from test_compute_routes import args_for, with_pin
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
-from dot_bridge import compute_host, env_access
+from dot_bridge import compute_host, env_access, fileio
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
@@ -292,14 +292,14 @@ def test_status_beside_a_repair_says_so(live, monkeypatch):
 
 def test_the_lease_map_is_read_again_after_a_sharing_violation(live, monkeypatch):
     monkeypatch.setattr(env_access, "REGISTRY_READ_WAIT_S", 0, raising=False)
-    real, failures = Path.read_text, [PermissionError(13, "sharing violation"), PermissionError(13, "again")]
+    real, failures = fileio.open_shared, [PermissionError(13, "sharing violation"), PermissionError(13, "again")]
 
-    def read_text(path, *args, **kwargs):
+    def open_shared(path):
         if path == live.m.path and failures:
             raise failures.pop()
-        return real(path, *args, **kwargs)
+        return real(path)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(fileio, "open_shared", open_shared)
     assert live.m.record(HANDLE)["compute"]["generation"] == HANDLE and not failures
 
 

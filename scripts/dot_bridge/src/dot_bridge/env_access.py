@@ -44,7 +44,7 @@ from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
-from .fileio import _ensure_private_dir, atomic_replace, atomic_write_text
+from .fileio import _ensure_private_dir, atomic_replace, atomic_write_text, read_shared
 from .upstream import current_deadline, request_deadline
 
 AUDIT_SCHEMA_VERSION = 1
@@ -1563,7 +1563,7 @@ class Environments:
             if attempt:
                 time.sleep(REGISTRY_READ_WAIT_S)
             try:
-                rows = json.loads(self.path.read_text(encoding="utf8"))
+                rows = json.loads(read_shared(self.path))
                 if isinstance(rows, dict):
                     return rows
                 break

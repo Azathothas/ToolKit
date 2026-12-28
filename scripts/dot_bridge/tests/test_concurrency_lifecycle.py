@@ -786,12 +786,12 @@ def test_t04_reservations_across_selectors(tmp_path):
 
 
 def test_t02_retry_terminal_read(tmp_path, monkeypatch):
-    from pathlib import Path
+    from dot_bridge import fileio
 
     d = server(tmp_path, codex_bundle())
     started, finish = threading.Event(), threading.Event()
     failed = threading.Event()
-    original = Path.read_text
+    original = fileio.open_shared
     target = d.team._path("job")
 
     def work(*args):
@@ -799,18 +799,18 @@ def test_t02_retry_terminal_read(tmp_path, monkeypatch):
         assert finish.wait(3)
         return "answer", {"route": "codex_subagent"}, {}, {}, {}
 
-    def read(path, **kwargs):
+    def read(path):
         if path == target and threading.current_thread().name == "bridge-agent-job" and not failed.is_set():
             failed.set()
             raise PermissionError("temporary sharing violation")
-        return original(path, **kwargs)
+        return original(path)
 
     monkeypatch.setattr(d.team, "_run_codex", work)
     try:
         tool(d, "spawn", name="job", prompt="one", backend="codex")
         assert started.wait(3)
         thread = d.team.jobs["job", 1][1]
-        monkeypatch.setattr(Path, "read_text", read)
+        monkeypatch.setattr(fileio, "open_shared", read)
         finish.set()
         thread.join(3)
         assert failed.is_set()

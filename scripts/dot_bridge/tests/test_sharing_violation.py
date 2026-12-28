@@ -126,3 +126,17 @@ def test_held_worker_file_frees_the_shared_lock_before_other_sessions_give_up(tm
         assert 0 < sum(waited) < team.lock.timeout - 1
     finally:
         team.close()
+
+
+def test_a_reader_never_keeps_the_writer_out(tmp_path):
+    """Programs that read one list again and again left its writer no gap, and it gave up after three seconds."""
+    path = tmp_path / "names.conf"
+    path.write_text("old")
+    with open(fileio.open_shared(path), encoding="utf-8") as stream:
+        began = time.monotonic()
+        fileio.atomic_write_text(path, "new")
+        assert time.monotonic() - began < 1
+        assert stream.read() == "old"  # It still has the whole file that it opened.
+    assert fileio.read_shared(path) == "new"
+    with pytest.raises(FileNotFoundError):
+        fileio.read_shared(tmp_path / "none")
