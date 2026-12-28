@@ -22,6 +22,7 @@ from .save_rules import (
     BROUGHT,
     BROUGHT_BY,
     CHANGED,
+    GIT_MOVES,
     IGNORE,
     inside,
     inside_remade,
@@ -149,7 +150,7 @@ def survey(scan, until):
             try:
                 old = folder.lstat().st_ctime_ns <= start and (temp or below(folder, home, BROUGHT))
             except OSError:
-                old = temp  # It was temporary.
+                old = temp or home_of and made_by_git(scan, folder)  # It was temporary.
             if not old:
                 skip(folder, exc.strerror or "unreadable", True)
             continue
@@ -190,7 +191,7 @@ def survey(scan, until):
             try:
                 info = path.lstat()
             except OSError as exc:
-                if not temp:
+                if not temp and not ((home_of or bare) and made_by_git(scan, path)):
                     skip(path, exc.strerror or "unreadable", True)
                 continue
             if not stat.S_ISDIR(info.st_mode):
@@ -611,10 +612,14 @@ class Collection:
                     directories = self.scan["directory_entries"]
                     directories.setdefault(str(path), os.listdir(path))
                     for child in path.rglob("*"):
-                        child_info = child.lstat()
+                        try:
+                            child_info = child.lstat()
+                            names = os.listdir(child) if stat.S_ISDIR(child_info.st_mode) else None
+                        except FileNotFoundError:
+                            continue  # A lock of Git. The last look compares the names again.
                         observed.setdefault(str(child), signature(child_info))
-                        if stat.S_ISDIR(child_info.st_mode):
-                            directories.setdefault(str(child), os.listdir(child))
+                        if names is not None:
+                            directories.setdefault(str(child), names)
         if private != common:
             self.omit(repo / ".git", "linked worktree restored independently", False)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
@@ -723,6 +728,8 @@ class Collection:
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 own = True
             self.omit(store, "repository of a submodule without a work folder" if own else AGAIN, bool(own))
+        stores = {*self.commons, *self.scan["bares"], *(store for _, store, _ in self.stores)}
+        self.scan["calm"].append([GIT_MOVES.pattern, sorted(map(str, stores))])
 
     def unreached(self, git, reached):
         """{name: (kind, size)} of the objects of a store that are not in `reached`."""

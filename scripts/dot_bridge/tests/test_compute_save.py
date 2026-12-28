@@ -1593,6 +1593,98 @@ def test_a_dropped_credential_is_not_saved_without_a_word(machine, where):
     assert machine.save("--include-credentials")[0] == 0
 
 
+PASSING = (  # What Git has in a store for a moment, by the places in its own sources.
+    *("index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "packed-refs.new", "shallow.lock", "gc.pid"),
+    *("gc.pid.lock", "gc.log.lock", "shallow_aB3dE6", "sharedindex_aB3dE6", "index.stash.123", "next-index-123.lock"),
+    *("refs/heads/main.lock", "refs/heads/new/topic.lock", "info/refs_aB3dE6", "objects/maintenance.lock"),
+    *("objects/schedule.lock", "objects/ab/tmp_obj_aB3dE6", "objects/incoming-aB3dE6/ab/tmp_obj_aB3dE6"),
+    *("objects/tmp_objdir-incoming-aB3dE6/pack/tmp_pack_aB3dE6", "objects/info/commit-graph.lock"),
+    *("objects/info/commit-graphs/commit-graph-chain.lock", "objects/info/commit-graphs/tmp_graph_aB3dE6"),
+    *("objects/pack/tmp_pack_aB3dE6", "objects/pack/tmp_idx_aB3dE6", "objects/pack/tmp_rev_aB3dE6"),
+    *("objects/pack/.tmp-123-pack-" + "a" * 40 + ".pack", "objects/pack/multi-pack-index.lock"),
+    "objects/info/packs_aB3dE6",
+)
+
+
+def store_for(machine, tmp_path, kind):
+    if kind == "bare":
+        return bare_clone(machine, tmp_path)
+    return repository(machine.work / "app") / ".git"
+
+
+@pytest.mark.parametrize("kind", ["app", "bare"])
+@pytest.mark.parametrize("when", ["there", "gone", "later"])
+def test_the_short_lived_files_of_git_are_no_work(machine, tmp_path, monkeypatch, kind, when):
+    """They lie there, are gone between the list and the look, or come while the save runs."""
+    store = store_for(machine, tmp_path, kind)
+
+    def make():
+        for name in PASSING:
+            (store / name).parent.mkdir(parents=True, exist_ok=True)
+            (store / name).write_bytes(b"")
+
+    if when == "there":
+        make()
+        for name in ("index.lock", "HEAD.lock"):  # Empty ones of these are left of a crash, and Git waits for them.
+            (store / name).unlink()
+    elif when == "gone":
+        names = {}
+        for name in PASSING:
+            folder, _, last = str(store / name).rpartition("/")
+            names.setdefault(folder, []).append(last)
+        machine.instrument.program = f"""
+passing = {names!r}
+real = os.listdir
+os.listdir = lambda path=".": real(path) + passing.get(str(path), [])
+"""
+    else:
+        check = compute_save.verify_repos
+        monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (make(), check(*a)))
+    code, receipt = machine.save()
+    assert not [row for row in receipt["excluded"] if row["partial"]]
+    assert code == 0, receipt
+    assert not [
+        path for path in saved_paths(machine) if path.rpartition("/")[2] in {n.rpartition("/")[2] for n in PASSING}
+    ]
+
+
+@pytest.mark.parametrize("kind", ["app", "bare"])
+@pytest.mark.parametrize("when", ["there", "later"])
+def test_a_text_with_such_a_name_or_beside_it_is_the_users(machine, tmp_path, monkeypatch, kind, when):
+    for name, value in (("COUNT", "1"), ("KEY_0", "maintenance.auto"), ("VALUE_0", "false")):
+        monkeypatch.setenv("GIT_CONFIG_" + name, value)  # Else Git deletes the text with the name of its lock.
+    store = store_for(machine, tmp_path, kind)
+    names = ("objects/maintenance.lock", "objects/tmp_objects.md", "objects/pack/tmp_notes", "objects/ef/work")
+
+    def make():
+        for name in names:
+            (store / name).parent.mkdir(exist_ok=True)
+            (store / name).write_text("work of the user")
+
+    if when == "there":
+        make()
+        code, receipt = machine.save()
+        assert code == 0, receipt
+        base = "workspace/app/" if kind == "bare" else "patches/workspace/app/.saved/"
+        assert {base + name for name in names} <= saved_paths(machine)
+    else:
+        check = compute_save.verify_repos
+        monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (make(), check(*a)))
+        code, receipt = machine.save()
+        lost = {row["path"] for row in receipt["excluded"] if row["partial"]}
+        assert code == 2 and {str(store / names[1]), str(store / names[2]), str(store / "objects/ef")} <= lost, receipt
+
+
+def test_the_maintenance_of_git_during_a_save(machine, tmp_path, monkeypatch):
+    """It packs loose objects and deletes them. Nothing of the user changes with that."""
+    repo = repository(machine.work / "app")
+    check = compute_save.verify_repos
+    monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (git(repo, "repack", "-adq"), check(*a)))
+    code, receipt = machine.save()
+    assert not [row for row in receipt["excluded"] if row["partial"]]
+    assert code == 0, receipt
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)

@@ -30,9 +30,22 @@ BROUGHT = (
 # The place and the name of what Git makes in a repository without a work folder: made_by_git().
 GIT_FORM = re.compile(
     r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
-    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
+    r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index(-[0-9a-f]{40,64}\.(bitmap|rev)|\.d/multi-pack-index-(chain|[0-9a-f]{40,64}\.(midx|bitmap|rev)))?|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
     r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
     r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
+)
+# What Git has there for a moment only: locks and files that it is still writing.
+GIT_PASSING = re.compile(
+    r"(([A-Z]+_)*HEAD|config(\.worktree)?|index|packed-refs|shallow|gc\.(pid|log)|refs/.+)\.lock|gc\.pid|packed-refs\.new"
+    r"|(shallow|sharedindex|info/refs)_\w{6}|index\.stash\.\d+(\.lock)?|next-index-\d+\.lock"
+    r"|objects/((maintenance|schedule)\.lock|([0-9a-f]{2}/)?tmp_obj_\w{6}|(tmp_objdir-[a-z-]+|incoming)-\w{6}(/.*)?"
+    r"|info/(packs_\w{6}|commit-graph\.lock|commit-graphs/(commit-graph-chain\.lock|tmp_graph_\w{6}))"
+    r"|pack/(tmp_(pack|idx|rev|bitmap|mtimes|midx)_\w{6}|\.tmp-\d+-pack-.*|multi-pack-index\.lock"
+    r"|multi-pack-index\.d/(multi-pack-index-chain\.lock|tmp_midx_\w{6})))"
+)
+# What may come and go in a store without any work of the user: those, and objects, which its maintenance packs anew.
+GIT_MOVES = re.compile(
+    rf"(worktrees/[^/]+/)?({GIT_PASSING.pattern}|info/refs|objects/[0-9a-f]{{2}}|(?=objects/)({GIT_FORM.pattern}))"
 )
 GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
 CHANGED = "changed while it was read"
@@ -280,12 +293,19 @@ def made_by_git(scan, path, base=None):
     if scan["fresh"] is None:
         scan["fresh"] = fresh_repository(scan["stage"])
     try:
+        if not os.path.lexists(path):
+            return bool(GIT_MOVES.fullmatch(name))  # It was there a moment ago.
         if path.is_symlink() or not path.is_file():
             return parts[0] == "hooks" and len(parts) == 2 and path.is_symlink()  # Kept with the other hooks.
         if name in scan["fresh"]:
             expected = scan["fresh"][name]
             with path.open("rb") as stream:
                 return stream.read(len(expected) + 1) == expected
+        if name in ("objects/maintenance.lock", "objects/schedule.lock"):
+            with path.open("rb") as stream:
+                return bool(re.fullmatch(rb"(pid )?\d*\n?", stream.read(100)))
+        if GIT_PASSING.fullmatch(name) and not name.startswith("refs/"):
+            return True
         if name.endswith(".sample") or not GIT_FORM.fullmatch(name):
             return False
         if name == "info/refs":

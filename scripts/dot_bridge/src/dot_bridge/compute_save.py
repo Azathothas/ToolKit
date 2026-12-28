@@ -56,7 +56,8 @@ changed = set()
 for argv, known in looks:
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     found = map(os.fsdecode, filter(None, done.stdout.split(b"\\0")))
-    changed.update(name for name in found if not re.fullmatch(known, name))
+    # What was observed is compared below.
+    changed.update(name for name in found if name not in observed and not re.fullmatch(known, name))
 for name, old in observed.items():
     try:
         st = os.lstat(name)
@@ -72,6 +73,22 @@ for name, old in observed.items():
     except OSError:
         pass
     changed.add(name)
+moves, stores = calm[4] if len(calm) > 4 else ("(?!)", [])
+def moved_by_git(name):
+    for store in stores:
+        if name.startswith(store + "/"):
+            place = name[len(store) + 1:]
+            if os.path.isdir(name) and not os.path.islink(name) and re.match("(worktrees/[^/]+/)?(refs|objects)/", place):
+                try:
+                    if all(moved_by_git(os.path.join(name, one)) for one in os.listdir(name)):
+                        return True  # A new folder with nothing else in it.
+                except OSError:
+                    return True
+            elif re.fullmatch(moves, place):
+                return True
+    return False
+
+changed = {name for name in changed if not moved_by_git(name)}
 jobs = calm[2] if len(calm) > 2 else "(?!)"
 def continued_output(name):
     old = observed.get(name)
