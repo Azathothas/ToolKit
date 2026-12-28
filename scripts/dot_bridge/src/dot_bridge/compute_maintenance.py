@@ -39,7 +39,8 @@ BACKOFF_S = 300
 LOST_S = 90  # A machine that is away is looked at again within 1 to 2 minutes, however long it stays away.
 # The renewals of many leases go one after the other, the most urgent first. Another tool did 71 in half an hour, at
 # most 22 in two minutes, without a refusal. {less time left than this: (how many a pass begins, how many run)}.
-RENEWAL_PACE = {600: (10, 100), 3600: (2, 12)}
+LAST_S = 120  # In these the lease with the least time goes first, whoever had a try already.
+RENEWAL_PACE = {LAST_S: (20, 200), 600: (10, 100), 3600: (2, 12)}
 CALM_GAP_S = 10  # With more time left: one after this pause, so 100 leases of one minute take 17 minutes.
 UNREADABLE_S = 600
 GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
@@ -327,10 +328,12 @@ class Visits:
             return grant - service_time(now) if isinstance(grant, (int, float)) else 0
 
         def turn(worker):
-            """The class of urgency, then who has waited longest for a try, so that failures hold nobody back."""
+            """The class of urgency, then who has waited longest for a try, so that failures hold nobody back. At the very
+            end the time that is left decides: a lease that was refused once must not wait behind those never tried."""
             time_left, previous = left(leases[worker]), self.renewals.get(worker)
             limit = next((limit for limit in sorted(RENEWAL_PACE) if time_left <= limit), float("inf"))
-            return limit, previous.begun if previous else 0, time_left, worker
+            waited = previous.begun if previous and limit > LAST_S else 0
+            return limit, waited, time_left, worker
 
         wanted = sorted(turn(worker) for worker, row in leases.items() if self.renewal_wanted(worker, row, now))
         begun, run = 0, sum(attempt.is_alive() for attempt in self.renewals.values())

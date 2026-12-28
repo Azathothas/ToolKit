@@ -491,6 +491,27 @@ def test_failures_near_the_end_never_leave_a_lease_without_another_try(monkeypat
     assert all(after - at <= max(maintenance.PASS_S * 2, (end - at) / 2) for at, after in zip(tries, tries[1:]))
 
 
+def test_a_refused_lease_at_its_end_does_not_wait_behind_leases_that_have_minutes(monkeypatch, tmp_path):
+    """One of 91 has 40 s left and is refused once. The others have 9 minutes and were never tried."""
+    now = 1_000_000
+    many = Many(monkeypatch, tmp_path, {"last": now + 40} | {f"soon{n}": now + 540 + n for n in range(90)})
+    begin, tries = maintenance.Renewal.start, []
+
+    def start(attempt):
+        if attempt.worker == "last" and not tries:
+            tries.append(many.now[0])
+            attempt.failed = {"reason": "renewal_refused"}
+            attempt.retry_at = many.now[0] + maintenance.next_try(120, 40)
+            return
+        begin(attempt)
+
+    monkeypatch.setattr(maintenance.Renewal, "start", start)
+    many.run(120)
+    again = [at for at, worker in many.begun if worker == "last"]
+    assert tries == [now] and again and again[0] <= now + 10, many.begun[:12]
+    assert len({worker for _, worker in many.begun}) == 91
+
+
 def test_a_renewal_that_hangs_leaves_time_for_the_next_one(monkeypatch, tmp_path):
     budgets = []
     monkeypatch.setattr(maintenance, "note", lambda *a, **k: None)
