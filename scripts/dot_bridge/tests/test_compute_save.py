@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -1438,6 +1439,19 @@ def test_a_draft_that_begins_in_the_folder_of_git_during_the_save(machine, monke
 
 
 @pytest.mark.parametrize("own", [False, True])
+def test_a_deleted_submodule_of_a_bare_clone(machine, tmp_path, own):
+    app = bare_clone(machine, tmp_path)
+    if own:
+        (app / "fix/sub/a").write_text("nobody has this")
+        git(app / "fix/sub", "commit", "-qam", "own")
+    shutil.rmtree(app / "fix/sub")
+    (app / "fix/sub").mkdir()
+    code, receipt = machine.save()
+    (row,) = [row for row in receipt["excluded"] if row["path"] == str(app / "worktrees/fix/modules/sub")]
+    assert code == (2 if own else 0) and row["partial"] is own, receipt
+
+
+@pytest.mark.parametrize("own", [False, True])
 def test_a_submodule_without_its_work_folder(machine, tmp_path, own):
     app = with_submodule(machine, tmp_path)
     (app / ".git/modules/sub/notes.md").write_text("work of the user")
@@ -1452,6 +1466,131 @@ def test_a_submodule_without_its_work_folder(machine, tmp_path, own):
     assert code == (2 if own else 0) and row["partial"] is own, receipt
     kept = "patches/workspace/app/.saved/modules/sub/"
     assert {kept + "notes.md", kept + "git-config"} <= saved_paths(machine)
+
+
+def dropped(repo, name, text):
+    """The name of a file that was staged, taken back and deleted."""
+    (repo / name).write_text(text)
+    git(repo, "add", "-f", name)
+    oid = git_bytes(repo, "rev-parse", ":" + name).decode().strip()
+    git(repo, "reset", "-q", "--", name)
+    (repo / name).unlink()
+    return oid
+
+
+@pytest.mark.parametrize("kind", ["app", "bare", "worktree", "gone", "unborn"])
+def test_what_was_staged_and_dropped_comes_back(machine, tmp_path, kind):
+    """git cat-file still gives it on the machine, and nothing else does."""
+    app = repo = machine.work / "app"
+    if kind == "bare":
+        bare_clone(machine, tmp_path)
+        repo = app / "fix"
+    elif kind == "unborn":
+        app.mkdir()
+        git(app, "init", "-q")
+        git(app, "commit", "--allow-empty", "-qm", "first")
+        git(app, "update-ref", "-d", "HEAD")
+    else:
+        repository(app)
+    if kind in ("worktree", "gone"):
+        repo = machine.work / "tree"
+        git(app, "worktree", "add", "-q", "--detach", str(repo))
+    texts = {}
+    if kind != "unborn":
+        texts[dropped(repo, "scratch", "only staged version")] = b"only staged version"
+        (repo / "a").write_text("a dropped stash")
+        git(repo, "stash")
+        texts[git_bytes(repo, "rev-parse", "stash:a").decode().strip()] = b"a dropped stash"
+        git(repo, "stash", "drop")
+    else:
+        (repo / "scratch").write_text("only staged version")
+        git(repo, "add", "scratch")
+        texts[git_bytes(repo, "rev-parse", ":scratch").decode().strip()] = b"only staged version"
+        git(repo, "rm", "-q", "--cached", "scratch")
+        (repo / "scratch").unlink()
+    if kind == "gone":  # A commit that only the work folder had, which is deleted now.
+        (repo / "a").write_text("a detached commit")
+        git(repo, "commit", "-qam", "detached")
+        texts[git_bytes(repo, "rev-parse", "HEAD:a").decode().strip()] = b"a detached commit"
+        shutil.rmtree(repo)
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    for oid, text in texts.items():
+        assert git_bytes(restored / "workspace/app", "cat-file", "-p", oid) == text
+    git(restored / "workspace/app", "fsck")
+
+
+@pytest.mark.parametrize(
+    "limit", ["UNREACHED_COUNT, UNREACHED_BYTES = 3, 10_000", "UNREACHED_COUNT, UNREACHED_BYTES = 99, 200"]
+)
+def test_too_many_objects_that_nothing_reaches_are_named_and_never_block(machine, limit):
+    repo = repository(machine.work / "app")
+    small = [dropped(repo, f"s{i}", f"small {i}") for i in range(3)]
+    large = [dropped(repo, f"l{i}", f"{i}" * 500) for i in range(4)]
+    machine.instrument.program = limit
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    (row,) = [row for row in receipt["excluded"] if row["reason"] == "Git objects that nothing reaches"]
+    assert row == dict(path=str(repo / ".git/objects"), reason=row["reason"], partial=False, files=4, bytes=2000)
+    (saved,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert small and large and saved["unreached"]["bytes"] < 400
+
+
+def test_a_clean_repository_has_no_such_objects(machine, tmp_path):
+    repo = with_submodule(machine, tmp_path)
+    git(repo, "worktree", "add", "-q", "--detach", str(machine.work / "tree"))
+    (repo / "a").write_text("amended")
+    git(repo, "commit", "-qa", "--amend", "-m", "again")
+    (repo / "staged").write_text("staged")
+    git(repo, "add", "staged")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    assert "nothing reaches" not in json.dumps(receipt)
+    assert not [
+        row for row in json.loads((machine.dest / "manifest.json").read_bytes())["repositories"] if "unreached" in row
+    ]
+
+
+def test_objects_of_a_shared_store_are_not_counted_twice(machine, tmp_path):
+    source = repository(tmp_path / "source")
+    dropped(source, "x", "of the other repository")
+    git(tmp_path, "clone", "-q", "--shared", str(source), str(machine.work / "app"))
+    code, receipt = machine.save()
+    assert code == 0 and "nothing reaches" not in json.dumps(receipt), receipt
+    (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    assert "unreached" not in row
+
+
+@pytest.mark.parametrize("where", ["disk", "tree", "folder"])
+def test_a_dropped_credential_is_not_saved_without_a_word(machine, where):
+    """By the name that a dropped commit gives it, or because it is the file that the save leaves out."""
+    repo = repository(machine.work / "app")
+    name = ".ssh/mine" if where == "folder" else ".env"
+    (repo / name).parent.mkdir(exist_ok=True)
+    (repo / name).write_text("private fixture")
+    git(repo, "add", "-f", name)
+    if where == "disk":
+        git(repo, "reset", "-q", "--", name)
+    else:
+        git(repo, "commit", "-qm", "oops")
+        git(repo, "reset", "-q", "--hard", "HEAD~1")
+        git(repo, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+    keep = dropped(repo, "scratch", "only staged version")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    assert all(row["reason"].startswith("credential") for row in receipt["excluded"] if row["partial"]), receipt
+    assert "--include-credentials" in receipt["next_argv"]
+    (row,) = json.loads((machine.dest / "manifest.json").read_bytes())["repositories"]
+    check = machine.dest.parent / "check"
+    subprocess.run(["git", "init", "-q", "--bare", str(check)], check=True)
+    with (machine.dest / "objects" / row["unreached"]["sha256"]).open("rb") as pack:
+        subprocess.run(["git", "-C", check, "index-pack", "--stdin"], stdin=pack, check=True, capture_output=True)
+    objects = git_bytes(check, "cat-file", "--batch-all-objects", "--batch")
+    assert keep.encode() in objects and b"private fixture" not in objects
+    assert machine.save("--include-credentials")[0] == 0
 
 
 def test_a_job_may_have_the_name_of_a_build_folder(machine):

@@ -189,7 +189,7 @@ def artifacts(manifest):
             path_of({"path": repo["path"] + "/" + name})
             require(type(mode) is int and 0 <= mode <= 0o777, "Invalid tracked file mode.")
         yield from repo["bundles"]
-        for name in ("staged", "unstaged"):
+        for name in ("staged", "unstaged", "unreached"):
             if name in repo:
                 yield repo[name]
 
@@ -437,11 +437,11 @@ def verify_repos(manifest, objects):
         require(all(oid.fullmatch(x) for x in [*ids, *repo["shallow"]]), "Invalid Git object name.")
         with tempfile.TemporaryDirectory(dir=objects.parent) as stage:
 
-            def git(*args):
+            def git(*args, stdin=subprocess.DEVNULL):
                 subprocess.run(
                     ["git", "-c", "core.hooksPath=/dev/null", "-C", stage, *args],
                     check=True,
-                    stdin=subprocess.DEVNULL,
+                    stdin=stdin,
                     capture_output=True,
                     timeout=SECONDS,
                 )
@@ -463,6 +463,9 @@ def verify_repos(manifest, objects):
                 git("fsck", "--connectivity-only", "--no-reflogs", *set(ids))
                 for tip in set(ids):
                     git("cat-file", "-e", tip)
+            if "unreached" in repo:
+                with (objects / repo["unreached"]["sha256"]).open("rb") as pack:
+                    git("index-pack", "--stdin", stdin=pack)
 
 
 @contextmanager

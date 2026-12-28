@@ -115,6 +115,9 @@ def commands(manifest):
         for bundle in row["bundles"]:
             yield f'verify "$objects/{bundle["sha256"]}" {bundle["sha256"]}'
             yield f'g bundle unbundle "$objects/{bundle["sha256"]}" >/dev/null'
+        if pack := row.get("unreached", {}).get("sha256"):  # What was staged and dropped, or a dropped stash.
+            yield f'verify "$objects/{pack}" {pack}'
+            yield f'g index-pack --stdin < "$objects/{pack}" >/dev/null'
         for ref, oid in row["refs"].items():
             yield "g update-ref " + quote(ref) + " " + oid
         messages = row.get("stash_messages", ["recovered stash"] * len(row["stashes"]))

@@ -50,6 +50,9 @@ from .save_rules import (
 FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
 BLOCK = 512 * 1024
+# Git objects that no name leads to: so many of them, the small ones first, and so many bytes go into a save.
+UNREACHED_COUNT, UNREACHED_BYTES = 20_000, 16 * 1024 * 1024
+UNREACHED = "Git objects that nothing reaches"
 
 
 def survey(scan, until):
@@ -304,6 +307,7 @@ class Collection:
         self.untracked, self.ignored, self.looked = [], [], set()
         self.hardlinks, self.tracked = {}, set()
         self.stores, self.commons, self.private = [], {}, {}
+        self.histories = {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -616,6 +620,7 @@ class Collection:
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
             self.omit(repo / ".git", "submodule restored independently", False)
         row["settings"] = []
+        row["store"] = common
         self.settings(repo, common / "config", "git-config", row["settings"])
         self.settings(repo, private / "config.worktree", "git-config-worktree")
         if private == common or common not in self.commons:
@@ -659,22 +664,23 @@ class Collection:
     def git_folder(self, repo, store, under=""):
         """What the user put or changed in a folder that Git keeps for itself. It goes beside the hooks, to be read.
 
-        In a repository without a work folder the walk has judged every file, so only the hooks are left."""
+        In a repository without a work folder the walk has judged every file, so only the hooks and
+        the stores of submodules are left."""
         walked = any(top in self.scan["bares"] for top in (store, *store.parents))
-        stack = [store / "hooks"] if walked else [store]
+        stack = [store / name for name in ("hooks", "modules", "worktrees")] if walked else [store]
         while stack:
             folder = stack.pop()
             self.remaining()
             parts = folder.relative_to(store).parts
-            if "modules" in parts and store_of(folder):
-                self.stores.append((repo, folder, under + "/".join(parts) + "/"))
-                continue
             try:
                 info, names = folder.lstat(), sorted(os.listdir(folder))
             except FileNotFoundError:
                 continue
             except OSError as exc:
                 self.omit(folder, exc.strerror or "unreadable")
+                continue
+            if "modules" in parts and {"HEAD", "objects", "refs"} <= set(names):
+                self.stores.append((repo, folder, under + "/".join(parts) + "/"))
                 continue
             self.scan["observations"].setdefault(str(folder), signature(info))
             self.scan["directory_entries"].setdefault(str(folder), names)
@@ -685,7 +691,7 @@ class Collection:
                 except OSError:
                     continue  # A lock or a temporary file of Git.
                 if stat.S_ISDIR(mode):
-                    if not walked:
+                    if not walked or parts[:1] != ("hooks",):
                         stack.append(path)
                     continue
                 hook = parts == ("hooks",) and not name.endswith(".sample")
@@ -710,9 +716,107 @@ class Collection:
                 git = functools.partial(self.git, "/", f"--git-dir={store}", "--work-tree=/")
                 own = git("rev-list", "-n1", "HEAD", "--branches", "--tags", "--reflog", "--not", "--remotes")
                 own = own or git("for-each-ref", "refs/stash")
+                if not own:
+                    lost = git("rev-list", "--objects", "--no-object-names", "--all", "--reflog").split()
+                    lost = self.unreached(git, set(lost)).values()
+                    self.name_unreached(store, [size for _, size in lost])
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 own = True
             self.omit(store, "repository of a submodule without a work folder" if own else AGAIN, bool(own))
+
+    def unreached(self, git, reached):
+        """{name: (kind, size)} of the objects of a store that are not in `reached`."""
+        every = ("cat-file", "--batch-all-objects", "--unordered")
+        found = {}
+        for line in git(*every, "--batch-check=%(objectname) %(objecttype) %(objectsize)").splitlines():
+            name, kind, size = line.split()
+            if name not in reached:
+                found[name] = kind, int(size)
+        folder = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-path", "objects")[:-1]))
+        shared = folder / "info/alternates"
+        if found and shared.is_file():  # Those are kept by another repository.
+            for line in filter(None, shared.read_bytes().splitlines()):
+                env = dict(os.environ, GIT_OBJECT_DIRECTORY=str(folder / os.fsdecode(line)))
+                for name in git(*every, "--batch-check=%(objectname)", env=env).split():
+                    found.pop(name, None)
+        return found
+
+    def credentials_in(self, git, repo, found):
+        """Which of these objects have the name of a credential in one of the folders among them, or are the same as a
+        credential that the save leaves out."""
+        if self.scan["credentials"]:
+            return set()
+        trees = [name for name, (kind, _) in found.items() if kind == b"tree"]
+        secret, inner = set(), {}
+        out = git("cat-file", "--batch", data=b"".join(name + b"\n" for name in trees)) if trees else b""
+        at = 0
+        for tree in trees:
+            at = out.index(b"\n", at) + 1
+            end = at + found[tree][1]
+            while at < end:
+                zero = out.index(b"\0", at)
+                entry = os.fsdecode(out[at:zero].split(b" ", 1)[1])
+                at = zero + 1 + len(tree) // 2
+                child = out[zero + 1 : at].hex().encode()
+                inner.setdefault(tree, []).append(child)
+                if secret_path(self.scan, repo / entry):
+                    secret.add(child)
+            at = end + 1
+        stack = list(secret)
+        while stack:
+            more = [child for child in inner.get(stack.pop(), ()) if child not in secret]
+            secret.update(more)
+            stack += more
+        sizes = {size for kind, size in found.values() if kind == b"blob"}
+        for row in self.scan["skipped"]:
+            path = Path(row["path"])
+            if row["reason"].startswith("credential") and path.is_file() and path.stat().st_size in sizes:
+                data = path.read_bytes()
+                kind = "sha1" if len(next(iter(found))) == 40 else "sha256"
+                secret.add(hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest().encode())
+        return secret & found.keys()
+
+    def keep_unreached(self):
+        """What was staged and dropped, or is left of a dropped stash: no name leads there, and Git deletes it some day.
+
+        Every used repository has such objects, so they never keep a machine. The save takes them after all files."""
+        for store, histories in self.histories.items():
+            repo, row = histories[0]
+            git = functools.partial(self.git, repo)
+            try:
+                tips = {oid for _, r in histories for oid in (*r["refs"].values(), *r["stashes"], r["head"]) if oid}
+                reached, sign = set(), ""
+                for folder, _ in histories:  # The index of a work folder that is gone keeps nothing for the save.
+                    data = "".join(f"{sign}{oid}\n" for oid in tips).encode()
+                    walk = ("rev-list", "--objects", "--no-object-names", "--single-worktree", "--indexed-objects")
+                    reached.update(self.git(folder, *walk, "--stdin", data=data).split())
+                    sign = "^"
+                found = self.unreached(git, reached)
+                secret = self.credentials_in(git, repo, found)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                self.omit(store / "objects", f"{UNREACHED}: {self.problem(exc)}", True)
+                continue
+            if secret:
+                self.omit(store / "objects", "credential in " + UNREACHED, True, sum(found[x][1] for x in secret))
+            left = sorted(found.keys() - secret, key=lambda name: (found[name][0] == b"blob", found[name][1], name))
+            taken, size = [], 0
+            for name in left[:UNREACHED_COUNT]:
+                size += found[name][1]
+                if size > UNREACHED_BYTES:
+                    break
+                taken.append(name)
+            if taken:
+                try:
+                    pack = git("pack-objects", "--stdout", "-q", data=b"".join(name + b"\n" for name in taken))
+                    row["unreached"] = self.artifact(pack)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    taken = []
+            self.name_unreached(store, [found[name][1] for name in left[len(taken) :]])
+
+    def name_unreached(self, store, sizes):
+        if sizes:
+            row = dict(path=str(store / "objects"), reason=UNREACHED, partial=False, files=len(sizes), bytes=sum(sizes))
+            self.scan["skipped"].append(row)
 
     def inside_remade(self, path, repo):
         return inside_remade(path, (repo,), self.scan["home"])
@@ -870,8 +974,11 @@ class Collection:
                             self.changes(repo, scratch, row)
                         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                             self.omit(repo, "worktree: " + self.problem(exc), True)
+                store = row.pop("store")
                 if history:
                     self.manifest["repositories"].append(row)
+                    first = self.commons[store] == repo  # The main work folder gets the objects of all.
+                    self.histories.setdefault(store, []).insert(0 if first else 99, (repo, row))
                 else:
                     if not row["bare"]:
                         captured = {item["path"] for item in self.manifest["files"]}
@@ -914,6 +1021,7 @@ class Collection:
         # The small files first, so that one large one never costs a thousand others their place.
         for _, _, path, repo in sorted(waiting):
             self.file(Path(path), repo=repo)
+        self.keep_unreached()
         withheld = set()
         for group in self.hardlinks.values():
             first = group[0][2]
