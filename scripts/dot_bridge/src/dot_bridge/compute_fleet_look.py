@@ -304,7 +304,13 @@ def named(manager, names):
 
     found = {}
     for name in names:
-        found.setdefault(resolve_handle(manager, name), name.removesuffix(".dbr"))
+        try:
+            handle = resolve_handle(manager, name)
+        except BridgeError as exc:
+            if exc.code != NO_ACTIVE_RECORD:
+                raise
+            handle = name.removesuffix(".dbr")
+        found.setdefault(handle, name.removesuffix(".dbr"))
     return list(found.values())
 
 

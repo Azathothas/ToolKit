@@ -573,3 +573,10 @@ def test_speed_comparison_preserves_measured_precision():
     for speed in speeds.values():
         speed["seconds"] = 0.0  # A rounded time stored by an older version.
     assert all(value is None for value in look.compare(speeds).values())
+
+
+def test_a_missing_named_lease_does_not_hide_the_others(ask, capsys):
+    assert ask.run("check", "missing", "dev", "dev.dbr", "--json") == 1
+    rows = json.loads(capsys.readouterr().out)["machines"]
+    assert [(row["name"], row["ok"]) for row in rows] == [("missing", False), ("dev", True)]
+    assert len(ask.logins) == 1
