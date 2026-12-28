@@ -939,7 +939,7 @@ def test_gateway_reports_a_finished_turn_without_text(h, fast):
 
 
 @pytest.mark.parametrize("source", ["ListTurns", "Attach"])
-def test_failed_turn_is_not_reported_as_a_failed_lookup(h, fast, caplog, source):
+def test_failed_turn_is_not_reported_as_a_failed_lookup(h, fast, caplog, source, monkeypatch):
     """The field line "Upstream ListTurns failed (UNKNOWN, rpc)": ListTurns answered, and the TURN had failed."""
     service = h.asb
     error = {
@@ -956,17 +956,22 @@ def test_failed_turn_is_not_reported_as_a_failed_lookup(h, fast, caplog, source)
 
     service.script = script
     caplog.set_level(logging.WARNING, logger="dot_bridge.rpc")
-    logging.getLogger("dot_bridge").propagate = True
+    monkeypatch.setattr(logging.getLogger("dot_bridge"), "propagate", True)
     reply = h.post(RESPONSES, {"model": "gpt-6.3-astra", "input": "hi", "stream": True})
     failure = sse_events(reply.text)[-1]["response"]["error"]
     assert "UNKNOWN" not in failure["message"] and "lookup" not in failure["message"]
     assert "service ended the turn" in failure["message"] and "SERVER_OVERLOADED" in failure["message"]
     assert source in failure["message"] and "overloaded for" not in reply.text
     assert rows(h)[-1]["error_code"] == "asb_rpc_error"
-    [line] = [r.getMessage() for r in caplog.records if r.name == "dot_bridge.rpc" and "turn_failed" in r.getMessage()]
+    assert len(service.added) == 1
+    # Other turns can finish on the process-wide logger while this lookup is in flight.
+    lines = [r.getMessage() for r in caplog.records if r.name == "dot_bridge.rpc"]
+    prefix, address = error["message"].rsplit(" ", 1)
+    [line] = [line for line in lines if line.startswith("turn_failed ") and prefix in line]
+    assert all(address not in line for line in lines)
     failed = asb_mod._turn_failure(RPC_METHODS["LIST_TURNS"], error)
     assert not replay.transport_failure(failed) and not asb_mod.transient_rpc(failed)
-    assert "SERVER_OVERLOADED" in line and "Model overloaded for" in line and "tester@example.com" not in line
+    assert "SERVER_OVERLOADED" in line
 
 
 # --- what an UNKNOWN answer keeps ---
