@@ -2405,10 +2405,13 @@ One compute configuration holds one lease, so several machines need as many conf
 dot_bridge configuration create --count 6
 ```
 
-The command chooses the free names (`dot-bridge compute 2` and so on) and makes up to eight images at a time. One image
-takes 6 to 10 minutes. `--at-once N` changes the eight. If one fails, the others go on, and the report names the command
-that finishes the rest. If the service has no room for a build, the bridge tries that one again, 5 times at most. The
-report gives the `tries` of each one, the `waited_seconds` between them and the seconds of each part in `stages`.
+Use positive integers for `--count` and `--at-once`. With `--count`, the command chooses free names and waits for completion.
+Omit `--compute-configuration` and `--no-wait` in this mode. The default concurrency is eight images. One image usually takes 6 to 10 minutes.
+
+A temporary capacity refusal allows at most 5 attempts per image, including the first.
+After two consecutive build failures, queued builds stay unstarted. Active builds finish.
+For a partial batch, use the command in `next_call` to request the missing count.
+Read `tries` for the attempt count, `waited_seconds` for retry delays and `stages` for time spent building.
 
 `dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
 starts it says how many configurations are free. A start with a guest takes 5 to 9 minutes
