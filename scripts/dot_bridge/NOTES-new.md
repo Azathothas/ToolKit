@@ -63,6 +63,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ### Gateway and profiles
 
+- Create several configurations with `dot_bridge configuration create --count 6`. Eight builds can run at once by default.
+
 - Use `dot_bridge gateway share set --client NAME --max 3` to limit active conversations immediately. Use `--account PROFILE` for a pool member.
 
 - If a pool member hits its usage limit, another available member can continue from complete portable history containing the call and its result.

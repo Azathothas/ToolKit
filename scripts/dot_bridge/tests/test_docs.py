@@ -571,3 +571,11 @@ def test_share_guide_gives_maximum_and_expiry():
     assert str(2**63 - 1) in reference.GATEWAY_RUN
     assert "future ISO 8601" in reference.GATEWAY_RUN
     assert "gateway share set" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_batch_build_guide_counts_attempts():
+    from dot_bridge.compute_configurations import BUSY_TRIES
+
+    text = reference.COMPUTE
+    assert f"{BUSY_TRIES} attempts in total" in text
+    assert "two consecutive failures" in text
