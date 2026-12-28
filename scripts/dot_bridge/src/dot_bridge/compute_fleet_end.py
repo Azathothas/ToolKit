@@ -102,6 +102,8 @@ def remains(manager, lease, *, skip_copy=False, quick=False):
         member = (row or {}).get("compute")
         if not isinstance(member, dict) or other_build(row) or row.get("state") != "running":
             return {"state": "gone", "handle": worker}  # Ended, or its end was decided before.
+        if fleet_look.lost_disk(row):
+            return {"state": "gone", "handle": worker}  # Its disk is new and empty.
         outputs = [] if skip_copy else member.get("outputs", ["outputs"])
         if quick:
             found = unsaved.look(manager, row, outputs, limit=min(unsaved.ANSWER_S, QUICK_S))

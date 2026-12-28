@@ -328,6 +328,18 @@ def tool_names(text):
     return list(dict.fromkeys(names))
 
 
+def lost_disk(row):
+    """What the lease timer found out about the disk after the last return of the machine, or None."""
+    from . import compute_session
+
+    try:
+        if found := getattr(compute_session, "require_same_disk", None):
+            found(row["compute"])
+    except BridgeError as exc:
+        return printable(exc)
+    return None
+
+
 def disk_fault(row, seen):
     """Why this is not the disk of the lease, or None. `known` is false if nothing was ever noted to compare with."""
     member = row["compute"]
@@ -369,6 +381,8 @@ def check(manager, lease, tools):
 
     try:
         worker, row = running(manager, lease)
+        if why := lost_disk(row):
+            return {"name": lease, "handle": worker, "ok": False, "login": False, "same_disk": False, "faults": [why]}
         argv = ["python3", "-IB", "-c", CHECK, json.dumps({"tools": tools, "web": WEB})]
         reply, _ = run(manager, worker, argv, timeout_ms=CHECK_MS)
     except (BridgeError, OSError) as exc:

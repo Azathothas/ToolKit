@@ -230,6 +230,16 @@ def test_a_machine_that_cannot_be_checked_is_not_good(ask, capsys, login, words)
     assert words in out and "Not good: dev." in out
 
 
+def test_a_new_disk_that_the_timer_found_needs_no_login(ask, monkeypatch, capsys):
+    def found(member):
+        raise BridgeError("NEW DISK: everything that was on it is gone.", code="environment_replaced")
+
+    monkeypatch.setattr("dot_bridge.compute_session.require_same_disk", found, raising=False)
+    assert ask.run("check", "dev") == 1 and not ask.logins
+    assert "NEW DISK" in capsys.readouterr().out
+    assert compute_fleet_end.remains(ask.m, "dev")["state"] == "gone" and not ask.asked
+
+
 HELD = {
     "containers": ["web (nginx)"],
     "volumes": [["pgdata", 2_000_000]],
