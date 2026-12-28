@@ -6,9 +6,9 @@ import threading
 from contextlib import nullcontext
 
 import pytest
-from test_fix34_h3b import services as services
 from test_many_configurations import BASE
 from test_many_configurations import cloud as cloud
+from test_w3_c import FakeBackend
 
 from dot_bridge import cli, compute_admission, compute_up
 from dot_bridge import cloud_worker_env as cwe
@@ -17,7 +17,7 @@ from dot_bridge.compute_errors import ConfirmedRefusal
 
 
 @pytest.fixture
-def up(cloud, services, monkeypatch, capsys):
+def up(cloud, monkeypatch, capsys):
     """The command line with the real choice of a configuration. Only the machine itself is a stand-in."""
     taken, guard = {}, threading.Lock()
 
@@ -36,6 +36,8 @@ def up(cloud, services, monkeypatch, capsys):
         )
         return {"state": "ready", "handle": args.lease_name, "configuration": name}, 0
 
+    monkeypatch.setattr(cli, "DotsBackendClient", lambda *a, **kw: nullcontext(FakeBackend()))
+    monkeypatch.setattr(cli, "AsbClient", lambda *a, **kw: nullcontext(cloud))
     monkeypatch.setattr(compute_admission, "launch", launch)
     monkeypatch.setattr(compute_up, "manager_for", lambda home, args: nullcontext(cloud.manager))
 

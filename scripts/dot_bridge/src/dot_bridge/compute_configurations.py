@@ -274,8 +274,8 @@ def claim(manager, count, reservations):
                 continue
             pending = _snapshot_pending(manager.home, name)
             fresh = name not in names and not _pending_record(pending).get("config")
-            if fresh and pending.exists() and _pending_record(pending).get("fingerprint", "") != spec.fingerprint:
-                pending.unlink()
+            if fresh:  # An intent without a configuration can be one of another version. This one replaces it.
+                pending.unlink(missing_ok=True)
             if not pending.exists():
                 _bind_pending(pending, replace(spec, name=name), None)
             found.append((name, guard, fresh))
