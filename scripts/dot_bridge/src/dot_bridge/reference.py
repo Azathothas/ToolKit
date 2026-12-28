@@ -179,6 +179,20 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 Worker quota errors use `dot_worker_limit` across Responses, Chat and Messages. The message includes the service reset when known.
 
+| Limit | Before the stream | In a stream |
+|---|---|---|
+| Dot worker | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
+| Dot room | HTTP 400 `dot_worker_limit` | The error event has `dot_worker_limit`. |
+| Dot room, daily | HTTP 429 `orbit_daily_limit` | The error event has `orbit_daily_limit`. |
+| Codex credits | HTTP 429 `usage_limit_exceeded` | Chat and Messages have the same code. Responses has `invalid_prompt` with the code in `reason`. |
+
+After a Codex refusal, the gateway reads the usage windows again. Check `full_windows`, `windows`, `reset_at` and
+`retry_after` in the error. `service_code` keeps the code of the service, which can be `out_of_workspace_credits`
+for a full window. If no window is full or readable, that code is the public code and the message says so.
+For Responses, HTTP 429 has the type `usage_limit_reached`, so Codex CLI stops and shows the window and its reset.
+
+A reset clock of the present minute, or up to 5 minutes before it, means now. The bridge checks again after 45 seconds.
+
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
