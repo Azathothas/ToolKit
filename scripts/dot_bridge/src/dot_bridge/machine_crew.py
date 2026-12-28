@@ -46,7 +46,7 @@ import machine_rules as rules  # noqa: E402
 BOOT = "python3 -I -c 'import sys;b=sys.stdin.buffer;SOURCE=b.read(int(b.readline()));exec(SOURCE)'"
 ROOT = TOOLS.parent
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-STILL_RUNS = 75  # As `machine wait` on the PC.
+STILL_RUNS = rules.STILL_RUNS
 LOOK_S = 45  # So long does one look at a machine wait for news.
 AGAIN_S = 5
 WAIT_S = 30 * 60
@@ -615,7 +615,9 @@ def answer(args):
     worker = found[-1]
     row, turn = row_of(args.name, worker, {}), current(worker)
     if turn["state"] not in agent.FINAL:
-        return dict(row, why=f"It still works. Call: machine wait worker/{args.name}/{args.worker}"), STILL_RUNS
+        row.update(why=f"It still works. Call: machine wait worker/{args.name}/{args.worker}")
+        return dict(row, verdict=rules.VERDICTS[STILL_RUNS]), STILL_RUNS
+    row, code = with_covered(row), rules.judged([row])
     text = turn.get("answer") or ""
     if turn.get("answer_bytes", 0) > agent.ANSWER_CAP:
         aside(args, f"Only the first {agent.ANSWER_CAP} bytes. The whole file is in {worker['files']}.")
@@ -627,10 +629,10 @@ def answer(args):
             read_end(key, noted)
 
     if args.as_json:
-        return dict(row, text=text), 0, read
-    if row["state"] != "completed":
+        return dict(row, text=text, verdict=rules.VERDICTS[code]), code, read
+    if code or row.get("also_ran"):
         aside(args, row["why"])
-    return text or row["why"], 0, read
+    return text, code, read
 
 
 def aside(args, text):
@@ -702,17 +704,21 @@ def wait(args):
         and phase(note) == "unknown"
     ]
     if problems or away or unsure:
-        out["problems"] = [*problems, *away.values(), *unsure]
+        out["problems"] = [*problems, *(rules.away_since(name, *row) for name, row in away.items()), *unsure]
+    if away:
+        out["away"] = {name: dict(since=since, detail=detail) for name, (since, detail) in away.items()}
 
     def told():
         for row in ended:
             read_end(f"{row['machine']}/{row['name']}", row.get("note"))
 
     if ended:
-        return out, 0, told
+        code = rules.judged(ended)
+        return dict(out, verdict=rules.VERDICTS[code]), code, told
     if done == len(groups):
         return out, int(bool(problems))
-    return dict(out, detail="Nothing has ended yet. Call wait again."), STILL_RUNS
+    out.update(verdict=rules.VERDICTS[STILL_RUNS], detail="Nothing has ended yet. Call wait again.")
+    return out, STILL_RUNS
 
 
 def follow(machine, names, own, end, found, away, over):
@@ -745,7 +751,7 @@ def follow(machine, names, own, end, found, away, over):
             if exc.reason == "not set up":
                 seen = dict(workers=[], disk=None, closed=[], clock=0)
             elif exc.away:
-                away[machine] = str(exc)
+                away[machine] = (away.get(machine, (time.time(),))[0], str(exc))
                 over.wait(min(AGAIN_S, max(0, rest)))
                 continue
             else:
@@ -863,11 +869,10 @@ def serve():
         given = (message.get("params") or {}).get("arguments") or {}
         try:
             words, prompt = map(str, given.get("args") or ()), str(given.get("prompt") or "")
-            text, beside, code, after = execute(words, lambda: prompt)
+            text, beside, _, after, failed = execute(words, lambda: prompt)
         except Exception as exc:  # The client waits for an answer in every case.
-            text, beside, code, after = f"{type(exc).__name__}: {exc}", [], 1, lambda: None
+            text, beside, after, failed = f"{type(exc).__name__}: {exc}", [], lambda: None, True
         text = "\n".join(part for part in (text, *beside) if part)
-        failed = code not in (0, STILL_RUNS)
         with contextlib.suppress(OSError, ValueError):  # The client is gone: then nothing was told.
             reply(message, result=dict(content=[dict(type="text", text=text)], isError=failed))
             if client_lives():
@@ -937,7 +942,7 @@ def parser():
     command.add_argument("--lead", action="store_true", help="The new worker leads others itself.")
     command.add_argument("--light", action="store_true", help=rules.LIGHT_HELP)
     for name, help_text in (
-        ("answer", "Read the last answer of a worker."),
+        ("answer", f"Read the last answer of a worker. {rules.EXIT_HELP}"),
         ("send", "Go on in the same conversation, also after a limit or a restart."),
         ("kill", "Stop a worker's current work and keep its conversation."),
     ):
@@ -947,7 +952,10 @@ def parser():
         if name == "send":
             command.add_argument("prompt_file", metavar="PROMPT_FILE")
             command.add_argument("--handover", action="store_true", help=rules.HANDOVER_HELP)
-    command = add("wait", "Return when any of these workers ends, by default any that you started. Call it in a loop.")
+    command = add(
+        "wait",
+        f"Return when any of these workers ends, by default any that you started. Call it in a loop. {rules.EXIT_HELP}",
+    )
     command.add_argument("work", nargs="*", metavar="worker/MACHINE/NAME")
     command.add_argument("--timeout", metavar="DURATION", help="Default 30m. Exit code 75: nothing has ended yet.")
     return top
@@ -982,17 +990,18 @@ def other_program(argv):
 
 
 def execute(argv, given):
-    """(text, lines beside it, exit code, what to do once somebody has read the text) of one command."""
+    """(text, lines beside it, exit code, what to do once somebody has read the text, whether the command itself
+    failed)."""
     beside, as_json = [], False
     try:
         args = parser().parse_args(list(argv))
         args.given, args.beside, as_json = given, beside, args.as_json
         result, code, *after = ACTIONS[args.action](args)
     except Said as exc:
-        return str(exc).rstrip(), beside, 0, lambda: None
+        return str(exc).rstrip(), beside, 0, lambda: None, False
     except Problem as exc:
         text = json.dumps(dict(code=exc.code, error=str(exc), retryable=exc.away)) if as_json else ""
-        return text, [] if as_json else [f"{exc.code}: {exc}"], 2 if exc.code == "usage" else 1, lambda: None
+        return text, [] if as_json else [f"{exc.code}: {exc}"], 2 if exc.code == "usage" else 1, lambda: None, True
     if as_json or not (isinstance(result, str) or "ended" in result):
         text = json.dumps(result, indent=2)
     elif isinstance(result, str):
@@ -1000,7 +1009,7 @@ def execute(argv, given):
     else:
         said = [rules.table(result["ended"])] if result["ended"] else [result.get("detail")]
         text = "\n".join(filter(None, [*said, *result.get("problems", ())]))
-    return text, beside, code, after[0] if after else lambda: None
+    return text, beside, code, after[0] if after else lambda: None, False
 
 
 def main(argv):
@@ -1009,7 +1018,7 @@ def main(argv):
         return 0
     if not ours(argv):
         return other_program(argv)
-    text, beside, code, after = execute(argv[1:], sys.stdin.read)
+    text, beside, code, after, _ = execute(argv[1:], sys.stdin.read)
     try:
         for line in beside:
             print(line, file=sys.stderr)

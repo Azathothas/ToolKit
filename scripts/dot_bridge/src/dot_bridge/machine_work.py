@@ -2,7 +2,9 @@
 """Read work through its owning machine. Selectors in the table also work with wait."""
 
 import queue
+import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from .work_placement import manager_for
 
 
 table = machine_rules.table
+DAY_S = 86400  # A wait without --timeout ends by itself. Whoever still needs it calls it again.
 
 
 def shown(machine, w):
@@ -24,6 +27,7 @@ def shown(machine, w):
         name=w["name"],
         state=w["status"],
         last_line=w.get("last_line") or "",
+        ok=w["status"] == "completed",
         why=" ".join(
             filter(
                 None,
@@ -56,6 +60,7 @@ def read(home, args, group, errors=None):
             machine=name,
             name=j["name"],
             state=j["state"],
+            ok=j["state"] == "ended" and j.get("exit_code") == 0,
             last_line=j.get("last_line") or "",
             why="Stopped on request." if j["state"] == "stopped" else compute_job.verdict(j),
         )
@@ -63,7 +68,41 @@ def read(home, args, group, errors=None):
     ]
 
 
+class Away:
+    """The machines that a wait cannot see now. A line on standard error says when one goes away and comes back."""
+
+    def __init__(self, say=lambda text: print(text, file=sys.stderr, flush=True)):
+        self.say, self.begun, self.lock = say, time.time(), threading.Lock()
+        self.rows, self.waits = {}, set()
+
+    def expect(self, group):
+        with self.lock:
+            self.waits.add(group)
+
+    def note(self, group, detail):
+        """After each look: `detail` says why the machine did not answer, or it is None."""
+        with self.lock:
+            self.waits.discard(group)
+            old = self.rows.pop(group, None)
+            if detail:
+                self.rows[group] = (old or (time.time(),))[0], detail
+        if detail and not old:
+            self.say(printable(machine_rules.away_since(group[1], *self.rows[group])))
+        elif old and not detail:
+            self.say(f"{group[1]} answers again.")
+
+    def told(self):
+        """For the result. A machine that has not answered the first look yet is not known to be well."""
+        with self.lock:
+            rows = {**{group: (self.begun, "It has not answered yet.") for group in self.waits}, **self.rows}
+        return {
+            "/".join(group): dict(since=since, detail=machine_rules.away_since(group[1], since, detail))
+            for group, (since, detail) in sorted(rows.items())
+        }
+
+
 def wait(selectors, read_group, timeout=None):
+    """(result, exit code) at the first end of one of these. Ends by itself after DAY_S without an end."""
     try:
         groups = machine_rules.selected(selectors, ("worker", "job"))
     except ValueError as exc:
@@ -87,35 +126,54 @@ def wait(selectors, read_group, timeout=None):
     try:
         for group, names in groups.items():
             threading.Thread(target=monitor, args=(group, names), daemon=True).start()
-        import time
-
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = time.monotonic() + (DAY_S if timeout is None else timeout)
         errors = []
         while len(errors) < len(groups):
-            result, code = results.get(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+            result, code = results.get(timeout=max(0, deadline - time.monotonic()))
             if not code:
-                return result, 0
+                code = machine_rules.judged([result])
+                return dict(result, verdict=machine_rules.VERDICTS[code]), code
             errors.append(result)
         return {"errors": errors}, 1
     except queue.Empty:
-        return {"reason": "wait_timeout", "errors": errors}, compute_job.STILL_RUNS
+        return dict(no_end(timeout), errors=errors), compute_job.STILL_RUNS
     finally:
         stop.set()
 
 
-def command(home, args):
-    def lookup(group):
-        return read(home, args, group)
+def no_end(timeout):
+    waited = "24 hours" if timeout is None else f"{timeout:g} seconds"
+    detail = f"No end within {waited}. Call the same wait again."
+    return dict(verdict=machine_rules.VERDICTS[compute_job.STILL_RUNS], reason="wait_timeout", detail=detail)
 
-    if args.machine_action == "wait" and not args.work:
-        found, working = cli_wait(home, compute_job.seconds_of(args.timeout) if args.timeout else None)
-        rows = [shown(view["machine"], view) for view in found]
-        detail = None if rows else "Nothing has ended yet." if working else "No worker runs, and each end was told."
-        if rows and not args.as_json:
-            return table(rows), 0
-        return dict(ended=rows, detail=detail), compute_job.STILL_RUNS if working and not rows else 0
+
+def command(home, args):
+    away = Away()
+
+    def lookup(group):
+        errors = {}
+        away.expect(group)
+        rows = read(home, args, group, errors)
+        away.note(group, errors.get("/".join(group)))
+        return rows
+
+    timeout = compute_job.seconds_of(args.timeout) if args.machine_action == "wait" and args.timeout else None
+    if args.machine_action == "wait" and args.work:
+        result, code = wait(args.work, lookup, timeout)
+        return (dict(result, away=missing) if (missing := away.told()) and code else result), code
     if args.machine_action == "wait":
-        return wait(args.work, lookup, compute_job.seconds_of(args.timeout) if args.timeout else None)
+        found, working = cli_wait(home, DAY_S if timeout is None else timeout, away)
+        rows, missing = [shown(view["machine"], view) for view in found], away.told()
+        if rows:
+            code = machine_rules.judged(rows)
+            out = dict(ended=rows, verdict=machine_rules.VERDICTS[code])
+        elif working:
+            out, code = dict(no_end(timeout), ended=[]), compute_job.STILL_RUNS
+        else:
+            out, code = dict(ended=[], detail="No worker runs, and each end was told."), 0
+        if rows and not args.as_json:
+            return table(rows), code
+        return dict(out, away=missing) if missing else out, code
     errors = {}
     with manager_for(home, args) as manager:
         leases = compute_job.running_leases(manager, errors)

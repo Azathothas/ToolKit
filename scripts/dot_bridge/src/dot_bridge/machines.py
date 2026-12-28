@@ -39,7 +39,7 @@ from .machine_link import (
     ssh_diagnostic,
     tools,
 )
-from .machine_rules import HANDOVER_HELP, LIGHT_HELP
+from .machine_rules import EXIT_HELP, HANDOVER_HELP, LIGHT_HELP, STILL_RUNS, VERDICTS, judged
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
@@ -99,7 +99,7 @@ def add_parser(parser, parent):
     for action, help_text in (
         ("run", "Start a detached worker with a prompt file."),
         ("status", "List workers on a registered machine."),
-        ("answer", "Read the latest turn of a worker."),
+        ("answer", f"Read the latest turn of a worker. {EXIT_HELP}"),
         ("send", "Continue a worker with another prompt file."),
         ("kill", "Stop a worker's current work and keep its conversation."),
     ):
@@ -122,14 +122,18 @@ def add_parser(parser, parent):
                 "Its order gets the commands and the advice to wait in a loop.",
             )
             command.add_argument("--light", action="store_true", help=LIGHT_HELP)
-    wait = sub.add_parser("wait", parents=[parent], help="Return when any selected worker or job ends.")
+    wait = sub.add_parser("wait", parents=[parent], help=f"Return when any selected worker or job ends. {EXIT_HELP}")
     wait.add_argument(
         "work",
         nargs="*",
         metavar="KIND/MACHINE/NAME",
         help="Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.",
     )
-    wait.add_argument("--timeout", metavar="DURATION", help="Maximum wait, for example 30m.")
+    wait.add_argument(
+        "--timeout",
+        metavar="DURATION",
+        help="Maximum wait, for example 30m. Without it the wait ends after 24 hours with exit code 75.",
+    )
     remove = sub.add_parser("remove", parents=[parent], help="Revoke the machine's token and forget it. Files stay.")
     remove.add_argument("name", metavar="NAME")
     remove.add_argument("--force", action="store_true", help="Remove it even while workers run there.")
@@ -816,13 +820,28 @@ def _work(args, home, emit):
             result = dict(cli_command(home, args), placement=choice)
     else:
         result = cli_command(home, args)
-    if action == "answer" and not args.as_json and result.get("answer_cut"):
-        print(result["answer_cut"], file=sys.stderr)
-    emit(
-        result["text"] if action == "answer" and not args.as_json and result.get("text") else result,
-        as_json=args.as_json,
-    )
+    if action == "answer":
+        return _answer(args, result, emit)
+    emit(result, as_json=args.as_json)
     return 0
+
+
+def _answer(args, page, emit):
+    """The answer alone on standard output. What a program must know is in the exit code, or in `verdict` with --json."""
+    if page["status"] in ("running", "queued"):
+        code = STILL_RUNS
+    else:
+        code = judged([dict(state=page["status"])])
+    page = dict(page, verdict=VERDICTS[code])
+    if args.as_json or code == STILL_RUNS:
+        emit(page, as_json=args.as_json)
+        return code
+    beside = [page.get("answer_cut"), page.get("error") if code else None]
+    for line in filter(None, beside):
+        print(line, file=sys.stderr)
+    if page.get("has_answer_text"):
+        emit(page["text"], as_json=False)
+    return code
 
 
 def _manage(args, home, emit):

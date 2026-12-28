@@ -1413,7 +1413,7 @@ def _closed(mine, team, name):
     return bool(row and row.get("closed_at") and row["custody"] == mine._custody() and not team._path(name).exists())
 
 
-def cli_wait(home, timeout=None):
+def cli_wait(home, timeout, away):
     """(views of the workers that ended, whether others still work), at the first end on any machine.
 
     Whether this PC or a lead started the worker: each end is told until somebody has read it.
@@ -1424,13 +1424,17 @@ def cli_wait(home, timeout=None):
     from .agents import AgentTeam
 
     ctx = SimpleNamespace(cancel_event=threading.Event())
-    end = None if timeout is None else time.monotonic() + timeout
+    end = time.monotonic() + timeout
     team = AgentTeam(home, lambda: None, max_chars=ANSWER_CAP)
     workers = MachineWorkers.of(team)
 
     def learn(name):
-        with suppress(BridgeError):  # What is known here still counts, and the next round asks again.
+        away.expect(("worker", name))
+        try:
             workers.learn(name)
+            away.note(("worker", name), None)
+        except BridgeError as exc:  # What is known here still counts, and the next round asks again.
+            away.note(("worker", name), str(exc))
 
     try:
         while True:
@@ -1438,7 +1442,7 @@ def cli_wait(home, timeout=None):
             with ThreadPoolExecutor(16) as pool:
                 list(pool.map(learn, names))
             found, working = workers.ended(names, ctx)
-            left = WAIT_STEP_S if end is None else min(WAIT_STEP_S, end - time.monotonic())
+            left = min(WAIT_STEP_S, end - time.monotonic())
             if found or not working or left <= 0:
                 return found, working
             time.sleep(left)

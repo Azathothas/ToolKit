@@ -7,6 +7,8 @@ A reason comes from typed facts only: the state that the runner wrote, the exit 
 and the error code of the gateway. The words of a model or of its client never decide it. They are only shown.
 """
 
+import time
+
 LIMIT = "dot_worker_limit"
 POLICY = "cyber_policy"
 # The first words of a worker that `machine run --lead` started.
@@ -24,6 +26,7 @@ Each worker has its own machine and its own conversation. It goes on when you en
 
 Wait in a loop: while one of your workers runs, do not end your turn. Call wait again after each worker that ended,
 and also when wait says that nothing has ended yet (exit code 75).
+Exit code 0: it finished well. 1: it ended badly, read the state and the reason. 75: no end yet.
 start_unknown means that a start got no answer: the worker may be running. Look with status. The same command again
 finds that start and does nothing twice.
 The tool dot_bridge_machines takes the same words, if your shell cannot run the command.
@@ -135,6 +138,27 @@ def stop(turn, *, go_on, new, place, refusal=None, known=()):
         return "failed", "worker_failed", "killed_on_machine", f"{text} {kept}"
     text = f"The client on the machine ended with exit code {turn.get('exit_code')}.{detail} {kept}"
     return "failed", "worker_failed", "client_failed", text
+
+
+# What `machine wait` and `machine answer` say with their exit code, on the PC and for a lead.
+STILL_RUNS = 75
+VERDICTS = {0: "finished", 1: "ended_badly", STILL_RUNS: "no_end_yet"}
+EXIT_HELP = (
+    "Exit code 0: it finished well. 1: it ended badly, and the state says how (failed, stopped, limit, lost). "
+    "75: no end yet. With --json the field verdict says finished, ended_badly or no_end_yet. "
+    "Exit code 1 without a verdict: the command itself failed."
+)
+
+
+def judged(rows):
+    """The exit code for work that has ended. A job says itself whether it went well."""
+    return int(not all(row.get("ok", row["state"] in ("completed", "ended")) for row in rows))
+
+
+def away_since(name, since, detail):
+    """`since` in seconds. The caller of a wait must know that nobody can see an end there now."""
+    clock = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
+    return f"{name} is away since {clock}. I go on waiting. {detail}".strip()
 
 
 def printable(text):
