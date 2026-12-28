@@ -154,7 +154,7 @@ def _frontier_error(delay=2):
     return exc
 
 
-def _page(asb, thread, limit, cursor=None, *, new_thread=False):
+def _page(asb, thread, limit, cursor=None):
     from .asb import ADMISSION_OUTCOMES, _scope_id
 
     page = asb.list_turns(thread, limit=limit, sort_direction="desc", **({"cursor": cursor} if cursor else {}))
@@ -163,8 +163,8 @@ def _page(asb, thread, limit, cursor=None, *, new_thread=False):
         raise invalid
     data = page.get("data")
     rows = data.get("values") if isinstance(data, dict) else page.get("turns")
-    if new_thread and not cursor and page == {"data": {}}:
-        rows = []  # The service leaves an empty list out. A new thread has this page.
+    # The service leaves an empty list out. Measured: exactly this page for a thread that never got a turn.
+    invalid.unlisted = not cursor and page == {"data": {}}
     if not isinstance(rows, list):
         raise invalid
     next_page = None
@@ -192,12 +192,19 @@ def _page(asb, thread, limit, cursor=None, *, new_thread=False):
     return rows, next_page
 
 
-def recent_turns(session, *, new_thread=False):
-    """Capture the pre-dispatch frontier. An incomplete page cannot prove an empty history."""
+def recent_turns(session):
+    """Capture the pre-dispatch frontier. An incomplete page cannot prove an empty history.
+
+    None: the page of a thread without any turn. The caller knows whether that can be true."""
     from .upstream import request_deadline
 
-    with request_deadline(time.monotonic() + 5):
-        rows, more = _page(session.pool.asb, session.thread_id, 2, new_thread=new_thread)
+    try:
+        with request_deadline(time.monotonic() + 5):
+            rows, more = _page(session.pool.asb, session.thread_id, 2)
+    except BridgeError as exc:
+        if getattr(exc, "unlisted", False):
+            return None
+        raise
     # An explicit refusal has no turn. A follow-up on the same worker must skip it.
     turns = [row for row in rows if row.get("id")]
     if (more and (len(rows) < 2 or not turns)) or len({r["id"] for r in turns}) != len(turns):

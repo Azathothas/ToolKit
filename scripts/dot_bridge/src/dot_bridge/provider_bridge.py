@@ -131,6 +131,8 @@ MAX_EMITTED_CALLS = 512
 MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
 HAND_OVER_WAIT_S = 3.0
+# How long a used worker may list no turn before the conversation goes on with a new one.
+UNLISTED_WAITS_S = (0.5, 1.0, 2.0)
 PAUSE_WAIT_S = 5.0
 # The service usually confirms a tool result within a second. Without a reply after this time, and a second more for
 # each 100 KB, the outcome is unknown. The time stays below UNCERTAIN_S, so that a repeat of the request can still
@@ -4170,11 +4172,27 @@ class WorkerBridge:
         checkpoint = req.receipt
         if checkpoint:
             try:
-                previous = replay.recent_turns(
-                    session, new_thread=session.origin == "prewarm" and binding.thread_tag != tag
-                )
-                if binding.thread_tag == tag and not previous:
+                previous = replay.recent_turns(session)
+                used = binding.thread_tag == tag
+                for delay in UNLISTED_WAITS_S if used else ():
+                    if previous:
+                        break
+                    time.sleep(delay)
+                    previous = replay.recent_turns(session)
+                if used and not previous:
+                    # Its turns are gone from the list, so nobody could tell a lost request from one that ran. Nothing
+                    # is sent yet. The whole history goes on with a new worker, once.
+                    if (
+                        environment.mode == binding.environment == "none"
+                        and _whole_history(req)
+                        and binding.can_replay_answers(req.items)
+                    ):
+                        log.warning("a used worker lists no turn; the conversation goes on with a new one")
+                        raise TurnLost()
                     raise replay._frontier_error()
+                if previous is None and not (session.origin == "prewarm" or session.strategy.startswith("prewarm")):
+                    raise replay._frontier_error()  # A fork has the turns of its source.
+                previous = previous or []
             except BridgeError as exc:
                 if isinstance(exc, ThreadNotFoundError) and state == "matched":
                     raise TurnLost() from exc

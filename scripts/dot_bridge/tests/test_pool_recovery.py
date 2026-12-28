@@ -484,8 +484,6 @@ def test_lost_answer_ends_by_itself(h, fault, later, known, restart, monkeypatch
     if first is None or client.take(first):
         assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not h.service.running() and not intents(h)
-    # Recovery is complete. A subsequent task needs a visible prior turn on its worker.
-    h.service.unlisted = False
     assert client.say().work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1
 
@@ -1156,11 +1154,6 @@ def test_client_without_a_turn_id(h, fault):
     h.service.unlisted = True
     client.post()
     client.body["input"] = [*client.body["input"], user("go on task-1-2")]
-    if fault == "delivery":
-        # No new turn on a worker whose previous turn disappeared from the listing.
-        before = len(h.asb.added)
-        assert client.post() is None and len(h.asb.added) == before
-        h.service.unlisted = False
     assert client.work() == "finished after 1"
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 

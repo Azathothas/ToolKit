@@ -96,7 +96,7 @@ def test_other_pages_without_a_list_prove_nothing(page):
     with pytest.raises(BridgeError):
         replay.recent_turns(session)
     client.list_turns = lambda *args, **kwargs: {"data": {}}
-    assert replay.recent_turns(session, new_thread=True) == []
+    assert replay.recent_turns(session) is None
 
 
 @pytest.mark.parametrize("taken", [True, False], ids=["the service took it", "it never arrived"])

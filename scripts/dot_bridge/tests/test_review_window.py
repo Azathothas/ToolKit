@@ -37,18 +37,34 @@ def test_move_refuses_an_indivisible_history(h, kind):
     assert "does not fit" in client.message, client.failures
 
 
-@pytest.mark.parametrize("data", [{}, {"values": []}])
-def test_used_thread_needs_a_readable_frontier(h, data):
+@pytest.mark.parametrize("data", [{}, {"values": []}], ids=["no list", "empty list"])
+@pytest.mark.parametrize("lasts", ["a moment", "for ever"])
+def test_used_thread_needs_a_readable_frontier(h, data, lasts):
+    """Nothing goes to a used worker that lists no turn. The client comes through by itself, and never gets a 409."""
     client = Client(h).say()
+    client.patience = 20
     assert client.work() == "finished after 1"
     h.restart()
-    listing = h.asb.list_turns
-    h.asb.list_turns = lambda *args, **kwargs: {"data": data}
-    client.say().post()
-    assert len(h.asb.added) == 1
-    h.asb.list_turns = listing
-    assert client.work() == "finished after 1"
-    assert len(h.asb.added) == 2
+    [first] = {row["thread"] for row in h.asb.added}
+    listing, reads = h.asb.list_turns, []
+
+    def unlisted(thread, **kwargs):
+        if thread != first:
+            return listing(thread, **kwargs)
+        reads.append(len(h.asb.added))
+        return listing(thread, **kwargs) if lasts == "a moment" and len(reads) > 2 else {"data": data}
+
+    h.asb.list_turns = unlisted
+    assert client.say().work(20) == "finished after 1"
+    assert set(reads) == {1} or lasts == "a moment"  # Each read of the first worker came before a new turn.
+    assert not client.failures and max(client.ran.count(step) for step in client.ran) == 1
+    threads = [row["thread"] for row in h.asb.added]
+    if lasts == "a moment":
+        assert threads == [first] * 2
+    else:
+        assert len(threads) == 2 and threads[1] != first
+        text = h.asb.added[1]["text"]
+        assert "go on task-1-1" in text and "result of task-1-1 step 0" in text and "omitted" not in text
 
 
 def test_later_page_must_not_omit_the_list():

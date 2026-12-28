@@ -39,6 +39,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import zlib
 from collections.abc import Callable
@@ -1663,6 +1664,7 @@ def create_http_server(
         _holding = False
         _opened = None
         _message_started = False
+        _answered = False  # The status line of this request is written.
         _route = _Route.OTHER
         _messages: anthropic.MessagesRequest | None = None
 
@@ -1698,6 +1700,10 @@ def create_http_server(
             self._last_exec_plane: str | None = None
             self._mcp_connection: tuple[str, str] | None = None
             super().setup()
+
+        def send_response(self, code, message=None):
+            self._answered = True
+            super().send_response(code, message)
 
         def end_headers(self):
             if self.server.retiring.is_set() and not self.close_connection:
@@ -2423,8 +2429,24 @@ def create_http_server(
                 product = self.headers.get("User-Agent", "").partition(" ")[0].partition("/")[0]
                 with analytics.client_context(product):
                     fn()
+            except (OSError, limit_wait.Held):
+                raise
+            except Exception as exc:  # noqa: BLE001 - without this the client would see a connection that just ends
+                self._failed_here(exc)
             finally:
                 self._release_slots()
+
+        def _failed_here(self, exc):
+            """A fault of the gateway itself. The client gets an answer in words, and the log the place."""
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            place = f"{Path(frame.filename).name}:{frame.lineno}"
+            logging.getLogger(__name__).error("request failed in the gateway: %s at %s", type(exc).__name__, place)
+            self.close_connection = True
+            text = "The gateway could not finish this request. Send the same request again."
+            if not self._answered:
+                self._send_error(500, text, err_type="server_error", err_code="internal_error")
+            elif self._limit and self._held_writer:
+                self._write_held_error(BridgeError(text, code="internal_error"))
 
         def _release_slots(self) -> None:
             if self._producer:
@@ -2462,7 +2484,7 @@ def create_http_server(
             self._client_home = None
             self._refusals = None
             self._limit = self._limit_request = self._queue = None
-            self._holding = self._message_started = False
+            self._holding = self._message_started = self._answered = False
             self._opened = None
             self._body_consumed = False
             self._req_id_cached = None
