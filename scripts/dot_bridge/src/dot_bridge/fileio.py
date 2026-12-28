@@ -81,17 +81,27 @@ def open_shared(path: Path) -> int:
     if handle == wintypes.HANDLE(-1).value:
         code = ctypes.get_last_error()
         raise OSError(None, ctypes.FormatError(code).strip(), str(path), code)
-    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
 
 
-def read_shared(path: Path) -> str:
-    """The text of a file that another process may replace at this moment."""
+def read_shared_bytes(path: Path) -> bytes:
+    """The contents of a file that another process may replace at this moment."""
 
-    def read() -> str:
-        with open(open_shared(path), encoding="utf-8") as stream:
+    def read() -> bytes:
+        with open(open_shared(path), "rb") as stream:
             return stream.read()
 
     return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+
+
+def read_shared(path: Path, encoding: str = "utf-8") -> str:
+    """The text of such a file, with the line ends of Path.read_text."""
+    return read_shared_bytes(path).decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def in_use(exc: BaseException) -> bool:
+    """Windows says that another program has the file. "Access denied" is not that: it can be a missing right."""
+    return getattr(exc, "winerror", None) in (32, 33)
 
 
 def _replace_open(src: Path | str, dst: Path | str) -> bool:
