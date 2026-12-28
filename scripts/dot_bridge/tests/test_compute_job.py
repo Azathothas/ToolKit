@@ -1155,3 +1155,23 @@ def test_setup_reads_only_enough_to_check_the_size_limit(tmp_path):
     finally:
         stop()
     assert peak < 4 * compute_job.SETUP_BYTES
+
+
+@LINUX
+def test_machine_report_counts_running_jobs_beyond_the_details(machine):
+    from dot_bridge.job_remote import birth, boot
+
+    keeper = os.getpid()
+    meta = dict(keeper=keeper, keeper_birth=birth(keeper), boot=boot(), started=1)
+    for index in range(200):
+        path = machine.folder(f"job-{index}")
+        path.mkdir(parents=True)
+        (path / "job.json").write_text(json.dumps(dict(meta, id=f"{index:08x}")))
+
+    def execute(environment, argv, **kwargs):
+        return dict(exit_code=0, stdout=subprocess.check_output(argv, env=machine.env))
+
+    manager = SimpleNamespace(service=SimpleNamespace(execute=execute))
+    facts = compute_machine.look(manager, {"compute": {}, "environment_id": "test"})
+    assert len(facts["jobs"]) == 20
+    assert compute_machine.report({"machine": facts}, facts["at"])["jobs_running"] == 200

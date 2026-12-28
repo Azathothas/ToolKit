@@ -90,18 +90,18 @@ for one in Path.home().glob(".local/state/dot-bridge/jobs/*/job.json"):
 ordered=sorted(jobs.items(),key=lambda j:j[1][0])
 # The keeper retains up to 50 older ends and the current run. A burst of starts must not displace their exits.
 ended=[item for item in ordered if item[1][2]!="running"][-51:]
-running=[item for item in ordered if item[1][2]=="running"][-20:]
-jobs={k:v[1:] for k,v in ended+running}
+running=[item for item in ordered if item[1][2]=="running"]
+jobs={k:v[1:] for k,v in ended+running[-20:]}
 print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
     process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
-    boot=boot,grows=grows,jobs=jobs,cpu_model=chip)))
+    boot=boot,grows=grows,jobs=jobs,jobs_running=len(running),cpu_model=chip)))
 """
 MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
 # What a look can also have. A report leaves out what it does not know.
-COUNTS = ("memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
+COUNTS = ("jobs_running", "memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
 ROOM = ("host_free_bytes", "image_bytes", "image_used_bytes")
 # A guest comes without /workspace, and `install` and `mkdir` gave a new one to root. The documents name exactly this
 # folder for scp. So the folder as it was delivered goes to the user, at the admission and at each look at a guest
@@ -296,8 +296,8 @@ def report(member, now):
         "speed_seconds": speed.get("seconds") if speed.get("boot") and speed["boot"] == facts.get("boot") else None,
         "cpu_model": facts.get("cpu_model"),
         "cpu_type": chip(facts.get("cpu_model")),
-        "jobs_running": None
-        if facts.get("jobs") is None
+        "jobs_running": facts.get("jobs_running")
+        if "jobs_running" in facts or facts.get("jobs") is None
         else sum(state == "running" for _, state in facts["jobs"].values()),
         "load": facts.get("load"),
         "cpu_percent": facts.get("cpu_percent"),
