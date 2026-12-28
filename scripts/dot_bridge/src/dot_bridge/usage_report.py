@@ -1696,6 +1696,7 @@ def filter_window(
 
 @dataclass
 class ServerData:
+    missing_login: bool = False
     quota_raw: dict[str, Any] | None = None
     network_failure: dict = field(default_factory=dict)
     workspace_refused: bool = False
@@ -1718,8 +1719,8 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
     try:
         require_sign_in(backend, getattr(getattr(backend, "auth", None), "codex_home", None))
     except SignInMissing:
-        # One screen line, so the long command is left to the other report.
-        sd.errors.append("Nobody is signed in to this profile. dot_bridge models prints the command.")
+        sd.missing_login = True
+        sd.errors.append("Nobody is signed in to this profile.")
         return sd
 
     def call(label: str, fn: Callable[[], Any]) -> Any:
@@ -2299,6 +2300,10 @@ def run_usage(
         stream.write(text + "\n")
         return 0
 
+    if server.missing_login:
+        from .post_install import partial_sign_in
+
+        partial_sign_in(pctx.name, pctx.codex_home, None, as_json=False, stream=stream)
     display = Display(stream, args.no_color or plain)
     style = display.style
     view = getattr(args, "view", None) or "overview"

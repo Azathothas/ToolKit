@@ -2430,6 +2430,10 @@ def _profile_quotas(pctx, args):
             report = {"dot": dot_limits.snapshot(home), "codex_error": getattr(exc, "code", "unavailable")}
         usage = report["dot"]["worker_usage"]
         usage["new_warnings"] = dot_limits.new_warnings(home, usage, "quota")
+        if report.get("codex_error") == "auth_error":
+            from .post_install import partial_sign_in
+
+            partial_sign_in(name, home, report, as_json=args.as_json)
         rows.append({"profile": name, **report})
         if not args.as_json:
             dot = report["dot"]
@@ -4455,6 +4459,10 @@ def main(argv: list[str] | None = None) -> int:
                     offline=getattr(args, "offline", False),
                     configurations_only=args.command == "configuration",
                 )
+                if "auth_error" in report["errors"].values():
+                    from .post_install import partial_sign_in
+
+                    partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
                 _emit(
                     table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
                 )
@@ -4604,21 +4612,23 @@ def main(argv: list[str] | None = None) -> int:
                         # Every CLI start sweeps stale workers of dead processes (bounded; never fails the command).
                         pool.janitor_pass()
                     with dot_limits.request(force=args.force):
-                        _emit(
-                            workers_command(
-                                pool,
-                                args.dot_worker_action,
-                                show_ids=args.show_ids,
-                                refresh=args.refresh,
-                                model=args.model,
-                                effort=args.effort,
-                                context_window=args.context_window,
-                                older_than_s=args.older_than,
-                                dry_run=args.dry_run,
-                                key=args.key,
-                            ),
-                            as_json=args.as_json,
+                        report = workers_command(
+                            pool,
+                            args.dot_worker_action,
+                            show_ids=args.show_ids,
+                            refresh=args.refresh,
+                            model=args.model,
+                            effort=args.effort,
+                            context_window=args.context_window,
+                            older_than_s=args.older_than,
+                            dry_run=args.dry_run,
+                            key=args.key,
                         )
+                        if report.get("sources_error") == "auth_error" or report.get("error_code") == "auth_error":
+                            from .post_install import partial_sign_in
+
+                            partial_sign_in(pctx.name, pctx.codex_home, report, as_json=args.as_json)
+                        _emit(report, as_json=args.as_json)
                 finally:
                     pool.close()
                 return 0

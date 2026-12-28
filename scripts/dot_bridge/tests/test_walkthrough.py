@@ -242,3 +242,29 @@ def test_one_profile_step(tmp_path, capfd, monkeypatch, words, installed):
     out, err = capfd.readouterr()
     assert expected in out + err
     assert "codex login` for this profile" not in out + err
+
+
+@pytest.mark.parametrize(
+    ("words", "code", "field"),
+    [
+        (["quota", "--all-profiles"], 0, "profiles"),
+        (["dot-worker", "list"], 0, "registry"),
+        (["compute", "list"], 1, "resources"),
+        (["configuration", "list"], 1, "configurations"),
+        (["usage", "--no-color"], 0, "warnings"),
+    ],
+)
+def test_partial_results_keep_local_data(tmp_path, monkeypatch, words, code, field, capsys):
+    import json
+    from dot_bridge import cli, runtime_env
+
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: None)
+    home = tmp_path / ".codex"
+    home.mkdir(exist_ok=True)
+    argv = ["--codex-home", str(home), *words]
+    assert cli.main(argv) == code
+    text = capsys.readouterr().out
+    assert text.splitlines()[0] == "Partial result: no sign-in for default"
+    assert "post-install" in text.splitlines()[1]
+    assert cli.main(["--json", *argv]) == code
+    assert field in json.loads(capsys.readouterr().out)

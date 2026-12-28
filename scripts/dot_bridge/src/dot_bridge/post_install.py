@@ -572,6 +572,15 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
     return SignInStep(command, argv, sh)
 
 
+def partial_sign_in(profile, home, report, *, as_json, stream=None):
+    """Keep local evidence and tell the person which profile needs attention."""
+    step = sign_in_step(home)
+    if as_json:
+        report["next_command"] = step.command
+    else:
+        print(f"Partial result: no sign-in for {profile}\nRun `{step.command}`.", file=stream)
+
+
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
     # Keep the applied receipt even if doctor fails. Never copy arbitrary subprocess output.
     bridge = f"dot_bridge --codex-home {_shell_path(home)}"
