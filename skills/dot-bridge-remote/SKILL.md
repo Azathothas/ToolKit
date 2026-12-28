@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=b4511eec6b799c4546a95d308b3b7c56903c6b7658ceb89b29eabc58d64eb0f2 -->
+<!-- bridge-sha256: PinnedSha256=9ea500e7bf26ac518c57bf1f3742ff2d4eb3d8922d792212d3954f29c4ff99eb -->
 
 # dot-bridge-remote
 
@@ -425,6 +425,7 @@ dot_bridge serve --token-file FILE
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
+| `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |

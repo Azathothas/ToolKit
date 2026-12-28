@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=6d2f16d0bad3865f187371db375803125dcf53ce75d4f31721ba9e44456441f2 -->
+<!-- bridge-sha256: PinnedSha256=8e968a6194422bbc809b5f7088880e1aa538df354e1bc9d2636cb0998fba76d2 -->
 
 # dot-bridge-operator
 
@@ -437,6 +437,8 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
 In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
+The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
+waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
 A member with a maximum of zero gets no request and no test turn before its `--until` time.
 In `/mcp`, each session counts as one conversation of its client.
 
@@ -1711,6 +1713,7 @@ dot_bridge gateway status --owner-only
 | `[{enable,disable,status,check,set,list,remove}]` | `optional` | `Autostart registration or share operation.` |
 | `--client CLIENT` | `at most one in group 1` | `Name of a bearer token for gateway share.` |
 | `--account ACCOUNT` | `at most one in group 1` | `Pool member profile name for gateway share.` |
+| `--codex` | `at most one in group 1` | `For gateway share: the models of serve --codex-model, over all accounts. Closed until you set --max.` |
 | `--max N` | `optional` | `Maximum active conversations. Zero closes new admissions.` |
 | `--until UNTIL` | `optional` | `Expire the share limit at this ISO 8601 time with UTC offset.` |
 | `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
@@ -2966,6 +2969,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
+| `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits and recent conversation activity` |

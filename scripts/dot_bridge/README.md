@@ -4246,6 +4246,7 @@ dot_bridge gateway status --owner-only
 | `[{enable,disable,status,check,set,list,remove}]` | `optional` | `Autostart registration or share operation.` |
 | `--client CLIENT` | `at most one in group 1` | `Name of a bearer token for gateway share.` |
 | `--account ACCOUNT` | `at most one in group 1` | `Pool member profile name for gateway share.` |
+| `--codex` | `at most one in group 1` | `For gateway share: the models of serve --codex-model, over all accounts. Closed until you set --max.` |
 | `--max N` | `optional` | `Maximum active conversations. Zero closes new admissions.` |
 | `--until UNTIL` | `optional` | `Expire the share limit at this ISO 8601 time with UTC offset.` |
 | `--graceful` | `optional` | `Restart on the same listening socket and drain active requests.` |
@@ -4428,6 +4429,7 @@ dot_bridge serve --token-file FILE
 | `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this gateway may use to create Dot workers.` |
 | `--pool-profiles A,B` | `at most one in group 2` | `Serve a Dot pool from these profiles with --share-history and one unbound bearer.` |
 | `--share-history` | `optional` | `Allow portable conversation history to follow a request across the named pool profiles.` |
+| `--codex-model MODEL` | `optional, repeatable` | `In a pool: this model spends Codex credits of the members. Needs --allow-codex-credits. It stays closed until gateway share set --codex --max N. Every other model uses Dot credits, and neither replaces the other.` |
 | `--hedge-first-output N` | `optional` | `Reserve a spare after N silent seconds. Submit only after a confirmed terminal overload.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |
@@ -6698,7 +6700,7 @@ For new conversations the listener prefers the eligible member with room whose e
 Replace p1,p2 with your profile names and TOKEN_FILE with the path to a private file containing one unbound bearer on its own line. The gateway saves its pool for restart and replay inspection.
 `--pool-slots` accepts integers of 1 or more. It limits concurrent requests per member.
 
-It identifies seats of one workspace by user. Keep Codex credit consent off for this Dot pool.
+It identifies seats of one workspace by user. Codex credits need a model name and a number of their own, see below.
 Existing standalone grants still work with `dot_bridge serve --dot-pool dev`.
 Use `dot_bridge quota --all-profiles` to see each profile's measured tokens and estimated usage.
 For an immediate limit refusal on a streaming request, send the HTTP header `X-Dot-Bridge-Limit-Wait: 0`.
@@ -6715,6 +6717,16 @@ If some members share a workspace and others do not, set `member_key` to `user`.
 
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
+
+A model that you name can use the Codex credits of the members, up to a number of conversations over all accounts.
+Add `--allow-codex-credits --codex-model gpt-6.3-astra` to `dot_bridge serve` for the pool. The model stays closed at first.
+Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
+
+Every other model uses Dot credits. No request changes from one kind of credits to the other.
+A conversation holds its place as long as its turn runs or waits for a command, and for one minute after its answer.
+If the gateway loses the turn, for example at a restart, the conversation has 15 minutes to come back.
+One more gets HTTP 429 `gateway_share_limit`.
+An account whose window is full rests until the reset. The next turn of its conversations goes to another member.
 
 A named pool prefers the least busy eligible member, then the least recently used. With `--pool-profiles`,
 those rules break ties after the window estimate. A member with an unknown window comes before one at its
@@ -6910,6 +6922,8 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
 In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
+The one that has waited longest goes first, also after a restart of the gateway. A request that does not stream never
+waits: it gets HTTP 429 at once, also when a place is free and others wait for it. Send it again after `Retry-After`.
 A member with a maximum of zero gets no request and no test turn before its `--until` time.
 In `/mcp`, each session counts as one conversation of its client.
 
@@ -8735,6 +8749,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway-exit.json` | `Managed gateway, remote plan and logs` | `gateway` | `Supervisor exit and retry record` |
 | `D/gateway-listening.port` | `Local changes` | `gateway` | `Port of the supervised listener` |
 | `D/gateway-release.json` | `Managed gateway, remote plan and logs` | `gateway` | `Release and start time of the last gateway on this home` |
+| `D/gateway-run-{process}.lock` | `Managed gateway, remote plan and logs` | `gateway_share` | `Shows that a gateway with turns on Codex credits still runs` |
 | `D/gateway-settings.good.json` | `Managed gateway, remote plan and logs` | `gateway` | `Checksummed settings for verified repair` |
 | `D/gateway-settings.json` | `Managed gateway, remote plan and logs` | `gateway` | `Saved settings` |
 | `D/gateway-shares.sqlite3` | `Managed gateway, remote plan and logs` | `gateway_share` | `Operator limits and recent conversation activity` |
