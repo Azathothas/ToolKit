@@ -298,7 +298,10 @@ def test_a_git_setting_is_saved_or_named(machine, tmp_path, key, value, saved):
     git(repo, "config", key, value)
     code, receipt = machine.save()
     refused = saved is False
-    assert code == (2 if refused else 0) and receipt["omissions"].get("local Git settings", 0) == refused, receipt
+    assert (
+        code == (2 if refused else 0)
+        and receipt["omissions"].get("credential in the local Git settings, taken out", 0) == refused
+    ), receipt
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
@@ -1899,6 +1902,32 @@ def test_an_older_version_of_a_source_file_is_no_secret(machine, where):
     code, receipt = machine.save()
     like = [row for row in receipt["excluded"] if "without a name" in row["reason"]]
     assert (code == 2 and like[0]["files"] >= 1) if where == "env" else (code == 0 and not like), receipt
+
+
+def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    for key, value in (
+        ("url.https://me:private-fixture@example.invalid/.insteadOf", "https://example.invalid/"),
+        ("url.ssh://git@example.invalid/.insteadOf", "https://other.invalid/"),
+        ("http.proxy", "http://me:private-fixture@proxy.invalid:3128"),
+        ("core.sshCommand", "sshpass -p private-fixture ssh"),
+        ("http.extraHeader", "X-Auth: private-fixture"),
+        ("alias.st", "status --short"),
+    ):
+        git(repo, "config", key, value)
+    code, receipt = machine.save()
+    assert code == 2 and "--include-credentials" in receipt["next_argv"], receipt
+    after = tmp_path / "after"
+    subprocess.run([machine.dest / "restore.sh", after], check=True)
+    kept = (after / "patches/workspace/app/.saved/git-config").read_text().split("\0")
+    assert set(filter(None, kept)) == {
+        "url.https://(taken out)@example.invalid/.insteadof\nhttps://example.invalid/",
+        "url.ssh://git@example.invalid/.insteadof\nhttps://other.invalid/",
+        "http.proxy\nhttp://(taken out)@proxy.invalid:3128",
+        "core.sshcommand\n(taken out)",
+        "http.extraheader\n(taken out)",
+        "alias.st\nstatus --short",
+    }
 
 
 def test_a_history_that_only_the_machine_has_is_never_cut(machine):

@@ -61,15 +61,12 @@ def everything(folder):
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        fault(
-            "url.https://me:s3cr3tvalue@example.invalid/.insteadOf",
-            "https://example.invalid/",
-            why="X2",
-            id="insteadOf",
+        pytest.param(
+            "url.https://me:s3cr3tvalue@example.invalid/.insteadOf", "https://example.invalid/", id="insteadOf"
         ),
-        fault("http.https://me:s3cr3tvalue@example.invalid/.sslVerify", "true", why="X2", id="http section"),
-        fault("credential.helper", "!f() { echo username=me; echo password=s3cr3tvalue; }; f", why="X2", id="helper"),
-        fault("core.sshCommand", "sshpass -p s3cr3tvalue ssh", why="X2", id="sshpass"),
+        pytest.param("http.https://me:s3cr3tvalue@example.invalid/.sslVerify", "true", id="http section"),
+        pytest.param("credential.helper", "!f() { echo username=me; echo password=s3cr3tvalue; }; f", id="helper"),
+        pytest.param("core.sshCommand", "sshpass -p s3cr3tvalue ssh", id="sshpass"),
         pytest.param("http.proxy", "http://me:s3cr3tvalue@proxy.invalid:3128", id="proxy"),
         pytest.param("remote.origin.url", "https://me:s3cr3tvalue@example.invalid/a.git", id="remote"),
         pytest.param("http.extraHeader", "X-Auth: s3cr3tvalue", id="header"),

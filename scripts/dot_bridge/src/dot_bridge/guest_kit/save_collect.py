@@ -49,6 +49,7 @@ from .save_rules import (
     store_of,
     TEMPORARY,
     verdict,
+    without_secret,
 )
 
 FILE_LIMIT = 128 * 1024 * 1024
@@ -739,7 +740,8 @@ class Collection:
                 safe.append([key, value])
             elif secret_setting(key, value) and not self.scan["credentials"]:
                 # Never include such a value in the inventory.
-                self.omit(source, "local Git settings")
+                self.omit(source, "credential in the local Git settings, taken out")
+                others.append(os.fsencode("\n".join(without_secret(key, value))))
             elif key not in defaults:
                 others.append(entry)
         if others:  # They can run programs, so the restore does not put them into force.

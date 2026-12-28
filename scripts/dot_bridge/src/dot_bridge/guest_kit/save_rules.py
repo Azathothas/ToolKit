@@ -88,6 +88,9 @@ SETTING = re.compile(
 )
 
 
+TAKEN_OUT = "(taken out)"
+# A login in an address: with a password, or one for a web address, where a token can stand in place of the name.
+LOGIN = re.compile(r"((?:\bhttps?://(?=[^/\s@]+@)|\b[a-z][a-z0-9+.-]*://(?=[^/\s@]*:[^/\s@]*@)))[^/\s@]+@", re.I)
 SECRET_SETTING = re.compile(r"token|secret|passw|private|extraheader|api-?key|cookie|auth$", re.I)
 
 
@@ -107,14 +110,31 @@ LOOKS_SECRET = re.compile(
 
 
 def secret_setting(key, value):
-    """If a Git setting can hold a password or a token."""
-    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic ", value, re.I):
+    """If a Git setting can hold a password or a token. The key can hold an address too: url.ADDRESS.insteadOf."""
+    if SECRET_SETTING.search(key) or re.search(r"authorization|bearer |basic |sshpass", value, re.I):
+        return True
+    if any(LOGIN.search(text) for text in (key, value)) or LOOKS_SECRET.search(os.fsencode(value)):
+        return True
+    if re.search(r"(passw|token|secret|api-?key)[\w-]*[ =:]+\S", value, re.I):
         return True
     scheme, found, rest = value.partition("://")
     login = (rest.split("/", 1)[0] if found else value).rpartition("@")[0]
     if found and scheme.lower() in ("http", "https"):
         return bool(login) or "?" in rest  # A token can stand in place of the name.
     return ":" in login
+
+
+def without_secret(key, value):
+    """The same setting to be read, with every login taken out, and the whole value unless it is only an address."""
+    key, bare = (LOGIN.sub(lambda found: found[1] + TAKEN_OUT + "@", text) for text in (key, value))
+    if (
+        not re.fullmatch(r"[a-z+]+://[^\s?]+", bare)
+        or SECRET_SETTING.search(key)
+        or bare == value
+        and LOGIN.search(value)
+    ):
+        bare = TAKEN_OUT
+    return key, bare
 
 
 def safe_setting(key, value):
