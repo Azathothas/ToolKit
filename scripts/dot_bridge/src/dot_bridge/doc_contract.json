@@ -543,6 +543,7 @@
       "handle",
       "--include-credentials",
       "--tailscale-credential-file",
+      "more_handles",
       "--save",
       "--yes",
       "--skip-copy"
@@ -857,6 +858,13 @@
       "--group",
       "--resume",
       "--setup",
+      "--count",
+      "--over",
+      "--cpu",
+      "--tools",
+      "--continue",
+      "--cancel",
+      "--yes",
       "--no-autostart"
     ],
     "configuration": [
@@ -3408,6 +3416,52 @@
       "--asb-url",
       "handle",
       "--until"
+    ],
+    "compute measure": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--address-family",
+      "--log-level",
+      "--log-file",
+      "--base-url",
+      "--asb-url",
+      "leases"
+    ],
+    "compute check": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--address-family",
+      "--log-level",
+      "--log-file",
+      "--base-url",
+      "--asb-url",
+      "leases",
+      "--tools"
+    ],
+    "compute unsaved": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--address-family",
+      "--log-level",
+      "--log-file",
+      "--base-url",
+      "--asb-url",
+      "leases"
     ]
   },
   "sources": {
@@ -3428,7 +3482,7 @@
     "claim worker_plane._inherited_turns": "YzhyYbrX4CqTbH1nhyqxsXEiMDbJGH//HANy/GLC2SQ=",
     "claim worker_plane._strategy_fork_full": "QtSxU+e3fg2ErZsubld08f5ffPIAMHSaG8zasBdiewM=",
     "registry.ENVIRONMENT": "hj7kXxT8F0tZ+6ZlLOh/59ZdNs2MzFTtNPhrojwt/WQ=",
-    "registry.FILES": "5QQmw/Y+14KaoE3b/Kp2tF9Yc9XaAEOYr9kw6tdsvlM=",
+    "registry.FILES": "c8FA9KiLZOgEcj7yeeifz3NrYIDwhyeaQE3twQyWm/0=",
     "registry.RPC_ERRORS": "6M93cpFm3qErxw0xqCz+n3c2N8s72TgNWsTVDy6BCjk=",
     "scripts/cg_profile/cg_profile.ps1 names": "51VLRdhf2FdjJd0Lu/olaPK02gjlJlMCG1q6u0rFpyw=",
     "scripts/cg_profile/cg_profile.ps1 providers": "7D7HKKkL7dT3+82gmitVM03dvlDcN1ZDtCJbKI3HF+0=",
@@ -3867,7 +3921,11 @@
     "scripts/dot_bridge/src/dot_bridge/gateway_restart.py state": "/JXN34y2tOatXyUiTC0IvnybVwzlGEwTJK6adf1m4Rk=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py errors": "uJZkz8BjKdChU4oj/LJCRd1QKYqYGkE2vclvqr609B0=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py state": "vuazCInhiYTaJYfW5UicIgsjzD44/AbyhA6GOVnmcqY=",
-    "scripts/dot_bridge/src/dot_bridge/compute_repeat.py state": "oYartpbYhnWacHVbBigma1UC/eaZWDQ/KeeC5q3dDhQ="
+    "scripts/dot_bridge/src/dot_bridge/compute_repeat.py state": "oYartpbYhnWacHVbBigma1UC/eaZWDQ/KeeC5q3dDhQ=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet.py errors": "kRwwfTntKZKVB3QzL12Rl16MX3xplcSylMBTjBUqsZM=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet.py state": "kP/ad367ssgXw1X9/cQtPe4g7grGBYg+ASeeER380NY=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet_end.py errors": "xvFx7cHRN+smrX2P3CSiQqJKXNifsc4J8jXPOCadjTs=",
+    "scripts/dot_bridge/src/dot_bridge/compute_fleet_look.py errors": "eZBhDYj1ZAxUFnYxXCiOkwgpqgj0a2qDDvv/sZrsp0g="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",

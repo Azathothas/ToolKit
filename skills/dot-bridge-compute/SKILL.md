@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=c4d8010251c145dcb0d93e5dd67fef3ab6f2bd270bc2326490e4b342f4d73dc5 -->
+<!-- bridge-sha256: PinnedSha256=c35794732b3057f5091166b2b08934c632165c569f223e8aee3a440c46980ede -->
 
 # dot-bridge-compute
 
@@ -656,6 +656,13 @@ dot_bridge compute up dev --ttl 2h --json
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
 | `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
+| `--count N` | `optional` | `Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
+| `--over M` | `optional` | `With --count: lease M machines in all (default: 1.6 times N).` |
+| `--cpu TEXT` | `optional, repeatable` | `With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it to allow several.` |
+| `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
+| `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
+| `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with unsaved work stays.` |
+| `--yes` | `optional` | `With --cancel: end also those with unsaved work.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest
@@ -802,6 +809,43 @@ dot_bridge compute each -- uptime
 | --- | --- | --- |
 | `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 | `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
+
+### compute measure
+
+`Measure the speed of machines at the same time: seconds for one fixed task on all processors.`
+
+```sh
+dot_bridge compute measure dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE ...` | `required` | `The name or the handle of a compute lease.` |
+
+### compute check
+
+`Check machines before you use them or hand them out, one line for each.`
+
+```sh
+dot_bridge compute check dev --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE ...]` | `optional` | `Names or handles (default: all running leases of this profile).` |
+| `--tools A,B` | `optional` | `Programs that must be there (default: git,curl,python3,jq,tmux,rsync).` |
+
+### compute unsaved
+
+`Show in one table what only exists on machines, before you end them.`
+
+```sh
+dot_bridge compute unsaved dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE ...]` | `optional` | `Names or handles (default: all running leases of this profile).` |
 
 ### compute job
 
@@ -974,8 +1018,9 @@ dot_bridge compute down dev --save
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
-| `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
+| `--yes` | `optional` | `Stop it without a question. A look of at most 15 seconds still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
 ### compute share

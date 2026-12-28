@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=93e77ca86834b4c2d4790f8b0ba098953f8ae6097e52eb800bf3068c7dfe92a7 -->
+<!-- bridge-sha256: PinnedSha256=b94801ee920de221d44a31936b565044152260c53e73bbb9b8065ae06d1bca7d -->
 
 # dot-bridge-operator
 
@@ -2799,6 +2799,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-snapshot.{sha16}.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock of a named compute configuration. A .work note identifies its holder.` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/compute-fleets/{list}.json[.lock]` | `Workers and cloud` | `compute_fleet` | `One call of compute up --count: names, options and whom it gave out. The last 20 stay.` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
 | `D/compute-ssh/{handle}.dbr/group-pair` | `Workers and cloud` | `compute_group` | `What the relay asks of those who connect to this lease of a group` |

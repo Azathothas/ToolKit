@@ -2821,6 +2821,13 @@ dot_bridge compute up dev --ttl 2h --json
 | `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume LEASE` | `optional` | `Verify an existing compute allocation again.` |
 | `--setup FILE` | `optional` | `Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.` |
+| `--count N` | `optional` | `Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all at the same time, run --setup and the check on the fastest, and end the rest of this call.` |
+| `--over M` | `optional` | `With --count: lease M machines in all (default: 1.6 times N).` |
+| `--cpu TEXT` | `optional, repeatable` | `With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it to allow several.` |
+| `--tools A,B` | `optional` | `With --count: the programs that the check asks for.` |
+| `--continue LIST` | `at most one in group 2` | `Go on with an unfinished --count, by the name of its list.` |
+| `--cancel LIST` | `at most one in group 2` | `End the machines of an unfinished --count that were not given out. One with unsaved work stays.` |
+| `--yes` | `optional` | `With --cancel: end also those with unsaved work.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest
@@ -2967,6 +2974,43 @@ dot_bridge compute each -- uptime
 | --- | --- | --- |
 | `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 | `ARG ...` | `required` | `Use -- before the remote command and its arguments.` |
+
+### compute measure
+
+`Measure the speed of machines at the same time: seconds for one fixed task on all processors.`
+
+```sh
+dot_bridge compute measure dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `LEASE ...` | `required` | `The name or the handle of a compute lease.` |
+
+### compute check
+
+`Check machines before you use them or hand them out, one line for each.`
+
+```sh
+dot_bridge compute check dev --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE ...]` | `optional` | `Names or handles (default: all running leases of this profile).` |
+| `--tools A,B` | `optional` | `Programs that must be there (default: git,curl,python3,jq,tmux,rsync).` |
+
+### compute unsaved
+
+`Show in one table what only exists on machines, before you end them.`
+
+```sh
+dot_bridge compute unsaved dev
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[LEASE ...]` | `optional` | `Names or handles (default: all running leases of this profile).` |
 
 ### compute job
 
@@ -3139,8 +3183,9 @@ dot_bridge compute down dev --save
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--include-credentials` | `optional` | `Include credential-like files in the save.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `[LEASE ...]` | `optional` | `More leases to end with it, after one table and one question.` |
 | `--save [DIR]` | `optional` | `Save work and recheck it before retiring. Stop writers before saving because work written after the final check can still be lost.` |
-| `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
+| `--yes` | `optional` | `Stop it without a question. A look of at most 15 seconds still says at the end what was not saved.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
 ### compute share
@@ -7118,6 +7163,65 @@ for the service to confirm startup before the script exits. If the machine resta
 start again and is called lost. The machine keeps the newest 100 to 200 MB of output of each job and the last 50 jobs that
 ended. If its disk is full, output gets lost, and the end of the job says how much. The exit code stays.
 
+### Twenty machines for an afternoon
+
+One command leases them, and only good ones reach you:
+
+```powershell
+$reply = dot_bridge compute up work --count 20 --setup ./setup.sh --keep 6h --group team --json
+$names = ($reply | ConvertFrom-Json).given_out
+```
+
+1. **Lease.** It counts the free configurations first, because each one holds one lease, and starts nothing if fewer
+   than 20 are free. Then it leases 32 machines, 1.6 times as many (`--over M` sets the number), and measures all at the
+   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. The others
+   end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
+   programs that the check asks for. Machines get the names `work-1`, `work-2` and so on, with gaps.
+2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
+   `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
+   `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
+   given out, or one from before. Machines that nobody takes end with their `--ttl`.
+3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
+   memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
+   only if all are good. After a restart by the service a machine can be on another host, so
+   `dot_bridge compute measure work-1 work-2` measures again. Its time compares only machines of one call.
+   It loads the machines for some seconds, so do not run it beside a job that you time.
+4. **Spread your code from one machine**, not twenty times over the upload line of your PC. Copy it once, then let that
+   machine send it on. The group gives it the names and the keys:
+
+```powershell
+dot_bridge compute copy ./code work-1:/workspace/code
+$first, $rest = $names
+foreach ($name in $rest) {
+    dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
+}
+```
+
+   `work-1` must be one of the names that you got. What comes from the internet belongs in the setup script, so each machine
+   gets it over its own line.
+5. **One heavy job for each machine.** Two of them share the processors, and both take longer:
+
+```powershell
+foreach ($name in $names) {
+    dot_bridge compute job start $name --name run -- sh /workspace/code/run.sh
+}
+```
+
+6. **Bring results off the machines every 10 minutes.** The service can restart a machine or give it an empty disk at
+   any time. Let the job write finished files to `/workspace/results`:
+
+```powershell
+while ($true) {
+    foreach ($name in $names) {
+        dot_bridge compute copy "${name}:/workspace/results" "./results/$name"
+    }
+    Start-Sleep 600
+}
+```
+
+7. **End them.** `dot_bridge compute unsaved` shows in one table what only exists on the machines: containers that run,
+   volumes, Git work, files outside the outputs, large new files. `dot_bridge compute down work-1 work-2` shows the same
+   for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask.
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
@@ -8268,6 +8372,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-snapshot.{sha16}.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock of a named compute configuration. A .work note identifies its holder.` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/compute-fleets/{list}.json[.lock]` | `Workers and cloud` | `compute_fleet` | `One call of compute up --count: names, options and whom it gave out. The last 20 stay.` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
 | `D/compute-ssh/{handle}.dbr/group-pair` | `Workers and cloud` | `compute_group` | `What the relay asks of those who connect to this lease of a group` |
