@@ -45,6 +45,7 @@ from .machine_rules import EXIT_HELP, HANDOVER_HELP, LIGHT_HELP, STILL_RUNS, VER
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
 CALL_S = 120
+CATALOG_S = 8  # A gateway that reaches the service has its model list long before.
 MIN_FREE_MB = 1024
 DEFAULT_DIR = "~/.dot_bridge/machine"
 CLIENT_VERSION = "0.177.4"
@@ -546,14 +547,28 @@ def tunnel_returns(home, name, details):
     return "up_at" in tunnel or tunnel.get("attempts", 0) < 3
 
 
-def prepare(home, name, *, wait=20):
+def model_list_ready(home, port):
+    """Whether the gateway of this PC has a model list. Without the service it can try for a minute and longer."""
+    found = []
+
+    def ask():
+        with contextlib.suppress(Exception):  # Any failure means the same here: no list.
+            found.extend(gateway_catalog(home, port) or ())
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(CATALOG_S)
+    return bool(found)
+
+
+def prepare(home, name, *, wait=20, catalog_wait=60):
     """Make the machine ready to start work. Starts nothing there, so it is safe to repeat."""
     ensure_supervisor(home)
     root = folder(home)
     if supervisor(home).get("tunnels", {}).get(name, {}).get("state") != "up":
         (root / f"wake-{name}").touch()
     request = dict(ca=(root / "tls" / "ca.pem").read_text(encoding="ascii"), config=client_config(), wait=wait)
-    request["tools"] = tools()
+    request.update(tools=tools(), catalog_wait=catalog_wait)
     with _lock(home, f"prepare-{hashlib.sha256(name.encode()).hexdigest()[:16]}"):
         row = machine(home, name)
         result = call(home, name, "prepare", dict(request, token_sha256=row.get("token_sha256")))
@@ -706,14 +721,16 @@ def check(home, name, *, install=False, wait=30):
     report = dict(name=name, ready=False)
     if lines := config_conflicts(machine(home, name)):
         return dict(report, reachable=True, problems=[_conflict(machine(home, name), lines)])
-    prep_error = None
+    prep_error, served = None, True
     try:
         if install:
             report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
         ensure_supervisor(home, replace=True)
         try:
-            turns = require_gateway(home).get("worker_max") or turns
-            prepare(home, name, wait=wait)
+            gateway = require_gateway(home)
+            turns = gateway.get("worker_max") or turns
+            served = model_list_ready(home, gateway["port"])
+            prepare(home, name, wait=wait, **({} if served else {"catalog_wait": 1}))
         except BridgeError as exc:
             if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
                 raise
@@ -725,6 +742,12 @@ def check(home, name, *, install=False, wait=30):
         return dict(report, reachable=exc.code != "machine_unreachable", problems=[dict(what=str(exc), do="")])
     tunnel = supervisor(home).get("tunnels", {}).get(name, {})
     problems = _problems(name, facts, tunnel, behind)
+    if not served:
+        what = f"The gateway on this PC runs, but it got no model list from the service within {CATALOG_S} seconds. "
+        what += "The machine itself answers."
+        problems.append(
+            dict(what=what, do="Check the network and the sign-in of this PC: dot_bridge doctor --network.")
+        )
     if prep_error and not problems:
         problems.append(dict(what=prep_error, do=f"Retry dot_bridge machine check {name}."))
     report.update(

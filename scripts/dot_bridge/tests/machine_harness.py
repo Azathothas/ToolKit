@@ -90,6 +90,7 @@ class Gateway:
     def __init__(self):
         self.token, self.instance = secrets.token_hex(32), secrets.token_hex(16)
         self.mode, self.seen, self.hold = "ok", [], 0
+        self.catalog_hold = 0  # Seconds without the service before the model list
         self.now = self.most = 0
         outer = self
 
@@ -116,6 +117,7 @@ class Gateway:
                         200, dict(status="ok", proof=proof, **({"instance": outer.instance} if outer.instance else {}))
                     )
                 outer.seen.append((self.path, dict(self.headers), b""))
+                time.sleep(outer.catalog_hold)
                 return self.send(200, dict(models=CATALOG))
 
             def do_POST(self):

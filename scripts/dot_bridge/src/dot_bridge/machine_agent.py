@@ -1395,7 +1395,8 @@ def op_prepare(request):
     if not catalog.is_file() or time.time() - catalog.stat().st_mtime > 3600:
         version = client_version(client)
         try:
-            status, body = ask(root, "/v1/codex/models" + (f"?client_version={version}" if version else ""), 60)
+            path = "/v1/codex/models" + (f"?client_version={version}" if version else "")
+            status, body = ask(root, path, request.get("catalog_wait", 60))
             rows, reason = json.loads(body).get("models") if status == 200 else None, "catalog"
         except (OSError, http.client.HTTPException):
             rows, reason = None, "no tunnel"  # It was cut after the first question.

@@ -822,3 +822,27 @@ def test_the_home_of_a_pool_starts_no_gateway_of_its_own(place, monkeypatch, man
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     asyncio.run(machine_supervisor.Gateway(place.home).start(None))
+
+
+@linux
+def test_check_names_a_gateway_without_the_service_at_once(place, monkeypatch, capsys):
+    """The gateway ran, but the service was out of its reach. Each check took 65 seconds and blamed the tunnel."""
+    ssh = make_ssh(place.folder)
+    make_host(place.folder, "m1")
+    monkeypatch.setattr(machines, "CATALOG_S", 1, raising=False)
+    place.gateway.catalog_hold = 90
+
+    def ensure(home, **kwargs):
+        if not place.supervisor:
+            place.supervisor = LocalSupervisor(home)
+
+    monkeypatch.setattr(machines, "ensure_supervisor", ensure)
+    args = ["--codex-home", str(place.home), "machine", "add", "m1", "--ssh-program", ssh]
+    began = time.monotonic()
+    assert cli.main([*args, "--ssh-config", str(place.folder / "ssh_config"), "--json"]) == 1
+    assert time.monotonic() - began < 30
+    problems = json.loads(capsys.readouterr().out)["problems"]
+    assert (
+        "no model list from the service" in problems[0]["what"] and "The machine itself answers" in problems[0]["what"]
+    )
+    assert not any("tunnel" in item["what"] for item in problems)
