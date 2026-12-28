@@ -7872,7 +7872,8 @@ Your new and changed files are saved, also those that Git ignores, settings such
 `build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
 because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
 and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
-If it is a `.log` file or belongs to a running job of the bridge, it does not make the save partial.
+If it is a `.log` file, or a running job of the bridge has it open for writing, it does not make the save partial. The job itself
+ends with the machine. For credentials, the name of a link counts and the whole path that it leads to.
 
 Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
 changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
