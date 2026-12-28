@@ -498,3 +498,13 @@ def test_leave_retries_a_local_cleanup_failure(owner, monkeypatch):
     assert owner.note()["leaving"] and pair.exists()
     assert owner.run("group", "dev", "--leave")[1] == 0
     assert not pair.exists() and owner.note() is None
+
+
+def test_old_reply_leaves_current_group_operational(owner):
+    assert owner.run("group", "dev", "--join", "first")[1] == 0
+    old = json.dumps(owner.machine.says)
+    assert owner.run("group", "dev", "--leave")[1] == 0
+    assert owner.run("group", "dev", "--join", "second")[1] == 0
+    compute_group.heard(owner.m, HANDLE, old, "first")
+    assert owner.machine.list is not None
+    assert owner.note()["name"] == "second"

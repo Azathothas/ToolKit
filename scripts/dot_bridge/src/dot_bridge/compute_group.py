@@ -258,6 +258,10 @@ def heard(manager, worker, said, name, number=None, **told):
 
     row = edit(manager, worker, store)
     if left:
+        current = row["compute"].get("group")
+        if current and not current.get("leaving"):
+            # An old application may have arrived after the new one. Restore the current group.
+            return sync(manager, worker)
         on_machine(manager, row, ["sh", "-c", RUN, "_", "leave", "0"])
     return row
 
