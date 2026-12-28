@@ -373,6 +373,8 @@ def cli_text(spec, owner=None):
             )
         if key == "machine run":
             out.append(
+                "Use up to 64 ASCII characters for a machine or worker name. "
+                "Start with a letter or digit. Later characters may also include periods, underscores and hyphens. "
                 "Save a nonempty UTF-8 prompt file on this computer. "
                 "Use an absolute remote path or a path starting with `~/` for `--dir`. "
                 "Omit `--model` to use the selected worker model. "

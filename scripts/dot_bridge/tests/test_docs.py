@@ -748,3 +748,10 @@ def test_gateway_share_guide_matches_name_bounds():
 
     assert valid_name("x" * 128) and not valid_name("x" * 129)
     assert "1 to 128 ASCII" in reference.GATEWAY_RUN
+
+
+def test_machine_run_guide_gives_worker_name_limits():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### machine run\n")[1].split("### ")[0]
+    assert "64 ASCII characters" in section
