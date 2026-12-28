@@ -154,7 +154,8 @@ def walk(root,omit):
             if why or folder==root and omit(entry.name):
                 skip(path,why or "home or platform exclusion")
                 # Keep discovering embedded repositories even in dependency trees, as down always did.
-                if why in ("build or cache","can be made again") and entry.name=="node_modules" and entry.is_dir(follow_symlinks=False):
+                # A save asks its own rule, so that no repository is lost in any folder that it leaves out.
+                if (searched(path) if saving else why=="build or cache" and entry.name=="node_modules") and entry.is_dir(follow_symlinks=False):
                     stack.append((path,False))
                 continue
             try:

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
-from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save, fileio, owner_only
+from dot_bridge import cli, compute_checkpoint, compute_fleet_end, compute_guest, compute_save, fileio, owner_only
 
 RECORD = Path(__file__).with_name("fixtures") / "compute-save.json"
 
@@ -66,6 +66,8 @@ def pc(request, lease, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setattr(manager.service, "execute", lambda env, argv, **kw: execute(argv))
     monkeypatch.setattr(manager.service, "read_file", lambda env, path, **kw: state.read(path))
     monkeypatch.setattr(compute_guest, "direct", lambda manager, row, argv, **kw: execute(argv))
+    held = dict(jobs=[], containers=[], volumes=[], files=[], missed=[])
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (held, None))
     monkeypatch.setattr(compute_checkpoint, "machine_proof", lambda *a: None)
     monkeypatch.setattr(compute_save, "check_machine", lambda *a: None)
     monkeypatch.setattr("dot_bridge.env_access.Environments", lambda *a: manager)

@@ -12,7 +12,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_safe_stop import git, repository
 
-from dot_bridge import cli, compute_checkpoint, compute_guest, compute_save
+from dot_bridge import cli, compute_checkpoint, compute_fleet_end, compute_guest, compute_save
 
 
 pytestmark = pytest.mark.skipif(
@@ -41,11 +41,14 @@ def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
     os.utime(key, (1, 1))
 
     instrument = SimpleNamespace(program="")
+    places = [str(tmp_path / name) for name in ("srv", "root", "tmp")]
+    held = dict(jobs=[], containers=[], volumes=[], files=[], large_files=0, missed=[])
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *args: (held, None))
 
     def execute(_env, argv, **kwargs):
         if argv[:3] == ["python3", "-IB", "-c"] and "def prepare(" in argv[3]:
             script = argv[3].replace("\nprepare(Path(", "\n" + instrument.program + "\nprepare(Path(")
-            argv = [*argv[:3], script, *argv[4:], str(work), str(shm)]
+            argv = [*argv[:3], script, *argv[4:], str(work), str(shm), json.dumps(places)]
         proc = subprocess.run(argv, env=env, capture_output=True)
         return dict(exit_code=proc.returncode, stdout=proc.stdout.decode(), stderr=proc.stderr.decode())
 
@@ -61,7 +64,9 @@ def machine(tmp_path, live, monkeypatch, request, capsys):  # noqa: F811
         report = json.loads(capsys.readouterr().out)
         return code, report
 
-    return SimpleNamespace(work=work, home=home, shm=shm, dest=dest, save=save, instrument=instrument)
+    return SimpleNamespace(
+        work=work, home=home, shm=shm, dest=dest, save=save, instrument=instrument, places=places, held=held
+    )
 
 
 def test_verified_save_and_credential_choice(machine):
@@ -426,6 +431,7 @@ def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
     code, receipt = machine.save()
     assert code == 2, receipt
     assert saved_paths(machine) == {
+        "home/.local/opt/node/lib/node_modules/npm/index.js",  # No package.json: nothing can make it again.
         "home/.local/opt/go-1/src/3.go",
         "home/.local/opt/go-1/src/5.go",
         "home/.local/opt/mine/bin/tool",
@@ -434,8 +440,6 @@ def test_a_tool_that_the_user_installed_or_changed_is_saved_or_named(machine):
     }
     named = {row["path"]: row for row in receipt["excluded"] if row["partial"]}
     assert set(named) == {str(home / name) for name in (".local/bin/linked", ".config")}
-    (again,) = [row for row in receipt["excluded"] if row["path"].endswith("/lib/node_modules")]
-    assert again["reason"] == "can be made again" and again["files"] == 1
     assert named[str(home / ".config")]["files"] == 1
 
 
@@ -524,26 +528,79 @@ def test_a_receipt_stays_short(machine, tmp_path):
 
 
 REMADE = {
-    "node_modules/pkg/index.js": None,
-    ".venv/lib/x.py": ".venv/pyvenv.cfg",
-    "venv/lib/x.py": "venv/pyvenv.cfg",
-    "target/debug/x": "Cargo.toml",
-    "__pycache__/x.pyc": None,
-    ".pytest_cache/x": None,
-    ".ruff_cache/x": None,
-    ".mypy_cache/x": None,
+    "node_modules/pkg/index.js": ["package.json"],
+    ".venv/lib/x.py": [".venv/pyvenv.cfg", "requirements-dev.txt"],
+    "venv/lib/x.py": ["venv/pyvenv.cfg", "pyproject.toml"],
+    "target/debug/x": ["Cargo.toml"],
+    "__pycache__/x.pyc": [],
+    ".pytest_cache/x": [],
+    ".ruff_cache/x": [],
+    ".mypy_cache/x": [],
 }
+PACKAGES = (".cache/uv/x", ".cache/pip/x", ".npm/_cacache/x", ".cargo/registry/x", ".cargo/git/x", "go/pkg/x")
+
+
+def make_again(root, name):
+    """One folder that a tool can make again, with the files that say how."""
+    for item in (name, *REMADE.get(name, ())):
+        (root / item).parent.mkdir(parents=True, exist_ok=True)
+        (root / item).write_text("made by a tool")
+    return root / name
+
+
+@pytest.mark.parametrize("change", ["changed", "untracked", "commit", "stash", "nothing"])
+@pytest.mark.parametrize("name", [*REMADE, *PACKAGES])
+def test_a_repository_in_any_folder_that_is_left_out_keeps_its_work(machine, name, change):
+    """`pip install -e git+...` puts one into .venv/src. The name of its folder is no reason to pass by."""
+    root = machine.home if name in PACKAGES else machine.work / "app"
+    folder = make_again(root, name).parent / "src/auth-lib"
+    folder.parent.mkdir(exist_ok=True)
+    repo = repository(folder)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if change == "untracked":
+        (repo / "draft").write_text("nobody has this")
+    elif change != "nothing":
+        (repo / "a").write_text("nobody has this")
+        if change != "changed":
+            git(repo, *(["commit", "-qam", "own"] if change == "commit" else ["stash"]))
+    code, receipt = machine.save()
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    saved = [row["path"] for row in manifest["repositories"] if row["path"].endswith("/src/auth-lib")]
+    named = [row for row in receipt["excluded"] if row["path"] == str(repo) and row["partial"]]
+    if change == "nothing":
+        assert code == 0 and not saved and not named, receipt
+    else:  # Its name is one of a credential. Then it is named, and the machine stays.
+        assert saved or (code == 2 and named), receipt
+
+
+def test_a_repository_in_a_virtual_environment_comes_back(machine, tmp_path):
+    folder = make_again(machine.work / "app", ".venv/lib/x.py").parent.parent / "src/lib"
+    folder.parent.mkdir()
+    repo = repository(folder)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "a").write_text("the fix that nobody pushed")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    assert (restored / "workspace/app/.venv/src/lib/a").read_text() == "the fix that nobody pushed"
+
+
+@pytest.mark.parametrize("name", ["node_modules/results.csv", ".venv/results.csv", "venv/pyvenv.cfg", "target/x"])
+def test_a_folder_that_nothing_describes_is_the_users(machine, name):
+    (machine.work / name).parent.mkdir()
+    (machine.work / name).write_text("the only copy")
+    assert machine.save()[0] == 0
+    assert saved_paths(machine) == {"workspace/" + name}
 
 
 @pytest.mark.parametrize("git_ignores", [None, False, True])
 def test_folders_that_a_tool_makes_again_are_named_and_no_reason_to_stay(machine, git_ignores):
     app = machine.work / "app"
     repository(app) if git_ignores is not None else app.mkdir()
-    for name, mark in REMADE.items():
-        (app / name).parent.mkdir(parents=True, exist_ok=True)
-        (app / name).write_text("made by a tool")
-        if mark:
-            (app / mark).write_text("mark")
+    for name in REMADE:
+        make_again(app, name)
     # Names of ordinary packages. Inside such a folder they are no credentials and no lost folders.
     (app / "node_modules/keys").mkdir()
     (app / "node_modules/keys/test.pem").write_text("made by a tool")
@@ -586,7 +643,8 @@ def test_the_name_of_a_folder_alone_does_not_make_it_a_cache(machine, tmp_path):
 def test_files_that_git_ignores_are_saved(machine, tmp_path):
     repo = repository(machine.work / "app")
     (repo / ".gitignore").write_text("data/\n*.log\nbuild/\nempty/\n")
-    for name in ("data/deep/set", "run.log", "build/result", "data/.env", "data/node_modules/x"):
+    names = ("data/deep/set", "run.log", "build/result", "data/.env", "data/node_modules/x", "data/package.json")
+    for name in names:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text("ignored: " + name)
     (repo / "empty").mkdir()
@@ -643,9 +701,112 @@ def test_a_tracked_build_folder_does_not_withhold_the_history(machine, tmp_path)
 def test_what_can_be_made_again_is_told_with_its_size(machine, live, capsys):  # noqa: F811
     folder = machine.work / "app/node_modules"
     folder.mkdir(parents=True)
+    (machine.work / "app/package.json").write_text("{}")
     (folder / "x").write_bytes(b"x" * 5000)
     assert cli.main(["--codex-home", str(live.m.home), "compute", "save", "work", str(machine.dest)]) == 0
     assert f"Not saved, can be made again: 5.0 kB in {folder}" in capsys.readouterr().err
+
+
+def test_places_beside_the_saved_folders_are_named(machine):
+    """A user with sudo has data in /srv or in the home of root. No save takes it, so it has to be said."""
+    srv, root, tmp = (Path(place) for place in machine.places)
+    for name in ("www/index", "www/deep/page"):
+        (srv / name).parent.mkdir(parents=True, exist_ok=True)
+        (srv / name).write_text("of the image")
+    begin_lease(machine)
+    assert machine.save()[0] == 0
+    tmp.mkdir()
+    (tmp / "uv-0123456789abcdef.lock").touch()
+    (tmp / "tmpab12cd34").mkdir()
+    (tmp / "tmpab12cd34/x").write_text("of a tool")
+    root.mkdir()
+    (root / "empty").touch()
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    reasons = {row["path"]: row["reason"] for row in receipt["excluded"]}
+    assert reasons[str(tmp)] == "temporary files of tools" and str(root / "empty") in reasons
+    (srv / "www/deep/page").write_text("new words")
+    (tmp / "results.csv").write_text("of the user")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    lost = {row["path"]: row["bytes"] for row in receipt["excluded"] if row["partial"]}
+    assert lost == {str(srv / "www"): 9, str(tmp / "results.csv"): 11}
+    assert "outside the saved folders" in receipt["detail"]
+
+
+@pytest.mark.parametrize(
+    ("held", "code"),
+    [
+        (dict(volumes=[["pgdata", 10**10]]), 2),
+        (dict(volumes=[["pgdata", None]]), 2),
+        (dict(volumes=[["empty", 4096]]), 0),
+        (dict(containers=["db (postgres)"]), 2),
+        (dict(missed=["docker"]), 2),
+        (dict(jobs=[["server", True], ["setup", False]]), 0),
+    ],
+)
+def test_volumes_and_containers_are_named(machine, held, code):
+    machine.held.update(held)
+    (machine.work / "notes").write_text("work")
+    result, receipt = machine.save()
+    assert result == code, receipt
+    (value,) = held.values()
+    word = "docker" if value == ["docker"] else value[0][0] if isinstance(value[0], list) else value[0]
+    assert any(word in row["path"] for row in receipt["excluded"])
+
+
+def test_what_nobody_could_look_at_keeps_the_machine(machine, monkeypatch):
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *args: (None, "no_answer"))
+    code, receipt = machine.save()
+    assert code == 2 and "no_answer" in receipt["detail"]
+
+
+GIVEN = "ssh-ed25519 AAAAgiven dot-bridge-guest"
+
+
+@pytest.mark.parametrize(
+    ("files", "named"),
+    [
+        ({"authorized_keys": GIVEN + "\n"}, []),
+        ({"authorized_keys": GIVEN + "\n", "known_hosts": ""}, []),
+        ({"authorized_keys": GIVEN + "\nssh-ed25519 AAAAown me\n"}, ["authorized_keys"]),
+        ({"authorized_keys": GIVEN + "\n", "config": "Host x\n", "id_ed25519": "private"}, ["config", "id_ed25519"]),
+    ],
+)
+def test_the_login_keys_of_a_guest_are_no_work(machine, tmp_path, files, named):
+    """The first boot gives the same keys to root and to the account of the user."""
+    (tmp_path / "keys of root").write_text(GIVEN + "\n")
+    machine.instrument.program = f"ROOT_KEYS = ('cat', {str(tmp_path / 'keys of root')!r})"
+    folder = machine.home / ".ssh"
+    folder.mkdir()
+    for name, text in files.items():
+        (folder / name).write_text(text)
+    code, receipt = machine.save()
+    assert code == (2 if named else 0), receipt
+    assert [row["path"] for row in receipt["excluded"] if row["partial"]] == [str(folder / name) for name in named]
+
+
+def test_an_empty_new_file_in_the_settings_is_no_work(machine):
+    bake(machine)
+    (machine.home / ".config/made-by-login").touch()
+    assert machine.save()[0] == 0
+
+
+def test_the_receipt_says_where_the_time_went(machine):
+    code, receipt = machine.save()
+    assert code == 0 and {"lease check", "look and collect", "transfer", "recipe"} <= receipt["seconds"].keys()
+    assert receipt["seconds"]["on the machine"].keys() == {"walk", "sort", "read"}
+
+
+def test_a_long_inventory_comes_with_the_answer(machine, monkeypatch):
+    for number in range(400):
+        (machine.work / f"{number:03}").write_text(str(number))
+    calls = []
+    original = compute_save.read_part
+    monkeypatch.setattr(compute_save, "read_part", lambda *a, **kw: calls.append(a[3]) or original(*a, **kw))
+    assert machine.save()[0] == 0
+    assert (machine.dest / "manifest.json").stat().st_size > 64 * 1024
+    assert calls and not any(path.endswith("/manifest") for path in calls)
 
 
 def test_a_job_may_have_the_name_of_a_build_folder(machine):

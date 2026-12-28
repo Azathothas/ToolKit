@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Collection on the lease. This module also runs as a standalone program."""
 
+import base64
 from contextlib import contextmanager
 import hashlib
 import json
@@ -10,8 +11,10 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+import zlib
 
 FILE_LIMIT = 128 * 1024 * 1024
 TOTAL_LIMIT = 256 * 1024 * 1024
@@ -26,6 +29,27 @@ BROUGHT = (
 # Package caches. The other folders that a tool makes again from saved files: remade().
 AGAIN = "can be made again"
 CACHES = (".cache", ".npm/_cacache", ".npm/_logs", ".npm/_npx", "go/pkg", ".cargo/registry", ".cargo/git")
+PYTHON_PROJECT = ("requirements*.txt", "requirements*.in", "pyproject.toml", "uv.lock", "Pipfile", "Pipfile.lock")
+# What the walk says about parts of a folder that is left out as a whole. Any other word means that it could not look.
+INSIDE = ("credential", "user configuration", "platform state", "Git metadata", "declared output", "dependency cache")
+# Beside the home and /workspace: where a user with sudo puts data. /etc, /usr and the packages of the system are not here.
+PLACES = ("/srv", "/opt", "/mnt", "/media", "/root", "/home", "/usr/local", "/var/www", "/var/tmp", "/tmp")
+PLACES += ("/var/lib/postgresql", "/var/lib/mysql", "/var/lib/redis", "/var/lib/mongodb")
+SYSTEM = (
+    "bin boot dev etc home lib lib32 lib64 libx32 lost+found media mnt opt proc root run sbin snap srv sys tmp usr var"
+)
+OUTSIDE = "outside the saved folders"
+SETUP = re.compile(
+    r"/usr/local/(share/ca-certificates/compute-proxy\.crt|(lib|s?bin)/dot-bridge[^/]*)|/opt/dot-bridge-cloud-worker/.*"
+    r"|/root/\.ssh/authorized_keys"
+)
+TEMPORARY = re.compile(
+    r"\.?dot-bridge-.*|\.dtn-.*|codex-(browser-use|bwrap-.*|daemon-\d+|environment-executor\.log)|caas-.*\.log|\.dotnet"
+    r"|sites-preview-relay.*|hsperfdata_.*|org\.chromium\..*|systemd-private-.*|snap-private-tmp|node-compile-cache"
+    r"|\.(X\d+|X11|ICE|XIM|font)-.*|(ssh|tmux|pytest-of)-.*|(go-build|v8-compile-cache)\d*.*|uv-\w{16}\.lock"
+    r"|(pip-(install|build|unpack|ephem|modern)|rustc|cargo-install)\w*-?.*|npm-\d+.*|\.?tmp\.?\w{6,10}"
+)
+ROOT_KEYS = ("sudo", "-n", "cat", "/root/.ssh/authorized_keys")
 CARGO_LOCKS = (".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache")
 JOBS = ".local/state/dot-bridge/jobs"
 SETTING = re.compile(
@@ -82,13 +106,18 @@ def below(path, root, names):
 
 
 def remade(path, home):
-    """AGAIN for a folder that a tool makes again from files that are saved. Its name alone is enough only where no
-    other folder has that name: build, dist, out and bin can hold the only copy of something."""
+    """AGAIN for a folder that a tool makes again from files that are saved. The file that says how has to be beside
+    it. A general name, or a folder that nothing describes, can hold the only copy of something."""
     if not path.is_dir() or path.is_symlink():
         return None
     if (
-        path.name in ("node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
-        or (path.name in (".venv", "venv") and (path / "pyvenv.cfg").is_file())
+        path.name in ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
+        or (path.name == "node_modules" and (path.parent / "package.json").is_file())
+        or (
+            path.name in (".venv", "venv")
+            and (path / "pyvenv.cfg").is_file()
+            and any(True for name in PYTHON_PROJECT for _ in path.parent.glob(name))
+        )
         or (path.name == "target" and (path.parent / "Cargo.toml").is_file())
         or any(path == home / name for name in CACHES)
     ):
@@ -122,6 +151,64 @@ def machine_start(scan):
     return min(marks)
 
 
+def user_keys(folder):
+    """What the user put into ~/.ssh of a guest. Its start gives the same login keys to root and to this account, and an
+    empty file holds nothing."""
+    given = subprocess.run(ROOT_KEYS, stdin=subprocess.DEVNULL, capture_output=True).stdout.splitlines()
+    found = []
+    for item in sorted(folder.iterdir()):
+        info = item.lstat()
+        if stat.S_ISREG(info.st_mode):
+            if not info.st_size:
+                continue
+            if item.name == "authorized_keys":
+                lines = [line for line in item.read_bytes().splitlines() if line.strip()]
+                if all(line in given for line in lines):
+                    continue
+        found.append((item, info))
+    return found
+
+
+def outside(scan, start, until):
+    """Rows for files that a user made beside the saved folders since the start of the lease. They are never saved."""
+    places = json.loads(sys.argv[6]) if len(sys.argv) > 6 else [] if len(sys.argv) > 4 else None
+    if places is None:
+        known = {*SYSTEM.split(), scan["work"].name}
+        places = [*PLACES, *(str(top) for top in Path("/").iterdir() if top.is_dir() and top.name not in known)]
+    sudo = shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+    root = ["sudo", "-n"] if sudo else []
+    since = f"@{start // 10**9}.{start % 10**9:09d}"
+    rows, last = {}, min(until, time.monotonic() + 30)
+    for place in places:
+        if not os.path.isdir(place) or os.path.islink(place):
+            continue
+        pruned = [part for top in scan["roots"] for part in ("-path", str(top), "-prune", "-o")]
+        argv = [*root, "find", place, *pruned, "!", "-type", "d", "-newerct", since, "-printf", "%s %p\\0"]
+        try:
+            left = max(1, last - time.monotonic())
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=left)
+        except (OSError, subprocess.TimeoutExpired):
+            rows[place, "could not be read"] = [True, 0, 0]
+            continue
+        if done.returncode and root:  # Without sudo the user has nothing in a folder that he cannot read.
+            rows[place, "could not be read"] = [True, 0, 0]
+        for entry in filter(None, done.stdout.split(b"\0")):
+            size, _, name = os.fsdecode(entry).partition(" ")
+            first = name[len(place) :].lstrip("/").split("/")[0]
+            if SETUP.fullmatch(name):
+                key, partial = (place, "platform state"), False
+            elif os.path.basename(place) == "tmp" and TEMPORARY.fullmatch(first):
+                key, partial = (place, "temporary files of tools"), False
+            else:
+                key, partial = (place + "/" + first, OUTSIDE), int(size) > 0
+            row = rows.setdefault(key, [False, 0, 0])
+            row[:] = row[0] or partial, row[1] + 1, row[2] + int(size)
+    return [
+        dict(path=path, reason=reason, partial=partial, files=files, bytes=size)
+        for (path, reason), (partial, files, size) in rows.items()
+    ]
+
+
 def sort_out(scan, until):
     """Take out what is no work of the user: the platform's own state, caches, and what came with the machine.
 
@@ -139,8 +226,10 @@ def sort_out(scan, until):
         count[0] += 1
         count[1] += info.st_size
 
+    desktop = scan["shm"] / "codex-orbit-desktop"
+
     def platform(path):
-        return below(path, home, PLATFORM) or below(path, scan["shm"], ("codex-orbit-desktop",))
+        return below(path, home, PLATFORM) or (desktop.is_dir() and below(path, scan["shm"], (desktop.name,)))
 
     def cache(path):
         return below(path, home, CACHES)
@@ -164,13 +253,13 @@ def sort_out(scan, until):
     def changed(path, top):
         """(files, bytes) that changed below a folder since the start, or None if that cannot be told."""
         seen, files, size, looked, stack = [], 0, 0, {}, [Path(path)]
-        device = home.stat().st_dev
+        device, caches = home.stat().st_dev, not cache(path)  # A repository in a cache is asked for itself.
         try:
             while stack:
                 item = stack.pop()
                 if time.monotonic() > until:
                     return None
-                if item != Path(path) and (cache(item) or below(item, home, CARGO_LOCKS)):
+                if caches and item != Path(path) and (cache(item) or below(item, home, CARGO_LOCKS)):
                     continue
                 info = item.lstat()
                 if info.st_dev != device:
@@ -214,10 +303,32 @@ def sort_out(scan, until):
     folders = []
     for row in scan["skipped"]:
         path = Path(row["path"])
-        if platform(path) or (cache(path) and row["reason"] != AGAIN):
+        if platform(path):
             continue
-        if inside_remade(path.parent, scan["roots"], home):
+        if inside_remade(path.parent, scan["roots"], home) and (
+            row["reason"] in (*INSIDE, AGAIN) or "empty directory" in row["reason"]
+        ):
             continue  # The outer folder is named.
+        if path.parent == scan["shm"] and row["reason"] == "home or platform exclusion":
+            # The walk leaves out all that begins like the lock files of podman.
+            if not re.fullmatch(r"libpod_(rootless_)?lock(_\d+)?", path.name):
+                if path.is_dir():
+                    row["partial"] = True
+                else:
+                    loose.append(path)
+                    continue
+        if path == home / ".ssh" and row["reason"] == "credential":
+            try:
+                keys = user_keys(path)
+                observed.update((str(item), signature(item.lstat())) for item in path.iterdir())
+                entries[str(path)] = sorted(os.listdir(path))
+                for item, info in keys:
+                    rows.append(dict(path=str(item), reason="credential", partial=True, files=1, bytes=info.st_size))
+                if keys:
+                    continue
+                row.update(reason="platform state", partial=False)
+            except OSError:
+                pass
         if row["reason"] == "empty directory inside repository":
             folders.append(path)
             continue
@@ -233,14 +344,21 @@ def sort_out(scan, until):
                 if not found[0]:
                     continue
                 row.update(files=found[0], bytes=found[1])
+                if not found[1]:
+                    row["partial"] = False  # Only empty files are new.
         if row["reason"] == AGAIN:
             row.update(total(path), partial=False)
         rows.append(row)
-    repos = []
+    repos, hidden = [], []
     for found in scan["lost"]:
         path = Path(found["path"])
-        if platform(path) or cache(path):
+        if platform(path):
             continue
+        if inside_remade(path, scan["roots"], home):
+            # In a folder that is left out: one that has nothing of its own can be made again as well.
+            if not any(found.get(key) for key in ("problem", "uncommitted", "unpushed", "stashes")):
+                continue
+            hidden.append(str(path))
         if start and (top := below(path, home, BROUGHT)) and (new := changed(path, top)) and not new[0]:
             continue
         repos.append(found)
@@ -255,13 +373,17 @@ def sort_out(scan, until):
         folders.append(path)
     # The platform writes there all the time. That is no change of the user's work.
     for table in (observed, entries):
-        for name in [name for name in table if platform(name) or cache(name)]:
-            del table[name]
+        for name in list(table):
+            if any(name == repo or name.startswith(repo + "/") for repo in hidden):
+                continue
+            if platform(name) or cache(name) or inside_remade(Path(name), scan["roots"], home):
+                del table[name]
     rows += [dict(path=str(top), reason=reason, partial=False) for top, reason in whole.items()]
     rows += [
         dict(path=str(top), reason="came with the machine", partial=False, files=files, bytes=size)
         for top, (files, size) in brought.items()
     ]
+    rows += outside(scan, start, until)
     scan["loose"][:], scan["skipped"][:], scan["lost"], scan["empty_dirs"][:] = loose, rows, repos, folders
 
 
@@ -273,7 +395,7 @@ class Collection:
         self.total = 0
         self.known = {}
         self.sizes = set()
-        self.untracked, self.ignored = [], []
+        self.untracked, self.ignored, self.looked = [], [], set()
         self.hardlinks = {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
@@ -597,6 +719,9 @@ class Collection:
         while stack:
             item = stack.pop()
             self.remaining()
+            if item in self.looked:
+                continue  # Git names an untracked folder with only ignored files, and then each of them again.
+            self.looked.add(item)
             try:
                 if item.is_symlink() or not item.is_dir():
                     self.ignored.append(item)
@@ -764,9 +889,12 @@ class Collection:
                 self.manifest["directories"].append(dict(path=self.location(path), mode=info.st_mode & 0o777))
             except (OSError, ValueError) as exc:
                 self.omit(path, str(exc), True)
-        waiting = []
+        waiting, taken = [], set()
         for found, least, most in ((self.untracked, 0, 0), (self.ignored, 2, 2), (self.scan["loose"], 0, 3)):
             for path in found:
+                if path in taken:
+                    continue
+                taken.add(path)
                 try:
                     size = path.lstat().st_size
                 except OSError:
@@ -876,8 +1004,12 @@ def prepare(directory, scanner, credentials):
     until = time.monotonic() + 290
     scope = dict(saving=True, credentials=credentials, observations={}, directory_entries={}, signature=signature)
     scope["remade"] = lambda path: remade(path, scope["home"])
+    scope["searched"] = lambda path: inside_remade(path, scope["roots"], scope["home"])
+    began = time.monotonic()
     exec(scanner, scope)
+    looked = time.monotonic()
     sort_out(scope, until)
+    sorted_out = time.monotonic()
     manifest = Collection(directory, scope, until).collect()
     (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"]]))
     for i, group in enumerate(small_groups(manifest)):
@@ -888,6 +1020,10 @@ def prepare(directory, scanner, credentials):
     data = json.dumps(manifest, sort_keys=True).encode()
     (directory / "manifest").write_bytes(data)
     receipt = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    ends = began, looked, sorted_out, time.monotonic()
+    receipt["seconds"] = dict(zip(("walk", "sort", "read"), (round(y - x, 1) for x, y in zip(ends, ends[1:]))))
     if len(data) <= 64 * 1024:
         receipt["inventory"] = data.decode("ascii")
+    elif len(packed := base64.b64encode(zlib.compress(data))) <= 64 * 1024:
+        receipt["packed"] = packed.decode("ascii")  # One login less than to fetch it.
     print(json.dumps(receipt))

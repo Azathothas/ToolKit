@@ -18,7 +18,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_safe_stop import git, repository
 from save_link import RATE, LOGIN, RTT
-from dot_bridge import compute_checkpoint, compute_guest, compute_save, compute_session
+from dot_bridge import compute_checkpoint, compute_fleet_end, compute_guest, compute_save, compute_session
 from dot_bridge.compute_session import ssh
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="The local peer executes the Linux collector")
@@ -56,6 +56,8 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
         raise ConnectionError("connection reset")
 
     monkeypatch.setattr(compute_guest, "direct", unavailable)
+    held = dict(jobs=[], containers=[], volumes=[], files=[], missed=[])
+    monkeypatch.setattr(compute_fleet_end, "holdings", lambda *a: (held, None))
     monkeypatch.setattr(compute_checkpoint, "machine_proof", lambda *a: None)
     monkeypatch.setattr(compute_save, "check_machine", lambda *a: None)
     monkeypatch.setattr(compute_session, "ssh", ssh)

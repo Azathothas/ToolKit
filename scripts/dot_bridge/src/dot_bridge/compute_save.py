@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Verified, offline recovery of work found by the retirement scan."""
 
+import ast
+import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 from filelock import FileLock, Timeout
 from httpx import TransportError
@@ -140,19 +143,60 @@ def go_on(manager, lease, directory, rows, retiring):
         return _display_command(argv)["action"]
 
     lost = [row for row in rows if row["partial"]]
+    files = [row for row in lost if row["path"].startswith("/")]
     credential = ("Git history: repository history contains excluded paths",)
     if all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
         words = ["down", lease, "--save"] if retiring else ["save", lease]
         argv = [*prefix(manager), *words, *([str(directory)] if directory else []), "--include-credentials"]
         step = f"to save this too, run {shown(argv)}"
+    elif not files:
+        argv = [*prefix(manager), "ssh", lease]
+        step = f"put what you need below /workspace and repeat this, or look at it with {shown(argv)}"
     else:
-        largest = max(lost, key=lambda row: row.get("bytes", 0))
+        largest = max(files, key=lambda row: row.get("bytes", 0))
         argv = [*prefix(manager), "copy", f"{lease}:{largest['path']}", "."]
         step = f"copy what you need, for example with {shown(argv)}"
         if retiring:
             step += f", and then end it with {shown([*prefix(manager), 'down', lease, '--yes'])}"
     kept = f"{lease} keeps running, because this is not saved" if retiring else "Not saved"
     return f"{kept}: {left_out(rows)}; {step}", argv
+
+
+def program_of(module):
+    """The text of a program for the machine without its comments: a command of Windows has a limit."""
+    text = Path(module.__file__).read_text(encoding="utf-8")
+    drop, keep = set(), set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node, clean=False):
+            if len(node.body) > 1:
+                drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            keep.update(range(node.lineno, node.end_lineno + 1))
+    lines = enumerate(text.splitlines(), 1)
+    return "\n".join(
+        line for number, line in lines if number not in drop and (number in keep or not line.lstrip().startswith("#"))
+    )
+
+
+def beside(held, why, manifest):
+    """Volumes, containers and jobs of the machine, which no save takes: rows for the list of what is not saved."""
+    if held is None:
+        reason = f"could not be looked at ({why})"
+        return [dict(path="containers and volumes", reason=reason, partial=True)]
+    rows = [dict(path=f"what {tool} holds", reason="could not be looked at", partial=True) for tool in held["missed"]]
+    for name, size in held["volumes"]:
+        # An empty folder has 4096 bytes on the disk.
+        row = dict(path=f"volume {name}", reason="a volume is never saved", partial=size is None or size > 4096)
+        rows.append({**row, **({"files": 1, "bytes": size} if size else {})})
+    rows += [dict(path=f"container {text}", reason="it runs", partial=True) for text in held["containers"]]
+    rows += [dict(path=f"job {name}", reason="it runs", partial=False) for name, runs in held.get("jobs", []) if runs]
+    roots = [*manifest["roots"], *(item["path"] for item in manifest["skipped"])]
+    rows += [
+        dict(path=path, reason=save_collect.OUTSIDE, partial=True, files=1, bytes=size)
+        for path, size in held["files"]
+        if not any(path == root or path.startswith(root + "/") for root in roots)
+    ]
+    return rows
 
 
 def download(manifest, directory, fetch, batch):
@@ -321,9 +365,16 @@ def compute_route(row, route):
 
 
 def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, for_retirement=False):
+    from .compute_fleet_end import holdings
     from .errors import BridgeError
 
     route_reset = _export_route.set(None)
+    marks = [("start", time.monotonic())]
+    look = ThreadPoolExecutor(1)
+
+    def done(phase):
+        marks.append((phase, time.monotonic()))
+
     try:
         worker = resolve_handle(manager, lease)
         dest = Path(directory or manager.home / ".dot_bridge" / "saves" / worker).expanduser().absolute()
@@ -355,8 +406,10 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         not child.exists() or not shared(child), "Credential save needs private payload directories."
                     )
                 private_history.touch(mode=0o600, exist_ok=True)
+            done("waiting")
             say("Checking the lease.")
             check_machine(manager, worker, row)
+            done("lease check")
             objects = dest / "objects"
             objects.mkdir(mode=0o700, exist_ok=True)
             require(not objects.is_symlink(), "Invalid object directory.")
@@ -364,7 +417,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             remote = "/tmp/dot-bridge-save-" + token
             retirement = {}
             outputs = [] if skip_copy else row["compute"].get("outputs", ["outputs"])
-            program = Path(save_collect.__file__).read_text(encoding="utf-8")
+            program = program_of(save_collect)
             program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
 
             def fetch(name, size):
@@ -373,6 +426,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
 
             try:
                 say("Collecting files and Git history.")
+                others = look.submit(holdings, manager, row)
                 response = run_in_target(
                     manager,
                     row,
@@ -388,13 +442,17 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     type(size) is int and 0 < size <= 16 * 1024**2 and DIGEST.fullmatch(receipt["sha256"]),
                     "Invalid inventory.",
                 )
-                inventory = receipt.get("inventory")
-                require(inventory is None or isinstance(inventory, str), "Invalid inline inventory.")
-                data = checked(
-                    inventory.encode("ascii") if inventory is not None else fetch("manifest", size),
-                    size,
-                    receipt["sha256"],
+                inventory, packed = receipt.get("inventory"), receipt.get("packed")
+                require(
+                    all(text is None or isinstance(text, str) for text in (inventory, packed)), "Invalid inventory."
                 )
+                if inventory is not None:
+                    data = inventory.encode("ascii")
+                elif packed is not None:
+                    data = zlib.decompressobj().decompress(base64.b64decode(packed, validate=True), size + 1)
+                else:
+                    data = fetch("manifest", size)
+                data = checked(data, size, receipt["sha256"])
                 manifest = json.loads(data)
                 require(manifest["version"] == 1 and isinstance(manifest["skipped"], list), "Invalid inventory format.")
                 for item in manifest["skipped"]:
@@ -405,6 +463,8 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                         and all(type(item.get(key, 0)) is int and item.get(key, 0) >= 0 for key in ("files", "bytes")),
                         "Invalid exclusion.",
                     )
+                manifest["skipped"] += beside(*others.result(), manifest)
+                done("look and collect")
                 partial = any(item["partial"] for item in manifest["skipped"])
                 omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
                 credential_policy = (
@@ -432,8 +492,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     raise ValueError(
                         f"Local Git verification failed (exit {exc.returncode}). Check the source repository with git fsck and the Git version on this PC."
                     ) from exc
+                done("transfer")
                 check_machine(manager, worker, row)
+                done("second lease check")
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
+                done("recipe")
                 deadline = time.monotonic() + SECONDS
                 keep_check = for_retirement and not partial
                 say("Rechecking the source files.")
@@ -467,6 +530,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
+                done("recheck and publish")
             finally:
                 with suppress(Exception):
                     run_in_target(
@@ -503,6 +567,10 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             restore_argv=[str(dest / "restore.sh"), "EMPTY_DIRECTORY", snapshot],
             snapshot_manifest=str(dest / "recipes" / snapshot / "manifest.json"),
             skipped=len(manifest["skipped"]),
+            seconds={
+                **{name: round(at - before, 1) for (_, before), (name, at) in zip(marks, marks[1:])},
+                "on the machine": receipt.get("seconds"),
+            },
         ), 2 if partial else 0
     except Timeout as exc:
         return dict(
@@ -521,6 +589,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             report["reason"] = exc.code
         return report, 1
     finally:
+        look.shutdown(wait=False)
         _export_route.reset(route_reset)
 
 
