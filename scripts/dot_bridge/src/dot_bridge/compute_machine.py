@@ -504,7 +504,11 @@ def restarted_together(rows, now):
     found = {}
     for worker, row in rows.items():
         try:
-            seen = [(first, at) for first, at in times(row["compute"]) if 0 <= now - at < OUTAGE_S]
+            seen = [
+                (first if isinstance(first, (float, int)) and 0 <= first <= at else at, at)
+                for first, at in times(row["compute"])
+                if 0 <= now - at < OUTAGE_S
+            ]
         except (AttributeError, KeyError, TypeError):
             continue  # A damaged record says nothing here, and never stops the timer.
         if seen and row.get("state") == "running":
