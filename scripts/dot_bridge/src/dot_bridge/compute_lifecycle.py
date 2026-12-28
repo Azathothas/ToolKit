@@ -44,7 +44,7 @@ from .compute_errors import (
     told,
 )
 from .compute_fleet_mark import spare
-from .compute_record import clock_text, describe, holder, soon_text, step
+from .compute_record import clock_text, describe, holder, quiet_deadline, soon_text, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvExpiredError, redact_text
 from .runtime_env import server_clock_offset
@@ -281,7 +281,7 @@ def renewal_due(row, grant, now, ahead=0):
     if is_kept(row, now):
         requested = max(requested, kept_until(row))
         lead = max(lead, KEEP_LEAD_S)
-    if member.get("quiet_until", 0) > now:
+    if quiet_deadline(member) > now:
         requested = max(requested, member["quiet_until"])
         lead = max(lead, KEEP_LEAD_S)
     lead += ahead
@@ -515,7 +515,7 @@ def compute_extend(manager, lease, ttl=None):
 
         check_time()
         note = None
-        calm = duration is None or member.get("quiet_until", 0) > started
+        calm = duration is None or quiet_deadline(member) > started
         evidence = AdmissionEvidence.read(manager, worker, row) if member.get("ssh") and not calm else None
         if evidence is not None and evidence.failure is not None:
             if isinstance(evidence.failure, LeaseRowChanged):
@@ -682,7 +682,7 @@ def keep_request(duration=None, until=None, off=False, now=None):
 
 
 def quiet_notice(row):
-    until = ((row or {}).get("compute") or {}).get("quiet_until", 0)
+    until = quiet_deadline((row or {}).get("compute") or {})
     if until > time.time():
         return f"Quiet until {utc(until)}. Machine visits pause and lease renewal continues."
     return None
@@ -1245,7 +1245,7 @@ def projection(home, worker, row):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
         if isinstance(since := compute_machine.platform_start(row), (int, float)):
             out["platform_up_seconds"] = max(0, int(now - since))
-    if member.get("quiet_until", 0) > now:
+    if quiet_deadline(member) > now:
         out["quiet_until"] = utc(member["quiet_until"])
         out["warning"] = " ".join(
             filter(

@@ -2247,3 +2247,14 @@ def test_quiet_visit_completes_an_interrupted_retirement(running, monkeypatch, m
         thread.join(5)
     assert ended == ["cleanup_pending"]
     assert not any("Resume" in call.args[0] for call in m.asb.unary.call_args_list)
+
+
+@pytest.mark.parametrize("quiet", [None, "damaged"])
+def test_kept_lease_renews_with_a_damaged_quiet_deadline(running, quiet):
+    m = running.m
+    row = m.record(HANDLE)
+    row["compute"].update(quiet_until=quiet, keep={"set_at": running.now[0]}, grant=running.now[0] + 90)
+    m._store(HANDLE, row)
+    m.asb.unary.side_effect = [{}, spec(row, 31_600)]
+    assert lifecycle.renew(m, HANDLE, ahead=maintenance.VISIT_WORK_S)
+    assert m.record(HANDLE)["compute"]["grant"] == 31_600

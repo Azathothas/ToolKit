@@ -40,7 +40,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
-from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
+from .compute_record import LeaseRow, WorkLock, clock_text, holder, quiet_deadline, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
@@ -3235,7 +3235,7 @@ class Environments:
             if self._leaving(worker, row):
                 self._stop(worker, row)
                 return True
-            if row.get("state") == "running" and (row.get("compute") or {}).get("quiet_until", 0) > time.time():
+            if row.get("state") == "running" and quiet_deadline(row.get("compute") or {}) > time.time():
                 return False
             if "compute" in row:
                 from .compute_draft import (
