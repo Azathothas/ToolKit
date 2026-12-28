@@ -8,8 +8,13 @@ none. Only --add-configuration makes another one, because it stays until somebod
 import hashlib
 import math
 import re
-from contextlib import ExitStack, contextmanager
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import replace
+from types import SimpleNamespace
 
 from filelock import FileLock, Timeout
 
@@ -18,19 +23,25 @@ from .cloud_worker_env import (
     COMPUTE_IMAGE_MINUTES,
     ConfigService,
     _bind_pending,
+    _desired_inbox,
     _pending_record,
+    _publication_lock_path,
     _snapshot_pending,
     build_spec,
     cloudenv_command,
     compute_config_name,
 )
 from .compute_errors import ConfirmedRefusal
-from .compute_record import clock_text
+from .compute_record import clock_text, waiting
 from .compute_repeat import phase, steady, take
-from .errors import BridgeError
+from .errors import BridgeError, CloudEnvBusyError, ValidationError, redact_text
 
 ADD_WAIT_S = 2700
 BAKE_S = 1800
+# The service has no known way to give the image of one configuration to another one, so each gets its own, side by side.
+# How many it allows at a time is not measured. One that it refuses for lack of room is tried again (BUSY_TRIES).
+BUILDS_AT_ONCE = 8
+BUSY_TRIES = 5
 MAX_NUMBER = 9999
 STAYS = "A configuration stays until you delete it with dot_bridge configuration delete."
 
@@ -133,68 +144,254 @@ def none_free(exc, count):
     return exc
 
 
-def next_name(manager, names):
-    """An addition that was interrupted is finished first, so that trying again never leaves a second one behind."""
+def places(manager):
+    """{"free", "configurations"}: how many configurations a start could take now and how many this profile has, by the
+    records of this PC. None if they cannot be read. The service is not asked."""
+    try:
+        names = published(manager)
+        left = [name for name in free(manager, names, {}) if not _reserved(manager, name)]
+    except Exception:  # noqa: BLE001 - only a forecast; the start itself reports what is wrong
+        return None
+    return {"free": len(left), "configurations": len(names)}
+
+
+def forecast(manager, wanted, *, adding=False):
+    """One line for the user before several leases start: how many fit, and what happens with the others."""
+    seen = places(manager)
+    if seen is None:
+        return None
+    free_now, missing = seen["free"], max(0, wanted - seen["free"])
+    text = f"{wanted} machines are wanted, and {free_now} of {seen['configurations']} configurations are free."
+    if not missing:
+        return f"{text} All of them fit."
+    if adding:
+        side = f", up to {BUILDS_AT_ONCE} side by side" if missing > 1 else ""
+        return f"{text} {missing} more will be made first{side}, {COMPUTE_IMAGE_MINUTES} minutes for each. {STAYS}"
+    return (
+        f"{text} So {free_now} of them fit, and {missing} will be refused. With --add-configuration the missing "
+        f"configurations are made first, {COMPUTE_IMAGE_MINUTES} minutes for each."
+    )
+
+
+def new_names(manager, names):
+    """The names for a new configuration, in the order of use. `names` are those of the service.
+
+    An addition that was interrupted comes first, so that trying again never leaves a second one behind. One that
+    `create` cannot finish, because it was begun with the setup or the guest inputs of another version or its approval
+    failed, is passed over: it must not stand in the way of all later additions."""
     taken = {number(name) for name in names if compute_config_name(name)}
     here = published(manager)
     every = [COMPUTE_CONFIG_NAME, *(f"{COMPUTE_CONFIG_NAME} {index}" for index in range(2, MAX_NUMBER + 1))]
     left = [name for name in every if name not in here]
-    begun = {path.name for path in _snapshot_pending(manager.home, COMPUTE_CONFIG_NAME).parent.glob("*.pending")}
-    for name in left if begun else ():  # Before every free name, because that one can have the lower number.
-        if _snapshot_pending(manager.home, name).name in begun:
-            return name
+    files = {path.name for path in _snapshot_pending(manager.home, COMPUTE_CONFIG_NAME).parent.glob("*.pending")}
+    begun = [name for name in left if _snapshot_pending(manager.home, name).name in files] if files else []
+    present = {"fingerprint": build_spec().fingerprint, "guest_inbox": _desired_inbox()}
+    for name in begun:
+        try:
+            record = _pending_record(_snapshot_pending(manager.home, name))
+        except (BridgeError, OSError):
+            taken.add(number(name))
+            continue
+        stopped = record.get("approval_failed") or record.get("approval_conflict")
+        fits = "fingerprint" not in record or all(record.get(key) == value for key, value in present.items())
+        if fits and not stopped:
+            taken.add(number(name))
+            yield name
+        elif record.keys() - present.keys():
+            taken.add(number(name))
+        # Else it is only an intent of another version. Nothing was made, and the name is as free as any other.
     for name in left:
         if number(name) not in taken:
-            return name
-    raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
+            yield name
 
 
-@contextmanager
-def reservation(manager, name):
+def _held(path):
+    if not path.exists():
+        return False
+    try:
+        with FileLock(str(path), timeout=0):
+            return False
+    except Timeout:
+        return True
+
+
+def _start_lock(manager, name):
     from .container_lock import compute_root, workspace_root
-
     from .fileio import _ensure_private_dir
 
     root = workspace_root(compute_root(manager.home, getattr(manager, "asb", None)))
     _ensure_private_dir(root)
-    guard = FileLock(str(root / ("start-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")))
+    return root / ("start-" + hashlib.sha256(name.encode()).hexdigest() + ".lock")
+
+
+def _reserved(manager, name):
+    return _held(_start_lock(manager, name))
+
+
+@contextmanager
+def reservation(manager, name):
+    # Not bound to a thread: one thread reserves several, and each build gives its own one back.
+    guard = FileLock(str(_start_lock(manager, name)), thread_local=False)
     try:
-        guard.acquire(timeout=0)
+        guard.acquire(timeout=0.1, poll_interval=0.02)  # A look of `places` takes a moment.
     except Timeout as exc:
         raise ConfirmedRefusal(
             f"Configuration {name!r} is reserved for another start.", code="compute_slot_held"
         ) from exc
     try:
-        yield
+        yield guard
     finally:
         guard.release()
 
 
-def add(manager, say, *, none=False, reservations=None):
-    """Create and publish one configuration. Returns its name."""
-    from types import SimpleNamespace
-
+def _guest_inputs(name):
     from .compute_guest_bake import requested
 
-    service = ConfigService(manager.asb)
-    name = next_name(manager, {c.get("name") for c in steady("Reading the configurations", service.list)})
-    if reservations is not None:
-        reservations.enter_context(reservation(manager, name))
-    why = "This profile has no compute configuration yet." if none else "No compute configuration is free."
-    say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
-    phase("making the image", COMPUTE_IMAGE_MINUTES)
+    return requested(SimpleNamespace(configuration_action="create", config_name=name))
+
+
+def claim(manager, count, reservations):
+    """Choose `count` names for new configurations: [(name, reservation, whether nothing of it existed)].
+
+    Each is reserved in `reservations`, and its intent is on disk, so that an interrupted addition is found and
+    finished. Only this choice is made one after the other. The images are made side by side."""
+    folder = manager.home / ".dot_bridge" / "env"
+    folder.mkdir(parents=True, exist_ok=True)
     try:
-        with requested(SimpleNamespace(configuration_action="create", config_name=name)):
+        alone = take(folder / "compute-configuration.lock", ADD_WAIT_S, quiet_s=2)
+    except Timeout as exc:  # Only of this lock. The image and the start have locks of their own.
+        raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
+    found = []
+    with alone, _guest_inputs(COMPUTE_CONFIG_NAME):
+        service, spec = ConfigService(manager.asb), build_spec()
+        names = {c.get("name") for c in steady("Reading the configurations", service.list)}
+        for name in new_names(manager, names):
+            if _held(_publication_lock_path(manager.home, name)):  # Somebody makes this one now.
+                continue
+            try:
+                guard = reservations.enter_context(reservation(manager, name))
+            except ConfirmedRefusal:
+                continue
             pending = _snapshot_pending(manager.home, name)
+            fresh = name not in names and not _pending_record(pending).get("config")
+            if fresh and pending.exists() and _pending_record(pending).get("fingerprint", "") != spec.fingerprint:
+                pending.unlink()
             if not pending.exists():
-                # Written before the request, so that an interrupted addition is found and finished.
-                _bind_pending(pending, replace(build_spec(), name=name), None)
-            cloudenv_command(manager.asb, manager.home, "create", config_name=name, timeout_s=BAKE_S)
-    except Exception as exc:
-        exc.compute_config, exc.build_failed = name, True
-        raise
+                _bind_pending(pending, replace(spec, name=name), None)
+            found.append((name, guard, fresh))
+            if len(found) == count:
+                return found
+    raise BridgeError("No number is left for another compute configuration.", code="invalid_input")
+
+
+def build(manager, say, name, limit_s=BAKE_S):
+    """Create and publish the claimed configuration `name`. A refusal for lack of room at the service is repeated."""
+    for left in reversed(range(BUSY_TRIES)):
+        try:
+            with _guest_inputs(name):
+                return cloudenv_command(manager.asb, manager.home, "create", config_name=name, timeout_s=limit_s)[0]
+        except CloudEnvBusyError as exc:
+            if not left or (exc.details or {}).get("reason") == "build_line":
+                raise
+            pause = min(max(exc.retry_after or 60, 30), 300)
+            say(f"The service has no room for the build of {name!r} now ({exc}). Trying again in {pause:.0f} s")
+        time.sleep(pause)
+
+
+def add(manager, say, *, none=False, reservations=None):
+    """Create and publish one configuration. Returns its name."""
+    with ExitStack() if reservations is None else nullcontext(reservations) as held:
+        ((name, _, _),) = claim(manager, 1, held)
+        why = "This profile has no compute configuration yet." if none else "No compute configuration is free."
+        say(f"{why} Adding {name!r} and preparing its image, for at most {BAKE_S // 60} minutes. {STAYS}")
+        phase("making the image", COMPUTE_IMAGE_MINUTES)
+        try:
+            build(manager, say, name)
+        except Exception as exc:
+            exc.compute_config, exc.build_failed = name, True
+            raise
     say(f"The configuration {name!r} is ready.")
     return name
+
+
+def create_many(manager, count, say, *, at_once=BUILDS_AT_ONCE, limit_s=BAKE_S):
+    """Make `count` compute configurations side by side: (report, exit code). Each has its own image and its own
+    proofs, exactly as if it was made alone. One that fails stops no other one, but two in a row start no more."""
+    if type(count) is not int or type(at_once) is not int or count < 1 or at_once < 1:
+        raise ValidationError("Give a count of configurations of 1 or more.")
+    began, rows, failures = time.monotonic(), {}, 0
+    guard, stop = threading.Lock(), threading.Event()
+
+    def ready():
+        return sum(row["state"] == "ready" for row in list(rows.values()))
+
+    def one(name, held, fresh):
+        nonlocal failures
+        waiting.set(None)  # One line each minute speaks for all of them.
+        started = time.monotonic()
+        row = {"name": name, "state": "not_started"}
+        try:
+            if stop.is_set():
+                if fresh:
+                    _snapshot_pending(manager.home, name).unlink(missing_ok=True)
+                return
+            out = build(manager, say, name, limit_s)
+            row = {"name": name, "state": "ready"}
+            row.update({key: out[key] for key in ("status", "next_call") if out.get("cleanup") and out.get(key)})
+        except Exception as exc:  # noqa: BLE001 - one that fails must not hide the others
+            from .compute_admission import build_recovery
+
+            row = {"name": name, "state": "failed", "reason": getattr(exc, "code", type(exc).__name__)}
+            row.update(detail=redact_text(str(exc))[:600], next_argv=build_recovery(manager, name))
+        finally:
+            held.release()
+            with guard:
+                if row["state"] != "not_started":
+                    row["seconds"] = round(time.monotonic() - started, 1)
+                rows[name] = row
+                failures = failures + 1 if row["state"] == "failed" else 0 if row["state"] == "ready" else failures
+                if failures >= 2:
+                    stop.set()
+                if row["state"] == "ready":
+                    say(f"{ready()} of {count} ready: {name!r}")
+                elif row["state"] == "failed":
+                    say(f"{name!r} failed: {row['detail']}")
+
+    with ExitStack() as reservations:
+        claimed = claim(manager, count, reservations)
+        side = min(at_once, count)
+        say(
+            f"Making {count} compute configurations, {side} at a time, {COMPUTE_IMAGE_MINUTES} minutes for each: "
+            f"{', '.join(repr(name) for name, _, _ in claimed)}. {STAYS}"
+        )
+        phase(lambda: f"making {count} configurations, {ready()} ready")
+        interrupted = False
+        with ThreadPoolExecutor(side, thread_name_prefix="configuration") as pool:
+            jobs = [pool.submit(copy_context().run, one, *item) for item in claimed]
+            while True:
+                try:
+                    if not wait(jobs, timeout=0.5).not_done:
+                        break
+                except KeyboardInterrupt:
+                    interrupted = True
+                    stop.set()
+                    say("Stopping. No other build begins. Those that run now are finished first.")
+        phase(None)
+    report = {
+        "status": "ready" if ready() == count else "partial" if ready() else "failed",
+        "asked": count,
+        "ready": ready(),
+        "seconds": round(time.monotonic() - began, 1),
+        "configurations": [rows[name] for name, _, _ in claimed],
+        "next_call": None,
+    }
+    if missing := count - report["ready"]:
+        from .install_mcp import launcher_command
+        from .owned_compute import _display_command
+
+        argv = [launcher_command(), "--codex-home", str(manager.home.resolve()), "configuration", "create"]
+        report["next_call"] = _display_command([*argv, "--count", str(missing)])["action"]
+    return report, 130 if interrupted else int(bool(missing))
 
 
 def tell_unconfirmed(manager, say):
@@ -248,17 +445,12 @@ def allocate(manager, start, *, name, named, adding, say):
         error = none_free(refused, max(count, len(names)))
         error.configurations = blocked
         raise error
-    (manager.home / ".dot_bridge" / "env").mkdir(parents=True, exist_ok=True)
-    try:
-        alone = take(manager.home / ".dot_bridge" / "env" / "compute-configuration.lock", ADD_WAIT_S)
-    except Timeout as exc:  # Only of this lock. The image and the start have locks of their own.
-        raise BridgeError("Another start still adds a configuration. Try again.", code="cloud_env_busy") from exc
-    with alone, ExitStack() as reservations:
-        # Another start can have added one, or a lease can have ended, while this one waited.
-        names, count = candidates(manager, name, blocked)
-        done, refused = attempt(names)
-        if done:
-            return done
+    # A lease can have ended since the first look, and one place more or less is 6 to 10 minutes.
+    names, count = candidates(manager, name, blocked)
+    done, refused = attempt(names)
+    if done:
+        return done
+    with ExitStack() as reservations:  # Up to the end of the start, so that nobody else takes the new one.
         # One with a lease is no candidate, so a missing candidate alone does not say that there is none.
         added = add(manager, say, none=is_gone(refused) and len(names) >= count, reservations=reservations)
         try:

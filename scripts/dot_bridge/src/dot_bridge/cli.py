@@ -1533,13 +1533,24 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_ceshow.add_argument("--script", action="store_true", help="Print the rendered install script only (offline).")
     p_ceshow.add_argument("--start-skill", action="store_true", help="Print the start skill only (offline).")
-    cesub.add_parser(
+    ce_create = cesub.add_parser(
         "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
-    ).add_argument(
+    )
+    ce_create.add_argument(
         "--compute-configuration",
         dest="config_name",
         metavar="NAME",
         help="Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.",
+    )
+    ce_create.add_argument(
+        "--count",
+        type=int,
+        metavar="N",
+        help="Make N more compute configurations side by side, one for each machine. An addition that was interrupted "
+        "is finished first and counts as one. They stay until you delete them.",
+    )
+    ce_create.add_argument(
+        "--at-once", type=int, metavar="N", help="With --count: how many images are made at a time (default: 8)."
     )
     ce_update = cesub.add_parser(
         "update",
@@ -4226,6 +4237,22 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(payload, as_json=args.as_json)
                     return code
 
+                if (count := getattr(args, "count", None)) is not None:
+                    from .compute_configurations import BUILDS_AT_ONCE, create_many
+                    from .env_access import Environments
+
+                    if args.config_name or args.no_wait:
+                        other = "--compute-configuration" if args.config_name else "--no-wait"
+                        raise ValidationError(f"--count does not go with {other}. It chooses the names and waits.")
+                    side = BUILDS_AT_ONCE if args.at_once is None else args.at_once
+                    with minutes(say):
+                        payload, code = create_many(
+                            Environments(pctx.codex_home, backend, asb), count, say, at_once=side, limit_s=args.timeout
+                        )
+                    _emit(payload, as_json=args.as_json)
+                    return code
+                if getattr(args, "at_once", None) is not None:
+                    raise ValidationError("--at-once needs --count.")
                 if args.configuration_action == "update" and not args.as_json:
                     say(OTHERS_RUN)
                 with requested(args), minutes(say):
