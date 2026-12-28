@@ -846,18 +846,18 @@ def judge(machine, name, note, worker, seen, own):
         return None, None if own else f"No worker {name} is on {machine}. See machine status."
     if note and (state == "never" and own or worker is None or own and note["id"] != worker["id"]):
         # The list can be older than the note: a start that was confirmed a moment ago.
-        if state == "sure" and time.time() - note.get("at", 0) < SETTLE_S:
+        if state == "sure" and 0 <= time.time() - note.get("at", 0) < SETTLE_S:
             return "again", None
         return dict(gone(machine, name, note, seen["disk"], seen["closed"]), **mark), None
     if own and note["turn"] not in turns:
-        if len(turns) < agent.LISTED_TURNS and time.time() - note.get("at", 0) < SETTLE_S:
+        if len(turns) < agent.LISTED_TURNS and 0 <= time.time() - note.get("at", 0) < SETTLE_S:
             return "again", None
         if len(turns) < agent.LISTED_TURNS:
             return dict(gone(machine, name, dict(note, never=True), None), **mark), None
     if (turn := current(worker))["state"] not in agent.FINAL:
         return (worker["id"], turn["id"]), None
     row = row_of(machine, worker, seen)
-    if row["code"] == "client_failed" and seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
+    if row["code"] == "client_failed" and 0 <= seen["clock"] - (turn.get("ended_at") or 0) < SETTLE_S:
         return "again", None  # The typed refusal can still be on its way.
     return dict(row, **mark), None
 

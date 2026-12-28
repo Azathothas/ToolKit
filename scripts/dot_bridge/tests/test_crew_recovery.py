@@ -70,3 +70,18 @@ def test_lead_uses_the_group_route_for_a_member(tmp_path, monkeypatch):
     (argv,) = sent
     assert any("group_door.py" in word and "dial" in word for word in argv)
     assert "StrictHostKeyChecking=yes" in argv and "IdentitiesOnly=yes" in argv
+
+
+@pytest.mark.parametrize("case", ["missing_worker", "missing_turn", "client_failed"])
+def test_wait_handles_backwards_clocks(monkeypatch, case):
+    monkeypatch.setattr(lead.time, "time", lambda: 100)
+    note = dict(id="w", turn="old", disk="disk", at=3700)
+    seen = dict(clock=100, disk="disk", closed=[])
+    turn = dict(id="old" if case == "client_failed" else "other", state="finished", exit_code=1, ended_at=3700)
+    worker = None if case == "missing_worker" else dict(id="w", name="part", turns=[turn])
+    row, error = lead.judge("m2", "part", note, worker, seen, True)
+    assert error is None and isinstance(row, dict)
+    assert (
+        row["code"]
+        == {"missing_worker": "files_gone", "missing_turn": "never_started", "client_failed": "client_failed"}[case]
+    )
