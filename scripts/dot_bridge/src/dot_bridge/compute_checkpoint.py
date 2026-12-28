@@ -7,6 +7,7 @@ import math
 import os
 import re
 import secrets
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -16,7 +17,7 @@ from contextvars import ContextVar
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
 from .distribution import resource
-from .errors import BridgeError
+from .errors import BridgeError, CommandTooLong
 from .fileio import restrict_to_owner
 from .result_files import _check_conflicts, check_relative, pinned_parent
 
@@ -125,6 +126,23 @@ _export_route = ContextVar("guest_export_route", default=None)
 HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 
 
+WINDOWS_COMMAND = 32_767  # Characters of one command, with the program name and the options of ssh.
+
+
+def packed_command(argv, windows):
+    """A long program for the machine, packed so that Windows can still start ssh with it."""
+    if argv[:3] == ["python3", "-IB", "-c"] and len(argv[3]) > 24000:
+        packed = base64.b85encode(zlib.compress(argv[3].encode(), 9)).decode()
+        argv = [*argv[:3], f"import base64,zlib;exec(zlib.decompress(base64.b85decode('{packed}')))", *argv[4:]]
+    length = len(subprocess.list2cmdline(argv)) + 2000
+    if windows and length > WINDOWS_COMMAND:
+        raise CommandTooLong(
+            f"The program for the machine makes a command of about {length:,} characters, and Windows starts at most "
+            f"{WINDOWS_COMMAND:,}. Nothing was sent. Run this command in WSL, or on Linux or macOS."
+        )
+    return argv
+
+
 def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
     member = row["compute"]
     guest = "guest_options" in member
@@ -157,12 +175,7 @@ def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
                     manager._store(worker, row)
                 try:
                     with ticket(token):
-                        command = argv
-                        if argv[:3] == ["python3", "-IB", "-c"] and len(argv[3]) > 24000:
-                            # Keep the collector inside the Windows CreateProcess command-line limit.
-                            packed = base64.b64encode(zlib.compress(argv[3].encode())).decode()
-                            loader = f"import base64,zlib;exec(zlib.decompress(base64.b64decode('{packed}')))"
-                            command = [*argv[:3], loader, *argv[4:]]
+                        command = packed_command(argv, os.name == "nt")
                         result = ssh(
                             manager,
                             worker,

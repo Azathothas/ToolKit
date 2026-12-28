@@ -69,7 +69,9 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
 
         if fault and len(argv) > 3 and argv[3] == SEND:
             inject = (
-                "sys.stdout.buffer.flush();__import__('time').sleep(2)" if fault == "stall" else "data=bytes(len(data))"
+                "sys.stdout.buffer.flush();__import__('time').sleep(60)"
+                if fault == "stall"
+                else "data=bytes(len(data))"
             )
             source = SEND.replace("for name,size in requests:", "big=0\nfor name,size in requests:").replace(
                 "        sys.stdout.buffer.write(data)",
@@ -81,7 +83,7 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
         program = argv[3] if len(argv) > 3 else ""
         if program.startswith("import base64,zlib;exec"):
             assert len(shlex.join(argv)) < 24000
-            program = zlib.decompress(base64.b64decode(program.split("'")[1])).decode()
+            program = zlib.decompress(base64.b85decode(program.split("'")[1])).decode()
         if "def prepare(" in program:
             if os.getenv("SAVE_LINK_BASELINE_LIMIT"):
                 argv = [*argv[:3], program.replace("FILE_LIMIT = 16 *", "FILE_LIMIT = 128 *"), *argv[4:]]
@@ -122,7 +124,8 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
     if fault:
         from dot_bridge import compute_copy
 
-        monkeypatch.setattr(compute_copy, "IDLE_TIMEOUT", 0.6)
+        if fault == "stall":  # Only this fault is about time. The start of the program counts as well.
+            monkeypatch.setattr(compute_copy, "IDLE_TIMEOUT", 5)
         failure, code = compute_save.save(manager, HANDLE, dest)
         assert code == 1 and not (dest / "manifest.json").exists(), failure
         assert ("stopped making progress" if fault == "stall" else "changed save payload") in failure["detail"]

@@ -33,6 +33,7 @@ from .fileio import atomic_replace, restrict_to_owner
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 SECONDS = 300
+UNKNOWN_S = 10  # So long a lock can be held without a word about who has it.
 WRITERS = 8  # Each small object is flushed to the disk by itself. Side by side they cost less than half the time.
 
 
@@ -147,7 +148,11 @@ def go_on(manager, lease, directory, rows, retiring):
     lost = [row for row in rows if row["partial"]]
     files = [row for row in lost if row["path"].startswith("/")]
     credential = ("Git history: repository history contains excluded paths",)
-    if all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
+    if all(row["reason"].startswith("changed ") for row in lost):
+        words = ["down", lease, "--save"] if retiring else ["save", lease]
+        argv = [*prefix(manager), *words, *([str(directory)] if directory else [])]
+        step = f"stop what writes there and run {shown(argv)} again"
+    elif all(row["reason"].startswith("credential") or row["reason"] in credential for row in lost):
         words = ["down", lease, "--save"] if retiring else ["save", lease]
         argv = [*prefix(manager), *words, *([str(directory)] if directory else []), "--include-credentials"]
         step = f"to save this too, run {shown(argv)}"
@@ -347,18 +352,44 @@ def save_operation(manager, worker):
     from .compute_lifecycle import CHECK_WORK
     from .compute_record import LeaseBusy
 
-    lock = operation(manager, worker, action="saving work")
+    lock, unknown = operation(manager, worker, action="saving work"), None
     while True:
         try:
             lock.acquire()
             break
         except LeaseBusy as exc:
-            if (exc.work or {}).get("action") != CHECK_WORK:
+            # A holder without a note has just taken the lock or is about to give it back.
+            unknown = None if exc.work else unknown or time.monotonic()
+            if exc.work and exc.work.get("action") != CHECK_WORK or unknown and time.monotonic() - unknown > UNKNOWN_S:
                 raise
     try:
         yield
     finally:
         lock.release()
+
+
+def recheck(manager, row, path, keep, deadline):
+    """(digest or None, rows for what changed since it was read) by one last look at the machine."""
+    from .errors import BridgeError
+
+    reply = run_in_target(
+        manager,
+        row,
+        ["python3", "-IB", "-c", save_collect.RECHECK, path, *(["keep"] if keep else [])],
+        deadline=deadline,
+        timeout_ms=int(seconds(deadline) * 1000),
+    )
+    code, lines = reply.get("exit_code"), reply.get("stdout", "").strip().splitlines()
+    try:
+        require(code in (0, 1), "")
+        digest = lines.pop(0) if keep and code == 0 else None
+        names = json.loads(lines[0]) if lines else []
+        require(isinstance(names, list) and all(isinstance(name, str) for name in names) and (names or not code), "")
+        require(digest is None or DIGEST.fullmatch(digest), "")
+    except (BridgeError, ValueError, IndexError) as exc:
+        raise ValueError("The source files could not be rechecked. Repeat the save.") from exc
+    reason = "changed after it was read" if code else save_collect.CHANGED
+    return digest, [dict(path=name, reason=reason, partial=bool(code)) for name in names]
 
 
 def compute_route(row, route):
@@ -471,16 +502,11 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                     )
                 manifest["skipped"] += beside(*others.result(), manifest)
                 done("look and collect")
-                partial = any(item["partial"] for item in manifest["skipped"])
-                omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
                 credential_policy = (
                     "Credential-like files included. File contents and Git history may contain secrets."
                     if credentials
                     else "Credential screening uses filename patterns. File contents and Git history may contain secrets."
                 )
-                manifest["credential_policy"] = credential_policy
-                manifest["omissions"] = omissions
-                data = json.dumps(manifest, sort_keys=True).encode()
                 from .save_stream import reader
 
                 route = _export_route.get()
@@ -501,33 +527,19 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 done("transfer")
                 check_machine(manager, worker, row)
                 done("second lease check")
+                deadline = time.monotonic() + SECONDS
+                keep_check = for_retirement and not any(item["partial"] for item in manifest["skipped"])
+                say("Rechecking the source files.")
+                digest, changed = recheck(manager, row, remote + "/observed", keep_check, deadline)
+                manifest["skipped"] += changed
+                keep_check = digest is not None
+                done("recheck")
+                partial = any(item["partial"] for item in manifest["skipped"])
+                omissions = dict(Counter(item["reason"] for item in manifest["skipped"]))
+                manifest.update(credential_policy=credential_policy, omissions=omissions)
+                data = json.dumps(manifest, sort_keys=True).encode()
                 data, snapshot = prepare_restore(dest, manifest, data, atomic)
                 done("recipe")
-                deadline = time.monotonic() + SECONDS
-                keep_check = for_retirement and not partial
-                say("Rechecking the source files.")
-                unchanged = run_in_target(
-                    manager,
-                    row,
-                    [
-                        "python3",
-                        "-IB",
-                        "-c",
-                        save_collect.RECHECK,
-                        remote + "/observed",
-                        *(["keep"] if keep_check else []),
-                    ],
-                    deadline=deadline,
-                    timeout_ms=int(seconds(deadline) * 1000),
-                )
-                require(
-                    unchanged.get("exit_code") == 0,
-                    "Source changed after collection or could not be rechecked. Repeat the save. "
-                    + unchanged.get("stdout", "").strip(),
-                )
-                if keep_check:
-                    digest = unchanged.get("stdout", "").strip()
-                    require(DIGEST.fullmatch(digest), "Cannot retain the final source check.")
                 say("Publishing the verified save manifest.")
                 sync_directory(objects)
                 sync_directory(dest)
@@ -536,7 +548,7 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 sync_directory(dest)
                 if keep_check:
                     retirement["saved_source"] = {"token": token, "sha256": digest}
-                done("recheck and publish")
+                done("publish")
             finally:
                 with suppress(Exception):
                     run_in_target(

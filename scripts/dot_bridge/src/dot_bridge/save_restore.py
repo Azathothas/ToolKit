@@ -154,6 +154,9 @@ def commands(manifest):
         else:
             yield "safe_path " + quote(file["path"])
     yield 'tar -xkpf "$recipe/files.tar"'
+    if manifest.get("links"):
+        # Without this, ln of Git for Windows copies what a link names on this computer into the restored folder.
+        yield 'if [ "${OS:-}" = Windows_NT ]; then MSYS=winsymlinks:nativestrict; export MSYS; fi'
     for link in manifest.get("links", []):
         # Last, so that nothing is ever written through one. A system without links still gets everything else.
         path = quote(link["path"])

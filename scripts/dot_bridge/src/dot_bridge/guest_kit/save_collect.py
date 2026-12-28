@@ -29,6 +29,12 @@ BROUGHT = (
     *(".local/opt", ".local/bin", ".local/share", ".cargo", ".rustup", ".npm", ".agents", ".pki", ".codex"),
     *(".config", ".docker", ".gitconfig", ".bashrc", ".profile", ".bash_logout"),
 )
+# What Git makes in a repository without a work folder. Everything beside these is the user's.
+GIT_OWN = re.compile(
+    r"([A-Z]+_)*HEAD|objects|refs|config(\.worktree|\.lock)?|description|hooks|info|logs|index(\.lock)?|packed-refs|branches"
+    r"|worktrees|modules|shallow|COMMIT_EDITMSG|gc\.(log|pid)|lfs|reftable|commondir|gitdir"
+)
+CHANGED = "changed while it was read"
 SAVE, NAME, IGNORE = "save", "name", "ignore"
 BROUGHT_BY = "came with the machine"
 # Package caches. The other folders that a tool makes again from saved files: remade().
@@ -176,7 +182,9 @@ def search_source():
     names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
     parts = ["from pathlib import Path"]
     for node in ast.parse(text).body:
-        if getattr(node, "name", None) in names or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names):
+        if getattr(node, "name", None) in names or (
+            isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names
+        ):
             parts.append(ast.get_source_segment(text, node))
     return "\n".join(parts) + "\n"
 
@@ -204,8 +212,23 @@ def given_key(path):
         return True
     if path.name != "authorized_keys":
         return False
-    given = subprocess.run(ROOT_KEYS, stdin=subprocess.DEVNULL, capture_output=True).stdout.splitlines()
-    return all(line in given for line in path.read_bytes().splitlines() if line.strip())
+    try:
+        given = subprocess.run(ROOT_KEYS, stdin=subprocess.DEVNULL, capture_output=True).stdout.splitlines()
+        return all(line in given for line in path.read_bytes().splitlines() if line.strip())
+    except OSError:
+        return False  # Without sudo nobody can tell, so the file is named.
+
+
+def job_files():
+    """What the running jobs of this lease have open: they write on, and that is no reason to keep the machine."""
+    found = set()
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"DOT_BRIDGE_JOB=" in (process / "environ").read_bytes():
+                found.update(os.readlink(item) for item in (process / "fd").iterdir())
+        except OSError:
+            continue
+    return sorted(name for name in found if name.startswith("/"))
 
 
 def beside_roots(scan):
@@ -235,7 +258,7 @@ def stopped(home):
 
 def newer(scan, places, since, *tests):
     """The command that finds files of these places which changed after a moment."""
-    pruned = [part for top in scan["roots"] for part in ("-path", str(top), "-prune", "-o")]
+    pruned = [part for top in (*scan["roots"], *scan["extra"]) for part in ("-path", str(top), "-prune", "-o")]
     when = f"@{since // 10**9}.{since % 10**9:09d}"
     return [*scan["sudo"], "find", *map(str, places), *pruned, "!", "-type", "d", "-newerct", when, *tests]
 
@@ -277,7 +300,7 @@ def inside(path, places):
 
 def secret_path(scan, path):
     """If a part of a path has the name of a credential, below the folder that the save begins with."""
-    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"]))
+    root = inside(path, (scan["home"] / JOBS, *scan["roots"], *scan["temporary"], *scan["extra"]))
     parts = path.relative_to(root).parts if root else path.parts
     if root == scan["home"] / JOBS:
         parts = parts[1:]  # The name of a job says nothing about its files.
@@ -300,7 +323,7 @@ def runtime(scan, path):
         return desktop, "platform state"
     if (temp := inside(path, scan["temporary"])) and path != temp:
         if TEMPORARY.fullmatch(path.relative_to(temp).parts[0]):
-            return temp, LEFT
+            return temp / path.relative_to(temp).parts[0], LEFT
     return None
 
 
@@ -322,7 +345,9 @@ def verdict(scan, path, info, repo=False):
         return NAME, "special file", path
     if info and not repo:
         temp = inside(path, scan["temporary"])
-        if info.st_ctime_ns <= scan["start"] and (top := temp or below(path, home, BROUGHT)):
+        if info.st_ctime_ns <= scan["start"] and (
+            top := temp or below(path, home, BROUGHT) or inside(path, scan["extra"])
+        ):
             return IGNORE, BROUGHT_BY, top
         if top := below(path, home, CARGO_LOCKS):
             return IGNORE, AGAIN, top
@@ -340,6 +365,7 @@ def survey(scan, until):
     home, observed, entries, skip = scan["home"], scan["observations"], scan["directory_entries"], scan["skip"]
     start = scan["start"] = machine_start(scan)
     places, temporary = beside_roots(scan)
+    extra, told, owned = scan["extra"], scan["told"], scan["owned"] = [], [], set()
     scan["temporary"] = temporary
     counts, loose, empty, left = {}, [], [], set()
 
@@ -370,6 +396,31 @@ def survey(scan, until):
                     pass
         return files, size
 
+    def follow(path):
+        """What a link leads to outside of the saved folders is walked once, like a folder of its own."""
+        target = Path(os.path.realpath(path))
+        if inside(target, (*scan["roots"], *temporary, *extra)) or target.parts[1:2] in (("proc",), ("sys",), ("dev",)):
+            return
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            skip(path, "link to something that is " + (exc.strerror or "unreadable"), True)
+            return
+        if any(target in root.parents for root in (*scan["roots"], *temporary)):
+            skip(path, "link to a folder that holds the saved ones", True)
+        elif stat.S_ISDIR(info.st_mode):
+            extra.append(target)
+            stack.append((target, info.st_dev, "save"))
+        elif info.st_ctime_ns > start:
+            extra.append(target)
+            action, reason, top = verdict(scan, target, info)
+            if action == SAVE:
+                loose.append(target)
+            else:
+                note(top, reason, action == NAME, info)
+
     stack = [(root, root.stat().st_dev, "save") for root in [*scan["roots"], *temporary] if root.is_dir()][::-1]
     limit = min(until, scan["until"])
     while stack:
@@ -394,11 +445,16 @@ def survey(scan, until):
         bare = {"HEAD", "objects", "refs"} <= set(names)
         if bare or ".git" in names:
             scan["check"](folder, bare)
-            if bare:
-                continue
+        if bare:  # Worktrees, notes and data can lie beside what Git makes here.
+            for name in filter(GIT_OWN.fullmatch, names):
+                owned.add(folder / name)
+                if mode != "search":
+                    note(folder / name, "Git metadata", False)
+            names = [name for name in names if not GIT_OWN.fullmatch(name)]
+        elif ".git" in names:
             mode = "git" if mode == "save" else mode
-        if not names and mode != "search" and folder not in scan["roots"] and not temp:
-            if info.st_ctime_ns > start or not below(folder, home, BROUGHT):
+        if not names and not bare and mode != "search" and folder not in (*scan["roots"], *temporary):
+            if info.st_ctime_ns > start or not (temp or below(folder, home, BROUGHT) or inside(folder, extra)):
                 empty.append(folder)
         for name in names:
             path = folder / name
@@ -415,7 +471,11 @@ def survey(scan, until):
                     skip(path, exc.strerror or "unreadable", True)
                 continue
             if not stat.S_ISDIR(info.st_mode):
-                if mode == "save":
+                action = IGNORE
+                if mode == "git":
+                    told.append(path)
+                    action = SAVE
+                elif mode == "save":
                     action, reason, top = verdict(scan, path, info)
                     if action == SAVE:
                         loose.append(path)
@@ -423,6 +483,8 @@ def survey(scan, until):
                         note(top, reason, action == NAME, info)
                         if reason == BROUGHT_BY and not temp or below(path, home, (".ssh",)):
                             observed[str(path)] = signature(info)
+                if stat.S_ISLNK(info.st_mode) and (action == SAVE or info.st_ctime_ns > start):
+                    follow(path)
                 continue
             if info.st_dev != device:
                 skip(path, "another file system", True)
@@ -469,8 +531,8 @@ def survey(scan, until):
     for found in scan["repos"]:
         path = Path(found["path"])
         temp = inside(path, temporary)
-        if (temp or below(path, home, BROUGHT)) and not new(path):
-            note(temp or below(path, home, BROUGHT), BROUGHT_BY, False)
+        if (top := temp or below(path, home, BROUGHT) or inside(path, extra)) and not new(path):
+            note(top, BROUGHT_BY, False)
             continue
         if temp or inside(path, left):
             try:
@@ -503,6 +565,7 @@ def survey(scan, until):
         del scan["looks"][1]
     if not places:
         del scan["looks"][0]
+    scan["calm"] = [rf".*\.log(\.\d+)?|{re.escape(str(home / JOBS))}/.*", job_files()]
 
 
 class Collection:
@@ -514,7 +577,7 @@ class Collection:
         self.known = {}
         self.sizes = set()
         self.untracked, self.ignored, self.looked = [], [], set()
-        self.hardlinks = {}
+        self.hardlinks, self.tracked = {}, set()
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -548,6 +611,15 @@ class Collection:
         self.known[whole] = dict(bytes=size, sha256=whole, blocks=blocks)
         return dict(self.known[whole])
 
+    def calm(self, path):
+        """A log, or a file of a running job: it is saved as it was, and what is added later is no lost work."""
+        pattern, names = self.scan["calm"]
+        return bool(re.fullmatch(pattern, str(path))) or str(path) in names
+
+    def owned(self, path):
+        """If Git keeps this for a repository without a work folder, which is collected by itself."""
+        return not self.scan["owned"].isdisjoint((path, *path.parents))
+
     def omit(self, path, reason, partial=True, size=None):
         row = dict(path=str(path), reason=reason, partial=partial)
         self.scan["skipped"].append({**row, **({} if size is None else {"files": 1, "bytes": size})})
@@ -578,13 +650,9 @@ class Collection:
         if os.path.isabs(target) or not any(
             path.is_relative_to(root) and resolved.is_relative_to(root) for root in self.scan["roots"]
         ):
-            # A link stays a link. What it leads to is saved or named where it lies, unless no other rule looks there.
+            # A link stays a link. The walk has followed it to what lies there.
             self.scan["observations"][str(path)] = signature(before)
             self.manifest["links"].append(dict(path=self.location(path), target=target))
-            looked = inside(resolved, (*self.scan["roots"], *map(Path, PLACES)))
-            system = resolved.parts[1:2] and resolved.parts[1] in set(SYSTEM.split()) - {"home", "tmp"}
-            if not looked and not system and resolved.exists() and resolved.lstat().st_ctime_ns > self.scan["start"]:
-                self.omit(path, "link to something outside the saved folders")
             return
         if signature(before) != signature(path.lstat()):
             raise ValueError("changed during read")
@@ -625,12 +693,12 @@ class Collection:
                 with os.fdopen(
                     os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb"
                 ) as source:
-                    if signature(before) != signature(os.fstat(source.fileno())):
-                        raise ValueError("changed during read")
-                    value = source.read(before.st_size + 1)
-                    if len(value) != before.st_size or signature(before) != signature(path.lstat()):
-                        raise ValueError("changed during read")
+                    same = signature(before) == signature(os.fstat(source.fileno()))
+                    value = source.read(size)
+                    same = same and len(value) == size and signature(before) == signature(path.lstat())
             self.scan["observations"][str(path)] = signature(before)
+            if not same:
+                self.omit(path, CHANGED, not self.calm(path), len(value))
             if before.st_blocks * 512 < before.st_size:
                 self.omit(path, "sparse file restored densely", False)
             row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
@@ -854,7 +922,7 @@ class Collection:
         while stack:
             item = stack.pop()
             self.remaining()
-            if item in self.looked:
+            if item in self.looked or self.owned(item):
                 continue  # Git names an untracked folder with only ignored files, and then each of them again.
             self.looked.add(item)
             try:
@@ -879,8 +947,10 @@ class Collection:
             return self.git(repo, *args, env=env, **kw)
 
         for name in git("ls-files", "-oz", "--exclude-standard").split(b"\0"):
-            if name and not name.endswith(b"/") and not self.inside_remade((repo / os.fsdecode(name)).parent, repo):
-                self.untracked.append(repo / os.fsdecode(name))
+            path = repo / os.fsdecode(name)
+            if name and not name.endswith(b"/") and not self.inside_remade(path.parent, repo) and not self.owned(path):
+                self.untracked.append(path)
+        self.tracked.update(str(repo / os.fsdecode(name)) for name in git("ls-files", "-z").split(b"\0") if name)
         for name in git("ls-files", "-oiz", "--directory", "--exclude-standard").split(b"\0"):
             if name:
                 self.ignore(repo / os.fsdecode(name), repo)
@@ -1056,6 +1126,14 @@ class Collection:
                 for _, _, row in group[1:]:
                     row["hardlink"] = first["path"]
         self.manifest["files"] = [row for row in self.manifest["files"] if row["path"] not in withheld]
+        # The walk has seen every file. One that Git did not list and nothing else covers must not go without a word.
+        saved = {row["path"] for row in (*self.manifest["files"], *self.manifest["links"])}
+        covered = {row["path"] for row in self.manifest["skipped"]}
+        for path in self.scan["told"]:
+            if str(path) in self.tracked or self.location(path) in saved:
+                continue
+            if covered.isdisjoint(map(str, (path, *path.parents))) and os.path.lexists(path):
+                self.omit(path, "not listed by Git", True, path.lstat().st_size)
         named = {}  # The walk and Git both meet an untracked file of a repository.
         for row in self.manifest["skipped"]:
             named.setdefault((row["path"], row["reason"], row["partial"]), {}).update(row)
@@ -1072,9 +1150,11 @@ digest = hashlib.sha256(raw).hexdigest()
 action = sys.argv[2] if len(sys.argv) == 3 else None
 if action not in (None, "keep", digest):
     sys.exit(2)
-observed, directories, *looks = json.loads(raw)
+observed, directories, *more = json.loads(raw)
+looks = more[0] if more else []
+calm = more[1] if len(more) > 1 else ["(?!)", []]
 changed = set()
-for argv, known in looks[0] if looks else ():
+for argv, known in looks:
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     found = map(os.fsdecode, filter(None, done.stdout.split(b"\\0")))
     changed.update(name for name in found if not re.fullmatch(known, name))
@@ -1085,12 +1165,16 @@ for name, old in observed.items():
             continue
         if name in directories and os.path.isdir(name) and not os.path.islink(name):
             changed.update(os.path.join(name, child) for child in set(directories[name]) ^ set(os.listdir(name)))
+            if old[:3] == [st.st_dev, st.st_ino, st.st_mode]:
+                continue  # Its entries say it all.
     except FileNotFoundError:
         if old is None:
             continue
     except OSError:
         pass
     changed.add(name)
+quiet = sorted(name for name in changed if re.fullmatch(calm[0], name) or name in calm[1])
+changed.difference_update(quiet)
 if changed:
     data = json.dumps(sorted(changed)).encode("ascii")
     if action == digest and len(data) > 16384:
@@ -1106,6 +1190,8 @@ if action == "keep":
     os.rename(path, os.path.join(directory, "observed"))
 if action is not None:
     print(digest)
+if quiet and action != digest:
+    print(json.dumps(quiet))
 """
 
 
@@ -1151,7 +1237,9 @@ def prepare(directory, scanner, credentials):
     survey(scope, until)
     looked = time.monotonic()
     manifest = Collection(directory, scope, until).collect()
-    (directory / "observed").write_text(json.dumps([scope["observations"], scope["directory_entries"], scope["looks"]]))
+    (directory / "observed").write_text(
+        json.dumps([scope["observations"], scope["directory_entries"], scope["looks"], scope["calm"]])
+    )
     for i, group in enumerate(small_groups(manifest)):
         with (directory / ("pack-" + str(i))).open("wb") as pack:
             for digest, _, _ in group:

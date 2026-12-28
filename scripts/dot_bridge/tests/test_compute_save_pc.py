@@ -403,3 +403,60 @@ def test_save_waits_through_a_timer_lock_timeout(pc, monkeypatch, capsys):
             assert "Waiting for the save directory and lease" in capsys.readouterr().err
         report, code = future.result(timeout=15)
     assert code == 0, report
+
+
+def test_a_holder_without_a_note_is_waited_for(pc, monkeypatch):
+    """The note is written after the lock is taken and goes before it is given back. In between nobody can tell."""
+    from dot_bridge.compute_record import LeaseBusy
+
+    answers = [LeaseBusy("lock"), LeaseBusy("lock")]
+    made = compute_save.operation
+
+    def operation(*args, **kwargs):
+        lock = made(*args, **kwargs)
+        acquire = lock.acquire
+        lock.acquire = lambda: _raise(answers.pop()) if answers else acquire()
+        return lock
+
+    monkeypatch.setattr(compute_save, "operation", operation)
+    report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
+    assert code == 0 and not answers, report
+
+
+def test_a_lock_that_never_says_who_has_it_ends_the_wait(pc, monkeypatch):
+    from dot_bridge.compute_record import LeaseBusy
+
+    monkeypatch.setattr(compute_save, "UNKNOWN_S", 0.05)
+    monkeypatch.setattr(
+        compute_save, "operation", lambda *a, **kw: SimpleNamespace(acquire=lambda: _raise(LeaseBusy("lock")))
+    )
+    report, code = compute_save.save(pc.manager, HANDLE, pc.dest)
+    assert code == 1 and "busy" in report["detail"]
+
+
+def _raise(error):
+    raise error
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_command_that_windows_cannot_start_is_refused_in_words(windows):
+    import random
+
+    from dot_bridge.errors import CommandTooLong
+
+    usual = ["python3", "-IB", "-c", "x = 1\n" * 10_000, "a"]
+    assert len(compute_checkpoint.packed_command(usual, windows)[3]) < 1000
+    large = ["python3", "-IB", "-c", random.Random(1).randbytes(30_000).hex(), "a"]
+    if windows:
+        with pytest.raises(
+            CommandTooLong, match=r"Windows starts at most 32,767\. Nothing was sent\. Run this command in WSL"
+        ):
+            compute_checkpoint.packed_command(large, windows)
+    else:
+        assert compute_checkpoint.packed_command(large, windows)
+
+
+def test_the_program_of_the_save_has_room(pc):
+    program = compute_save.program_of(compute_save.save_collect) + repr(compute_save.LOOK)
+    packed = compute_checkpoint.packed_command(["python3", "-IB", "-c", program], True)
+    assert len(packed[3]) < 24_000

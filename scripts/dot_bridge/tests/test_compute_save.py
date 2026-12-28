@@ -178,8 +178,8 @@ moving = Path("""
     code, report = machine.save()
     assert code == 2, report
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
-    assert any(s["path"] == str(moving) and s["reason"] == "changed during read" for s in manifest["skipped"])
-    assert any(s["path"].endswith("/outside") and "link" in s["reason"] for s in manifest["skipped"])
+    (torn,) = [s for s in manifest["skipped"] if s["path"] == str(moving)]
+    assert torn["reason"] == "changed while it was read" and torn["partial"]
     restored = tmp_path / "restored"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
@@ -208,7 +208,8 @@ moving = Path("""
     assert (restored / "home" / r"notes:one\two").read_bytes() == b""
     assert os.readlink(restored / "shm/alias") == "note"
     assert (restored / "shm/note").read_bytes() == b"loose\n"
-    assert not (restored / "workspace/being edited").exists()
+    assert (restored / "workspace/being edited").exists()  # As it was at that moment, and named.
+    assert (restored / f"external{src}/a").read_text() == (src / "a").read_text()  # A link led there.
     assert os.readlink(restored / "workspace/outside") == str(src / "a")  # A link stays a link.
     assert subprocess.run([machine.dest / "restore.sh", restored]).returncode != 0
 
@@ -484,7 +485,7 @@ def test_a_changed_tool_after_the_save_stops_the_end(machine):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(compute_save, "run_in_target", change)
         code, receipt = machine.save()
-    assert code == 1 and "3.go" in receipt["detail"] and "node.key" not in receipt["detail"], receipt
+    assert code == 2 and "3.go" in receipt["detail"] and "node.key" not in json.dumps(receipt), receipt
 
 
 def test_a_size_limit_drops_tools_before_work(machine):
@@ -762,7 +763,9 @@ def test_new_files_for_a_while_are_saved_too(machine, tmp_path):
     where = "external" + str(tmp)
     assert saved_paths(machine) == {f"{where}/run/results.csv", f"{where}/package.json", "shm/notes"}
     rows = {(row["path"], row["reason"]): row for row in receipt["excluded"]}
-    assert rows[str(tmp), "files of the platform and locks"]["files"] == 4
+    platform = "files of the platform and locks"
+    assert rows[str(tmp), platform]["files"] == 2
+    assert {(str(tmp / name), platform) for name in ("codex-daemon-1000", "hsperfdata_root")} <= rows.keys()
     assert rows[str(tmp), "came with the machine"]["files"] == 1 and (str(clone), "can be made again") in rows
     restored = tmp_path / "after"
     restored.mkdir()
@@ -949,6 +952,159 @@ def test_no_place_is_left_out_without_a_word(machine):
                 inside = f"{label}/{path.relative_to(top)}"
                 break
         assert inside in saved or any(str(part) in named for part in (path, *path.parents)), path
+
+
+def test_every_path_that_find_sees_is_saved_named_or_ignored(machine, tmp_path):
+    """The walk comes first, and Git only adds what it knows. Nothing that lies there may be missing from all lists."""
+    work, home = machine.work, machine.home
+    source = repository(tmp_path / "source")
+    app = work / "app"
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(app)], check=True)
+    git(app, "worktree", "add", "-q", "-b", "fix", str(app / "fix"))
+    (app / "fix/a").write_text("changed")
+    plain = repository(work / "plain")
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(plain / "store")], check=True)
+    git(plain, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub")
+    for name in (
+        "app/notes.md",
+        "app/data/run.csv",
+        "app/.env",
+        "plain/store/notes.md",
+        "plain/sub/new",
+        "plain/x.log",
+    ):
+        (work / name).parent.mkdir(exist_ok=True)
+        (work / name).write_text("work")
+    (plain / ".gitignore").write_text("*.log\n")
+    make_again(work / "py", ".venv/lib/x.py")
+    (home / ".codex/tmp").mkdir(parents=True)
+    (home / ".codex/tmp/x").write_text("x")
+    (work / "way").symlink_to("app/data")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    known = {row["path"] for row in (*manifest["files"], *manifest["links"])}
+    named = {row["path"] for row in manifest["skipped"]}
+    for repo in manifest["repositories"]:
+        if not repo["bare"]:
+            folder = work / repo["path"].removeprefix("workspace/")
+            known |= {
+                f"{repo['path']}/{name}" for name in git_bytes(folder, "ls-files", "-z").decode().split("\0") if name
+            }
+    found = subprocess.check_output(["find", work, home, machine.shm, "!", "-type", "d", "-print0"]).decode()
+    paths = [Path(name) for name in found.split("\0") if name]
+    assert len(paths) > 60
+    for path in paths:
+        root, label = next(
+            (r, n) for r, n in ((work, "workspace"), (home, "home"), (machine.shm, "shm")) if r in path.parents
+        )
+        covered = f"{label}/{path.relative_to(root)}" in known or not named.isdisjoint(map(str, (path, *path.parents)))
+        assert covered, path
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    for name in ("app/notes.md", "app/data/run.csv", "plain/store/notes.md", "plain/sub/new"):
+        assert (restored / "workspace" / name).read_text() == "work"
+    assert (restored / "workspace/app/fix/a").read_text() == "changed"
+
+
+def test_what_a_link_leads_to_is_saved_once(machine, tmp_path):
+    data = tmp_path / "var/data"
+    (data / "deep").mkdir(parents=True)
+    (data / "old").write_text("of the system")
+    begin_lease(machine)
+    (data / "results.csv").write_text("work")
+    (data / "deep/more").write_text("work")
+    (data / "loop").symlink_to(data)
+    (data / "back").symlink_to(machine.work)
+    (data / "key.pem").write_text("private fixture")
+    alone = tmp_path / "alone.txt"
+    alone.write_text("work")
+    for name, target in (("one", data), ("two", data / "deep"), ("alone", alone), ("none", tmp_path / "nowhere")):
+        (machine.work / name).symlink_to(target)
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    assert [row["path"] for row in receipt["excluded"] if row["partial"]] == [str(data / "key.pem")]
+    assert saved_paths(machine) == {f"external{path}" for path in (data / "results.csv", data / "deep/more", alone)}
+
+
+def test_a_link_to_everything_or_to_a_closed_folder_is_named(machine, tmp_path):
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "x").write_text("work")
+    (machine.work / "up").symlink_to("/")
+    (machine.work / "closed").symlink_to(closed)
+    closed.chmod(0)
+    try:
+        code, receipt = machine.save()
+    finally:
+        closed.chmod(0o700)
+    lost = {row["path"] for row in receipt["excluded"] if row["partial"]}
+    assert code == 2 and str(machine.work / "up") in lost and str(closed) in lost, receipt
+
+
+@pytest.mark.parametrize("sudo", ["missing", "refuses"])
+def test_every_step_works_without_sudo(machine, tmp_path, sudo):
+    """A plain machine has none. No step may need it, and what it would have told is named."""
+    import shutil
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("git", "find", "sh", "cat"):
+        (tools / name).symlink_to(shutil.which(name))
+    if sudo == "refuses":
+        (tools / "sudo").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "sudo").chmod(0o755)
+    machine.instrument.program = f"os.environ['PATH'] = {str(tools)!r}"
+    bake(machine)
+    (machine.home / ".ssh").mkdir()
+    (machine.home / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA me\n")
+    srv = Path(machine.places[0])
+    srv.mkdir()
+    (srv / "x").write_text("work")
+    repo = repository(machine.work / "app")
+    (repo / "a").write_text("changed")
+    code, receipt = machine.save()
+    lost = {row["path"] for row in receipt["excluded"] if row["partial"]}
+    assert code == 2 and lost == {str(machine.home / ".ssh/authorized_keys"), str(srv / "x")}, receipt
+
+
+@pytest.mark.parametrize("name", ["server.log", "data.bin"])
+def test_a_file_that_a_program_writes_on(machine, live, monkeypatch, capsys, name):  # noqa: F811
+    """After the look: a log is no reason to keep the machine, anything else is. Both are saved as they were."""
+    target = machine.work / name
+    target.write_text("first")
+    read = compute_save.verify_repos
+    monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (target.open("a").write(" more"), read(*a)))
+    ended = []
+    monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda m, h, s, **o: (ended.append(o), ({}, 0))[1])
+    argv = ["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]
+    code = cli.main(argv)
+    report = json.loads(capsys.readouterr().out)
+    (row,) = [row for row in report.get("save", report)["excluded"] if row["path"] == str(target)]
+    assert row["reason"].startswith("changed") and row["partial"] is (name != "server.log")
+    assert (code, bool(ended)) == ((0, True) if name == "server.log" else (2, False))
+    assert saved_paths(machine) == {"workspace/" + name}
+
+
+def test_a_file_that_a_job_of_ours_has_open(machine):
+    target = machine.work / "progress"
+    env = dict(os.environ, DOT_BRIDGE_JOB="build")
+    with subprocess.Popen(["sh", "-c", f"exec >'{target}'; echo begun; exec sleep 60"], env=env) as job:
+        while not target.exists() or not target.read_text():
+            pass
+        machine.instrument.program = f"""
+once = Collection.collect
+def collect(self):
+    done = once(self)
+    with open({str(target)!r}, "a") as out: out.write("more")
+    return done
+Collection.collect = collect"""
+        try:
+            code, receipt = machine.save()
+        finally:
+            job.kill()
+    assert code == 0 and any(row["path"] == str(target) for row in receipt["excluded"]), receipt
 
 
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
@@ -1436,10 +1592,13 @@ def test_change_during_download_blocks_retirement(machine, live, monkeypatch, ca
 
     monkeypatch.setattr(compute_save, "read_part", grow)
     monkeypatch.setattr("dot_bridge.compute_lifecycle.down", lambda *a, **kw: pytest.fail("retired"))
-    assert cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]) == 1
-    detail = json.loads(capsys.readouterr().out)["detail"]
-    assert "changed after collection" in detail and str(note) in detail and str(machine.work / "new draft") in detail
-    assert (machine.dest / "manifest.json").read_bytes() == previous
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "down", "work", "--save", str(machine.dest)]) == 2
+    receipt = json.loads(capsys.readouterr().out)
+    lost = {row["path"] for row in receipt["excluded"] if row["reason"] == "changed after it was read"}
+    assert lost == {str(note), str(machine.work / "new draft")} and str(note) in receipt["detail"]
+    assert receipt["next_argv"][-4:] == ["down", "work", "--save", str(machine.dest)]
+    # What was read is published all the same.
+    assert (machine.dest / "manifest.json").read_bytes() != previous
 
 
 def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
@@ -1454,8 +1613,8 @@ def test_commit_created_after_inventory_is_not_certified(machine, monkeypatch):
 
     monkeypatch.setattr(compute_save, "run_in_target", commit)
     code, receipt = machine.save()
-    assert code == 1 and "changed after collection" in receipt["detail"]
-    assert not (machine.dest / "manifest.json").exists()
+    assert code == 2 and "changed after it was read" in receipt["detail"]
+    assert any("/.git/" in row["path"] for row in receipt["excluded"] if row["partial"])
 
 
 def test_settings_of_the_user_are_saved(machine):
