@@ -4139,15 +4139,15 @@ def create_http_server(
                     return False
 
             def member_window(ctx, bundle, model, effort):
-                try:
-                    rows = [base_rows(r) for r in self._catalog_rows(principal, ctx, bundle, model)]
-                    row = ModelCatalog.validate_any(rows, model, effort)
-                    return worker_window(row, standard=config.default_context_window == "default")
-                except BridgeError as exc:
-                    logging.getLogger(__name__).warning(
-                        "context window of a new worker unknown: %s", type(exc).__name__
+                rows = [base_rows(r) for r in self._catalog_rows(principal, ctx, bundle, model)]
+                row = ModelCatalog.validate_any(rows, model, effort)
+                window = row and worker_window(row, standard=config.default_context_window == "default")
+                if not window:
+                    raise BridgeError(
+                        "The catalog has no window for the replacement worker. Retry the same request when the catalog is available.",
+                        code="catalog_busy",
                     )
-                    return None
+                return window
 
             if self._route == _Route.COUNT:
                 log["route"] = "local"
@@ -4230,7 +4230,9 @@ def create_http_server(
                 window = windows.get((member.account, request.model), request.context_window)
                 request.context_window = window
                 request.new_window = partial(member_window, ctx, bundle, request.model, request.effort)
-                if attempt.failover or request.untrimmed:
+                request.full_history = attempt.failover or request.untrimmed
+                # A repeat can read a saved answer without consulting a changed catalog.
+                if request.full_history and not resume:
                     from .provider_bridge import move_budget_chars, render_transcript
 
                     # A migration may never rely on a trimmed bootstrap transcript.
@@ -4240,7 +4242,6 @@ def create_http_server(
                         max_chars=move_budget_chars(window or request.new_window()),
                         require_full=True,
                     )
-                    request.full_history = True
                 request.files = state.files.scope(principal.principal_id, member.account)
                 if resume:
                     refused.clear()

@@ -72,3 +72,40 @@ def test_archived_worker_replacement_preserves_all_results(h):
     assert client.say().work() == "finished after 4"
     assert len(h.asb.forks) == 2
     assert whole(h)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_legacy_rebuild_waits_for_the_catalog(h, monkeypatch, empty):
+    import json
+    import time
+    from test_pool_recovery import lost
+    from dot_bridge.errors import BridgeError
+
+    client = lost(h, Client(h).say())
+    h.stop()
+    home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
+    path = home / ".dot_bridge/workers/registry.json"
+    data = json.loads(path.read_text())
+    for row in data["workers"].values():
+        row["requested"].pop("context_window")
+    path.write_text(json.dumps(data))
+    h.start()
+
+    checked = []
+
+    def down(*args, **kwargs):
+        checked.append(True)
+        if empty:
+            return [], "none"
+        raise BridgeError("offline", code="catalog_busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(h.server.state.catalog, "rows", down)
+        end = time.monotonic() + 15
+        while not checked and time.monotonic() < end:
+            client.post()
+            time.sleep(0.2)
+        assert checked
+        assert len(h.asb.forks) == 1
+    assert client.work(25) == "finished after 1"
+    assert len(h.asb.forks) == 2
