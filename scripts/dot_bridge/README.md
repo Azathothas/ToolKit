@@ -2027,6 +2027,8 @@ dot_bridge machine run HOST NAME prompt.md
 | `--workdir, --dir WORKDIR` | `optional` | `Working directory on the machine.` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
+| `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
+| `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
 ### machine status
 
@@ -2066,6 +2068,7 @@ dot_bridge machine send HOST NAME next.md
 | `MACHINE` | `required` | `name` |
 | `WORKER` | `required` | `worker` |
 | `PROMPT_FILE` | `required` | `prompt file` |
+| `--handover` | `optional` | `Start a new worker in the same folder instead, with this order, the way to the old answer and the git state. It costs less when the table shows LONG. The old worker must have ended, and it stays.` |
 
 ### machine kill
 
@@ -2090,7 +2093,7 @@ dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `KIND/MACHINE/NAME ...` | `required` | `Work shown by machine status.` |
+| `[KIND/MACHINE/NAME ...]` | `optional` | `Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.` |
 | `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
 
 ### machine remove
@@ -7121,7 +7124,7 @@ how much is left. `--follow` starts at the retained tail, then prints new output
 
 Create nightly.sh on the PC first. In PowerShell, use
 `Set-Content -LiteralPath ./nightly.sh -Encoding ascii -Value 'uname -s # Linux'` for a one-line example.
-Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires.
+Run `dot_bridge machine status` for one table of workers and jobs across this profile. Copy entries from its WORK column into `dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m`. It returns the first finished entry and exits with 75 if the wait expires. Without entries, `dot_bridge machine wait` returns when any worker ends, also one that a lead started, and tells each end once. TOKENS is what each model request of a worker costs now. For a LONG one, `dot_bridge machine send HOST NAME next.md --handover` starts a new worker in the same folder with the way to the old answer and the git state.
 
 After 48 hours of platform uptime, `dot_bridge compute list` and `dot_bridge doctor` flag a possible increase in outages. One user saw three outages in about 100 machine-hours above 52 hours and one in about 2,000 below. The sample is small. A platform restart resets the clock.
 
@@ -7129,7 +7132,7 @@ Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./s
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 
-Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. Placement compares running jobs and workers first, then load per CPU and memory use. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
+Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge machine run WORKER prompt.md` to choose within this profile. A machine takes one heavy worker or job, or three light workers, for each 4 processors. Add `--light` for a worker that only reads or writes text. Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
 
 For several commands, first copy your local script with `dot_bridge compute copy ./nightly.sh dev:/workspace/nightly.sh`, then start it: `dot_bridge compute job start dev --name nightly -- sh /workspace/nightly.sh`.
 The job starts in `/workspace` if it exists, otherwise in the login user's home on the lease.
@@ -8615,7 +8618,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/start-{hash}.lock` | `Workers and cloud` | `compute_configurations` | `Reserve a configuration by name from publication through the first start` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
-| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts.` |
+| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |

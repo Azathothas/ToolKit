@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b94801ee920de221d44a31936b565044152260c53e73bbb9b8065ae06d1bca7d -->
+<!-- bridge-sha256: PinnedSha256=434f19a2a92a4982b3771f9e78d69c76ba1da2307a32ac69fb20ce23e0a81cf9 -->
 
 # dot-bridge-operator
 
@@ -91,6 +91,9 @@ Start work with `dot_bridge machine run HOST NAME prompt.md --dir '~/project'` (
 Use `machine status HOST`, `machine answer HOST NAME`, `machine send HOST NAME next.md` and `machine kill HOST NAME`.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
 
+`machine status` gives the reason of each stop: credit limit with the time when it opens again, restarted machine,
+new disk, refusal by policy, result too large. `machine send` goes on after a limit and after a restart.
+
 Then ask for
 `worker_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
 Such a worker spends Dot credits and does not use the managed slot.
@@ -112,6 +115,17 @@ Machines are for the owner of this profile. Other people reach them only through
 `--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
 Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
 So give that access only to people who may have a shell on your machines.
+
+### A lead worker
+
+A worker on one machine can start and follow workers on other machines, without this PC in between.
+Put the leases into one group with `dot_bridge compute group NAME --join TEAM`, and register each one with
+`dot_bridge machine add NAME --lease NAME`. Then run `dot_bridge machine run NAME boss order.md --lead`.
+Inside its turn the lead has the same machine commands (run, status, wait, answer, send, kill and list) for the
+machines of the group. Its first order shows them. This PC shows the same workers in `machine status`.
+Say in the order of a lead: wait in a loop, and do not end the turn while a worker runs.
+Each machine keeps its own token and its own tunnel to the gateway on this PC.
+The machines of a group trust each other: a lead has a shell on every one.
 
 ## Fleet sessions
 
@@ -626,6 +640,8 @@ dot_bridge machine run HOST NAME prompt.md
 | `--workdir, --dir WORKDIR` | `optional` | `Working directory on the machine.` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
+| `--lead` | `optional` | `Let this worker start and follow workers on the other machines of its group (compute group). Its order gets the commands and the advice to wait in a loop.` |
+| `--light` | `optional` | `It only reads, writes text or makes small edits. Without MACHINE, a machine gets one heavy worker or three light ones for each 4 processors before another one is full.` |
 
 ### machine status
 
@@ -665,6 +681,7 @@ dot_bridge machine send HOST NAME next.md
 | `MACHINE` | `required` | `name` |
 | `WORKER` | `required` | `worker` |
 | `PROMPT_FILE` | `required` | `prompt file` |
+| `--handover` | `optional` | `Start a new worker in the same folder instead, with this order, the way to the old answer and the git state. It costs less when the table shows LONG. The old worker must have ended, and it stays.` |
 
 ### machine kill
 
@@ -689,7 +706,7 @@ dot_bridge machine wait worker/HOST/NAME job/LEASE/JOB --timeout 30m
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `KIND/MACHINE/NAME ...` | `required` | `Work shown by machine status.` |
+| `[KIND/MACHINE/NAME ...]` | `optional` | `Work shown by machine status. Without it: any worker, also one that a lead started. Each end is told once.` |
 | `--timeout DURATION` | `optional` | `Maximum wait, for example 30m.` |
 
 ### machine remove
@@ -3042,7 +3059,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/start-{hash}.lock` | `Workers and cloud` | `compute_configurations` | `Reserve a configuration by name from publication through the first start` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
-| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts.` |
+| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client and tunnel files. bin/install.lock protects .installing and the switch from .next to current. Workers have submission.lock and per-turn stop.json receipts. tools/ holds the commands of a lead, disk the id of this disk. A worker has worker.json (name, starter), a turn refusal.json (typed refusal of the gateway), and a lead crew.json (what it started).` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
