@@ -2083,7 +2083,9 @@ def test_bare_repository_uses_inspected_history(machine, tmp_path):
     git(bare, "config", "test.private", "private config fixture")
     code, receipt = machine.save()
     manifest = json.loads((machine.dest / "manifest.json").read_bytes())
-    assert not manifest["files"] and manifest["repositories"][0]["bare"], receipt
+    # Only the copy of the settings, without the secret.
+    assert {row["path"] for row in manifest["files"]} == {"patches/workspace/archive/.saved/git-config"}, receipt
+    assert code == 2 and manifest["repositories"][0]["bare"], receipt
     restored = tmp_path / "after"
     restored.mkdir()
     subprocess.run([machine.dest / "restore.sh", restored], check=True)
