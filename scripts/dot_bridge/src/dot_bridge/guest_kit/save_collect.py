@@ -283,7 +283,9 @@ def stopped(home):
 
 def newer(scan, places, since, *tests):
     """The command that finds files of these places which changed after a moment."""
-    pruned = [part for top in (*scan["roots"], *scan["extra"]) for part in ("-path", str(top), "-prune", "-o")]
+    # find takes the name as a pattern: data* would hide data-of-last-week.
+    names = [re.sub(r"([*?\[\]\\])", r"\\\1", str(top)) for top in (*scan["roots"], *scan["extra"])]
+    pruned = [part for name in names for part in ("-path", name, "-prune", "-o")]
     when = f"@{since // 10**9}.{since % 10**9:09d}"
     return [*scan["sudo"], "find", *map(str, places), *pruned, "!", "-type", "d", "-newerct", when, *tests]
 

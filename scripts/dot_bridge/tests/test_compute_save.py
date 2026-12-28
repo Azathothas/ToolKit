@@ -1203,6 +1203,20 @@ def test_a_running_job_is_said_before_it_ends_with_the_machine(machine, live, mo
     assert ("Still running, and ended with the machine: job server, train" in said) is ending
 
 
+@pytest.mark.parametrize("name", ["data*", "data?", "[data]x", "back\\\\slash"])
+def test_a_pattern_in_the_name_of_a_target_hides_nothing(machine, name):
+    begin_lease(machine)
+    srv = Path(machine.places[0])
+    for folder in (name, "data-of-last-week", "dataX", "ax", "backslash"):
+        (srv / folder).mkdir(parents=True)
+        (srv / folder / "x").write_text("work")
+    (machine.work / "way").symlink_to(srv / name)
+    code, receipt = machine.save()
+    assert code == 2 and saved_paths(machine) == {f"external{srv / name}/x"}
+    lost = {row["path"] for row in receipt["excluded"] if row["partial"]}
+    assert lost == {str(srv / folder / "x") for folder in ("data-of-last-week", "dataX", "ax", "backslash")}
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)
