@@ -1651,8 +1651,31 @@ os.listdir = lambda path=".": real(path) + passing.get(str(path), [])
     ]
 
 
+def put_object(store, folder):
+    """An object of Git in this folder, for which the text is searched."""
+    import hashlib
+
+    for n in range(100_000):
+        text = b"object %d" % n
+        if hashlib.sha1(b"blob %d\0" % len(text) + text).hexdigest().startswith(folder):
+            asked = ["git", f"--git-dir={store}", "hash-object", "-w", "--stdin"]
+            return subprocess.run(asked, input=text, capture_output=True, check=True).stdout.decode().strip()
+
+
 @pytest.mark.parametrize("kind", ["app", "bare"])
-@pytest.mark.parametrize("when", ["there", "later"])
+def test_a_new_folder_with_only_objects_is_of_git(machine, tmp_path, monkeypatch, kind):
+    """The maintenance of Git, or a command of the user, makes one between the look and the last check."""
+    store = store_for(machine, tmp_path, kind)
+    missing = next(f"{n:02x}" for n in range(256) if not (store / f"objects/{n:02x}").exists())
+    check = compute_save.verify_repos
+    monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (put_object(store, missing), check(*a)))
+    code, receipt = machine.save()
+    assert (store / "objects" / missing).is_dir()
+    assert code == 0 and not [row for row in receipt["excluded"] if row["partial"]], receipt
+
+
+@pytest.mark.parametrize("kind", ["app", "bare"])
+@pytest.mark.parametrize("when", ["there", "later", "later, beside an object"])
 def test_a_text_with_such_a_name_or_beside_it_is_the_users(machine, tmp_path, monkeypatch, kind, when):
     for name, value in (("COUNT", "1"), ("KEY_0", "maintenance.auto"), ("VALUE_0", "false")):
         monkeypatch.setenv("GIT_CONFIG_" + name, value)  # Else Git deletes the text with the name of its lock.
@@ -1664,6 +1687,9 @@ def test_a_text_with_such_a_name_or_beside_it_is_the_users(machine, tmp_path, mo
             (store / name).parent.mkdir(exist_ok=True)
             (store / name).write_text("work of the user")
 
+    # One commit in some hundred has an object in that folder by chance. It is not a new one then.
+    if when == "later, beside an object":
+        put_object(store, "ef")
     if when == "there":
         make()
         code, receipt = machine.save()
@@ -1675,7 +1701,8 @@ def test_a_text_with_such_a_name_or_beside_it_is_the_users(machine, tmp_path, mo
         monkeypatch.setattr(compute_save, "verify_repos", lambda *a: (make(), check(*a)))
         code, receipt = machine.save()
         lost = {row["path"] for row in receipt["excluded"] if row["partial"]}
-        assert code == 2 and {str(store / names[1]), str(store / names[2]), str(store / "objects/ef")} <= lost, receipt
+        last = "objects/ef" if when == "later" and str(store / "objects/ef") in lost else "objects/ef/work"
+        assert code == 2 and {str(store / name) for name in (*names[1:3], last)} <= lost, receipt
 
 
 def test_the_maintenance_of_git_during_a_save(machine, tmp_path, monkeypatch):
