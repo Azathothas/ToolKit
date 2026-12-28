@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import history
 import httpx
 import pytest
 from test_cloud_worker_env import ready_config
@@ -819,17 +820,10 @@ def test_named_verify_ignores_other_pending_config(lease, monkeypatch):
 
 @pytest.mark.parametrize("portals", [{"ssh": True}, {"ssh": True, "http_ports": {"values": [8080]}}, {"ssh": False}])
 def test_release_recipe_still_eligible_for_ordinary_env_and_pool(tmp_path, portals):
-    import io
     import subprocess
     import sys
-    import tarfile
 
-    package = Path(__file__).resolve().parents[1]
-    archive = subprocess.check_output(
-        ["git", "archive", "--format=tar", "3221a15", "src/dot_bridge", "cloud_worker"], cwd=package
-    )
-    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-        files.extractall(tmp_path, filter="data")
+    history.unpack(tmp_path, "3221a15", "src/dot_bridge", "cloud_worker")
     command = """import json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path('src').resolve()))
@@ -1283,17 +1277,11 @@ packs_itself = pytest.mark.skipif("ng" in zlib.ZLIB_RUNTIME_VERSION, reason="zli
     ],
 )
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
-    import io
     import subprocess
     import sys
-    import zipfile
 
-    # Render with both the sources and payload list actually shipped at the revision. git resolves pathspecs
-    # against its working folder, so run it in the package folder whatever folder pytest started in.
-    package = Path(__file__).resolve().parents[1]
-    archive = subprocess.check_output(["git", "archive", "--format=zip", revision, "cloud_worker", "src"], cwd=package)
-    zipfile.ZipFile(io.BytesIO(archive)).extractall(tmp_path)
-    previous = tmp_path
+    # Render with both the sources and payload list actually shipped at the revision.
+    previous = history.unpack(tmp_path, revision, "cloud_worker", "src")
     assert (previous / "cloud_worker/relay/dbrelay.sha256").is_file(), revision
     assert (previous / "src/dot_bridge/cloud_worker_env.py").is_file(), revision
     script = (

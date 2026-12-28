@@ -8,8 +8,8 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
+import history
 import pytest
 
 if sys.platform != "linux":
@@ -258,19 +258,13 @@ team.close()
 def test_the_earlier_program_reads_what_this_one_wrote_and_back(crew):
     """0.2.0 on the same profile and machine, with its own worker functions. 0.1.20 has no machine workers."""
     farm, who = crew.farm, model_of(crew)
-    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, cwd=Path(__file__).parent).strip()
     crew("m1", "run", "m2", "part", crew.order("m1", "x"), *who)
     crew("m1", "wait", "--timeout", "30s")
     crew.pc("status", "m2")
     farm.spawn("own", "m2")
     farm.one("own")
-    place = farm.folder / "v020"
-    place.mkdir()
-    pack = subprocess.run(
-        ["git", "archive", "dot-bridge-v0.2.0", "scripts/dot_bridge/src"], cwd=top, capture_output=True, check=True
-    )
-    subprocess.run(["tar", "-x", "-C", str(place)], input=pack.stdout, check=True)
-    env = dict(os.environ, PYTHONPATH=str(place / "scripts/dot_bridge/src"))
+    place = history.unpack(farm.folder / "v020", "dot-bridge-v0.2.0", "src")
+    env = dict(os.environ, PYTHONPATH=str(place / "src"))
     argv = [sys.executable, "-P", "-c", OLD, str(farm.home)]
     done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=160)
     assert "OUT" in done.stdout, done.stderr[-3000:]

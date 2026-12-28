@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
+import history
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_routes import admitted_row, args_for
@@ -505,6 +506,7 @@ def test_the_kit_and_the_snapshots_of_the_first_linux_7_4_build_are_known():
         path = f"e14a8a7c:./src/dot_bridge/guest_kit/{name}"
         return hashlib.sha256(subprocess.check_output(["git", "show", path], cwd=package)).hexdigest()
 
+    history.need("e14a8a7c")
     pins = verify.read_pins()
     assert guest.kit_digest({name: digest(name) for name in guest.FILES}) in guest.known_kits({})
     assert digest("vm/setup.sh") in verify.accepted(pins, "SETUP_SH")
