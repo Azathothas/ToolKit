@@ -258,6 +258,13 @@ def main():
     settings = VARIABLES.copy()
     proxy = "http://127.0.0.1:3128"
     apt_path = Path("/etc/apt/apt.conf.d/91compute-guest-proxy")
+    if (
+        first
+    ):  # Seen: apt-get waited 11 minutes on connections that the other end had closed. Later the file is the user's.
+        install(
+            Path("/etc/apt/apt.conf.d/92compute-guest-timeouts"),
+            b'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "4";\n',
+        )
     docker_path = Path("/etc/systemd/system/docker.service.d/compute-guest-proxy.conf")
     before = cfg.read_text() if cfg.exists() else ""
     if net == "passt":

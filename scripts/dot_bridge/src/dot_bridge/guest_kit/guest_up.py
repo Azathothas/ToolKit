@@ -32,8 +32,9 @@ DEFAULT_VIA = "out"
 
 
 STEP = {"name": None}
+# A time of day comes first: 05:12:33 has the form of a part of an IPv6 address, and it is none.
 _UNSAFE = re.compile(
-    r"[a-z][a-z0-9+.-]*://\S+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\b|\S+@\S+",
+    r"(?P<time>(?<![\w:])(?:\d{4}-\d\d-\d\dT)?[0-2]?\d:[0-5]\d:[0-5]\d(?=[.,+Z\s\])-]|$))|[a-z][a-z0-9+.-]*://\S+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\b|\S+@\S+",
     re.I,
 )
 
@@ -47,7 +48,7 @@ def scrubbed(text, limit=240):
     """One bounded line without URLs, addresses or user@host forms."""
     if isinstance(text, bytes):
         text = text.decode(errors="replace")
-    line = " ".join(_UNSAFE.sub("[redacted]", str(text or "")).split())
+    line = " ".join(_UNSAFE.sub(lambda found: found["time"] or "[redacted]", str(text or "")).split())
     return line[:limit]
 
 

@@ -68,6 +68,8 @@ systemctl disable -q ssh.socket 2>/dev/null || true
 for u in lvm2-monitor.service blk-availability.service open-iscsi.service iscsid.socket getty@tty1.service serial-getty@ttyS0.service systemd-pcrphase.service e2scrub_reap.service apport.service motd-news.timer \
   systemd-boot-update.service grub-common.service secureboot-db.service thermald.service udisks2.service dmesg.service setvtrgb.service console-setup.service keyboard-setup.service; do systemctl disable -q "$u" 2>/dev/null || true; done
 systemctl mask -q getty@tty1.service systemd-udev-settle.service setvtrgb.service
+# A connection that the other end has closed ends after 20 s, and apt tries again. Without this it waited for 11 minutes.
+printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "4";\n' > /etc/apt/apt.conf.d/92compute-guest-timeouts
 printf 'APT::Periodic::Update-Package-Lists "0";\nAPT::Periodic::Unattended-Upgrade "0";\n' > /etc/apt/apt.conf.d/20auto-upgrades      # the machine lives for hours: no upgrade behind its user's back
 # dpkg without a flush for every file, as in Docker's images (and on the runtime itself): packages install in half the time. What it
 # risks is a package half written when the machine dies during its installation.
