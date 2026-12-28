@@ -729,11 +729,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--count",
         type=int,
         metavar="N",
-        help="Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all "
+        help="Give out the best N machines (1 to 200), named NAME-1, NAME-2 and so on: lease them side by side, measure all "
         "at the same time, run --setup and the check on the fastest, and end the rest of this call.",
     )
     up.add_argument(
-        "--over", type=int, metavar="M", help="With --count: lease M machines in all (default: 1.6 times N)."
+        "--over",
+        type=int,
+        metavar="M",
+        help="Target N to 400 machines. Default: 1.6 times N, rounded up. Spares need free configurations.",
     )
     up.add_argument(
         "--cpu",

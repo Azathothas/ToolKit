@@ -2519,11 +2519,18 @@ $reply = dot_bridge compute up work --count 20 --setup ./setup.sh --keep 6h --gr
 $names = ($reply | ConvertFrom-Json).given_out
 ```
 
-1. **Lease.** It counts the free configurations first, because each one holds one lease, and starts nothing if fewer
-   than 20 are free. Then it leases 32 machines, 1.6 times as many (`--over M` sets the number), and measures all at the
-   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. Then it
-   looks at each of the others, and those with nothing on them end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
-   programs that the check asks for. Machines get the names `work-1`, `work-2` and so on, with gaps.
+1. **Lease and measure the fastest machines.**
+
+   Choose 1 to 200 machines with `--count N`. The default target rounds 1.6 times N up to a whole machine.
+   Set `--over M` to choose a target from N through 400. The example targets 32 machines.
+   With 25 free configurations, it plans 25 machines. If counting fails, it attempts the target.
+
+   Below 20 free configurations, this example stops before leasing.
+   Add `--add-configuration` to create configurations for the missing requested machines. Spares use existing free configurations.
+
+   Each machine runs two measurements. The fastest candidates run setup and checks until 20 qualify or candidates run out.
+   Use `--cpu 9V74` to select processor names containing that text. Use `--tools git,node` to check those programs.
+   Names such as `work-1` and `work-2` can have gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
    `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
