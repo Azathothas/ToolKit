@@ -1656,6 +1656,8 @@ It can return within fifteen minutes. That also holds if the limit is zero by th
 
 A new conversation over the limit gets HTTP 429. It gives the name, maximum, end and time to retry.
 Take an open end and a maximum of zero. That time is then one minute.
+In a pool, a streaming request waits for a place on an account, as long as `--limit-wait` allows.
+A member with a maximum of zero gets no request and no test turn before its `--until` time.
 In `/mcp`, each session counts as one conversation of its client.
 
 ### Two gateways or two releases on one profile
@@ -1926,6 +1928,7 @@ For users of one workspace, set `member_key` to `workspace_user` in the standalo
 ```
 
 Replace local with the exact unbound principal ID. Use a distinct signed-in home for each member.
+If some members share a workspace and others do not, set `member_key` to `user`. `--pool-profiles` chooses the key by itself.
 
 Consent shares instructions, history, tools, results and portable media. No caller routing overrides, Codex, project,
 room or fallback.
