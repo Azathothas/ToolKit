@@ -177,7 +177,8 @@ def walk(root,omit):
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
 if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
 # The platform and podman keep files of their own there, on a machine that nobody has used, too.
-if shm not in (work,home): walk(shm,lambda name: name=="codex-orbit-desktop" or name.startswith("libpod_"))
+locks=("libpod_lock","libpod_rootless_lock_%d"%getattr(os,"getuid",int)())
+if shm not in (work,home): walk(shm,lambda name: name in locks or name=="codex-orbit-desktop" and (shm/name).is_dir())
 while queue:
     if left()<=0:
         for pending,_ in queue: missed(pending,"no time left")
