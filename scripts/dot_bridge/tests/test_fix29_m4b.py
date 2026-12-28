@@ -317,12 +317,19 @@ def test_force_mcp(dispatcher, tmp_path, clock):
     limits.remember_worker(home, typed(), turn="before")
     start = tool(d, "spawn", name="blocked", prompt="check")
     assert not start["isError"], start
-    wait = tool(d, "wait", names=["blocked"], timeout=20)["structuredContent"]
-    assert "ready" in wait, wait
-    page = wait["ready"][0]
+
+    def ended(name):
+        for _ in range(15):  # One wait takes at most two seconds here.
+            wait = tool(d, "wait", names=[name], timeout=2)["structuredContent"]
+            assert "ready" in wait, wait
+            if wait["ready"]:
+                return wait["ready"][0]
+        pytest.fail(f"{name} did not end")
+
+    page = ended("blocked")
     assert page["error_code"] == limits.WORKER and not bundle.asb.added
     tool(d, "spawn", name="forced", prompt="check", force=True)
-    page = tool(d, "wait", names=["forced"], timeout=20)["structuredContent"]["ready"][0]
+    page = ended("forced")
     assert page["status"] == "completed", page
     assert len(bundle.asb.added) == 1
 

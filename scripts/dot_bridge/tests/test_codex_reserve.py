@@ -106,11 +106,12 @@ def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
 
         def script(thread, turn, text):
             answer(thread, turn, text)
-            return [tool_req(thread, turn, "r", "local__run", {})]
+            return [tool_req(thread, turn, "r", "local__exec_command", {"cmd": "x"})]
 
         reserve.h.asb.script = script
-    tools = [dict(type="function", name="run", parameters=dict(type="object"))] if runs else None
-    assert reserve.ask("first", tools=tools).status_code == 200
+    tools = [dict(type="function", name="exec_command", parameters=dict(type="object"))] if runs else None
+    first = reserve.ask("first", tools=tools)
+    assert first.status_code == 200 and (first.json()["output"][-1]["type"] == "function_call") is runs
     assert reserve.ask("second").status_code == 429
     later = time.time() + 70
     monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: later))
