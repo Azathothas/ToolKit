@@ -35,6 +35,23 @@ def configure(home, data):
     path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 
 
+def test_replacing_invalid_aliases_during_validation_warns_for_both_revisions(tmp_path, caplog, monkeypatch):
+    from dot_bridge.model_aliases import profile_aliases
+
+    configure(tmp_path, "{")
+    parse = json.loads
+
+    def parse_after_edit(source, **kwargs):
+        if source == "{":
+            configure(tmp_path, "{  ")
+        return parse(source, **kwargs)
+
+    monkeypatch.setattr(json, "loads", parse_after_edit)
+    for _ in range(3):
+        assert profile_aliases(tmp_path) == {}
+    assert sum("model-aliases.json" in rec.message for rec in caplog.records) == 2
+
+
 def test_truncated_config_preserves_clients_and_warns_once(tmp_path, caplog):
     h = Harness(tmp_path)
     try:

@@ -3,6 +3,7 @@
 
 import json
 import logging
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -33,16 +34,35 @@ def _unique(pairs):
 
 
 def load_aliases(home: Path | None) -> dict[str, ModelAlias]:
+    return _load_aliases(home, warn=False)
+
+
+def _load_aliases(home, *, warn):
     if home is None:
         return {}
     path = registered_path(home, "D/model-aliases.json")
+    revision = None
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique)
+        with path.open(encoding="utf-8-sig") as stream:
+            stat = os.fstat(stream.fileno())
+            revision = (stat.st_mtime_ns, stat.st_size)
+            data = json.load(stream, object_pairs_hook=_unique)
+        return _parse_aliases(data)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise ValidationError("Cannot read model-aliases.json. Check JSON syntax and duplicate keys.") from exc
-    return _parse_aliases(data)
+        if not warn:
+            raise ValidationError("Cannot read model-aliases.json. Check JSON syntax and duplicate keys.") from exc
+    except ValidationError:
+        if not warn:
+            raise
+    with _warning_lock:
+        if path not in _warned or _warned[path] != revision:
+            logging.getLogger(__name__).warning(
+                "Invalid model-aliases.json. Check the profile's alias names and JSON syntax. Using base models."
+            )
+            _warned[path] = revision
+    return {}
 
 
 def _parse_aliases(data):
@@ -71,23 +91,7 @@ _warning_lock = threading.Lock()
 
 def profile_aliases(home: Path | None) -> dict[str, ModelAlias]:
     """Invalid optional configuration must never make the real catalog unavailable."""
-    try:
-        return load_aliases(home)
-    except ValidationError:
-        path = registered_path(home, "D/model-aliases.json")
-        try:
-            stat = path.stat()
-            revision = (stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            revision = None
-        with _warning_lock:
-            if path in _warned and _warned[path] == revision:
-                return {}
-            _warned[path] = revision
-        logging.getLogger(__name__).warning(
-            "Invalid model-aliases.json. Check the profile's alias names and JSON syntax. Using base models."
-        )
-        return {}
+    return _load_aliases(home, warn=True)
 
 
 def resolve_model(aliases, requested, effort, window):
