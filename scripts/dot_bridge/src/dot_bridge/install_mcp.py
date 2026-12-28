@@ -11,6 +11,7 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -746,7 +747,16 @@ def config_lock(home: Path) -> FileLock:
     from .analytics import _ensure_private_dir
 
     root = home.expanduser().resolve() / ".dot_bridge"
-    _ensure_private_dir(root)
+    try:
+        _ensure_private_dir(root)
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise ValidationError(f"Setup needs space for {root}. Free space on that disk.") from exc
+        if exc.errno == errno.EROFS:
+            raise ValidationError(f"The disk for {root} is read-only. Select a writable profile home.") from exc
+        if isinstance(exc, PermissionError):
+            raise ValidationError(f"Setup cannot prepare {root}. Check write access to the profile home.") from exc
+        raise
     # setup, use and catalog fill nest the same per-thread reentrant lock.
     return FileLock(root / "setup.lock", timeout=10, is_singleton=True)
 

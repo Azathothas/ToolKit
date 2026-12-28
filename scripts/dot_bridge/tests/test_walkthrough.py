@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Offline first-run failures."""
 
+import errno
 from urllib.error import URLError
 
 import pytest
@@ -72,3 +73,17 @@ def test_offline_update_preview_stays_a_preview(monkeypatch, pin):
     expected = "dot_bridge update" + (f" --to {pin}" if pin else "")
     assert result["retry"] == expected + " --dry-run"
     assert "release" in result["error"]
+
+
+@pytest.mark.parametrize(
+    ("number", "hint"), [(errno.EACCES, "write access"), (errno.EROFS, "read-only"), (errno.ENOSPC, "space")]
+)
+def test_setup_directory_unavailable(tmp_path, monkeypatch, number, hint):
+    from dot_bridge import analytics, install_mcp
+
+    def blocked(path):
+        raise OSError(number, "unavailable")
+
+    monkeypatch.setattr(analytics, "_ensure_private_dir", blocked)
+    with pytest.raises(ValidationError, match=hint):
+        install_mcp.config_lock(tmp_path)
