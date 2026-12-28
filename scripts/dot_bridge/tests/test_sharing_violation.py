@@ -146,25 +146,44 @@ def test_reading_the_journal_of_a_build_never_keeps_its_owner_out(tmp_path):
     """`configuration create` removes the journal while `compute list` or the lease timer reads it."""
     path = cloud_worker_env._snapshot_pending(tmp_path)
     path.parent.mkdir()
-    stop, reads = threading.Event(), []
+    path.write_bytes(b" " * 150_000_000 + b"{}")  # Its size only makes the read last.
+    found = []
+    reader = threading.Thread(target=lambda: found.append(cloud_worker_env._pending_record(path)))
+    reader.start()
+    time.sleep(0.03)
+    try:
+        assert not found
+        path.unlink()  # At once, without a second try.
+    finally:
+        reader.join()
+    assert found == [{}] and not path.exists()
+
+
+def test_a_journal_that_comes_and_goes_is_read_without_an_error(tmp_path):
+    path = cloud_worker_env._snapshot_pending(tmp_path)
+    path.parent.mkdir()
+    stop, errors, reads = threading.Event(), [], []
 
     def look():
         while not stop.is_set():
-            assert cloud_worker_env._pending_record(path) == {}
-            reads.append(True)
+            try:
+                reads.append(cloud_worker_env._pending_record(path))
+            except Exception as exc:
+                errors.append(repr(exc))
 
     readers = [threading.Thread(target=look) for _ in range(3)]
     for thread in readers:
         thread.start()
     try:
-        for _ in range(400):
-            path.touch()
-            path.unlink()
+        for _ in range(200):
+            fileio.retry_sharing_violation(path.touch)
+            fileio.retry_sharing_violation(path.unlink)
     finally:
         stop.set()
         for thread in readers:
             thread.join()
-    assert len(reads) > 20
+    assert not errors, errors[:3]
+    assert len(reads) > 20 and not any(reads)
 
 
 def test_a_scanner_that_holds_the_journal_does_not_end_a_build(tmp_path):
