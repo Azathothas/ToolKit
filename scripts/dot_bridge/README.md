@@ -6719,7 +6719,7 @@ Consent shares instructions, history, tools, results and portable media. No call
 room or fallback.
 
 A model that you name can use the Codex credits of the members, up to a number of conversations over all accounts.
-Add `--allow-codex-credits --codex-model gpt-6.3-astra` to `dot_bridge serve` for the pool. The model stays closed at first.
+Add `--allow-codex-credits --codex-model MODEL` to `dot_bridge serve` for the pool. The model stays closed at first.
 Open it with `dot_bridge gateway share set --codex --max 3`. Close it with `--max 0`. Both work at once, without a restart.
 
 Every other model uses Dot credits. No request changes from one kind of credits to the other.
