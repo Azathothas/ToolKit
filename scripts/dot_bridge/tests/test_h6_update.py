@@ -345,3 +345,23 @@ def test_same_number_development_build_pins_the_published_release(update, monkey
     assert "error" not in report
     assert report["install_required"]
     assert selected(root / VERSIONS) == args.to
+
+
+def test_repeat_pin_of_the_public_base_version_uses_the_build_aware_updater(update, monkeypatch):
+    from dot_bridge import distribution, release_layout
+
+    _, root, _, launcher = update
+    version = updater.__version__
+    tag = f"dot-bridge-v{version}"
+    versions = root / VERSIONS
+    folder = versions / tag
+    folder.mkdir(parents=True)
+    (folder / "lease").touch()
+    (versions / "current").write_text(tag)
+    monkeypatch.setattr(release_layout.sys, "prefix", str(root))
+    monkeypatch.setattr(release_layout.sys, "argv", [str(launcher), "update", "--to", tag])
+    monkeypatch.setattr(release_layout, "public_launcher", lambda _: launcher)
+    monkeypatch.setattr(release_layout, "has_module", lambda *_: True)
+    monkeypatch.setattr(distribution, "build_commit", lambda: "a" * 40)
+    monkeypatch.setattr(release_layout.subprocess, "call", lambda *_: pytest.fail("forwarded to the old updater"))
+    release_layout.forward("dot_bridge")

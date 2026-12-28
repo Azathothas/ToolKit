@@ -158,12 +158,17 @@ def forward(name):
                 return
     if name == "dot_bridge" and "update" in args:
         options = parsed(args)
-        if (
-            options
-            and options.command == "update"
-            and ((versions / "previous").exists() or not has_module(versions, "updater.py"))
-        ):
-            return
+        if options and options.command == "update":
+            if (versions / "previous").exists() or not has_module(versions, "updater.py"):
+                return
+            from . import __version__
+            from .distribution import build_commit
+
+            # An older updater treats the base version number as proof it is the published tag.
+            # Keep the base updater for that pin, including a repeat after it selected the real release.
+            base_tag = f"dot-bridge-v{__version__}"
+            if (options.to or selected(versions)) == base_tag and build_commit():
+                return
     if "--dry-run" not in args and "update" not in args:
         reconcile_releases(versions)
     for _ in range(3):
