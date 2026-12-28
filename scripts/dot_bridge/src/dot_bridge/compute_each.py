@@ -21,8 +21,8 @@ def each(context, args):
         rows, unread = compute_top.profile_machines(place, profile, time.time())
         errors.update(unread)
         # A spare machine of `compute up --count` ends soon, so nothing goes there that nobody asked for by name.
-        spare.extend(row["name"] for row in rows if not row["given_out"])
-        work.extend((place, profile, row) for row in rows if row["given_out"])
+        spare.extend(row["name"] for row in rows if not row.get("given_out", True))
+        work.extend((place, profile, row) for row in rows if row.get("given_out", True))
 
     def run(item):
         place, profile, row = item
