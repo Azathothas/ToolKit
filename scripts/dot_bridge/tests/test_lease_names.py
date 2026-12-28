@@ -227,7 +227,8 @@ def test_windows_up_announces_copy_spelling_before_allocation(tmp_path, monkeypa
         raise Started
 
     manager.start = start
-    monkeypatch.setattr(admission.sys, "platform", "win32")
+    # Only this module: a real Windows call of another one does not exist here.
+    monkeypatch.setattr(admission, "sys", SimpleNamespace(**dict(vars(sys), platform="win32")))
     admission.launch(manager, args)
     assert any("a.dbr:/path" in note for note in notes[: notes.index("allocation")])
 

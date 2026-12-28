@@ -1591,7 +1591,7 @@ class Environments:
         if busy:
             raise BridgeError(
                 f"Another program keeps {self.path.name} in use. The list itself is not in question. Close that "
-                "program, for example a virus scan or a backup of this folder, and repeat the command.",
+                "program, for example a virus scan, and repeat the command.",
                 code="busy",
             ) from busy
         raise BridgeError(

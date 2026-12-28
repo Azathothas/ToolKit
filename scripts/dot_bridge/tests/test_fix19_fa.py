@@ -579,7 +579,7 @@ def test_transient_read(tmp_path, monkeypatch):
     ledger.open("source", 1, 2)
     before = ledger.path.read_bytes()
     with monkeypatch.context() as patch:
-        patch.setattr(type(ledger.path), "read_text", Mock(side_effect=PermissionError()))
+        patch.setattr("dot_bridge.fork_ledger.read_shared", Mock(side_effect=PermissionError()))
         with pytest.raises(PermissionError):
             ledger.note_made("new")
     assert ledger.path.read_bytes() == before
