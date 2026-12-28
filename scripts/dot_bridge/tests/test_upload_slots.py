@@ -131,6 +131,26 @@ def test_a_refusal_and_a_machine_that_is_away_are_not_sent_again(fault):
     assert line.sent == 1
 
 
+def test_an_upload_without_a_place_waits_once(home, monkeypatch):
+    """The step that repeats a write and the write itself both ask for a place."""
+    monkeypatch.setattr(upload_slots, "_take", lambda places: None)
+    asked = []
+    monkeypatch.setattr(upload_slots, "WAIT_S", 0.3)
+    monkeypatch.setattr(upload_slots.time, "sleep", lambda seconds: asked.append(seconds) or time.monotonic())
+    real, line = upload_slots.upload_slot, Line(0)
+    waits = []
+
+    def counted(wait_s=upload_slots.WAIT_S):
+        waits.append(upload_slots._held.get())
+        return real(wait_s)
+
+    monkeypatch.setattr(upload_slots, "upload_slot", counted)
+    upload_slots.upload(lambda: EnvService(line).write_file("env", "/f", b"x"))
+    assert line.sent == 1 and waits == [None, False]  # The second one knows that the first has waited.
+    with real(0) as outer, real(60) as inner:
+        assert (outer, inner) == (False, False)
+
+
 def test_a_folder_that_cannot_be_made_does_not_stop_an_upload(home):
     (home / "uploads").write_text("a file")
     with upload_slots.upload_slot(5) as got:

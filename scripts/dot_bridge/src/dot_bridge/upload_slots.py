@@ -20,7 +20,7 @@ MOST = 64
 WAIT_S = 120
 SETTING = "DOT_BRIDGE_UPLOADS_AT_ONCE"
 PAUSES = (2, 5, 10, 20)  # Before the next try of a broken step, each a little longer or shorter by chance.
-_held = ContextVar("upload_slot", default=False)
+_held = ContextVar("upload_slot", default=None)  # True: a place. False: it waited and goes on without one.
 
 
 def at_once():
@@ -50,8 +50,8 @@ def upload_slot(wait_s=WAIT_S):
 
     A place inside another one of the same thread is the same place. The system frees the place of a program that was
     killed. Never wait for another upload while you hold one."""
-    if _held.get():
-        yield True
+    if (outer := _held.get()) is not None:
+        yield outer  # Also without a place: nobody waits twice for one upload.
         return
     until, lock = time.monotonic() + wait_s, None
     try:
