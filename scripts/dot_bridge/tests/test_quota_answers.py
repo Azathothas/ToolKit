@@ -63,6 +63,22 @@ def error_of(reply):
     return error
 
 
+def code_of(error):
+    """A failed Responses stream has the one code that ends the coding client with the text. `reason` has ours."""
+    return error["reason"] if error["code"] == "invalid_prompt" else error["code"]
+
+
+def check_429(reply, wire):
+    error = reply.json()["error"]
+    assert reply.status_code == 429 and reply.headers["x-should-retry"] == "false"
+    if wire == "responses":
+        # Measured with the coding client: any other type hides the text, and Retry-After then puts it to sleep.
+        assert error["type"] == "usage_limit_reached"
+        assert reply.headers["x-codex-promo-message"] == error["message"].rstrip(".")
+    else:
+        assert error["type"] == "rate_limit_error" and "x-codex-promo-message" not in reply.headers
+
+
 @pytest.fixture
 def gateway(tmp_path):
     made = []
@@ -89,13 +105,12 @@ def test_a_codex_limit_keeps_429_and_its_own_code(gateway, code, when, wire, str
     refuse(h, code, when)
     reply = ask(h, wire, stream=stream)
     error = error_of(reply)
-    assert error["code"] == code, reply.text
+    assert code_of(error) == code, reply.text
     assert "Dot" not in error["message"] and dot_limits.WORKER not in json.dumps(error)
     if reply.status_code != 200:
-        assert reply.status_code == 429 and reply.headers["x-should-retry"] == "false"
-        assert error["type"] == "rate_limit_error"
+        check_429(reply, wire)
     else:
-        assert stream
+        assert stream and (error["code"] == "invalid_prompt") == (wire == "responses")
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -144,7 +159,7 @@ def test_a_full_window_has_one_form_whatever_the_service_calls_it(gateway, code,
     reply = ask(h, wire, stream=stream)
     error = error_of(reply)
     reset = stamp(NOW + 7200)
-    assert error["code"] == "usage_limit_exceeded" and error["service_code"] == code, reply.text
+    assert code_of(error) == "usage_limit_exceeded" and error["service_code"] == code, reply.text
     assert error["full_windows"] == ["five_hour"]
     assert error["windows"]["weekly"]["used_percent"] == 16
     assert abs(datetime.fromisoformat(error["reset_at"]) - reset) <= timedelta(seconds=1)
@@ -153,7 +168,10 @@ def test_a_full_window_has_one_form_whatever_the_service_calls_it(gateway, code,
     assert f"{datetime.fromisoformat(error['reset_at']):%Y-%m-%d %H:%M} UTC" in error["message"]
     assert "out of credits" not in error["message"] and "Upstream" not in error["message"]
     if reply.status_code != 200:
-        assert reply.status_code == 429 and 7000 < int(reply.headers["retry-after"]) <= 7200
+        check_429(reply, wire)
+        assert 7000 < int(reply.headers["retry-after"]) <= 7200
+        if wire == "responses":
+            assert error["resets_at"] == int(reset.timestamp())
 
 
 @pytest.mark.parametrize("code", CODES)

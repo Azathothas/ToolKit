@@ -208,7 +208,9 @@ _HEADER_VALUE_RE = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
 
 def safe_header_value(value: Any, *, name: str = "") -> str:
     text = str(value)
-    if name == "x-dot-bridge-limit" and re.fullmatch(r"[A-Za-z0-9._:+ ()',;-]{1,512}", text):
+    if name in ("x-dot-bridge-limit", "x-codex-promo-message") and re.fullmatch(
+        r"[A-Za-z0-9._:+ ()',;%-]{1,512}", text
+    ):
         return text
     return text if _HEADER_VALUE_RE.match(text) else "invalid"
 
@@ -1726,6 +1728,13 @@ def create_http_server(
                 "code": err_code or err_type,
                 **(limit_fields or {}),
             }
+            if err_code in _CODEX_QUOTA_CODES and self._responses_wire:
+                # The coding client shows a 429 only with this type, and then it ends at the first request. With any
+                # other type it hides the text, and it sleeps for the whole Retry-After. It shows the header too.
+                err_obj["type"] = "usage_limit_reached"
+                if reset := err_obj.get("reset_at") or err_obj.get("retry_after"):
+                    err_obj["resets_at"] = math.ceil(dt.datetime.fromisoformat(reset).timestamp())
+                hdrs["x-codex-promo-message"] = err_obj["message"].rstrip(".")
             if self._messages_path():
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
@@ -2326,6 +2335,7 @@ def create_http_server(
             self._rpc = None
             self._output_items = None
             self._codex_quota = None
+            self._responses_wire = False
             self._artifact_account = None
             self._stream_started = False
             self._held_writer = None
@@ -3476,6 +3486,7 @@ def create_http_server(
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None
             self._known_models = set()
+            self._responses_wire = wire == "responses"
             count = self._route == _Route.COUNT
             log: dict[str, Any] = {
                 "method": "POST",
@@ -4872,7 +4883,11 @@ def create_http_server(
                             hdrs.setdefault("Retry-After", "2")
                         code, message, fields = self._turn_failure(ex, code, out.message, hdrs)
                         failed = (code, message)
-                        terminal_code = "invalid_prompt" if code == PolicyRefusal.code else code
+                        # The coding client repeats most codes of a failed response. This one ends it with the text.
+                        final = code == PolicyRefusal.code or code in _CODEX_QUOTA_CODES
+                        terminal_code = "invalid_prompt" if final else code
+                        if code in _CODEX_QUOTA_CODES:
+                            fields = {**fields, "reason": code}
                         events, result = enc.failed(terminal_code, message, provider_usage(usage))
                         result["error"].update(fields)
                 if writer is not None:
@@ -5403,6 +5418,8 @@ def create_http_server(
                     code, fields = "invalid_prompt", {"reason": exc.code, "retryable": False}
                 try:
                     if req.wire == "responses":
+                        if code in _CODEX_QUOTA_CODES:
+                            code, fields = "invalid_prompt", {**fields, "reason": code}
                         events, result = enc.failed(code, message)
                         result["error"].update(fields)
                         for kind, data in events:

@@ -141,7 +141,9 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
     due = reset
     if due is None and isinstance(retry_after, (int, float)) and retry_after > 0:
         due = now + dt.timedelta(seconds=retry_after)
-    step = f"Retry after {due.isoformat(timespec='seconds')}." if due else "Check the windows with dot_bridge quota."
+    step = f" Retry after {due.isoformat(timespec='seconds')}." if due else " Check the windows with dot_bridge quota."
+    if reset:
+        step = ""
     fields = dict(
         service_code=code,
         full_windows=full,
@@ -150,4 +152,4 @@ def codex_limit(snapshot, code, *, retry_after=None, now=None):
         retry_after=due.isoformat(timespec="seconds") if due else None,
         retryable=False,
     )
-    return "usage_limit_exceeded" if full else code, f"Codex limit reached. {facts} {step}", fields
+    return "usage_limit_exceeded" if full else code, f"Codex limit reached. {facts}{step}", fields
