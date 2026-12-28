@@ -176,7 +176,7 @@ def search_source():
     names = {"AGAIN", "CACHES", "PYTHON_PROJECT", "remade", "inside_remade", "searched", "own_work"}
     parts = ["from pathlib import Path"]
     for node in ast.parse(text).body:
-        if getattr(node, "name", None) in names or (isinstance(node, ast.Assign) and node.targets[0].id in names):
+        if getattr(node, "name", None) in names or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in names):
             parts.append(ast.get_source_segment(text, node))
     return "\n".join(parts) + "\n"
 
