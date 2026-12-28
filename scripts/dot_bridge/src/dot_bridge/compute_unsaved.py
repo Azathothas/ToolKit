@@ -196,13 +196,14 @@ class NoAnswer(Exception):
     """The machine gave no answer in the time for the look."""
 
 
-def ask_machine(manager, row, outputs):
+def ask_machine(manager, row, outputs, limit=None):
     """One command with its own deadline, in the guest if there is one. A lost connection is tried again until then."""
     from .compute_admission import FAILURES, unavailable
 
     member = row["compute"]
-    argv = ["/usr/bin/python3", "-IB", "-c", LOOK, json.dumps(outputs), str(LOOK_S), member["generation"]]
-    until = time.monotonic() + ANSWER_S
+    look_s = LOOK_S if limit is None else min(LOOK_S, limit * 2 / 3)
+    argv = ["/usr/bin/python3", "-IB", "-c", LOOK, json.dumps(outputs), str(look_s), member["generation"]]
+    until = time.monotonic() + (ANSWER_S if limit is None else limit)
     while True:
         cause = "no answer"
         options = {"timeout_ms": int(max(1, until - time.monotonic()) * 1000)}
@@ -232,14 +233,14 @@ class Undecided(Exception):
         self.cause, self.found = cause, found
 
 
-def look(manager, row, outputs):
+def look(manager, row, outputs, limit=None):
     """What would be lost, from a machine that answers. Undecided if it does not, or if its answer says nothing."""
     if row["compute"].get("guest_stopped"):
         raise Undecided("guest_stopped", "its guest is stopped (compute guest up NAME starts it)")
     try:
-        reply = ask_machine(manager, row, outputs)
+        reply = ask_machine(manager, row, outputs, limit)
     except NoAnswer as silence:
-        raise Undecided("no_answer", f"it runs but gave no answer in {ANSWER_S} s ({silence})") from silence
+        raise Undecided("no_answer", f"it runs but gave no answer in {limit or ANSWER_S} s ({silence})") from silence
     if reply.get("exit_code") != 0:
         why = "Python is missing there" if reply.get("exit_code") in (126, 127) else "the command did not finish"
         raise Undecided("search_failed", f"it could not be searched: {why}")
@@ -361,10 +362,12 @@ def gone(manager, worker, row):
     return ended
 
 
-def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None):
+def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda text: None, seen=None):
     """Before a stop: None if it may go on, or the report and exit code of the refusal.
 
-    `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse."""
+    `ask(question)` is given in a terminal only. Without it, work that would be lost and an unknown state refuse.
+    `seen` takes what was found, for the words after the stop (compute_fleet_end.lost_text)."""
+    seen = {} if seen is None else seen
     from .compute_session import resolve_handle
 
     if yes:
@@ -396,6 +399,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
             raise Undecided("search_incomplete", f"these parts could not be looked at: {missed}", found)
     except Undecided as doubt:
         say(f"What is unsaved on {lease} is unknown, because {doubt}.")
+        seen.update(state="unknown", why=str(doubt))
         if ask is not None:
             if ask(f"Stop {lease} all the same?"):
                 return None
@@ -411,6 +415,7 @@ def guard(manager, lease, *, yes=False, skip_copy=False, ask=None, say=lambda te
     if empty:
         say(f"No unsaved work in {' and '.join(found['looked_in'])}.")
         return None
+    seen.update(state="found", unsaved=found)
     kept = "not copied because of --skip-copy" if skip_copy else f"outside the outputs ({', '.join(outputs)})"
     listed = "\n".join("  " + text for text in lines(found, kept))
     extra = ["--include-outputs"] if skip_copy else []

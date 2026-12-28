@@ -876,6 +876,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     check.add_argument(
         "--tools", metavar="A,B", help="Programs that must be there (default: git,curl,python3,jq,tmux,rsync)."
     )
+    left = compute_actions.add_parser(
+        "unsaved",
+        parents=[sub_globals],
+        help="Show in one table what only exists on machines, before you end them.",
+        description="Containers that run, volumes, Git work that no remote has, files outside the outputs and large "
+        "new files by name. It only looks.",
+    )
+    left.add_argument(
+        "leases", nargs="*", metavar="LEASE", help="Names or handles (default: all running leases of this profile)."
+    )
     job = compute_actions.add_parser(
         "job",
         help="Run a long command on a lease that goes on when this PC sleeps, and read its output and exit code later.",
@@ -970,6 +980,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "down":
             action.add_argument(
+                "more_handles",
+                nargs="*",
+                metavar="LEASE",
+                help="More leases to end with it, after one table and one question.",
+            )
+            action.add_argument(
                 "--save",
                 nargs="?",
                 const="",
@@ -983,7 +999,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "complete or nothing answers. Only a lease that is proven to be gone needs no --yes."
             )
             action.add_argument(
-                "--yes", action="store_true", help="Stop it without looking for unsaved work and without a question."
+                "--yes",
+                action="store_true",
+                help="Stop it without a question. A look of at most 15 seconds still says at the end what was not "
+                "saved.",
             )
             action.add_argument(
                 "--skip-copy",
@@ -4101,7 +4120,22 @@ def main(argv: list[str] | None = None) -> int:
 
                     run_look = getattr(compute_fleet_look, f"{args.compute_action}_command")
                     report, code = run_look(manager, args)
+                elif args.compute_action == "unsaved":
+                    from .compute_fleet_end import command as unsaved_command
+
+                    report, code = unsaved_command(manager, args)
+                elif args.compute_action == "down" and args.more_handles:
+                    from .compute_autostart import settle_quietly
+                    from .compute_fleet_end import down_several
+                    from .compute_unsaved import terminal_question
+
+                    def say(message):
+                        print(message, file=sys.stderr, flush=True)
+
+                    report, code = down_several(manager, args, ask=terminal_question(), say=say)
+                    settle_quietly(manager.home)
                 elif args.compute_action == "down":
+                    from .compute_fleet_end import lost_text, remains
                     from .compute_lifecycle import down
                     from .compute_unsaved import guard, terminal_question
 
@@ -4134,8 +4168,14 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         if args.include_credentials:
                             raise ValidationError("--include-credentials requires --save.")
-                        refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say, **options)
+                        seen, ask = {}, terminal_question()
+                        refused = guard(manager, args.handle, yes=args.yes, ask=ask, say=say, seen=seen, **options)
+                        if args.yes:
+                            seen = remains(manager, args.handle, skip_copy=args.skip_copy, quick=True)
                         report, code = refused or down(manager, args.handle, say, **options)
+                        if not code and (text := lost_text(seen)):
+                            report["not_saved"] = text
+                            say(text)
                     if not code:
                         from .compute_autostart import settle_quietly
 

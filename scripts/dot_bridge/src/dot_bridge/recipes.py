@@ -240,6 +240,7 @@ OWNERS = {
             "compute each": "compute each -- uptime",
             "compute measure": "compute measure dev",
             "compute check": "compute check dev --json",
+            "compute unsaved": "compute unsaved dev",
             "compute job": "compute job list",
             "compute job start": "compute job start dev --name check -- uname -s",
             "compute job list": "compute job list",

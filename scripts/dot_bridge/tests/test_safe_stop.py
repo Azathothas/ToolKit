@@ -130,9 +130,10 @@ def test_a_file_that_claims_to_be_huge_is_still_a_file(box, capsys):
     assert box.main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "unsaved_work"
 
 
-def test_yes_stops_without_a_look(box):
+def test_yes_stops_without_a_question(box, capsys):
     assert box.main("--yes") == 0
-    assert box.stopped == [("dev", {})] and not box.asked
+    assert box.stopped == [("dev", {})] and len(box.asked) == 1
+    assert "[y/N]" not in capsys.readouterr().err  # What it says of the files: test_compute_fleet_look.
 
 
 def test_nothing_unsaved_needs_no_yes(box):
