@@ -32,7 +32,7 @@ GIT_FORM = re.compile(
     r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
     r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
     r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
-    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects)/.+)(\.lock)?"
+    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
 )
 GIT_LINE = re.compile(rb"ref: |[0-9a-f]{40}([0-9a-f]{24})?(\s|$)")
 CHANGED = "changed while it was read"
@@ -263,10 +263,11 @@ def store_of(folder):
         return False
 
 
-def made_by_git(scan, path):
-    """If Git made this file for a repository without a work folder: by its place, its name, its kind and, where people
-    use such names too, its content. All else that lies there is the user's, for example app/logs/run.txt."""
-    base = next((top for top in path.parents if top in scan["bares"]), None)
+def made_by_git(scan, path, base=None):
+    """If Git made this file for a repository without a work folder, or in the folder `base` that it keeps for one: by
+    its place, its name, its kind and, where people use such names too, its content. All else that lies there is the
+    user's, for example app/logs/run.txt."""
+    base = base or next((top for top in path.parents if top in scan["bares"]), None)
     if not base:
         return False
     parts = path.relative_to(base).parts

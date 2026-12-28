@@ -2,6 +2,7 @@
 """Collection on the lease. This module also runs as a standalone program, behind the text of save_rules."""
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -302,6 +303,7 @@ class Collection:
         self.sizes = set()
         self.untracked, self.ignored, self.looked = [], [], set()
         self.hardlinks, self.tracked = {}, set()
+        self.stores, self.commons, self.private = [], {}, {}
         self.manifest = dict(
             version=1, roots=list(map(str, scan["roots"])), repositories=[], files=[], skipped=scan["skipped"]
         )
@@ -368,15 +370,24 @@ class Collection:
                 return str(Path(label) / path.relative_to(root))
         return str(Path("external") / path.relative_to("/"))
 
-    def link(self, path, parent, before):
+    def link(self, path, parent, before, where=None):
         target = os.readlink(path.name, dir_fd=parent)
         resolved = (path.parent / target).resolve()
-        if os.path.isabs(target) or not any(
-            path.is_relative_to(root) and resolved.is_relative_to(root) for root in self.scan["roots"]
+        if where:
+            if secret_path(self.scan, resolved):
+                self.omit(path, "credential")
+                return
+            looked = (*self.scan["roots"], *self.scan["temporary"], *self.scan["extra"])
+            if not inside(resolved, looked) and resolved.exists() and resolved.stat().st_ctime_ns > self.scan["start"]:
+                self.omit(path, "link to something outside the saved folders")
+        if (
+            where
+            or os.path.isabs(target)
+            or not any(path.is_relative_to(root) and resolved.is_relative_to(root) for root in self.scan["roots"])
         ):
             # A link stays a link. The walk has followed it to what lies there.
             self.scan["observations"][str(path)] = signature(before)
-            self.manifest["links"].append(dict(path=self.location(path), target=target))
+            self.manifest["links"].append(dict(path=where or self.location(path), target=target))
             return
         if signature(before) != signature(path.lstat()):
             raise ValueError("changed during read")
@@ -395,7 +406,7 @@ class Collection:
         return None if action == SAVE else (reason, action == NAME)
 
     def file(self, path, *, replace_tracked=False, repo=True):
-        size = None
+        size, where = None, self.private.get(path)
         try:
             if repo and (why := self.exclusion(path)):
                 self.omit(path, *why)
@@ -407,7 +418,7 @@ class Collection:
             with parent_directory(path) as parent:
                 before = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                 if stat.S_ISLNK(before.st_mode):
-                    self.link(path, parent, before)
+                    self.link(path, parent, before, where)
                     return
                 if not stat.S_ISREG(before.st_mode):
                     self.omit(path, "special file")
@@ -428,7 +439,8 @@ class Collection:
                 self.omit(path, CHANGED, not self.calm(path), len(value))
             if before.st_blocks * 512 < before.st_size:
                 self.omit(path, "sparse file restored densely", False)
-            row = dict(path=self.location(path), mode=before.st_mode & 0o777, **self.artifact(value))
+            mode = 0o600 if where else before.st_mode & 0o777
+            row = dict(path=where or self.location(path), mode=mode, **self.artifact(value))
             if re.fullmatch(self.scan["calm"][0], str(path)):
                 self.scan["calm"][3][str(path)] = row["sha256"]
             if replace_tracked:
@@ -603,31 +615,11 @@ class Collection:
             self.omit(repo / ".git", "linked worktree restored independently", False)
         elif (repo / ".git").is_file() and self.git(repo, "rev-parse", "--show-superproject-working-tree").strip():
             self.omit(repo / ".git", "submodule restored independently", False)
-        defaults = {
-            "core.repositoryformatversion",
-            "core.filemode",
-            "core.bare",
-            "core.logallrefupdates",
-            "extensions.objectformat",
-        }
-        row["settings"], others = [], []
-        for entry in filter(None, self.git(repo, "config", "--local", "--list", "-z").split(b"\0")):
-            key, _, value = os.fsdecode(entry).partition("\n")
-            if safe_setting(key, value):
-                row["settings"].append([key, value])
-            elif secret_setting(key, value) and not self.scan["credentials"]:
-                # Never include such a value in the inventory.
-                self.omit(common / "config", "local Git settings")
-            elif key not in defaults:
-                others.append(entry)
-        if others:  # They can run programs, so the restore does not put them into force.
-            self.extra(repo, "git-config", b"\0".join(others) + b"\0")
-        for hook in (common / "hooks").glob("*"):
-            if hook.is_symlink():
-                path = f"patches/{self.location(repo)}/.saved/hooks/{hook.name}"
-                self.manifest["links"].append(dict(path=path, target=os.readlink(hook)))
-            elif hook.is_file() and not hook.name.endswith(".sample"):
-                self.extra(repo, "hooks/" + hook.name, hook.read_bytes(), 0o600)
+        row["settings"] = []
+        self.settings(repo, common / "config", "git-config", row["settings"])
+        self.settings(repo, private / "config.worktree", "git-config-worktree")
+        if private == common or common not in self.commons:
+            self.commons[common] = repo
         for name in (
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
@@ -639,6 +631,88 @@ class Collection:
         ):
             if (private / name).exists():
                 self.omit(private / name, "unfinished Git operation", True)
+
+    def settings(self, repo, source, name, safe=None):
+        """The settings of one file. The ones in `safe` are restored, the others are kept to be read."""
+        defaults = {
+            "core.repositoryformatversion",
+            "core.filemode",
+            "core.bare",
+            "core.logallrefupdates",
+            "extensions.objectformat",
+        }
+        if not source.is_file():
+            return
+        others = []
+        for entry in filter(None, self.git(repo, "config", "--file", str(source), "--list", "-z").split(b"\0")):
+            key, _, value = os.fsdecode(entry).partition("\n")
+            if safe is not None and safe_setting(key, value):
+                safe.append([key, value])
+            elif secret_setting(key, value) and not self.scan["credentials"]:
+                # Never include such a value in the inventory.
+                self.omit(source, "local Git settings")
+            elif key not in defaults:
+                others.append(entry)
+        if others:  # They can run programs, so the restore does not put them into force.
+            self.extra(repo, name, b"\0".join(others) + b"\0")
+
+    def git_folder(self, repo, store, under=""):
+        """What the user put or changed in a folder that Git keeps for itself. It goes beside the hooks, to be read.
+
+        In a repository without a work folder the walk has judged every file, so only the hooks are left."""
+        walked = any(top in self.scan["bares"] for top in (store, *store.parents))
+        stack = [store / "hooks"] if walked else [store]
+        while stack:
+            folder = stack.pop()
+            self.remaining()
+            parts = folder.relative_to(store).parts
+            if "modules" in parts and store_of(folder):
+                self.stores.append((repo, folder, under + "/".join(parts) + "/"))
+                continue
+            try:
+                info, names = folder.lstat(), sorted(os.listdir(folder))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                self.omit(folder, exc.strerror or "unreadable")
+                continue
+            self.scan["observations"].setdefault(str(folder), signature(info))
+            self.scan["directory_entries"].setdefault(str(folder), names)
+            for name in names:
+                path = folder / name
+                try:
+                    mode = path.lstat().st_mode
+                except OSError:
+                    continue  # A lock or a temporary file of Git.
+                if stat.S_ISDIR(mode):
+                    if not walked:
+                        stack.append(path)
+                    continue
+                hook = parts == ("hooks",) and not name.endswith(".sample")
+                if hook if walked else hook or not made_by_git(self.scan, path, store):
+                    place = under + "/".join((*parts, name))
+                    self.private[path] = f"patches/{self.location(repo)}/.saved/{place}"
+                    self.ignored.append(path)
+
+    def git_folders(self):
+        for store, repo in self.commons.items():
+            try:
+                self.git_folder(repo, store)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                self.omit(store, self.problem(exc), True)
+        for repo, store, under in self.stores:  # It grows while it is read: a submodule can have its own.
+            if store in self.commons:
+                continue
+            # Git keeps the repository of a submodule when its work folder is gone.
+            try:
+                self.git_folder(repo, store, under)
+                self.settings(repo, store / "config", under + "git-config")
+                git = functools.partial(self.git, "/", f"--git-dir={store}", "--work-tree=/")
+                own = git("rev-list", "-n1", "HEAD", "--branches", "--tags", "--reflog", "--not", "--remotes")
+                own = own or git("for-each-ref", "refs/stash")
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                own = True
+            self.omit(store, "repository of a submodule without a work folder" if own else AGAIN, bool(own))
 
     def inside_remade(self, path, repo):
         return inside_remade(path, (repo,), self.scan["home"])
@@ -811,6 +885,7 @@ class Collection:
                             self.manifest["files"].append(dict(path=path, mode=0o600, **row[kind]))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 self.omit(repo, self.problem(exc), True)
+        self.git_folders()
         self.manifest["directories"] = []
         for path in self.scan["empty_dirs"]:
             try:

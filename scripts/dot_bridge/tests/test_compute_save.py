@@ -1328,6 +1328,132 @@ def test_a_bare_repository_of_the_user_below_a_name_of_git(machine, tmp_path):
     assert {"workspace/app/modules/own.git", "workspace/app/logs/own.git"} <= {row["path"] for row in rows}
 
 
+def with_submodule(machine, tmp_path):
+    app = repository(machine.work / "app", tmp_path / "remote")
+    source = repository(tmp_path / "source")
+    git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub")
+    git(app, "commit", "-qm", "sub")
+    return app
+
+
+def git_files(base):
+    """Every file in the folder that Git keeps, without its objects."""
+    return {p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file() and "objects" not in p.parts}
+
+
+def test_an_ordinary_repository_has_nothing_of_the_user_in_its_own_folder(machine, tmp_path):
+    repo = with_submodule(machine, tmp_path)
+    (repo / "a").write_text("two")
+    git(repo, "stash")
+    git(repo, "stash", "pop")
+    git(repo, "commit", "-qam", "two")
+    git(repo, "checkout", "-qb", "side")
+    git(repo, "worktree", "add", "-q", "-b", "tree", str(machine.work / "tree"))
+    git(repo, "pack-refs", "--all")
+    git(repo, "gc", "-q")
+    git(repo, "fetch", "-q")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    assert not [path for path in saved_paths(machine) if "/.saved/" in path and not path.endswith("git-config")]
+
+
+PRIVATE = (
+    *("info/exclude", "info/notes.md", "hooks/pre-commit.sample", "hooks/lib/common.sh", "user-notes/draft"),
+    *("description", "logs/run.txt", "refs-of-mine.txt", "objects/readme", "objects/pack/work.txt", "COMMIT_NOTES"),
+)
+
+
+@pytest.mark.parametrize("where", ["app", "tree", "sub", "bare"])
+def test_what_the_user_keeps_in_the_folder_of_git_is_saved_to_read(machine, tmp_path, where):
+    """A linked worktree and a submodule have folders of their own there, and share the one of the repository."""
+    if where == "bare":
+        app = bare_clone(machine, tmp_path)
+        base, label = app, "app"
+    else:
+        app = with_submodule(machine, tmp_path)
+        git(app, "worktree", "add", "-q", "-b", "tree", str(machine.work / "tree"))
+        base = app / {"app": ".git", "tree": ".git/worktrees/tree", "sub": ".git/modules/sub"}[where]
+        label = "app/sub" if where == "sub" else "app"
+    names = ("notes.md", "logs/run.txt", "info/mine") if where == "tree" else PRIVATE
+    for name in names:
+        (base / name).parent.mkdir(parents=True, exist_ok=True)
+        (base / name).write_text("work of the user: " + name)
+    if where != "tree":
+        (base / "hooks/pre-push").write_text("#!/bin/sh\ntouch /tmp/ran\n")
+        (base / "hooks/pre-push").chmod(0o755)
+        (base / "hooks/shared").symlink_to("lib/common.sh")
+    code, receipt = machine.save()
+    assert code == 0, receipt
+    restored = tmp_path / "after"
+    restored.mkdir()
+    subprocess.run([machine.dest / "restore.sh", restored], check=True)
+    kept = restored / f"patches/workspace/{label}/.saved"
+    for name in names:
+        place = (
+            restored / "workspace/app" / name
+            if where == "bare"
+            else kept / ("worktrees/tree/" if where == "tree" else "") / name
+        )
+        assert place.read_text() == "work of the user: " + name
+        assert where == "bare" or not place.stat().st_mode & 0o111
+    if where != "tree":
+        assert (kept / "hooks/pre-push").read_text().startswith("#!/bin/sh") and os.readlink(kept / "hooks/shared")
+        assert not (kept / "hooks/pre-push").stat().st_mode & 0o111
+    for path in restored.rglob(".git"):  # Nothing of it is in force.
+        if path.is_dir():
+            assert not {"info/exclude", "hooks/pre-push", "user-notes/draft"} & git_files(path)
+
+
+def test_credentials_in_the_folder_of_git_follow_the_rule(machine, tmp_path):
+    repo = repository(machine.work / "app")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(repo, "config", "--worktree", "http.extraheader", "private fixture")
+    git(repo, "config", "--worktree", "core.sshCommand", "ssh -v")
+    (repo / ".git/deploy.pem").write_text("private fixture")
+    (repo / ".git/user").mkdir()
+    (repo / ".git/user/.env").write_text("private fixture")
+    vault = machine.home / "vault"
+    vault.mkdir()
+    (vault / "deploy.key").write_text("private fixture")
+    (repo / ".git/hooks").mkdir(exist_ok=True)
+    (repo / ".git/hooks/pre-push").symlink_to(vault / "deploy.key")
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    lost = {row["path"]: row["reason"] for row in receipt["excluded"] if row["partial"]}
+    names = {repo / ".git" / name for name in ("deploy.pem", "user/.env", "hooks/pre-push", "config.worktree")}
+    assert set(map(str, names)) <= lost.keys() and lost[str(repo / ".git/hooks/pre-push")] == "credential"
+    assert all(b"private fixture" not in p.read_bytes() for p in (machine.dest / "objects").iterdir())
+    assert "patches/workspace/app/.saved/git-config-worktree" in saved_paths(machine)
+    assert machine.save("--include-credentials")[0] == 0
+    assert {f"patches/workspace/app/.saved/{x}" for x in ("deploy.pem", "user/.env")} <= saved_paths(machine)
+
+
+@pytest.mark.parametrize("name", ["draft", "info/draft", "objects/draft"])
+def test_a_draft_that_begins_in_the_folder_of_git_during_the_save(machine, monkeypatch, name):
+    repo = repository(machine.work / "app")
+    check = compute_save.verify_repos
+    monkeypatch.setattr(compute_save, "verify_repos", lambda *a: ((repo / ".git" / name).write_text("new"), check(*a)))
+    code, receipt = machine.save()
+    assert code == 2 and str(repo / ".git" / name) in {row["path"] for row in receipt["excluded"] if row["partial"]}
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_submodule_without_its_work_folder(machine, tmp_path, own):
+    app = with_submodule(machine, tmp_path)
+    (app / ".git/modules/sub/notes.md").write_text("work of the user")
+    git(app / "sub", "config", "alias.mine", "log")
+    if own:
+        (app / "sub/a").write_text("nobody has this")
+        git(app / "sub", "commit", "-qam", "own")
+    git(app, "submodule", "deinit", "-f", "sub")
+    code, receipt = machine.save()
+    rows = {row["path"]: row for row in receipt["excluded"]}
+    row = rows[str(app / ".git/modules/sub")]
+    assert code == (2 if own else 0) and row["partial"] is own, receipt
+    kept = "patches/workspace/app/.saved/modules/sub/"
+    assert {kept + "notes.md", kept + "git-config"} <= saved_paths(machine)
+
+
 def test_a_job_may_have_the_name_of_a_build_folder(machine):
     log = machine.home / ".local/state/dot-bridge/jobs/build/log-0"
     log.parent.mkdir(parents=True)
