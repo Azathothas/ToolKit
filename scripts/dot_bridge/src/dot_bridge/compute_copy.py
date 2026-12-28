@@ -114,6 +114,8 @@ def endpoint(value, manager=None):
     if m and is_lease(m[1], manager):
         return Endpoint("lease", m[2], m[1].removesuffix(".dbr") + ".dbr")
     if manager is not None and (m := re.fullmatch(r"((?:\w[\w.-]*@)?\w[\w.-]*):(.+)", value, re.S | re.A)):
+        if m[1].endswith(".dbr") and "@" not in m[1]:
+            return Endpoint("lease", m[2], m[1])
         return Endpoint("ssh", m[2], m[1])
     return Endpoint("local", value)
 

@@ -196,7 +196,14 @@ def test_no_selection_is_explicit_only_at_terminal(tmp_path, words, monkeypatch,
 
 
 @pytest.mark.parametrize(
-    "words", [["none.dbr:/input", "file"], ["file", "none.dbr:/out"], ["file", "env-" + "a" * 32 + ".dbr:/out"]]
+    "words",
+    [
+        ["typo_1.dbr:/input", "file"],
+        ["Mistake.dbr:/input", "file"],
+        ["none.dbr:/input", "file"],
+        ["file", "none.dbr:/out"],
+        ["file", "env-" + "a" * 32 + ".dbr:/out"],
+    ],
 )
 def test_missing_copy_lease_never_starts_ssh(tmp_path, words, monkeypatch, capsys):
     from dot_bridge import cli, compute_copy
@@ -464,3 +471,12 @@ def test_local_link_uses_heading_being_generated():
     citations(path, "[new section](#freshly-rendered-example)\n### Freshly rendered example\n")
     with pytest.raises(ValueError, match="Missing anchor"):
         citations(path, "[removed section](#install)\n")
+
+
+def test_explicit_ssh_url_remains_available():
+    from types import SimpleNamespace
+    from dot_bridge.compute_copy import endpoint
+
+    empty = SimpleNamespace(records=dict)
+    assert endpoint("ssh://other.dbr/input", empty).kind == "ssh"
+    assert endpoint("other:/input", empty).kind == "ssh"
