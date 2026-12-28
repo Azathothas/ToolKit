@@ -779,20 +779,23 @@ def test_a_helper_that_keeps_the_pipes_holds_up_no_tunnel(place):
     helper = place.folder / "helper.pid"
     program = place.folder / "ssh with a helper"
     program.write_text(
-        f"#!/bin/sh\ncase \" $*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >'{helper}'\nsleep 60\n"
+        f"#!/bin/sh\ncase \" $*\" in *' -G '*) exit 0;; esac\nsleep 60 & echo $! >>'{helper}'\nsleep 60\n"
     )
     program.chmod(0o700)
-    machines.add(place.home, "m", ssh_program=str(program))
+    for number in range(6):
+        machines.add(place.home, f"m{number}", ssh_program=str(program))
     place.supervisor = LocalSupervisor(place.home)
     try:
-        pid = int(until(lambda: helper.exists() and helper.read_text().strip()))
+        until(lambda: helper.exists() and len(helper.read_text().split()) == 6)
+        pid = int(helper.read_text().split()[-1])
         began = time.monotonic()
         place.supervisor.close()
         assert time.monotonic() - began < 8
         os.kill(pid, 0)  # It still lives, so its end was not what ended the wait.
     finally:
-        with contextlib.suppress(OSError, NameError):
-            os.kill(pid, 9)
+        for number in helper.read_text().split():
+            with contextlib.suppress(OSError):
+                os.kill(int(number), 9)
 
 
 @linux

@@ -738,8 +738,8 @@ class Supervisor:
                 await self.save()
                 await asyncio.sleep(1)
         finally:
-            for name in list(self.tasks):
-                await self.end(name)
+            # Side by side. A newer supervisor waits 20 seconds for this one, also with fifty machines.
+            await asyncio.gather(*(self.end(name) for name in list(self.tasks)))
             control.close()
             stop.unlink(missing_ok=True)
             log.info("supervisor state=end")
