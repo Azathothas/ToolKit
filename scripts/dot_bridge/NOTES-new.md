@@ -42,6 +42,8 @@ Stop writers before using `dot_bridge compute down dev --save`. It checks the sa
 
 ### See what changed
 
+A duration such as `--since 1d` reads retained events. If rotation removed part of that period, standard error identifies the oldest available event.
+
 `dot_bridge events --all-profiles --follow` shows recorded changes to machines, leases, jobs, workers, gateways, quota and sign-ins. Use `dot_bridge events --until machine.back=dev` to wait for a recovery in the current profile. Add `--json` for JSON Lines. Pass the last cursor to `--since` with the same profiles to resume. A full disk or a stopped writer can leave gaps.
 
 ### One command on every machine

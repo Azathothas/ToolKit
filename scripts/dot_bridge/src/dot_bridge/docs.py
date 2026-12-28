@@ -357,6 +357,13 @@ def cli_text(spec, owner=None):
         options = list(usage_rows(cmd, shared))
         if options:
             out.append(table(["Usage", "Requirement and default", "Purpose"], options))
+        if key == "events":
+            out.append(
+                "For `--since`, use a cursor from the same profiles or one to ten digits followed by `s`, `m`, `h` or `d`. "
+                "If the requested period begins before retained history, the command can still succeed. "
+                "After rotation it reports the oldest retained event on standard error. "
+                "Without `--since`, both `--follow` and `--until` start with new events."
+            )
         if key == "models":
             out.append(
                 "Use `--workers` to compare completed turns recorded in the profile ledger. "

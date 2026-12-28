@@ -584,3 +584,12 @@ def test_batch_build_guide_counts_attempts():
 def test_machine_wait_guide_explains_empty_success():
     assert "exit code 0 and an empty" in reference.COMPUTE
     assert "machine wait" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_events_guide_explains_partial_duration():
+    from types import SimpleNamespace
+
+    spec = SimpleNamespace(cli=doc_spec.commands())
+    section = docs.cli_text(spec).split("### events\n")[1].split("### ")[0]
+    assert "oldest retained event" in section
+    assert "one to ten digits" in section
