@@ -4,6 +4,7 @@
 import json
 import socket
 import ssl
+import threading
 import time
 from unittest.mock import Mock
 
@@ -77,16 +78,26 @@ def test_seven_minutes_of_retries(h, monkeypatch):
     with (
         monkeypatch.context() as m,
         httpx.Client(
-            base_url=h.base, headers={"Authorization": f"Bearer {TOKEN}", **headers}, trust_env=False
+            base_url=h.base,
+            headers={"Authorization": f"Bearer {TOKEN}", **headers},
+            trust_env=False,
+            # Wait for each complete reply. Only the replay clock measures the outage.
+            timeout=httpx.Timeout(5, read=None),
         ) as client,
     ):
         m.setattr(h.asb, "list_turns", Mock(side_effect=httpx.ConnectError("offline")))
-        for offset in range(0, 420, 10):
-            for delay in (0, 2):
-                clock.time.return_value = start + offset + delay
-                response = client.post(RESPONSES, json=body)
-                assert response.status_code == 503 and int(response.headers["retry-after"]) > 0
-                assert response.json()["error"]["code"] == "upstream_unavailable"
+        # Bound a hung server once for the batch, independently of individual reads.
+        watchdog = threading.Timer(60, h.server.shutdown)
+        watchdog.start()
+        try:
+            for offset in range(0, 420, 10):
+                for delay in (0, 2):
+                    clock.time.return_value = start + offset + delay
+                    response = client.post(RESPONSES, json=body)
+                    assert response.status_code == 503 and int(response.headers["retry-after"]) > 0
+                    assert response.json()["error"]["code"] == "upstream_unavailable"
+        finally:
+            watchdog.cancel()
         receipt = pending(h)
         assert receipt.reference() == original and not receipt.due() and not receipt.data.get("checks")
     clock.time.return_value = start + 420
