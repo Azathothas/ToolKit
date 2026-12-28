@@ -267,47 +267,66 @@ class Shares:
         if not self._available() and CODEX not in subjects:
             return
         holder = self._holder() if run else None
+        refusal = None
         with self.transaction() as db:
             now = time.time() if now is None else now
             self._refresh(db, now)
-            db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
+            # A refusal takes back every place of this batch. What `_refresh` found out stays: else each refused try
+            # would renew the place of a dead gateway, or of a clock that went back.
+            db.execute("SAVEPOINT places")
+            try:
+                self._take(db, subjects, conversations, now)
+                if run:
+                    [conversation] = conversations
+                    db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, holder))
+            except ShareLimit as exc:
+                db.execute("ROLLBACK TO places")
+                refusal = exc
+        if refusal:
+            raise refusal
+
+    def _take(self, db, subjects, conversations, now):
+        db.execute("DELETE FROM visits WHERE seen<=?", (now - RETURN,))
+        conversations = tuple(dict.fromkeys(conversations))
+        for subject in subjects:
+            # Every return in this batch takes its place before we count room for new visits.
+            new = []
             for conversation in conversations:
-                for subject in subjects:
-                    row = db.execute(
-                        "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
-                        (*subject, now),
-                    ).fetchone()
-                    if tuple(subject) == CODEX and not row:
-                        row = (0, None)  # Closed until the operator names a number.
-                    # A long command must not make room for one more here. The number protects small windows.
-                    held = RETURN if tuple(subject) == CODEX else ACTIVE
-                    if (
-                        row
-                        and not db.execute(
-                            "SELECT 1 FROM visits WHERE kind=? AND name=? AND conversation=?", (*subject, conversation)
-                        ).fetchone()
-                    ):
-                        maximum, until = row
-                        active = db.execute(
-                            "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
-                            (*subject, now - held),
-                        ).fetchall()
-                        # A free place belongs to those who have waited longer, also in another process.
-                        ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
-                        if maximum == 0 or len(active) + ahead >= maximum:
-                            if len(active) >= maximum:
-                                retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
-                            else:
-                                retry = now + SILENT
-                            if capped:
-                                # A place can be free long before its last possible moment. Clients wait as told.
-                                retry = min(retry, now + REST)
-                            raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
-                    db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
-                    db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
-            if run:
-                [conversation] = conversations
-                db.execute("INSERT OR REPLACE INTO running VALUES(?,?,?)", (run, conversation, holder))
+                updated = db.execute(
+                    "UPDATE visits SET seen=? WHERE kind=? AND name=? AND conversation=?",
+                    (now, *subject, conversation),
+                )
+                if not updated.rowcount:
+                    new.append(conversation)
+            row = db.execute(
+                "SELECT maximum,until FROM limits WHERE kind=? AND name=? AND (until IS NULL OR until>?)",
+                (*subject, now),
+            ).fetchone()
+            capped = tuple(subject) == CODEX
+            if capped and not row:
+                row = (0, None)  # Closed until the operator names a number.
+            # A long command must not make room for one more here. The number protects small windows.
+            held = RETURN if capped else ACTIVE
+            for conversation in new:
+                if row:
+                    maximum, until = row
+                    active = db.execute(
+                        "SELECT seen FROM visits WHERE kind=? AND name=? AND seen>? ORDER BY seen DESC",
+                        (*subject, now - held),
+                    ).fetchall()
+                    # A free place belongs to those who have waited longer, also in another process.
+                    ahead = self._ahead(db, subject, conversation) if len(active) < maximum else 0
+                    if maximum == 0 or len(active) + ahead >= maximum:
+                        if len(active) >= maximum:
+                            retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
+                        else:
+                            retry = now + SILENT
+                        if capped:
+                            # A place can be free long before its last possible moment. Clients wait as told.
+                            retry = min(retry, now + REST)
+                        raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
+                db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
+                db.execute("DELETE FROM queue WHERE conversation=?", (conversation,))
 
 
 def command(home, args):

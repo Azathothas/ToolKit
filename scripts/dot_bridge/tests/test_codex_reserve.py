@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_limit_wait import PATH, clock, h, pooled  # noqa: F401
+from test_limit_wait import PATH, clock, h, pooled, until  # noqa: F401
 from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import cli, codex_limits, gateway
@@ -112,6 +112,8 @@ def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
     tools = [dict(type="function", name="exec_command", parameters=dict(type="object"))] if runs else None
     first = reserve.ask("first", tools=tools)
     assert first.status_code == 200 and (first.json()["output"][-1]["type"] == "function_call") is runs
+    if not runs:
+        ended(reserve.shares)
     refused = reserve.ask("second")
     # The client waits as long as it is told, and the place can be free much earlier.
     assert refused.status_code == 429 and 0 < int(refused.headers["retry-after"]) <= 60
@@ -129,6 +131,16 @@ class Clock:
         monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: time.time() + self.ahead))
 
 
+def ended(shares):
+    """The client can have its answer a moment before the end of the turn is written."""
+
+    def runs():
+        with shares.transaction() as db:
+            return db.execute("SELECT * FROM running").fetchall()
+
+    until(lambda: not runs())
+
+
 @pytest.mark.parametrize("back", [300, 86400])
 def test_a_clock_that_goes_back_keeps_no_place_for_ever(reserve, monkeypatch, back):
     """A finished conversation kept its place for as long as the clock had gone back."""
@@ -137,6 +149,7 @@ def test_a_clock_that_goes_back_keeps_no_place_for_ever(reserve, monkeypatch, ba
     wall = Clock(monkeypatch)
     reserve.shares.set(*CODEX, 1, None)
     assert reserve.ask("first").status_code == 200
+    ended(reserve.shares)
     wall.ahead = -back
     refused = reserve.ask("second")
     assert refused.status_code == 429 and int(refused.headers["retry-after"]) <= 60

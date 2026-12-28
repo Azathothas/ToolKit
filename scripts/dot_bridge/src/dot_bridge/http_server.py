@@ -3438,7 +3438,7 @@ def create_http_server(
                     since, self._queue_mark = shares.wait(subjects, conversation, since)
                     self._queue = subjects, conversation, since
                     # The first of the list is also asked first here. It came here later after a restart.
-                    self._limit.order = since
+                    self._limit.rank = since
 
         def _leave_queue(self):
             queue, self._queue = self._queue, None
