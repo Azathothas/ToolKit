@@ -162,9 +162,15 @@ def test_finished_turn_survives_reader_deadline(gateway, monkeypatch):
     h.asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[item])]
     clock = Mock(wraps=time)
     clock.time.side_effect = lambda: time.time() + 301
-    monkeypatch.setattr(replay, "time", clock)
-    h.server.state.expire_readers()
-    assert not list((h.home / ".dot_bridge" / "replay" / "detached").iterdir())
+    # The access row precedes release of the receipt. An overlapping pass must
+    # skip an owned turn, then the background sweep must settle it unaided.
+    [marker] = (h.home / ".dot_bridge" / "replay" / "detached").iterdir()
+    with replay.claim(h.home, marker.read_text(encoding="utf8"), expire=False):
+        monkeypatch.setattr(replay, "time", clock)
+        h.server.state.expire_readers()
+        assert marker.exists() and not h.asb.interrupts
+    h.server._next_sweep = 0
+    wait_until(lambda: not marker.exists())
     reply = h.post(PATH, request(PATH, True), HEADERS)
     assert streamed_text(reply, PATH) == "finished"
     assert not h.asb.interrupts and len(h.asb.added) == 1
