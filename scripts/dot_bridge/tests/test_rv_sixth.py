@@ -86,12 +86,12 @@ DRAFT = "Explain why the parser has to look ahead\n\nTwo hours of thinking went 
 @pytest.mark.parametrize(
     "name",
     [
-        fault("COMMIT_EDITMSG", why="X3"),
-        fault("TAG_EDITMSG", why="X3"),
-        fault("MERGE_MSG", why="X3"),
-        fault("SQUASH_MSG", why="X3"),
+        "COMMIT_EDITMSG",
+        "TAG_EDITMSG",
+        "MERGE_MSG",
+        "SQUASH_MSG",
         "EDIT_DESCRIPTION",
-        fault("rr-cache/ab12/postimage", why="X3"),
+        "rr-cache/ab12/postimage",
         "info/attributes",
     ],
 )

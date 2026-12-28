@@ -1930,6 +1930,25 @@ def test_only_the_secret_is_taken_out_of_the_git_settings(machine, tmp_path):
     }
 
 
+@pytest.mark.parametrize("kind", ["app", "bare", "tree"])
+def test_the_message_of_a_refused_commit_is_saved_and_that_of_a_commit_is_not(machine, tmp_path, kind):
+    if kind == "bare":
+        repo = bare_clone(machine, tmp_path) / "fix"
+    else:
+        repo = repository(machine.work / "app")
+        if kind == "tree":
+            git(repo, "worktree", "add", "-q", "-b", "tree", str(machine.work / "tree"))
+            repo = machine.work / "tree"
+    (repo / "a").write_text("new")
+    git(repo, "commit", "-qa", "-m", "Say why\n\nWith two lines\nof text.")
+    code, receipt = machine.save()
+    assert code == 0 and not [path for path in saved_paths(machine) if path.endswith("EDITMSG")], receipt
+    folder = Path(git_bytes(repo, "rev-parse", "--path-format=absolute", "--git-dir").decode().strip())
+    (folder / "COMMIT_EDITMSG").write_text("Another thought\n\n# Please enter the commit message\n")
+    code, receipt = machine.save()
+    assert code == 0 and [path for path in saved_paths(machine) if path.endswith("COMMIT_EDITMSG")], receipt
+
+
 def test_a_history_that_only_the_machine_has_is_never_cut(machine):
     repo = repository(machine.work / "app")
     (repo / "data").write_bytes(os.urandom(400_000))

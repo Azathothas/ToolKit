@@ -29,10 +29,10 @@ BROUGHT = (
 )
 # The place and the name of what Git makes in a repository without a work folder: made_by_git().
 GIT_FORM = re.compile(
-    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
+    r"(([A-Z]+_)*HEAD|AUTO_MERGE|MERGE_(MODE|MSG|AUTOSTASH|RR)|SQUASH_MSG|(COMMIT|TAG|NOTES)_EDITMSG|BISECT_(LOG|START|NAMES|TERMS|RUN|EXPECTED_REV|ANCESTORS_OK)|config(\.worktree)?|index|sharedindex\.\w+|packed-refs"
     r"|shallow|gc\.(log|pid)|commondir|gitdir|locked|objects/([0-9a-f]{2}/[0-9a-f]{38,62}|pack/(multi-pack-index(-[0-9a-f]{40,64}\.(bitmap|rev)|\.d/multi-pack-index-(chain|[0-9a-f]{40,64}\.(midx|bitmap|rev)))?|pack-[0-9a-f]{40}([0-9a-f]{24})?\.(pack|idx|rev|bitmap|keep|promisor|mtimes))"
     r"|info/(packs|(http-)?alternates|commit-graph(s/(commit-graph-chain|graph-[0-9a-f]{40}([0-9a-f]{24})?\.graph))?))|refs/.+|logs/(HEAD|refs/.+)|hooks/[^/]+|info/refs"
-    r"|(rebase-merge|rebase-apply|sequencer|rr-cache|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
+    r"|(rebase-merge|rebase-apply|sequencer|reftable|lfs/objects|fsmonitor--daemon)/.+)(\.lock)?"
 )
 # What Git has there for a moment only: locks and files that it is still writing.
 GIT_PASSING = re.compile(
@@ -311,6 +311,20 @@ def store_of(folder):
         return False
 
 
+@functools.lru_cache(None)
+def messages(store):
+    """The messages of the last commits, as the user wrote them."""
+    asked = ("log", "-n", "500", "--all", "--reflog", "--format=%B%x00")
+    done = subprocess.run(["git", f"--git-dir={store}", *asked], stdin=subprocess.DEVNULL, capture_output=True)
+    return {message(text) for text in done.stdout.split(b"\0")}
+
+
+def message(text):
+    """Without what Git adds for the reader."""
+    lines = re.split(rb"(?m)^# -+ >8 -+$", text)[0].splitlines()
+    return b"\n".join(line.rstrip() for line in lines if not line.startswith(b"#")).strip()
+
+
 def made_by_git(scan, path, base=None):
     """If Git made this file for a repository without a work folder, or in the folder `base` that it keeps for one: by
     its place, its name, its kind and, where people use such names too, its content. All else that lies there is the
@@ -336,6 +350,10 @@ def made_by_git(scan, path, base=None):
             expected = scan["fresh"][name]
             with path.open("rb") as stream:
                 return stream.read(len(expected) + 1) == expected
+        if name.endswith("_EDITMSG") or name in ("MERGE_MSG", "SQUASH_MSG"):
+            # A commit that a hook refused leaves its message here only.
+            text = message(path.read_bytes())
+            return not text or text in messages(base)
         if name in ("objects/maintenance.lock", "objects/schedule.lock"):
             with path.open("rb") as stream:
                 return bool(re.fullmatch(rb"(pid )?\d*\n?", stream.read(100)))
