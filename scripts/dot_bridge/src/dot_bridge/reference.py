@@ -2264,27 +2264,33 @@ container ended, the timer or `compute up --resume` starts it again on the same 
 
 ### How compute configurations are built
 
-In 0.2.0 every named compute create took the same profile lock, `cloud-config.lock`, before
-looking up its name. It held the lock through onboarding, installation, snapshot approval and
-verification. Six simultaneous commands could therefore spend six build times on independent
-names. The separate allocation lock in `compute up --add-configuration` also covered the build
-and start. The old worker `configuration pool add` creates numbered worker configurations and
-waits for their service state to become ready. Its elapsed time measures a different operation.
+One compute configuration holds one lease, so several machines need as many configurations. To make six more:
 
-A compute configuration has a private service ID, a name (for example `dot-bridge compute 2`)
-and one draft slot. A machine alias names a lease. The recipe and guest kit inputs can be identical
-across configurations. The service API used here approves a snapshot from an onboarding environment
-against its own draft and base version. It provides no verified cross-configuration snapshot import.
-A build therefore needs a slot reservation, its own pending journal and approval evidence for its
-configuration. An interrupted approval must be reconciled against that same configuration.
+```sh
+dot_bridge configuration create --count 6
+```
 
-The local publication receipt binds the account, ID, name, version, revision, recipe digest and
-manifest digest. Guest admission also checks the requested inbox, guest kit and proxy CA evidence.
-Copying a receipt to another configuration cannot establish these facts. The receipt map already
-has a short lock around its read, merge and write. Only conflicting publications need to share a
-build lock. In 0.2.1, run `dot_bridge configuration create --compute-configuration "dot-bridge compute 2"`
-and a second create for `dot-bridge compute 3` at the same time. Each name builds its own image.
-Retries for the same name share a lock. A completed, matching publication can be reused.
+The command chooses the free names (`dot-bridge compute 2` and so on) and makes up to eight images at a time. One image
+takes 6 to 10 minutes. `--at-once N` changes the eight. If one fails, the others go on, and the report names the command
+that finishes the rest. If the service has no room for a build, the bridge tries that one again, 5 times at most.
+
+`dot_bridge compute up a b c --add-configuration` makes the missing configurations in the same way. Before anything
+starts it says how many configurations are free, by the records of this PC. A start with a guest takes 5 to 9 minutes
+after that.
+
+Each configuration gets an image of its own. A snapshot is approved from an onboarding machine against the draft slot
+and the base version of exactly one configuration, and the bridge knows no way to give it to another one. The receipt of
+a publication binds the account, ID, name, version, revision, recipe digest and manifest digest. The start of a guest
+also checks the guest kit and the proxy CA. A copied receipt would prove none of this. `configuration pool add` is quick
+because it makes worker configurations without an image.
+
+Builds of different compute configurations do not wait for each other. Two builds of one name do, and so do all builds
+of worker configurations, under `cloud-config.lock`. Who waits stands in a line in the order of arrival and reads its
+place and the likely time. Bridge limits (fixed): 4 hours for the wait. The limit of the build, `--timeout`, begins after
+it, 30 minutes if you give none.
+
+A build that is stopped by its limit ends its helper machine and says what is left and which command goes on with it. No
+other configuration waits for it.
 
 ### Run a long job on a lease
 
@@ -2316,7 +2322,7 @@ Run `dot_bridge machine status` for one table of workers and jobs across this pr
 
 After 48 hours of platform uptime, `dot_bridge compute list` and `dot_bridge doctor` flag a possible increase in outages. One user saw three outages in about 100 machine-hours above 52 hours and one in about 2,000 below. The sample is small. A platform restart resets the clock.
 
-Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
+Start several machines with `dot_bridge compute up NAME1 NAME2 NAME3 --setup ./setup.sh --json`. Up to four start in parallel, or eight with `--add-configuration`. Each ready machine runs the same script and reports its setup exit code. A failed start or setup makes the command exit unsuccessfully after all results are in.
 
 Before a timed measurement, run `dot_bridge compute quiet LEASE --until 2027-01-01T12:00Z` with your end time. The command waits for the current maintenance visit to finish. During the window the timer renews the grant and skips checks, repairs and output copies. Job lists, worker polls and program repair also skip the quiet machine. Ordinary maintenance resumes automatically, using the existing keep setting. Check the deadline with `compute status`, `compute list` or `events`.
 

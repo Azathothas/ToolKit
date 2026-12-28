@@ -1744,8 +1744,9 @@ def recovery(manager, worker, reason):
 
 
 def start_time(guest):
-    """How long a start usually takes, in minutes, from the request to READY (measured 2026-12-26)."""
-    return "7 to 10" if guest else "4 to 6"
+    """How long a start usually takes, in minutes, from the request to READY (measured 2026-12-26, a guest 2026-12-27:
+    310 to 530 s)."""
+    return "5 to 9" if guest else "4 to 6"
 
 
 def build_recovery(manager, name):

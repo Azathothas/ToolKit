@@ -375,7 +375,7 @@ def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account,
     account.start = start
     account.up("--add-configuration")
     waited = [line for line in account.said if line.startswith("Still ")]
-    assert waited[0] == "Still making the image, 1 min so far (usually 4 to 6)"
+    assert waited[0] == "Still making the image, 1 min so far (usually 6 to 10)"
     assert waited[-1] == "Still starting the machine: checking the portal route, 1 min so far (usually 4 to 6)"
     count = len(account.said)
     time.sleep(0.2)
@@ -389,9 +389,13 @@ def test_the_line_counts_the_minutes_and_needs_somebody_who_reads(monkeypatch):
         time.sleep(0.15)
         assert not said  # Nothing long has begun.
         compute_repeat.phase("starting the machine", admission.start_time(guest=True))
-        compute_record.waiting.get()["phase"] = ("starting the machine", time.monotonic() - 180, "7 to 10")
+        compute_record.waiting.get()["phase"] = (
+            "starting the machine",
+            time.monotonic() - 180,
+            admission.start_time(guest=True),
+        )
         time.sleep(0.2)
-    assert set(said) == {"Still starting the machine, 3 min so far (usually 7 to 10)"}
+    assert set(said) == {"Still starting the machine, 3 min so far (usually 5 to 9)"}
     with compute_repeat.minutes(None):  # As for a caller that shows no progress.
         compute_repeat.phase("starting the machine", "7 to 10")
         assert compute_record.waiting.get() is None
@@ -471,7 +475,7 @@ def test_the_line_names_the_other_build_and_changes_to_the_image(tmp_path, monke
     assert said[1] == (
         "Still waiting for another build of this profile, place 1 in the line, about 8 min to wait, 1 min so far"
     )
-    assert said[-1] == "Still making the image, 1 min so far (usually 4 to 6)"
+    assert said[-1] == "Still making the image, 1 min so far (usually 6 to 10)"
     assert len(set(said)) == 3 and not note.exists()
 
 

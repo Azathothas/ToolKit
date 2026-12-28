@@ -661,7 +661,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     up.add_argument(
         "--add-configuration",
         action="store_true",
-        help="If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. "
+        help="If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge "
+        "limit (fixed): 30 minutes. Several names make theirs side by side. "
         "A configuration stays until you delete it with dot_bridge configuration delete.",
     )
     up.add_argument(
@@ -1476,7 +1477,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     ce_timeout = argparse.ArgumentParser(add_help=False)
     ce_timeout.add_argument(
-        "--timeout", type=cloud_timeout, default=1800.0, help="Maximum seconds for configuration and publication."
+        "--timeout",
+        type=cloud_timeout,
+        default=1800.0,
+        help="Maximum seconds for one build. The wait for another build before it has a limit of its own, 4 hours.",
     )
     ce_renew = ce_pool.add_parser(
         "update",
@@ -1546,7 +1550,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--count",
         type=int,
         metavar="N",
-        help="Make N more compute configurations side by side, one for each machine. An addition that was interrupted "
+        help="Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted "
         "is finished first and counts as one. They stay until you delete them.",
     )
     ce_create.add_argument(

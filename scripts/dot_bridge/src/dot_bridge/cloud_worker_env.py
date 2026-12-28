@@ -59,7 +59,7 @@ from .upstream import current_deadline, own_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
 IMAGE_MINUTES = "2 to 4"
-COMPUTE_IMAGE_MINUTES = "4 to 6"  # 264, 300 and 343 s measured.
+COMPUTE_IMAGE_MINUTES = "6 to 10"  # 390 to 450 s for one alone, measured 2026-12-27.
 IMAGE_S, COMPUTE_IMAGE_S = 180, 450  # One build, for the likely time of a wait.
 # The wait for another build has its own limit. The limit of a build (--timeout) begins when it is its turn.
 LINE_WAIT_S = 4 * 3600

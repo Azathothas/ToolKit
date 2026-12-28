@@ -426,13 +426,16 @@ def test_compute_tailnet_override_and_preallocation_check(tmp_path, monkeypatch)
     assert workers(manager, request).config.oauth_file == path
 
 
-def test_guide_explains_the_two_pool_costs():
+def test_guide_explains_what_a_configuration_costs():
     from pathlib import Path
 
     guide = (Path(__file__).parents[1] / "README.md").read_text()
     page = guide.split("### How compute configurations are built\n", 1)[1].split("\n### ", 1)[0]
     for term in ("cloud-config.lock", "configuration pool add", "snapshot", "draft slot", "proxy CA", "guest kit"):
         assert term in page
+    assert "configuration create --count 6" in page and f"takes {cwe.COMPUTE_IMAGE_MINUTES} minutes" in page
+    assert f"takes {admission.start_time(guest=True)} minutes" in page
+    assert f"{cwe.LINE_WAIT_S // 3600} hours for the wait" in page
 
 
 def test_six_named_creates_bake_each_configuration_concurrently(tmp_path, monkeypatch):
