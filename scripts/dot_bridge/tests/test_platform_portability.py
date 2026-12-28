@@ -551,6 +551,21 @@ def test_exec_kill_counts_a_match_that_ended_with_an_earlier_one(monkeypatch):
             root.kill()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="A process that nobody has waited for yet")
+def test_a_process_that_has_ended_is_never_called_unstoppable(monkeypatch):
+    from dot_bridge import exec_store
+
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)  # It has ended, and it is still listed.
+        monkeypatch.setattr(exec_store, "_scan_linux_proc_env", lambda *a: [ended.pid])
+        monkeypatch.setattr(exec_store, "terminate_process_tree", lambda *a, **kw: set())
+        out = exec_store.find_and_kill_dot_processes("thread-1")
+        assert out["skipped"] == [{"pid": ended.pid, "reason": "already_gone"}]
+    finally:
+        ended.wait()
+
+
 def test_machine_run_keeps_host_workdir_and_converts_local_prompt():
     parser = _build_parser()
     for workdir in (["--dir", "/c/work"], ["--workdir=/c/work"]):

@@ -146,6 +146,21 @@ def test_a_spared_process_is_reported_as_skipped(monkeypatch):
     assert out["killed_pids"] == [] and out["skipped"] == [{"pid": proc.pid, "reason": "already_gone"}]
 
 
+def test_a_process_that_has_ended_is_never_called_unstoppable(monkeypatch):
+    """Windows lists an ended process until the last program lets it go. A busy scanner made that last."""
+    with subprocess.Popen([PYTHON, "-c", "pass"]) as proc:
+        started = runtime_env.windows_start(proc.pid) or 1.0
+        proc.wait(timeout=60)
+        # Our own handle holds it. What the list says in that time is given here.
+        monkeypatch.setattr(exec_store, "windows_start", lambda pid: started)
+        assert runtime_env.process_ended(proc.pid)
+        out = _kill(monkeypatch, {proc.pid: started})
+        assert out["killed_pids"] == [] and out["skipped"] == [{"pid": proc.pid, "reason": "already_gone"}]
+    with subprocess.Popen([PYTHON, "-c", "import time; time.sleep(30)"]) as proc:
+        assert not runtime_env.process_ended(proc.pid)
+        proc.kill()
+
+
 def test_the_scan_asks_only_a_match_for_its_start_time(monkeypatch):
     # For a process of another user that question takes about 20 ms.
     asked = []

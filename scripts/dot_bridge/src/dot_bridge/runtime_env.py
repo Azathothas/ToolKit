@@ -848,6 +848,26 @@ def windows_start(pid: int) -> float | None:
         return None
 
 
+def process_ended(pid: int) -> bool:
+    """True for a process that has ended and is still listed, until its parent or the last open handle lets it go."""
+    if os.name != "nt":
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as stream:
+                return stream.read().rpartition(")")[2].split()[0] in ("Z", "X")
+        except (OSError, IndexError):
+            return False
+    import _winapi
+
+    try:
+        handle = _winapi.OpenProcess(0x100000, False, pid)  # Only to wait for it.
+    except OSError:
+        return False
+    try:
+        return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+    finally:
+        _winapi.CloseHandle(handle)
+
+
 def _windows_children() -> dict[int, list[int]]:
     """Every running process by the PID of its parent (one Toolhelp snapshot; empty when it fails)."""
 

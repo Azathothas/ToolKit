@@ -31,7 +31,7 @@ from typing import Any
 
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import EXEC_LOG_PREFIX, EXEC_LOG_SUFFIX, MAX_TEXT_PREVIEW_BYTES, decode_file_uri
-from .runtime_env import terminate_process_tree, windows_start
+from .runtime_env import process_ended, terminate_process_tree, windows_start
 
 MAX_EVENTS_PER_READ = 25_000
 MAX_COMMAND_OUTPUT_CHARS = 32 * 1024
@@ -637,14 +637,16 @@ def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pi
 def _why_not_killed(pid: int, started: float | None) -> str:
     if os.name == "nt":
         now = windows_start(pid)
-        return "already_gone" if now is None else "not_stopped" if now == started else "pid_reused"
+        if now is not None and now != started:
+            return "pid_reused"
+        return "already_gone" if now is None or process_ended(pid) else "not_stopped"
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return "already_gone"
     except OSError:
         pass
-    return "not_stopped"
+    return "already_gone" if process_ended(pid) else "not_stopped"
 
 
 def find_and_kill_dot_processes(
