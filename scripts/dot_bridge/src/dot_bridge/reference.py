@@ -1683,6 +1683,10 @@ CLIENTS = """## Images, documents and generated files
 The default install includes Pillow, pypdfium2 and PyAV. PDF rendering and video decoding increase download and disk
 size.
 
+One new worker message can contain up to 32 source attachments. Size and decoded-media limits also apply.
+A longer conversation can contain more. When rebuilt history exceeds the message budget, notices replace older attachments.
+Repeated pictures can reuse a verified decode within the same caller scope.
+
 Send Responses input_image with image_url and detail, or input_file with file_data.
 
 Chat image_url takes an object with url and detail. Use inline data URLs or a scoped file ID.
