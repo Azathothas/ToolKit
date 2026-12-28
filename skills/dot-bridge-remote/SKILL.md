@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=3744426b94b8fc86eb04e1338921be340c87f838e7b83c55588da52c52d14220 -->
+<!-- bridge-sha256: PinnedSha256=0296a03a6095927e2d7fb21254f0516e5348b67ba93196b9815191f72d135055 -->
 
 # dot-bridge-remote
 
