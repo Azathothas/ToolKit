@@ -593,8 +593,9 @@ def test_parent_replaced_with_link_at_publication(tmp_path, monkeypatch):
 
     events = []
     rows = [([], None), (["parent"], None), (["parent", "output"], 8)]
-    copy_files.receive([Pieces()], root, {"entries": rows}, events.append)
-    assert events[-1]["published"]
+    with pytest.raises(OSError):
+        copy_files.receive([Pieces()], root, {"entries": rows}, events.append)
+    assert not any(event.get("published") for event in events)
     assert list(other.iterdir()) == []
     assert list(moved.iterdir()) == [moved / "output"]
     assert (moved / "output").read_bytes() == b"verified"
@@ -1020,3 +1021,26 @@ def test_progress_line_fits_narrow_terminals_and_escapes_paths():
     line = copy.progress_line(state, 80)
     assert line.isprintable() and "30%" in line and "waiting" in line and "failed" in line
     assert copy.progress_line(state, 32) == "1/3 finished, 3 bytes verified"
+
+
+def test_receiver_rechecks_published_files_before_confirming_a_tree(tmp_path):
+    from dot_bridge import copy_files
+
+    class Source:
+        def send(self, request):
+            if request:
+                self.index, self.offset, _ = copy_files.REQUEST.unpack(request)
+
+        def recv(self):
+            if self.offset == copy_files.VERIFY:
+                if self.index == 0:
+                    (tmp_path / "output").write_bytes(b"edit")
+                return b"verified"
+            return hashlib.sha256(b"sent").digest() + b"sent"
+
+    events = []
+    rows = [([], None), (["output"], 4)]
+    with pytest.raises(OSError, match="Destination changed"):
+        copy_files.receive([Source()], tmp_path, {"entries": rows}, events.append)
+    assert (tmp_path / "output").read_bytes() == b"edit"
+    assert not any(event.get("published") for event in events)

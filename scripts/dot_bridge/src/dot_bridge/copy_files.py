@@ -325,7 +325,7 @@ def staging_name(name):
 
 
 @contextlib.contextmanager
-def stage_at(parent, name):
+def stage_at(parent, name, on_publish=None):
     original = parent.existing(name)
     if original and not (stat.S_ISREG(original.st_mode) or stat.S_ISLNK(original.st_mode)):
         raise OSError("Expected a regular file at the destination")
@@ -360,6 +360,8 @@ def stage_at(parent, name):
             os.replace(folder.at("data"), parent.at(name), src_dir_fd=folder.dir_fd, dst_dir_fd=parent.dir_fd)
             if os.name == "nt":
                 copy_windows.check_path(file.fileno(), parent.path / name)
+            if on_publish is not None:
+                on_publish(os.fstat(file.fileno()))
 
 
 @contextlib.contextmanager
@@ -488,6 +490,7 @@ def receive_at(channels, root, name, rows, event):
 
     # Actual filesystem identity also catches Unicode and short-name aliases.
     published = set()
+    receipts = [None] * len(rows)
 
     def identity(info):
         if not info.st_ino:
@@ -499,9 +502,13 @@ def receive_at(channels, root, name, rows, event):
             if current and identity(current) in published:
                 raise OSError("Two source entries have the same destination")
 
-    def publish(result):
+    def receipt(info):
+        return identity(info) if stat.S_ISDIR(info.st_mode) else stamp(info)
+
+    def publish(index, info):
         with mutex:
-            published.add(result)
+            published.add(identity(info))
+            receipts[index] = receipt(info)
             progress()
 
     @contextlib.contextmanager
@@ -571,16 +578,14 @@ def receive_at(channels, root, name, rows, event):
                         )
                         and parent.existing(staging_name(leaf)) is None
                     ):
-                        result = identity(current)
+                        publish(index, current)
                     else:
-                        with stage_at(parent, leaf) as file:
-                            result = identity(os.fstat(file.fileno()))
+                        with stage_at(parent, leaf, lambda info: publish(index, info)) as file:
                             file.truncate(0)
                             file.truncate(size)
                             if content:
                                 store(file, 0, content, digest)
                     sums.put(index, 0, digest)
-                    publish(result)
                 count(size, sent)
             if replies:
                 raise OSError("Unexpected extra small file reply")
@@ -598,8 +603,7 @@ def receive_at(channels, root, name, rows, event):
                 parent, leaf = stack.enter_context(entry(self.parts))
                 current = parent.existing(leaf)
                 distinct(current)
-                self.file = stack.enter_context(stage_at(parent, leaf))
-                self.result = identity(os.fstat(self.file.fileno()))
+                self.file = stack.enter_context(stage_at(parent, leaf, lambda info: publish(index, info)))
                 self.basis = stack.enter_context(open_basis(parent, leaf, current, self.size))
                 self.file.truncate(self.size)
                 self.stack = stack.pop_all()
@@ -643,7 +647,6 @@ def receive_at(channels, root, name, rows, event):
                 self.file.stack.close()
                 with turn:
                     unpublished.remove(self.file)
-                publish(self.file.result)
 
     folders, small, large = [], [], deque()
     for index, (_, size) in enumerate(rows):
@@ -658,7 +661,7 @@ def receive_at(channels, root, name, rows, event):
             distinct(parent.existing(leaf))
             parent.mkdir(leaf)
             with parent.subdir(leaf) as directory:
-                publish(identity(os.fstat(directory.fd)))
+                publish(index, os.fstat(directory.fd))
 
     batches, most, amount = deque(), MAX_REQUESTS, PIECE
     if len(channels) > 1:
@@ -740,6 +743,16 @@ def receive_at(channels, root, name, rows, event):
         channels[0].send(REQUEST.pack(0, VERIFY, sums.total()))
         if channels[0].recv() != b"verified":
             raise OSError("Source tree verification failed")
+    # A tree can take minutes to finish after its first file was published.
+    # Check its names from the requested root before issuing the receipt.
+    with parent_of(root.path) as (ancestor, leaf):
+        if identity(ancestor.stat(leaf)) != identity(os.fstat(root.fd)):
+            raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
+    for index, (parts, _) in enumerate(rows):
+        with entry(parts) as (parent, leaf):
+            if receipt(parent.stat(leaf)) != receipts[index]:
+                raise OSError("Destination changed during copy. Check the destination and repeat the copy.")
+        progress()
     for channel in channels:
         channel.send(b"")
     progress(True)
