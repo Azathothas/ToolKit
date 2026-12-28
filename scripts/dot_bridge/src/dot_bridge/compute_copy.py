@@ -15,7 +15,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -58,6 +58,7 @@ class Endpoint:
     path: str
     host: str = ""
     port: int | None = None
+    copy: str = field(default="", compare=False)  # The same in all tries of one copy.
 
 
 def windows_drive_present(letter):
@@ -350,6 +351,7 @@ def exchange(ends, commands, forward, grant, streams, show, stop, seen):
                 server=i == server or way == PC,
                 secret=secret,
                 relay=way == RENDEZVOUS,
+                copy=end.copy if end.kind != "local" else "",
             )
             if way == RENDEZVOUS:
                 role = "container" if i == server else "client"
@@ -581,6 +583,8 @@ def attempts(way, ends, argv, forward, streams, show, say, stop):
         streams = PC_STREAMS
     breaks = interruptions = 0
     worked, away, told_away = False, None, False
+    name = secrets.token_hex(16)
+    ends = [replace(end, copy=name) for end in ends]
     while True:
         if stop is not None and stop.is_set():
             raise RuntimeError(STOPPED)

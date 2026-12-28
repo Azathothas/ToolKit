@@ -209,6 +209,80 @@ def test_a_connection_that_falls_silent_is_a_break(hub, monkeypatch):
     assert code == 0 and "connection lost, reconnecting" in hub.said and snapshot(hub.dst) == snapshot(hub.src)
 
 
+# An SSH whose machine does not notice that the PC is gone: the input of the program there stays open.
+DEAF = """import os,sys,subprocess,threading
+r,w=os.pipe()
+o,q=os.pipe()
+subprocess.Popen(['sleep','40'],pass_fds=(w,o),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+c=subprocess.Popen(sys.argv[1:],stdin=r,stdout=q,start_new_session=True)
+os.close(r);os.close(q)
+def feed():
+    while d:=os.read(0,65536): os.write(w,d)
+threading.Thread(target=feed,daemon=True).start()
+while d:=os.read(o,65536): os.write(1,d)
+sys.exit(c.wait())
+"""
+
+
+def cut_the_line(hub, blocks):
+    """End both SSH programs of the PC. The two machines go on and know nothing of it."""
+    while not (parts := list(hub.dst.glob(".dot-bridge-copy-*/data"))) or parts[0].stat().st_blocks < blocks * 2048:
+        time.sleep(0.01)
+    for line in Path("/proc").glob("[0-9]*/cmdline"):
+        with copy.contextlib.suppress(OSError):
+            if line.read_bytes().split(b"\0")[1:3] == [b"-c", DEAF.encode()]:
+                os.kill(int(line.parent.name), signal.SIGKILL)
+
+
+def test_a_line_that_breaks_unnoticed_there_does_not_leave_two_copies(hub):
+    fill(hub.src / "large", 150 * PIECE)
+    (hub.place / "slow").touch()
+    old = []
+
+    def cut():
+        cut_the_line(hub, 12)
+        old.extend(hub.processes("node", "connect"))
+        time.sleep(5)  # The old helpers are still at work when the new ones come.
+        (hub.place / "slow").unlink()
+
+    threading.Thread(target=cut, daemon=True).start()
+    result, code = between(hub, [sys.executable, "-c", DEAF, sys.executable, "-IB", "-c", copy.BOOT])
+    assert code == 0 and result["interruptions"] == 1 and result["sent"] < 150 * PIECE
+    assert snapshot(hub.dst) == snapshot(hub.src) and hub.clean()  # Also nothing of the old try.
+    assert old and not any(Path(f"/proc/{pid}").exists() and pid in hub.processes("node", "connect") for pid in old)
+
+
+def test_a_try_that_does_not_give_way_is_named(monkeypatch):
+    from dot_bridge import copy_peer
+
+    monkeypatch.setattr(copy_peer, "TAKE_OVER_S", 0.5)
+    cfg = {"copy": os.urandom(8).hex(), "source": False}
+    old = copy_peer.take_over(cfg)
+    try:
+        with pytest.raises(TimeoutError, match="try before still runs on this machine and did not end within 0.5 s"):
+            copy_peer.take_over(cfg)
+        copy_peer.take_over({**cfg, "source": True}).close()  # The other end of the same copy.
+    finally:
+        old.close()
+    copy_peer.take_over(cfg).close()
+
+
+def test_a_second_copy_to_one_target_is_refused_in_words(hub):
+    for name in "ab":
+        fill(hub.src / name, 30 * PIECE)
+    (hub.place / "slow").touch()
+    first = []
+    thread = threading.Thread(target=lambda: first.append(hub.run(hub.src / "a", hub.dst / "x")))
+    thread.start()
+    while not list(hub.dst.glob(".dot-bridge-copy-*/data")):
+        time.sleep(0.01)
+    with pytest.raises(copy.TransferError, match="Another copy writes to this target now"):
+        hub.run(hub.src / "b", hub.dst / "x")
+    (hub.place / "slow").unlink()
+    thread.join()
+    assert first[0][1] == 0 and (hub.dst / "x").read_bytes() == (hub.src / "a").read_bytes()
+
+
 def test_a_file_that_changes_while_it_is_read_is_refused_with_the_reason(hub):
     source, target = fill(hub.src / "live", 24 * PIECE), hub.dst / "live"
     target.write_bytes(b"old")

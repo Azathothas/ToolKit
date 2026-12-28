@@ -2,6 +2,7 @@
 """Short-lived copy endpoint launched on stdin over SSH, or as a local module."""
 
 import contextlib
+import errno
 import hmac
 import json
 import os
@@ -221,6 +222,8 @@ def over_relay(cfg):
             files.message({"busy": "downloading podnet"})
 
     def work(folder, leave):
+        if cfg.get("mine"):
+            threading.Thread(target=give_way, args=(cfg["mine"], leave), daemon=True).start()
         try:
             (relay_source if cfg["source"] else relay_target)(relay, cfg, program, folder, leave)
         except Exception as exc:
@@ -377,6 +380,46 @@ def endpoint(cfg):
                 list(pool.map(serve, channels))
 
 
+TAKE_OVER_S = 30
+
+
+def take_over(cfg):
+    """The line of the PC can break and come back while the helper of the try before still runs here: its SSH server has
+    not noticed anything, and it holds the target. All tries of one copy have the same name, so the new one ends the old
+    one, waits until that has tidied up, and goes on with what is there.
+
+    The name is a socket without a file. It is gone with its last process, also after a kill."""
+    name = f"\0dot-bridge-copy-{cfg['copy']}-{'source' if cfg['source'] else 'target'}"
+    until = time.monotonic() + TAKE_OVER_S
+    while True:
+        mine = socket.socket(socket.AF_UNIX)
+        try:
+            mine.bind(name)
+            mine.listen()
+            return mine
+        except OSError as exc:
+            mine.close()
+            if exc.errno != errno.EADDRINUSE:
+                return None  # No such sockets here. The lock of the target still protects it.
+        if time.monotonic() > until:
+            raise TimeoutError(f"The try before still runs on this machine and did not end within {TAKE_OVER_S} s")
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX) as other:
+            other.settimeout(max(0.1, until - time.monotonic()))
+            other.connect(name)
+            other.recv(1)  # Nothing comes. It returns when the old helper has ended.
+        time.sleep(0.05)
+
+
+def give_way(mine, leave):
+    """End when a later try of this copy asks for it. Only a process of the same user can."""
+    while True:
+        other = mine.accept()[0]
+        _, user, _ = struct.unpack("3i", other.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if user in (0, os.getuid()):
+            leave(75)  # `other` stays open until this process is gone.
+        other.close()
+
+
 def report(exc):
     """The PC gets the reason on the same way as the progress and says it once. It goes to stderr if that is closed."""
     transient = isinstance(exc, (ConnectionError, EOFError, TimeoutError))
@@ -406,6 +449,10 @@ def fail(exc):
 def main():
     try:
         cfg = json_line()
+        if cfg.get("copy") and (mine := take_over(cfg)):
+            cfg["mine"] = mine
+            if not cfg.get("podnet"):  # The relay way starts a second process first.
+                threading.Thread(target=give_way, args=(mine, os._exit), daemon=True).start()
         over_relay(cfg) if cfg.get("podnet") else endpoint(cfg)
     except Exception as exc:
         fail(exc)

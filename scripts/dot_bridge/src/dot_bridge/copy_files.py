@@ -213,14 +213,20 @@ def checked_piece(reply, length, prior, saved):
 
 
 def lock(file):
-    if os.name == "nt":
-        import msvcrt
+    try:
+        if os.name == "nt":
+            import msvcrt
 
-        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
 
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        raise OSError(
+            "Another copy writes to this target now. It can also be an earlier copy whose PC lost its connection. Wait "
+            "until it has ended, or choose another target"
+        ) from None
 
 
 if os.name == "nt":
