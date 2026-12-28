@@ -728,7 +728,11 @@ def test_places_beside_the_saved_folders_are_named(machine):
     code, receipt = machine.save()
     assert code == 2, receipt
     lost = {row["path"]: row["bytes"] for row in receipt["excluded"] if row["partial"]}
-    assert lost == {str(srv / "www"): 9}
+    assert lost == {str(srv / "www/deep/page"): 9}  # The file, not only its folder.
+    for number in range(11):
+        (srv / f"www/{number}").write_text("x")
+    lost = {row["path"]: row["files"] for row in machine.save()[1]["excluded"] if row["partial"]}
+    assert lost == {str(srv / "www"): 12}
     assert "outside the saved folders" in receipt["detail"]
 
 

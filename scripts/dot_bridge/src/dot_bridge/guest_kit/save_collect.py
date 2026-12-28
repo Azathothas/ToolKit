@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -49,10 +50,12 @@ SYSTEM = (
     "bin boot dev etc home lib lib32 lib64 libx32 lost+found media mnt opt proc root run sbin snap srv sys tmp usr var"
 )
 OUTSIDE = "outside the saved folders"
-SETUP = re.compile(
-    r"/usr/local/(share/ca-certificates/compute-proxy\.crt|(lib|s?bin)/dot-bridge[^/]*)|/opt/dot-bridge-cloud-worker/.*"
-    r"|/root/\.ssh/authorized_keys"
-)
+SETUP = re.compile(r"/opt/dot-bridge-cloud-worker/.*|/root/\.ssh/authorized_keys")
+# These are ours only with the content that the setup of this guest gave them. The PC knows it (OURS).
+CERTIFICATE = re.compile(r"/usr/local/share/ca-certificates/(compute-proxy|podos-vm-seed-([0-9A-F]{32}))\.crt")
+LINK = "/usr/local/lib/dot-bridge-link"
+OURS = {"certificate": None, "link": None}
+TREE = ""  # A test puts the places of a guest below a folder of its own.
 TEMPORARY = re.compile(
     r"\.?dot-bridge-(save|kit|cw)[-.]\w+(\.check)?|\.dtn-id-helper|codex-(browser-use|daemon-\d+|environment-executor\.log)"
     r"|codex-bwrap-synthetic-mount-targets-\d+|caas-prefix-transfer-server\.log|\.dotnet|sites-preview-relay(\.lock)?"
@@ -219,6 +222,25 @@ def given_key(path):
         return False  # Without sudo nobody can tell, so the file is named.
 
 
+def installed(name):
+    """If the setup of the bridge or the guest image made this file outside of the home, and nobody changed it."""
+    path = name.removeprefix(TREE)
+    if SETUP.fullmatch(path):
+        return True
+    found = CERTIFICATE.fullmatch(path)
+    if not found and path != LINK or os.path.islink(name):
+        return False
+    try:
+        with open(name, "rb") as stream:
+            data = stream.read(1 << 20)
+        if not found:
+            return hashlib.sha256(data).hexdigest() == OURS["link"]
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(data.decode("ascii"))).hexdigest()
+    except (OSError, ValueError):
+        return False
+    return digest == OURS["certificate"] and found[2] in (None, digest[-32:].upper())
+
+
 def job_files():
     """What the running jobs of this lease have open: they write on, and that is no reason to keep the machine."""
     found = set()
@@ -275,23 +297,28 @@ def outside(scan, places, start, until):
             left = max(1, last - time.monotonic())
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=left)
         except (OSError, subprocess.TimeoutExpired):
-            rows[place, "could not be read"] = [True, 0, 0]
+            rows[place, "could not be read"] = [True, []]
             continue
         if done.returncode and root:  # Without sudo the user has nothing in a folder that he cannot read.
-            rows[place, "could not be read"] = [True, 0, 0]
+            rows[place, "could not be read"] = [True, []]
         for entry in filter(None, done.stdout.split(b"\0")):
             size, _, name = os.fsdecode(entry).partition(" ")
             first = name[len(place) :].lstrip("/").split("/")[0]
-            if SETUP.fullmatch(name):
-                key, partial = (place, "platform state"), False
-            else:
-                key, partial = (place + "/" + first, OUTSIDE), int(size) > 0
-            row = rows.setdefault(key, [False, 0, 0])
-            row[:] = row[0] or partial, row[1] + 1, row[2] + int(size)
-    return [
-        dict(path=path, reason=reason, partial=partial, files=files, bytes=size)
-        for (path, reason), (partial, files, size) in rows.items()
-    ]
+            ours = installed(name)
+            row = rows.setdefault((place + "/" + first, "platform state" if ours else OUTSIDE), [False, []])
+            row[0] = row[0] or not ours and int(size) > 0
+            row[1].append((name, int(size)))
+    out = []
+    for (path, reason), (partial, files) in rows.items():
+        if 0 < len(files) <= 10:  # A few files are named, more are summed by their folder.
+            out += [
+                dict(path=name, reason=reason, partial=partial and size > 0, files=1, bytes=size)
+                for name, size in files
+            ]
+        else:
+            total = sum(size for _, size in files)
+            out.append(dict(path=path, reason=reason, partial=partial, files=len(files), bytes=total))
+    return out
 
 
 def inside(path, places):

@@ -454,7 +454,12 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
             remote = "/tmp/dot-bridge-save-" + token
             retirement = {}
             outputs = [] if skip_copy else row["compute"].get("outputs", ["outputs"])
-            program = program_of(save_collect)
+            from .guest_kit.trust import LINK_PROGRAM
+
+            ours = dict(
+                certificate=row["compute"].get("guest_ca_sha256"), link=hashlib.sha256(LINK_PROGRAM).hexdigest()
+            )
+            program = program_of(save_collect) + "\nOURS.update(" + repr(ours) + ")"
             program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
 
             def fetch(name, size):
