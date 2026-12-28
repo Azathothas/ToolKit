@@ -602,3 +602,10 @@ def test_update_guide_covers_custom_entries():
     section = text.split("### update\n")[1].split("### ")[0]
     assert "entries with custom names" in section
     assert "update --dry-run" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_release_notes_name_worker_and_daily_limits():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    for code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded"):
+        assert code in text
+        assert code in reference.GATEWAY_GUIDE

@@ -84,6 +84,10 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Better
 
+- Before streaming, a worker limit returns HTTP 400 with `dot_worker_limit`. The daily limit returns HTTP 429 with `orbit_daily_limit`.
+- A full Codex usage window returns `usage_limit_exceeded`. Check the reported reset before retrying.
+- A worker limit after partial output closes the stream. Retry with full history.
+
 - Long conversations can keep using pictures. The limit is 32 in one new worker message. Repeated pictures can reuse a verified decode.
 - After two confirmed failed turns, the gateway can start a replacement thread from complete history. An unresolved tool call stays on its worker.
 - A service policy refusal ends the turn. The gateway reports it once, ends any parallel first-output try and counts the refusal in quota and doctor.
