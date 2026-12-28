@@ -534,14 +534,14 @@ def _shell_path(path: Path) -> str:
     return shlex.quote(str(path))
 
 
-def _login_command(home: Path, codex: Path) -> str:
-    folder, binary = _shell_path(home), _shell_path(codex)
-    if os.name == "nt":
+def _login_command(home: Path, codex: Path, *, powershell=os.name == "nt") -> str:
+    if powershell:
+        folder, binary = _shell_path(home), _shell_path(codex)
         return (
             f"& {{ $oldHome=$env:CODEX_HOME; try {{ $env:CODEX_HOME={folder}; & {binary} login }} "
             "finally { $env:CODEX_HOME=$oldHome } }"
         )
-    return f"CODEX_HOME={folder} {binary} login"
+    return f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(codex))} login"
 
 
 class SignInStep(NamedTuple):
@@ -563,12 +563,8 @@ def sign_in_step(home: Path, binary=...) -> SignInStep:
         argv = ["dot_bridge", "--codex-home", str(home), "post-install"]
         return SignInStep(f"dot_bridge --codex-home {_shell_path(home)} post-install", argv, shlex.join(argv))
     command = _login_command(home, Path(binary))
-    sh = f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(binary))} login"
-    argv = (
-        ["powershell.exe", "-NoProfile", "-Command", command]
-        if os.name == "nt"
-        else ["env", f"CODEX_HOME={home}", str(binary), "login"]
-    )
+    sh = _login_command(home, Path(binary), powershell=False)
+    argv = ["powershell.exe", "-NoProfile", "-Command", command] if os.name == "nt" else ["env", *shlex.split(sh)]
     return SignInStep(command, argv, sh)
 
 

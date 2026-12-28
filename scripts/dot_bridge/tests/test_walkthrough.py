@@ -367,3 +367,17 @@ def test_first_task_has_progress_and_cost_table():
     parser = _build_parser()
     for command in re.findall(r"`dot_bridge ([^`]+)`", table):
         parser.parse_args(shlex.split(command))
+
+
+def test_profiles_with_quotes_have_executable_login_argv(tmp_path):
+    import os
+    from dot_bridge.post_install import sign_in_step
+
+    home = tmp_path / "one's folder"
+    client = tmp_path / "client path"
+    step = sign_in_step(home, client)
+    if os.name == "nt":
+        assert step.argv[-1] == step.command and "one''s folder" in step.command
+    else:
+        assert step.argv == ["env", f"CODEX_HOME={home}", str(client), "login"]
+        assert step.sh == step.command
