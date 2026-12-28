@@ -129,18 +129,23 @@ HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 WINDOWS_COMMAND = 32_767  # Characters of one command, with the program name and the options of ssh.
 
 
-def packed_command(argv, windows):
-    """A long program for the machine, packed so that Windows can still start ssh with it."""
-    if argv[:3] == ["python3", "-IB", "-c"] and len(argv[3]) > 24000:
-        packed = base64.b85encode(zlib.compress(argv[3].encode(), 9)).decode()
-        argv = [*argv[:3], f"import base64,zlib;exec(zlib.decompress(base64.b85decode('{packed}')))", *argv[4:]]
+LONG_PROGRAM = "import sys,zlib;exec(zlib.decompress(sys.stdin.buffer.read()))"
+
+
+def through_ssh(argv, windows):
+    """(the command, its input) for ssh. A long program goes through the input, as the blocks of a save do: a command of
+    Windows has a limit, and the input has none."""
+    data = None
+    if argv[:3] == ["python3", "-IB", "-c"] and len(argv[3]) > 8000:
+        data = zlib.compress(argv[3].encode())
+        argv = [*argv[:3], LONG_PROGRAM, *argv[4:]]
     length = len(subprocess.list2cmdline(argv)) + 2000
     if windows and length > WINDOWS_COMMAND:
         raise CommandTooLong(
-            f"The program for the machine makes a command of about {length:,} characters, and Windows starts at most "
-            f"{WINDOWS_COMMAND:,}. Nothing was sent. Run this command in WSL, or on Linux or macOS."
+            f"This makes a command of about {length:,} characters, and Windows starts at most {WINDOWS_COMMAND:,}. "
+            "Nothing was sent. Run it in WSL, or on Linux or macOS."
         )
-    return argv
+    return argv, data
 
 
 def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
@@ -175,7 +180,7 @@ def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
                     manager._store(worker, row)
                 try:
                     with ticket(token):
-                        command = packed_command(argv, os.name == "nt")
+                        command, data = through_ssh(argv, os.name == "nt")
                         result = ssh(
                             manager,
                             worker,
@@ -184,6 +189,7 @@ def run_in_target(manager, row, argv, *, deadline=None, **kwargs):
                             command,
                             capture_output=True,
                             timeout=kwargs.get("timeout_ms", 60000) / 1000,
+                            **({} if data is None else {"input": data}),
                         )
                 finally:
                     if token:

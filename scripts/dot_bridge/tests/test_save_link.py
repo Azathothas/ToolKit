@@ -1,8 +1,6 @@
 """The actual collector and downloader behind a metered local SSH subprocess."""
 
 from contextlib import contextmanager
-import base64
-import zlib
 import hashlib
 import json
 import os
@@ -83,12 +81,8 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
             )
             argv = [*argv[:3], source, *argv[4:]]
         program = argv[3] if len(argv) > 3 else ""
-        if program.startswith("import base64,zlib;exec"):
-            assert len(shlex.join(argv)) < 24000
-            program = zlib.decompress(base64.b85decode(program.split("'")[1])).decode()
-        if "def prepare(" in program:
-            if os.getenv("SAVE_LINK_BASELINE_LIMIT"):
-                argv = [*argv[:3], program.replace("FILE_LIMIT = 16 *", "FILE_LIMIT = 128 *"), *argv[4:]]
+        assert len(shlex.join(argv)) < 8000
+        if program == compute_checkpoint.LONG_PROGRAM:  # The collector is the only one that long.
             argv = [*argv, str(work), str(shm)]
         return [sys.executable, str(Path(__file__).with_name("save_link.py")), str(ledger), shlex.join(argv)], dict(
             os.environ, HOME=str(home)

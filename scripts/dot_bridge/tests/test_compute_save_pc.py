@@ -527,21 +527,26 @@ def _raise(error):
 
 
 @pytest.mark.parametrize("windows", [False, True])
-def test_a_command_that_windows_cannot_start_is_refused_in_words(windows):
+def test_a_long_program_goes_through_the_input(windows):
+    """No program is too long for Windows then. Only arguments still count, and they are refused in words."""
     import random
+    import zlib
 
     from dot_bridge.errors import CommandTooLong
 
-    usual = ["python3", "-IB", "-c", "x = 1\n" * 10_000, "a"]
-    assert len(compute_checkpoint.packed_command(usual, windows)[3]) < 1000
-    large = ["python3", "-IB", "-c", random.Random(1).randbytes(30_000).hex(), "a"]
+    program = "import sys\nprint(sys.argv[1])\n# " + random.Random(1).randbytes(60_000).hex()
+    command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program, "a"], windows)
+    assert len(subprocess.list2cmdline(command)) < 200 and command[4:] == ["a"]
+    done = subprocess.run([sys.executable, *command[1:]], input=data, capture_output=True, check=True)
+    assert done.stdout.split() == [b"a"] and zlib.decompress(data).decode() == program
+    short = ["python3", "-IB", "-c", "print(1)"]
+    assert compute_checkpoint.through_ssh(short, windows) == (short, None)
+    large = ["python3", "-IB", "-c", program, "a" * 40_000]
     if windows:
-        with pytest.raises(
-            CommandTooLong, match=r"Windows starts at most 32,767\. Nothing was sent\. Run this command in WSL"
-        ):
-            compute_checkpoint.packed_command(large, windows)
+        with pytest.raises(CommandTooLong, match=r"Windows starts at most 32,767\. Nothing was sent\. Run it in WSL"):
+            compute_checkpoint.through_ssh(large, windows)
     else:
-        assert compute_checkpoint.packed_command(large, windows)
+        assert compute_checkpoint.through_ssh(large, windows)
 
 
 def test_a_shorter_text_is_the_same_program(pc):
@@ -571,5 +576,7 @@ def test_the_program_of_the_save_has_room(pc):
     look = compute_save.questions_of_the_look()
     compile(look, "look", "exec")
     assert "os.scandir" not in look and "def check(" in look and "while queue:" in look
-    packed = compute_checkpoint.packed_command(["python3", "-IB", "-c", compute_save.collector() + repr(look)], True)
-    assert len(packed[3]) < 23_500  # The arguments and the options of ssh come on top.
+    program = compute_save.collector() + repr(look)
+    command, data = compute_checkpoint.through_ssh(["python3", "-IB", "-c", program], True)
+    assert len(command[3]) < 100 and len(data) < 32 * 1024
+    assert len(program.encode()) < 100_000  # The channel of the service takes 131,071 bytes in one argument.
