@@ -189,6 +189,29 @@ def call(dispatcher, tool_name, *, http=False, scope="", **arguments):
     return result["structuredContent"], result["isError"]
 
 
+def test_an_agent_that_uses_a_spare_machine_keeps_it(lease, monkeypatch):  # noqa: F811
+    ready_lease(lease, monkeypatch)
+    d = server(lease.m.home)
+
+    def mark():
+        row = lease.m.record(HANDLE)
+        row["compute"]["fleet"] = "work-1"
+        lease.m._store(HANDLE, row)
+
+    try:
+        mark()
+        call(d, "compute_status", lease=HANDLE)
+        assert lease.m.record(HANDLE)["compute"]["fleet"] == "work-1"  # A look is no use.
+        out, failed = call(d, "compute_exec", lease=HANDLE, argv=["uname", "-a"])
+        assert not failed, out
+        assert "fleet" not in lease.m.record(HANDLE)["compute"]
+        mark()
+        call(d, "compute_extend", lease=HANDLE, keep="48h")
+        assert "fleet" not in lease.m.record(HANDLE)["compute"]
+    finally:
+        d.close()
+
+
 def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F811
     f = lease
     guest, allocated = ready_lease(f, monkeypatch)

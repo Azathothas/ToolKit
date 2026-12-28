@@ -2479,13 +2479,17 @@ $names = ($reply | ConvertFrom-Json).given_out
 
 1. **Lease.** It counts the free configurations first, because each one holds one lease, and starts nothing if fewer
    than 20 are free. Then it leases 32 machines, 1.6 times as many (`--over M` sets the number), and measures all at the
-   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. The others
-   end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
+   same time, twice. It runs the setup script and the check on the fastest 20. A bad one makes room for the next. Then it
+   looks at each of the others, and those with nothing on them end. `--cpu 9V74` gives out only machines whose processor has that in its name, and `--tools git,node` names the
    programs that the check asks for. Machines get the names `work-1`, `work-2` and so on, with gaps.
 2. **Stopped with Ctrl-C, or some are missing?** You get the list as it is and two commands.
    `dot_bridge compute up --continue LIST` goes on with the machines that are there, and
    `dot_bridge compute up --cancel LIST` ends those that were not given out. Neither one touches a machine that was
-   given out, or one from before. Machines that nobody takes end with their `--ttl`.
+   given out, or one from before. Until then list and top call a machine `spare, will be ended`, and a job without a
+   named machine never goes there. Use one by its name, with ssh, a job, a copy or `compute keep`, and it is an ordinary
+   lease that stays. The same holds for one with a file, a job, a container or a volume on it, also a file that your
+   setup script left before the check failed. The command names it, and `compute down` ends it. One that does not
+   answer is not ended either. All of them end with their `--ttl` at the latest.
 3. **Look again later.** `dot_bridge compute check` has one line for each machine: login, programs, free disk and
    memory, open files, the way to GitHub and PyPI, Docker, and whether it is still the same disk. Its exit code is 0
    only if all are good. After a restart by the service a machine can be on another host, so
@@ -2526,7 +2530,9 @@ while ($true) {
 
 7. **End them.** `dot_bridge compute unsaved` shows in one table what only exists on the machines: containers that run,
    volumes, Git work, files outside the outputs, large new files. `dot_bridge compute down work-1 work-2` shows the same
-   for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask.
+   for these two, asks once, and says at the end what was not saved. With `--yes` it does not ask, and it looks for at
+   most 15 seconds. You can repeat the same command: a name that has ended already is said and left out.
+
 ### Copy a file or directory
 
 Give the source first and the destination second. Reverse the operands to copy the other way.
@@ -2837,7 +2843,8 @@ To label a lease in this profile, run `dot_bridge compute assign LEASE "build te
 `compute top` and grants no access. Remove it with `dot_bridge compute assign LEASE --clear`.
 
 Run `dot_bridge compute each -- uptime` across profiles. To limit it to this profile,
-use `dot_bridge compute each --this-profile -- uptime`. The bridge runs up to four commands at a time. Put each argument after
+use `dot_bridge compute each --this-profile -- uptime`. It leaves out the spare machines of `compute up --count` and
+names them as `left_out_spare`. The bridge runs up to four commands at a time. Put each argument after
 `--` as a separate shell word.
 
 Commands receive EOF on stdin. After SSH starts, its deadline is 60 seconds.

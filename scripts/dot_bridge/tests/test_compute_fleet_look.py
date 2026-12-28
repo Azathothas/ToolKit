@@ -17,7 +17,7 @@ from test_lease_locks import live  # noqa: F401
 from test_safe_stop import EMPTY, WORK, box  # noqa: F401
 
 from dot_bridge import cli, compute_calls, compute_fleet_end, compute_guest, compute_lifecycle, compute_machine
-from dot_bridge import compute_top
+from dot_bridge import compute_admission, compute_session, compute_top
 from dot_bridge import compute_fleet_look as look
 from dot_bridge.errors import BridgeError
 
@@ -458,6 +458,19 @@ def test_a_look_at_a_spare_machine_does_not_keep_it(ask):
     for argv in (("check", "dev"), ("unsaved", "dev"), ("job", "list", "dev")):
         ask.run(*argv)
     assert ask.m.record(HANDLE)["compute"]["fleet"] == "work-1"
+
+
+@pytest.mark.parametrize("ticket", [None, "of-the-bridge"])
+def test_ssh_of_the_user_keeps_a_spare_machine_and_ssh_of_the_bridge_does_not(ask, monkeypatch, ticket):
+    """`ssh dev.dbr` starts `compute proxy`. So does each check of the bridge, with a ticket."""
+    ask.change(fleet="work-1")
+    monkeypatch.setattr(compute_admission, "authorize", lambda m, host, purpose: (HANDLE, m.record(HANDLE)))
+    monkeypatch.delenv(compute_session.TICKET_ENV, raising=False)
+    if ticket:
+        monkeypatch.setenv(compute_session.TICKET_ENV, ticket)
+    with pytest.raises(BridgeError, match="Unknown proxy transport"):
+        compute_session.proxy(ask.m, "dev.dbr", "no such route")
+    assert ("fleet" in ask.m.record(HANDLE)["compute"]) == bool(ticket)
 
 
 def test_list_and_top_say_what_a_spare_machine_is(ask, monkeypatch):
