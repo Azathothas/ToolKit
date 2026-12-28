@@ -610,7 +610,7 @@ def test_top_shows_the_work_the_measured_speed_and_what_is_not_given_out(live, m
     assert not errors and (found["jobs_running"], found["workers_running"]) == (2, 1)
     assert found["speed_seconds"] == 0.834 and found["given_out"] is False
     shown = compute_top.table({"machines": [found], "errors": {}})
-    assert "0.83s" in shown and "2j 1w" in shown and "Not given out yet" in shown
+    assert "0.83s" in shown and "2j 1w" in shown and "spare, will be ended" in shown
     row = m.record(HANDLE)
     row["compute"]["machine"]["boot"] = "boot-2"  # It started again, perhaps on another host.
     row["compute"].pop("fleet")

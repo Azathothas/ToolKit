@@ -96,8 +96,8 @@ def test_a_tree_with_all_kinds_of_names_and_sizes_arrives_equal(hub):
     src = hub.src
     (src / "empty file").touch()
     (src / "empty folder").mkdir()
-    (src / "Grüße aus Köln").mkdir()
-    fill(src / "Grüße aus Köln/zwei\nZeilen und ein Leerzeichen", 3 * PIECE + 21)
+    (src / "Gr\u00fc\u00dfe aus K\u00f6ln").mkdir()
+    fill(src / "Gr\u00fc\u00dfe aus K\u00f6ln/two\nlines and a space", 3 * PIECE + 21)
     fill(src / "exactly one piece", PIECE)
     fill(src / "one byte more than small", copy_files.SMALL_FILE + 1)
     for number in range(12):
