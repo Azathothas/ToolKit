@@ -656,6 +656,19 @@ def test_a_renewal_on_request_asks_no_machine(running, how):  # noqa: F811
     assert out["previous_expires_at"] == lifecycle.utc(int(now) + 9000) and not out["short_grant"]
 
 
+@pytest.mark.parametrize("left, reason, wanted", [(21_590, "lease_at_most", 0), (4000, "lease_not_extended", 1)])
+def test_to_most_says_what_happened_when_the_end_did_not_move(running, left, reason, wanted):  # noqa: F811
+    m, row, now = running.m, m_row(running), running.now[0]
+    row["compute"].pop("ssh", None)
+    m._store(HANDLE, row)
+    m.asb.unary.side_effect = lambda method, *a, **k: spec(row, int(now) + left) if "Read" in method else {}
+    out, code = lifecycle.compute_extend(m, HANDLE)
+    assert (out["reason"], code) == (reason, wanted) and lifecycle.utc(int(now) + left) in out["detail"], out
+    assert out["previous_expires_at"] == out["service_expires_at"]
+    shown = lifecycle.ends_table({"machines": [{**out, "name": "a", "exit_code": code}]})
+    assert ("already at the most" if not code else "lease_not_extended") in shown.splitlines()[1]
+
+
 def test_a_machine_that_its_owner_ends_is_closing_and_raises_no_alarm(live):  # noqa: F811
     m = live.m
     for _ in range(2):

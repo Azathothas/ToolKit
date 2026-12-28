@@ -576,6 +576,8 @@ def compute_extend(manager, lease, ttl=None):
             )
             return out, 1
         out.update(reason="lease_extended")
+        if duration is None and grant <= previous:
+            return out, not_moved(out, grant)
         return out, 0
     except LeaseRowChanged:
         raise
@@ -586,6 +588,28 @@ def compute_extend(manager, lease, ttl=None):
         return out, 1
     except Exception as exc:
         return _refused(out, exc), 1
+
+
+AT_MOST = "lease_at_most"
+MOST_S = 6 * 3600 - 300  # The service granted 6 hours from the request on each time (measured), less some minutes.
+
+
+def not_moved(out, grant):
+    """`--to-most` got its answer, and the end is where it was. Returns the exit code."""
+    if grant - service_time() >= MOST_S:
+        out.update(
+            reason=AT_MOST, detail=f"The end did not move: {utc(grant)} is the most that the service grants now."
+        )
+        return 0
+    out.update(
+        state="degraded",
+        reason="lease_not_extended",
+        detail=f"The service took the request and left the end at {utc(grant)}. Run the command again in 2 minutes. The "
+        "lease timer also goes on asking before the end, as long as the lease is to be kept.",
+        error_class=Outcome.TRANSIENT.value,
+        retry_after_s=120,
+    )
+    return 1
 
 
 def for_each(manager, names, call):
@@ -614,7 +638,8 @@ def ends_table(report):
 
     def cells(row):
         ends, left = row.get("service_expires_at"), row.get("remaining_seconds")
-        result = "ok" if not row["exit_code"] else row.get("reason") or row.get("state") or "failed"
+        done = "already at the most" if row.get("reason") == AT_MOST else "ok"
+        result = done if not row["exit_code"] else row.get("reason") or row.get("state") or "failed"
         return (
             row["name"],
             row.get("previous_expires_at") or "-",
