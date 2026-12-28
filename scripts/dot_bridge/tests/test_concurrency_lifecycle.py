@@ -268,6 +268,21 @@ def test_last_rate_slot_can_cancel_existing_wait(tmp_path, monkeypatch):
                 raise agents.CancelledError
         return {"ready": []}
 
+    from test_mcp_concurrency import create_http_server
+
+    def hold_rejection(*args, **kwargs):
+        http = create_http_server(*args, **kwargs)
+        handler = http.RequestHandlerClass
+        reject = handler._rate_error
+
+        def reject_then_wait(self, retry_after):
+            reject(self, retry_after)
+            assert finish.wait(10)
+
+        monkeypatch.setattr(handler, "_rate_error", reject_then_wait)
+        return http
+
+    monkeypatch.setattr("test_mcp_concurrency.create_http_server", hold_rejection)
     monkeypatch.setattr(agents.AgentTeam, "_observe", observe)
     with http_client(dispatcher, limit=1, rate=2) as client, ThreadPoolExecutor(1) as pool:
         client.headers.update(initialize(client))

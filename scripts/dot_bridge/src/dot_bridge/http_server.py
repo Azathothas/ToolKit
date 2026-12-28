@@ -2363,10 +2363,11 @@ def create_http_server(
                 # HTTP already supplies a thread per connection. Reserve one bounded
                 # control slot so active requests can still be cancelled at capacity.
                 if self.command == "POST" and self._path == "/mcp" and state.cancel_slot.acquire(False):
+                    self._slot = state.cancel_slot
                     try:
                         self._do_post_inner(cancel_only=True)
                     finally:
-                        state.cancel_slot.release()
+                        self._release_slots()
                     return
                 self._server_busy()
                 return
@@ -2809,6 +2810,10 @@ def create_http_server(
                 retry = state.dispatcher.cancel_request(
                     params["requestId"], scope, allowance=lambda: state.cancel_limiter.allow(principal.principal_id)
                 )
+                # The control operation has finished. A client receiving its reply
+                # can immediately cancel another wait, even during response cleanup.
+                if cancel_only:
+                    self._release_slots()
                 if retry:
                     self._rate_error(retry)
                     return
