@@ -1113,3 +1113,13 @@ def test_unacknowledged_unnamed_start_can_be_found_by_request_id(machine, monkey
     assert len({r["request_id"] for r in reports}) == 2
     for report in reports:
         assert len([j for j in jobs if j["request_id"] == report["request_id"]]) == 1
+
+
+def test_remote_log_limits_match_the_guide():
+    import pytest
+
+    pytest.importorskip("fcntl")
+    from dot_bridge import job_remote, reference
+
+    assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
+    assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE

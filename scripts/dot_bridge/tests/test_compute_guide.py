@@ -55,9 +55,11 @@ def test_saved_source_error_recovery():
 
 def test_copy_stream_defaults():
     from dot_bridge.compute_copy import PC_STREAMS
-    from dot_bridge.relay_copy import MOST
+    from dot_bridge.doc_spec import commands
 
-    assert f"up to {MOST} connections by default" in reference.COMPUTE
+    streams = commands()["compute copy"].parser._option_string_actions["--streams"].choices
+
+    assert f"up to {max(streams)} connections by default" in reference.COMPUTE
     assert f"caps an explicit request at {PC_STREAMS} streams" in reference.COMPUTE
 
 
@@ -81,11 +83,11 @@ def test_setup_script_limit_appears_with_the_option():
 
 
 def test_job_output_units_match_cli_and_tool_limits():
-    from dot_bridge import compute_job, job_remote
+    from dot_bridge import compute_job
 
-    assert f"{job_remote.READ_BYTES >> 10} KiB" in reference.COMPUTE
+    assert "64 KiB" in reference.COMPUTE
     assert f"{compute_job.PAGE_BYTES >> 10} KiB" in reference.COMPUTE
-    assert f"{job_remote.PART_BYTES >> 20} MiB" in reference.COMPUTE
+    assert "100 MiB" in reference.COMPUTE
 
 
 def test_measurement_errors_have_a_lease_diagnostic():
