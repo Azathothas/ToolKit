@@ -722,6 +722,38 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Run this script on the machine as soon as it is ready, as the job setup, and wait for its end.",
     )
     up.add_argument(
+        "--count",
+        type=int,
+        metavar="N",
+        help="Give out the best N of more machines, named NAME-1, NAME-2 and so on: lease them side by side, measure all "
+        "at the same time, run --setup and the check on the fastest, and end the rest of this call.",
+    )
+    up.add_argument(
+        "--over", type=int, metavar="M", help="With --count: lease M machines in all (default: 1.6 times N)."
+    )
+    up.add_argument(
+        "--cpu",
+        action="append",
+        metavar="TEXT",
+        help="With --count: give out only machines whose processor has TEXT in its name, for example 9V74. Repeat it "
+        "to allow several.",
+    )
+    up.add_argument("--tools", metavar="A,B", help="With --count: the programs that the check asks for.")
+    unfinished = up.add_mutually_exclusive_group()
+    unfinished.add_argument(
+        "--continue",
+        dest="continue_fleet",
+        metavar="LIST",
+        help="Go on with an unfinished --count, by the name of its list.",
+    )
+    unfinished.add_argument(
+        "--cancel",
+        dest="cancel_fleet",
+        metavar="LIST",
+        help="End the machines of an unfinished --count that were not given out. One with unsaved work stays.",
+    )
+    up.add_argument("--yes", action="store_true", help="With --cancel: end also those with unsaved work.")
+    up.add_argument(
         "--no-autostart",
         action="store_true",
         help="Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this "
@@ -821,6 +853,29 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     each.add_argument("--this-profile", action="store_true", help="Only the leases of the selected profile.")
     each.add_argument("argv", nargs="+", metavar="ARG", help="Use -- before the remote command and its arguments.")
+    measure = compute_actions.add_parser(
+        "measure",
+        parents=[sub_globals],
+        help="Measure the speed of machines at the same time: seconds for one fixed task on all processors.",
+        description="It loads each machine for some seconds, so it asks for names. The result, the processor and the "
+        "write speed of the disk stay in the record of the lease. After a restart by the service a machine can be on "
+        "another host, so measure it again.",
+    )
+    measure.add_argument("leases", nargs="+", metavar="LEASE", help=lease_help)
+    check = compute_actions.add_parser(
+        "check",
+        parents=[sub_globals],
+        help="Check machines before you use them or hand them out, one line for each.",
+        description="It logs in to each machine and looks at programs, free disk and memory, the limit of open files, "
+        "the way to GitHub and PyPI, Docker, and whether the disk is still the same. The exit code is 0 only if all "
+        "are good.",
+    )
+    check.add_argument(
+        "leases", nargs="*", metavar="LEASE", help="Names or handles (default: all running leases of this profile)."
+    )
+    check.add_argument(
+        "--tools", metavar="A,B", help="Programs that must be there (default: git,curl,python3,jq,tmux,rsync)."
+    )
     job = compute_actions.add_parser(
         "job",
         help="Run a long command on a lease that goes on when this PC sleeps, and read its output and exit code later.",
@@ -4041,6 +4096,11 @@ def main(argv: list[str] | None = None) -> int:
                         credentials=args.include_credentials,
                         skip_copy=args.include_outputs,
                     )
+                elif args.compute_action in ("measure", "check"):
+                    from . import compute_fleet_look
+
+                    run_look = getattr(compute_fleet_look, f"{args.compute_action}_command")
+                    report, code = run_look(manager, args)
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
                     from .compute_unsaved import guard, terminal_question

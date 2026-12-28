@@ -1,0 +1,641 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute up PREFIX --count N`: lease more machines than wanted, measure them, and give out only the best good ones.
+
+Hosts of the service differ by a factor of six, and a host shows it only after the lease. So this leases some more at
+the same time, measures all at the same time, sets up and checks the fastest, and ends the rest.
+
+The list of one call is in D/compute-fleets/ID.json, but the leases themselves say what is true: each one carries the
+ID in its record from its first moment, and giving a machine out takes the ID away in the same write that starts its
+renewals. So whatever ends this program, `--continue ID` goes on and `--cancel ID` ends what was never given out. Only
+a machine that still carries the ID can be ended here."""
+
+import json
+import math
+import os
+import re
+import signal
+import sys
+import threading
+import time
+from contextlib import contextmanager, suppress
+from copy import copy
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from . import compute_fleet_look as look
+from .compute_errors import Outcome, printable
+from .errors import BridgeError, ValidationError
+from .fileio import atomic_write_text
+
+MOST = 200
+OVER = 1.6  # Told by users on 27 December: of 28 machines 8 were 1.5 to 6 times slower than the best.
+STARTS_AT_ONCE = 24
+ENDS_AT_ONCE = 8
+PAUSES = (20, 60)  # Before a start that met a fault of the moment goes on, on the same machine.
+KEEP_LISTS = 20
+LEAVE = os._exit  # After Ctrl-C the starts still wait for the service. Their records hold what the next command needs.
+# What a call for several machines passes on to each start, and stores for `--continue`.
+OPTIONS = (
+    *("net", "size", "ram_percent", "persistent_tailnet", "tailscale_credential_file", "plain", "direct_tailnet"),
+    *("ttl", "keep", "output", "route", "group", "no_autostart", "add_configuration"),
+)
+
+
+def folder(home):
+    return Path(home) / ".dot_bridge" / "compute-fleets"
+
+
+class Fleet:
+    """The list of one call."""
+
+    def __init__(self, home, ident, data):
+        self.home, self.ident, self.data = home, ident, data
+
+    @property
+    def path(self):
+        return folder(self.home) / f"{self.ident}.json"
+
+    @classmethod
+    def new(cls, home, prefix, data):
+        stamp = datetime.now(UTC).strftime("%m%d%H%M%S")
+        fleet = cls(home, f"{prefix[:40]}-{stamp}-{os.getpid() % 10_000}", data)
+        fleet.path.parent.mkdir(parents=True, exist_ok=True)
+        lists = sorted(fleet.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime)
+        for old in lists[:-KEEP_LISTS]:
+            with suppress(OSError, ValueError):
+                if json.loads(old.read_text(encoding="utf8")).get("state") != "open":
+                    old.unlink()
+        return fleet
+
+    @classmethod
+    def read(cls, home, ident):
+        """An unfinished list."""
+        try:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,80}", ident):
+                raise ValueError
+            data = json.loads((folder(home) / f"{ident}.json").read_text(encoding="utf8"))
+            state = data["state"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            known = ", ".join(open_lists(home)) or "none"
+            raise ValidationError(f"There is no list {printable(ident)} in this profile. Unfinished: {known}.") from exc
+        if state != "open":
+            raise ValidationError(
+                f"The list {ident} is {state}. Its machines were given out or ended. To end one that was given out, "
+                "use dot_bridge compute down NAME."
+            )
+        return cls(home, ident, data)
+
+    def save(self, **changes):
+        self.data.update(changes)
+        atomic_write_text(self.path, json.dumps(self.data, indent=1))
+
+    @contextmanager
+    def alone(self):
+        lock = FileLock(str(self.path) + ".lock")
+        try:
+            lock.acquire(timeout=0)
+        except Timeout as exc:
+            raise BridgeError(f"Another command still works on {self.ident}. Wait for its end.", code="busy") from exc
+        try:
+            yield
+        finally:
+            lock.release()
+
+
+def open_lists(home):
+    found = []
+    for path in sorted(folder(home).glob("*.json")):
+        with suppress(OSError, ValueError):
+            if json.loads(path.read_text(encoding="utf8")).get("state") == "open":
+                found.append(path.stem)
+    return found
+
+
+def mine(manager, ident):
+    """{name: (handle, record)} of the leases that this call made and did not give out."""
+    from .compute_session import alias_of
+
+    return {
+        alias_of(row["compute"]) or handle: (handle, row)
+        for handle, row in manager.records(errors={}).items()
+        if isinstance(row.get("compute"), dict) and row["compute"].get("fleet") == ident
+    }
+
+
+def given(manager, fleet):
+    """The names that were given out. The list knows whom it meant to give out, and the record whether it happened."""
+    held = {handle for handle, _ in mine(manager, fleet.ident).values()}
+    return [name for name, handle in fleet.data["giving"].items() if handle not in held]
+
+
+# --- before the start -------------------------------------------------------------------------------------------------
+
+
+def places(manager):
+    """(free, all) configurations of this profile, by the records of this PC, or None. One holds one lease."""
+    from . import compute_configurations as configurations
+
+    try:
+        names = configurations.published(manager)
+        return len(configurations.free(manager, names, {})), len(names)
+    except Exception:  # noqa: BLE001 - only a forecast: the starts report what is wrong
+        return None
+
+
+def plan(manager, args, say):
+    """How many machines to lease, or a refusal before anything starts."""
+    count, most = args.count, args.over
+    if not 1 <= count <= MOST:
+        raise ValidationError(f"--count takes 1 to {MOST}.")
+    most = math.ceil(count * OVER) if most is None else most
+    if not count <= most <= 2 * MOST:
+        raise ValidationError(f"--over is the number of machines to lease in all: {count} to {2 * MOST}.")
+    if (seen := places(manager)) is None:
+        say(f"The free configurations could not be counted. Leasing {most} machines to give out the best {count}.")
+        return most
+    free, known = seen
+    text = f"{count} machines are wanted, and {free} of {known} configurations are free, one for each lease."
+    if free < count and not args.add_configuration:
+        error = BridgeError(
+            f"{text} Nothing was started. "
+            + (f"Take --count {free}, or let" if free else "Let")
+            + " --add-configuration make the missing ones first. Those stay until you delete them.",
+            code="compute_slot_held",
+        )
+        error.free = free
+        raise error
+    total = max(count, min(most, free))  # Nobody gets a configuration that stays, only for a machine that is spare.
+    new = f" {count - free} configurations are made first." if free < count else ""
+    spare = f"{total - count} more than wanted" if total > count else "and no spare one, so there is no choice"
+    say(f"{text}{new} Leasing {total}, {spare}.")
+    return total
+
+
+def new_names(manager, prefix, total):
+    """PREFIX-1, PREFIX-2 and so on, without the names that a lease of this profile has."""
+    from .compute_session import alias_of, lease_name
+
+    rows = manager.records(errors={}).values()
+    taken = {alias_of(row["compute"]) for row in rows if isinstance(row.get("compute"), dict)}
+    names, number = [], 0
+    while len(names) < total:
+        number += 1
+        if (name := lease_name(f"{prefix}-{number}")) not in taken:
+            names.append(name)
+    return names
+
+
+# --- one machine ------------------------------------------------------------------------------------------------------
+
+
+def bring_up(manager, args, fleet, name, handle, note, stop):
+    """One machine through `compute up`. After a fault of the moment, such as a broken upload, it goes on with the same
+    machine: `--resume` repeats the steps that did not end, and leases nothing."""
+    from .compute_up import start
+    from .work_placement import manager_for
+
+    member = copy(args)
+    for key, value in fleet.data["options"].items():
+        setattr(member, key, value)
+    # Renewals and the group begin when a machine is given out. Most of the others end in some minutes.
+    member.keep, member.group = None, "none"
+    member.name = member.config_name = member.setup_file = None
+    member.more_names, member.progress, member.fleet = [], lambda text: note(name, text), fleet.ident
+    member.lease_name, member.resume = (None, handle) if handle else (name, None)
+    with manager_for(manager.home, member) as target:
+        if path := member.tailscale_credential_file:
+            target.tailscale_credential_file = path
+        report, code = start(target, member, None)
+        for pause in PAUSES:
+            again = code and report.get("handle") and report.get("error_class") == Outcome.TRANSIENT.value
+            if not again or stop.wait(pause):
+                break
+            note(name, f"again on the same machine after {report.get('reason')}")
+            member.lease_name, member.resume = None, report["handle"]
+            report, code = start(target, member, None)
+    return report, code
+
+
+def finish(manager, fleet, name, handle, script, note):
+    """The setup script of the user, if there is one, and then the check. Returns the check."""
+    if script and fleet.data["setup_done"].get(handle) != 0:
+        from . import compute_job
+
+        note(name, "setup")
+        done = compute_job.setup(manager, handle, Path(fleet.data["setup"]).name, script)
+        fleet.data["setup_done"][handle] = done.get("exit_code")
+        if done.get("exit_code") != 0:
+            why = f"exit {done['exit_code']}" if "exit_code" in done else done.get("detail") or done.get("state")
+            fault = f"its setup did not end well: {printable(why)}. See dot_bridge compute job log {name} setup"
+            return {"name": name, "handle": handle, "ok": False, "setup_failed": True, "faults": [fault]}
+    note(name, "check")
+    return {**look.check(manager, handle, fleet.data["tools"]), "name": name}
+
+
+def hand_over(manager, fleet, handle):
+    """Give one machine out: from this write on it is the user's, and the lease timer renews it as the user asked."""
+    from .compute_lifecycle import keep_request
+
+    keep = fleet.data["options"]["keep"]
+    request = None if keep is None else keep_request(None if keep is True else keep)
+
+    def edit(member):
+        if member.get("fleet") != fleet.ident:
+            raise BridgeError("This machine is not part of the call any more.", code="conflict")
+        del member["fleet"]
+        if request:
+            member["keep"] = request
+
+    look.change(manager, handle, edit)
+
+
+def end_one(manager, fleet, handle):
+    """End a machine that this call made and never gave out. Its record is read again right before."""
+    from .compute_lifecycle import down
+
+    row = manager.record(handle)
+    if row is None:
+        return
+    if (row.get("compute") or {}).get("fleet") != fleet.ident:
+        raise BridgeError("This machine was given out, so it was not ended.", code="conflict")
+    report, code = down(manager, handle, lambda text: None, skip_copy=True)
+    if code:
+        raise BridgeError(report.get("detail") or "The end is not confirmed yet.", code=report["reason"])
+
+
+# --- the whole call ---------------------------------------------------------------------------------------------------
+
+
+class Call:
+    def __init__(self, manager, args, fleet, script, say):
+        self.manager, self.args, self.fleet, self.script, self.say = manager, args, fleet, script, say
+        self.steps, self.why, self.speeds, self.checks, self.no_use = {}, {}, {}, {}, []
+        self.stop, self.began = threading.Event(), time.monotonic()
+
+    def note(self, name, text):
+        self.steps[name] = printable(text)
+
+    def side(self, call, items, at_once, tick=None):
+        return look.side_by_side(call, items, at_once, stop=self.stop, tick=tick)
+
+    def speed_of(self, name):
+        return (self.speeds.get(name) or {}).get("seconds", math.inf)
+
+    def start_all(self, wanted):
+        """Lease what is missing, and go on with a machine whose start did not end."""
+        from .compute_admission import was_admitted
+
+        data, there = self.fleet.data, mine(self.manager, self.fleet.ident)
+        missing = max(0, math.ceil(wanted * data["total"] / data["count"]) - len(there))
+        fresh = [name for name in data["names"] if name not in there and name not in data["giving"]]
+        todo = dict.fromkeys(fresh[:missing])
+        for name, (handle, row) in there.items():
+            if row.get("state") == "running" and not was_admitted(row):
+                todo[name] = handle
+        if not todo:
+            return
+        self.say(f"starting {len(todo)} machines, {min(STARTS_AT_ONCE, len(todo))} side by side")
+
+        def one(name):
+            report, code = bring_up(self.manager, self.args, self.fleet, name, todo[name], self.note, self.stop)
+            if code:
+                raise BridgeError(report.get("detail") or "no detail", code=report.get("reason") or "error")
+
+        def tick(done):
+            ready = sum(result is None for result in list(done.values()))
+            self.say(f"{ready} of {len(todo)} are ready after {(time.monotonic() - self.began) / 60:.0f} min")
+
+        for name, result in self.side(one, todo, STARTS_AT_ONCE, tick).items():
+            if result is not None:
+                self.why[name] = "it did not start: " + ": ".join(look.failure(result).values())
+                self.say(f"{name}: {self.why[name]}")
+
+    def candidates(self):
+        """The machines that can be given out, the fastest first, after a measurement of all at the same time."""
+        from .compute_admission import was_admitted
+
+        rows = mine(self.manager, self.fleet.ident)
+        ready = [n for n, (_, row) in rows.items() if row.get("state") == "running" and was_admitted(row)]
+        ready = [name for name in ready if name not in self.why]
+        if not ready:
+            return []
+        self.say(f"measuring {len(ready)} machines at the same time, twice each")
+        done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], ready, len(ready))
+        for name, result in done.items():
+            if isinstance(result, Exception):
+                self.why[name] = "not measured: " + ": ".join(look.failure(result).values())
+            else:
+                self.speeds[name] = result
+        wanted = [text.casefold() for text in self.fleet.data["cpu"]]
+        fits = []
+        for name in ready:
+            cpu = (self.speeds.get(name) or {}).get("cpu") or "unknown"
+            if not wanted or any(text in cpu.casefold() for text in wanted):
+                fits.append(name)
+            else:
+                self.why[name] = f"its processor is {cpu}"
+                self.no_use.append(name)
+        return sorted(fits, key=self.speed_of)
+
+    def choose(self, order, wanted):
+        """Set up and check the fastest. A bad one makes room for the next. Returns the good ones."""
+        rows, good, order = mine(self.manager, self.fleet.ident), [], list(order)
+
+        def one(name):
+            return finish(self.manager, self.fleet, name, rows[name][0], self.script, self.note)
+
+        while order and len(good) < wanted:
+            size = wanted - len(good)
+            batch, order = order[:size], order[size:]
+            self.say(f"{'setting up and ' if self.script else ''}checking {len(batch)} machines")
+            for name, result in self.side(one, batch, look.AT_ONCE).items():
+                if isinstance(result, Exception):
+                    result = {"ok": False, "faults": [": ".join(look.failure(result).values())]}
+                self.checks[name] = result
+                if result["ok"]:
+                    good.append(name)
+                else:
+                    self.why[name] = "; ".join(result["faults"])
+                    self.say(f"{name} is not good: {self.why[name]}")
+            self.fleet.save()
+            if len(batch) > 1 and all(self.checks[name].get("setup_failed") for name in batch):
+                self.say("The setup failed on each of them, so it is not tried on the others.")
+                break
+        return sorted(good, key=self.speed_of)
+
+    def give(self, names):
+        """Hand out the good machines, then take them into the group of the user."""
+        rows, giving = mine(self.manager, self.fleet.ident), self.fleet.data["giving"]
+        giving.update({name: rows[name][0] for name in names})
+        self.fleet.save()  # First the intention, then the record of each lease: `given` needs both.
+        for name in names:
+            try:
+                hand_over(self.manager, self.fleet, rows[name][0])
+            except (BridgeError, Timeout, OSError) as exc:
+                self.why[name] = "it could not be given out: " + ": ".join(look.failure(exc).values())
+                del giving[name]
+        self.fleet.save()
+        self.join([name for name in names if name in giving])
+
+    def join(self, names):
+        from .compute_group import arrive, asked
+
+        if (group := asked(self.manager.home, self.fleet.data["options"]["group"])) is None:
+            return
+        for name in names:
+            try:
+                arrive(self.manager, self.fleet.data["giving"][name], group, lambda text: None, {})
+            except (BridgeError, Timeout, OSError) as exc:
+                self.why[name] = f"not yet in the group {group}: {look.failure(exc)['detail']}"
+
+    def end(self, names):
+        rows = mine(self.manager, self.fleet.ident)
+        names = [name for name in names if name in rows]
+        if not names:
+            return
+        self.say(f"ending {len(names)} machines that were not given out")
+        done = self.side(lambda name: end_one(self.manager, self.fleet, rows[name][0]), names, ENDS_AT_ONCE)
+        for name, result in done.items():
+            self.steps[name] = "end"
+            if result is not None:
+                self.why[name] = f"its end is not confirmed yet: {look.failure(result)['detail']}"
+                self.say(f"{name}: {self.why[name]}")
+
+    def run(self):
+        data = self.fleet.data
+        wanted = data["count"] - len(given(self.manager, self.fleet))
+        if wanted > 0:
+            self.start_all(wanted)
+            self.give(self.choose(self.candidates(), wanted))
+        enough = len(given(self.manager, self.fleet)) >= data["count"]
+        # A machine that failed its check can be good in a minute, so it stays while some are missing. One with another
+        # processor never fits.
+        self.end(list(mine(self.manager, self.fleet.ident)) if enough else self.no_use)
+        left = mine(self.manager, self.fleet.ident)
+        self.fleet.save(state="done" if enough and not left else "open")
+        return self.report(), int(not enough)
+
+    # --- what is true now
+
+    def state_of(self, name, row, out):
+        from .compute_admission import was_admitted
+
+        if name in out:
+            return "given out" if row else "given out, ended since"
+        if row is None:
+            return "ended" if name in self.steps or name in self.why else "not leased"
+        if row.get("state") not in ("starting", "running"):
+            return "ending"
+        return "ready, not given out" if was_admitted(row) else "starting"
+
+    def report(self):
+        """The list, from the records of the leases."""
+        from .compute_admission import prefix
+
+        data, records = self.fleet.data, self.manager.records(errors={})
+        rows, out = mine(self.manager, self.fleet.ident), given(self.manager, self.fleet)
+        machines = []
+        for name in data["names"]:
+            handle = data["giving"].get(name) if name in out else rows.get(name, (None,))[0]
+            row = records.get(handle)
+            one = {"name": name, "handle": handle, "state": self.state_of(name, row, out)}
+            if row and (speed := row["compute"].get("speed")):
+                self.speeds.setdefault(name, speed)
+            if name in self.why:
+                one["detail"] = self.why[name]
+            elif one["state"] == "starting" and self.steps.get(name):
+                one["detail"] = f"last step: {self.steps[name]}"
+            if name in self.checks:
+                one["check"] = {k: v for k, v in self.checks[name].items() if k not in ("name", "handle")}
+            machines.append(one)
+        ratio = look.compare(self.speeds)
+        for one in machines:
+            if speed := self.speeds.get(one["name"]):
+                one["speed"] = {**speed, "ratio": ratio[one["name"]], "slow": ratio[one["name"]] > look.SLOW}
+        report = {
+            "schema": "compute-fleet/1",
+            "id": self.fleet.ident,
+            "wanted": data["count"],
+            "given_out": out,
+            "not_given_out": sorted(rows),
+            "seconds": round(time.monotonic() - self.began),
+            "machines": machines,
+        }
+        up = [*prefix(self.manager), "up"]
+        if rows or len(out) < data["count"]:
+            report["continue_argv"] = [*up, "--continue", self.fleet.ident]
+        if rows:
+            report["cancel_argv"] = [*up, "--cancel", self.fleet.ident]
+        return report
+
+
+def command_text(argv):
+    from .owned_compute import _display_command
+
+    return _display_command(argv)["action"]
+
+
+ORDER = ("given out", "given out, ended since", "ready, not given out", "starting", "ending", "ended", "not leased")
+
+
+def table(report):
+    rows, notes = [("NAME", "STATE", *look.SPEED_COLUMNS, "CHECK")], []
+    machines = sorted(
+        report["machines"], key=lambda m: (ORDER.index(m["state"]), (m.get("speed") or {}).get("seconds", math.inf))
+    )
+    for one in machines:
+        speed, check = one.get("speed"), one.get("check")
+        verdict = "-" if check is None else "good" if check["ok"] else "NOT GOOD"
+        rows.append((one["name"], one["state"], *look.speed_cells(speed, speed and speed["ratio"]), verdict))
+        if text := one.get("detail"):
+            notes.append(f"{one['name']}: {printable(text)}")
+    out, minutes = report["given_out"], report["seconds"] / 60
+    lines = [*look.aligned(rows), look.SPEED_NOTE, *notes]
+    lines.append(f"{len(out)} of {report['wanted']} machines were given out, after {minutes:.1f} min.")
+    if slow := [m["name"] for m in machines if m["name"] in out and (m.get("speed") or {}).get("slow")]:
+        lines.append(f"Slow, and no faster one was left: {', '.join(slow)}.")
+    if left := report["not_given_out"]:
+        lines.append(
+            f"{len(left)} more leases of this call are there and were not given out: {', '.join(left)}. They end by "
+            "themselves at the end of their --ttl."
+        )
+    if argv := report.get("continue_argv"):
+        lines.append(f"Go on:    {command_text(argv)}")
+    if argv := report.get("cancel_argv"):
+        lines.append(f"Clean up: {command_text(argv)}")
+    return "\n".join(lines)
+
+
+def interrupted(call, as_json):
+    """Ctrl-C: the list as it is now, and the end of this program. The threads of the starts wait for the service and
+    would keep it alive for minutes. Whatever they had begun is in the records, and the lease timer goes on with it."""
+    from .compute_maintenance import ensure_for_leases
+
+    call.stop.set()
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    call.fleet.save()
+    ensure_for_leases(call.manager)
+    report = {**call.report(), "state": "interrupted"}
+    print(f"\ndot_bridge compute up: stopped. This is what there is now.\n{table(report)}", file=sys.stderr, flush=True)
+    if as_json:
+        out = sys.__stdout__  # The command line holds back what goes to stdout until its clients are closed.
+        out.write(json.dumps(report, indent=2) + "\n")
+        out.flush()
+    LEAVE(130)
+    return report, 130
+
+
+def cancel(manager, fleet, args, say):
+    """`--cancel ID`: end what was never given out. Somebody can have worked there meanwhile, so look first."""
+    from .compute_autostart import settle_quietly
+    from .compute_unsaved import guard
+
+    call = Call(manager, args, fleet, None, say)
+    rows = mine(manager, fleet.ident)
+
+    def one(name):
+        handle = rows[name][0]
+        if refused := guard(manager, handle, yes=args.yes):
+            raise BridgeError(refused[0].get("detail") or refused[0]["reason"], code=refused[0]["reason"])
+        end_one(manager, fleet, handle)
+
+    for name, result in call.side(one, rows, ENDS_AT_ONCE).items():
+        call.steps[name] = "end"
+        if result is not None:
+            call.why[name] = look.failure(result)["detail"]
+    left = mine(manager, fleet.ident)
+    fleet.save(state="open" if left else "cancelled")
+    settle_quietly(manager.home)
+    report = call.report()
+    report.pop("continue_argv", None)
+    if left:
+        report["cancel_argv"].append("--yes")
+    return report, int(bool(left))
+
+
+def command(manager, args):
+    """`compute up PREFIX --count N`, `--continue ID` and `--cancel ID`."""
+    from .compute_job import setup_script
+
+    lock, told, args = threading.Lock(), set(), copy(args)
+
+    def say(text):
+        with lock:
+            print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
+
+    def announce(text):  # What each start would tell, for example about the lease timer: once.
+        if text not in told:
+            told.add(text)
+            say(text)
+
+    args.announce = announce
+    if args.cancel_fleet:
+        fleet = Fleet.read(manager.home, args.cancel_fleet)
+        with fleet.alone():
+            report, code = cancel(manager, fleet, args, say)
+        return (report if args.as_json else table(report)), code
+    if args.continue_fleet:
+        fleet = Fleet.read(manager.home, args.continue_fleet)
+    else:
+        try:
+            fleet = begin(manager, args, say)
+        except BridgeError as exc:
+            if (free := getattr(exc, "free", None)) is None:
+                raise
+            report = {"schema": "compute-fleet/1", "state": "refused", "reason": exc.code, "detail": str(exc)}
+            return {**report, "wanted": args.count, "free": free, "given_out": [], "machines": []}, 1
+    script = setup_script(Path(fleet.data["setup"])) if fleet.data["setup"] else None
+    with fleet.alone():
+        call = Call(manager, args, fleet, script, say)
+        try:
+            report, code = call.run()
+        except KeyboardInterrupt:
+            return interrupted(call, args.as_json)
+    return (report if args.as_json else table(report)), code
+
+
+def begin(manager, args, say):
+    """Check all that the user gave, before anything is leased, and write the list."""
+    from .compute_group import asked
+    from .compute_job import setup_script
+    from .compute_lifecycle import keep_request
+
+    if args.resume or args.name or args.config_name or args.more_names:
+        raise ValidationError(
+            "--count takes one NAME, the beginning of all names, and neither --resume, --name nor "
+            "--compute-configuration."
+        )
+    prefix = (args.lease_name or "box").removesuffix(".dbr")
+    if args.setup_file:
+        setup_script(args.setup_file)
+    if args.keep is not None:
+        keep_request(None if args.keep is True else args.keep)
+    asked(manager.home, args.group)
+    tools, _ = look.tool_names(args.tools), new_names(manager, prefix, 1)
+    total = plan(manager, args, say)
+    options = {name: getattr(args, name, None) for name in OPTIONS}
+    if path := options["tailscale_credential_file"]:
+        options["tailscale_credential_file"] = str(Path(path).expanduser().resolve())
+    fleet = Fleet.new(
+        manager.home,
+        prefix,
+        {
+            "state": "open",
+            "began": time.time(),
+            "count": args.count,
+            "total": total,
+            "names": new_names(manager, prefix, total),
+            "cpu": args.cpu or [],
+            "tools": tools,
+            "setup": str(args.setup_file.expanduser().resolve()) if args.setup_file else None,
+            "setup_done": {},
+            "giving": {},
+            "options": options,
+        },
+    )
+    fleet.save()
+    say(f"the list of this call is {fleet.ident}")
+    return fleet

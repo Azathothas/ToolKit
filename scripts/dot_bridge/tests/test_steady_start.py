@@ -92,12 +92,12 @@ def start(lease, monkeypatch):  # noqa: F811
         f.m._store(HANDLE, row)
         return f.slot
 
-    def run():
+    def run(**more):
         with compute_repeat.telling(said.append):
             return f.m.start(
                 draft=True,
                 compute_config=NAME,
-                compute_request={"ttl_seconds": 7200, "outputs": ["outputs"], "route": "auto"},
+                compute_request={"ttl_seconds": 7200, "outputs": ["outputs"], "route": "auto", **more},
             )
 
     return SimpleNamespace(m=f.m, run=run, faults=faults, creates=creates, said=said, service=f.service)
@@ -110,6 +110,13 @@ def test_one_machine_in_spite_of_faults_at_every_step(start, step, fault):
     assert start.run()["worker"] == HANDLE and len(start.creates) == 1
     assert start.m.record(HANDLE)["state"] == "running"
     assert step == "status" or any("Trying again in" in text for text in start.said), start.said
+
+
+def test_a_machine_carries_the_mark_of_its_call_before_it_exists(start):
+    start.faults["create"] = [TimeoutError("the reply was lost")]
+    with pytest.raises(Exception):
+        start.run(fleet="work-1")
+    assert start.m.record(HANDLE)["compute"]["fleet"] == "work-1"
 
 
 @pytest.mark.parametrize("partial", [{"items": [], "has_more": True}, {"items": [], "error": "x"}, {}])

@@ -1,0 +1,441 @@
+# SPDX-License-Identifier: 0BSD
+"""`compute up NAME --count N` gives out only good machines, and ends only what this call made and never gave out."""
+
+import _thread
+import json
+import signal
+import threading
+import time
+from contextlib import nullcontext
+
+import pytest
+
+from dot_bridge import cli, compute_admission, compute_autostart, compute_calls, compute_draft, compute_fleet
+from dot_bridge import compute_configurations as configurations
+from dot_bridge import compute_fleet_look as look
+from dot_bridge import compute_group, compute_job, compute_lifecycle, compute_maintenance, compute_unsaved, compute_up
+from dot_bridge import work_placement
+from dot_bridge.env_access import Environments
+
+GOOD = {
+    "missing": [],
+    "web": {"github": 200, "pypi": 200},
+    "docker": {"installed": True, "driver": "vfs"},
+    "disk_free_bytes": 60 * 10**9,
+    "memory_free_bytes": 30 * 10**9,
+    "files": 16384,
+    "load": 0.1,
+    "machine_id": "m",
+    "workspace": "w",
+    "boot": "b",
+}
+EPYC, XEON = "AMD EPYC 9V74 80-Core Processor", "INTEL(R) XEON(R) PLATINUM 8573C"
+
+
+class Cloud:
+    """A service with scaled times. `at` is where it stops the program, as Ctrl-C does."""
+
+    def __init__(self, home):
+        self.home, self.guard, self.dead = home, threading.Lock(), threading.Event()
+        self.free, self.seconds, self.cpu, self.bad, self.refuse, self.broken = 40, {}, {}, {}, set(), {}
+        self.now = self.most = self.leases = 0
+        self.ended, self.resumed, self.measured, self.checked, self.groups, self.starts = [], [], [], [], [], []
+        self.at, self.unsaved, self.setups, self.setup_code = None, set(), [], 0
+
+    def step(self, what, name):
+        """The place of a Ctrl-C. A program that ended does nothing more, but its threads live on in this test."""
+        if self.dead.is_set():
+            raise SystemExit
+        if self.at == (what, name) or self.at == (what, None):
+            self.at = None
+            time.sleep(1)  # The others get to their end or to their next step, so the list has one truth to tell.
+            _thread.interrupt_main()
+            self.dead.wait(10)
+            raise SystemExit
+
+
+@pytest.fixture
+def cloud(tmp_path, monkeypatch):
+    self = Cloud(tmp_path)
+    manager = self.manager = Environments(tmp_path, None, None)
+    manager.path.parent.mkdir(parents=True)
+
+    def lease(name, fleet=None, admitted=True):
+        with self.guard:
+            self.leases += 1
+            handle = "env-" + f"{self.leases:032x}"
+        member = {"schema": compute_draft.SCHEMA, "class": "dot_draft", "generation": handle, "alias": name}
+        member.update({"fleet": fleet} if fleet else {}, workspace_id="w")
+        member.update({"admitted_at": 1.0} if admitted else {})
+        manager._store(handle, {"mode": "draft", "state": "running", "created": time.time(), "compute": member})
+        return handle
+
+    def launch(target, args):
+        name = args.lease_name
+        self.starts.append((name, args.keep, args.group))
+        if args.resume:
+            handle = args.resume
+            name = manager.record(handle)["compute"]["alias"]
+            self.resumed.append(name)
+        else:
+            self.step("lease", name)
+            if name in self.refuse:
+                return {"state": "refused", "reason": "cloud_env_busy", "detail": "no room", "handle": None}, 1
+            handle = lease(name, args.fleet, admitted=False)
+        args.on_lease()
+        with self.guard:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        try:
+            time.sleep(0.02)
+            self.step("start", name)
+            if self.broken.get(name, 0) > 0:
+                self.broken[name] -= 1
+                out = {"state": "refused", "reason": "ConnectionResetError", "error_class": "transient"}
+                return {**out, "handle": handle, "detail": "[WinError 10054]"}, 1
+        finally:
+            with self.guard:
+                self.now -= 1
+        look.change(manager, handle, lambda member: member.update(admitted_at=1.0))
+        return {"state": "ready", "handle": handle}, 0
+
+    def on_machine(target, row, argv, limit_s):
+        name = row["compute"]["alias"]
+        self.measured.append(name)
+        self.step("measure", name)
+        seconds = self.seconds.get(name, 1.0)
+        found = dict(rounds=[seconds, seconds], disks=[900, 700], cpus=4, cpu=self.cpu.get(name, EPYC), load=0.1)
+        return {"exit_code": 0, "stdout": json.dumps({**found, "boot": "b"})}
+
+    def run(target, handle, argv, **options):
+        name = manager.record(handle)["compute"]["alias"]
+        self.checked.append(name)
+        self.step("check", name)
+        return {"exit_code": 0, "stdout": json.dumps({**GOOD, **self.bad.get(name, {})})}, 0
+
+    def down(target, handle, say, **options):
+        name = manager.record(handle)["compute"]["alias"]
+        self.step("end", name)
+        assert options == {"skip_copy": True}
+        manager._store(handle, None)
+        self.ended.append(name)
+        return {"state": "released", "reason": "lease_reconciled"}, 0
+
+    def guard(target, handle, *, yes=False, **options):
+        name = manager.record(handle)["compute"]["alias"]
+        if name in self.unsaved and not yes:
+            return {"reason": "unsaved_work", "detail": "12 files outside the outputs"}, 1
+        return None
+
+    def setup(target, handle, name, script, show=None):
+        self.setups.append(manager.record(handle)["compute"]["alias"])
+        return {"state": "ended", "exit_code": self.setup_code}
+
+    def leave(code):
+        assert code == 130
+        self.dead.set()
+
+    hand_over = compute_fleet.hand_over
+
+    def give(target, fleet, handle):
+        if self.at == ("give", manager.record(handle)["compute"]["alias"]):
+            self.at = None
+            raise KeyboardInterrupt
+        hand_over(target, fleet, handle)
+
+    names = lambda target: {f"c{n}": f"asenvcfg_{n}" for n in range(self.free)}  # noqa: E731
+    monkeypatch.setattr(configurations, "published", names)
+    monkeypatch.setattr(configurations, "free", lambda m, found, blocked: list(found))
+    monkeypatch.setattr(compute_admission, "launch", launch)
+    monkeypatch.setattr(compute_admission, "prefix", lambda m: ["dot_bridge", "compute"])
+    monkeypatch.setattr(compute_draft, "check_row", lambda *a: None)
+    monkeypatch.setattr(compute_draft, "local", lambda *a: None)
+    monkeypatch.setattr(look, "on_machine", on_machine)
+    monkeypatch.setattr(compute_calls, "run", run)
+    monkeypatch.setattr(compute_lifecycle, "down", down)
+    monkeypatch.setattr(compute_unsaved, "guard", guard)
+    monkeypatch.setattr(compute_job, "setup", setup)
+    monkeypatch.setattr(compute_up, "register", lambda home, say, **options: say("The lease timer is registered."))
+    monkeypatch.setattr(compute_autostart, "settle_quietly", lambda home: None)
+    monkeypatch.setattr(compute_maintenance, "ensure_for_leases", lambda m: None)
+    monkeypatch.setattr(compute_group, "arrive", lambda m, handle, group, say, out: self.groups.append((handle, group)))
+    monkeypatch.setattr(work_placement, "manager_for", lambda home, args: nullcontext(manager))
+    monkeypatch.setattr(compute_fleet, "PAUSES", (0.01, 0.01))
+    monkeypatch.setattr(compute_fleet, "LEAVE", leave)
+    monkeypatch.setattr(compute_fleet, "hand_over", give)
+
+    def up(*argv):
+        self.dead.clear()
+        args = cli._build_parser().parse_args(["compute", "up", *argv, "--json"])
+        return compute_up.command(manager, args)
+
+    def names_now(tagged=None):
+        rows = [row["compute"] for row in manager.records().values()]
+        return sorted(m["alias"] for m in rows if tagged is None or bool(m.get("fleet")) == tagged)
+
+    self.lease, self.up, self.names = lease, up, names_now
+    before = signal.getsignal(signal.SIGINT)
+    yield self
+    self.dead.set()
+    signal.signal(signal.SIGINT, before)
+
+
+def test_the_best_are_given_out_and_the_rest_of_this_call_ends(cloud):
+    cloud.lease("work-1")  # Somebody's machine from before, with a name of the same kind.
+    cloud.lease("other")
+    cloud.seconds = {"work-2": 4.0, "work-5": 0.7, "work-7": 0.6, "work-9": 6.0}
+    out, code = cloud.up("work", "--count", "5")
+    assert code == 0 and out["wanted"] == 5 and cloud.leases == 2 + 8
+    assert len(out["given_out"]) == 5 and {"work-5", "work-7"} <= set(out["given_out"])
+    assert not {"work-2", "work-9"} & set(out["given_out"]) and {"work-2", "work-9"} <= set(cloud.ended)
+    assert len(cloud.ended) == 3 and cloud.names(tagged=True) == []
+    assert cloud.names() == sorted([*out["given_out"], "work-1", "other"])
+    assert out["not_given_out"] == [] and "cancel_argv" not in out and "continue_argv" not in out
+    assert sorted(cloud.measured) == [f"work-{n}" for n in range(2, 10)]  # Never one of the user's machines.
+    states = {one["name"]: one["state"] for one in out["machines"]}
+    assert states["work-7"] == "given out" and states["work-9"] == "ended"
+    slow = {one["name"]: one["speed"]["slow"] for one in out["machines"]}
+    assert slow["work-9"] and slow["work-2"] and not slow["work-5"]
+
+
+def test_the_speed_stays_in_the_record_with_its_time_and_boot(cloud):
+    out, _ = cloud.up("work", "--count", "1", "--over", "1")
+    (row,) = cloud.manager.records().values()
+    speed = row["compute"]["speed"]
+    assert speed["seconds"] == 1.0 and speed["boot"] == "b" and time.time() - speed["at"] < 60
+    assert speed["cpu"] == "AMD EPYC 9V74 80-Core" and speed["disk_mb_s"] == 700
+    assert "fleet" not in row["compute"] and out["given_out"] == ["work-1"]
+
+
+def test_the_free_places_are_counted_before_anything_starts(cloud, capsys):
+    cloud.free = 6
+    out, code = cloud.up("work", "--count", "10")
+    assert code == 1 and cloud.leases == 0 and out["state"] == "refused" and out["free"] == 6
+    assert "10 machines are wanted, and 6 of 6 configurations are free" in out["detail"]
+    assert "Take --count 6" in out["detail"] and "--add-configuration" in out["detail"]
+    out, code = cloud.up("work", "--count", "5")  # Fewer spare machines than usual, and it says so first.
+    assert code == 0 and cloud.leases == 6
+    assert "Leasing 6, 1 more than wanted" in capsys.readouterr().err
+
+
+def test_configurations_are_added_for_wanted_machines_only(cloud, capsys):
+    cloud.free = 2
+    out, code = cloud.up("work", "--count", "3", "--add-configuration")
+    assert code == 0 and cloud.leases == 3 and len(out["given_out"]) == 3
+    assert "1 configurations are made first. Leasing 3" in capsys.readouterr().err
+
+
+def test_a_refused_lease_in_the_middle_costs_one_spare_machine(cloud):
+    cloud.refuse = {"work-3"}
+    out, code = cloud.up("work", "--count", "5")
+    assert code == 0 and len(out["given_out"]) == 5 and cloud.leases == 7
+    refused = next(one for one in out["machines"] if one["name"] == "work-3")
+    assert refused["state"] == "ended" and "no room" in refused["detail"]
+
+
+def test_a_broken_upload_goes_on_with_the_same_machine(cloud):
+    cloud.broken = {"work-1": 1, "work-2": 2}
+    out, code = cloud.up("work", "--count", "2", "--over", "2")
+    assert code == 0 and cloud.leases == 2 and sorted(out["given_out"]) == ["work-1", "work-2"]
+    assert sorted(cloud.resumed) == ["work-1", "work-2", "work-2"]
+
+
+def test_an_upload_that_stays_broken_ends_with_its_machine(cloud):
+    cloud.broken = {"work-1": 9}
+    out, code = cloud.up("work", "--count", "2", "--over", "3")
+    assert code == 0 and cloud.resumed == ["work-1"] * 2 and cloud.ended == ["work-1"]
+    assert "WinError 10054" in out["machines"][0]["detail"]
+
+
+def test_not_all_start_at_once(cloud, monkeypatch):
+    monkeypatch.setattr(compute_fleet, "STARTS_AT_ONCE", 4)
+    out, code = cloud.up("work", "--count", "10")
+    assert code == 0 and cloud.leases == 16 and cloud.most <= 4 and len(out["given_out"]) == 10
+
+
+def test_a_bad_machine_makes_room_for_the_next_one(cloud):
+    cloud.seconds = {"work-1": 0.5}
+    cloud.bad = {"work-1": {"web": {"github": 200, "pypi": "timed out"}}}
+    out, code = cloud.up("work", "--count", "2")
+    assert code == 0 and "work-1" not in out["given_out"] and "work-1" in cloud.ended
+    assert "no way to pypi: timed out" in out["machines"][0]["detail"]
+    assert len(cloud.checked) == 3  # The spare one was checked only when it was needed.
+
+
+def test_when_some_are_missing_the_good_ones_are_given_out_and_nothing_else_is_lost(cloud):
+    cloud.bad = {name: {"missing": ["git"]} for name in ("work-1", "work-2", "work-3")}
+    out, code = cloud.up("work", "--count", "4", "--over", "5")
+    assert code == 1 and len(out["given_out"]) == 2 and not cloud.ended
+    assert out["not_given_out"] == ["work-1", "work-2", "work-3"] and cloud.names(tagged=True) == out["not_given_out"]
+    assert out["continue_argv"][-2:] == ["--continue", out["id"]] and out["cancel_argv"][-1] == out["id"]
+    cloud.bad = {}
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and len(out["given_out"]) == 4 and len(cloud.ended) == 1 and cloud.names(tagged=True) == []
+
+
+def test_another_processor_is_not_given_out(cloud):
+    cloud.cpu = {"work-2": XEON, "work-4": XEON}
+    cloud.seconds = {"work-2": 0.2}
+    out, code = cloud.up("work", "--count", "3", "--over", "4", "--cpu", "9v74")
+    assert (
+        code == 1 and sorted(out["given_out"]) == ["work-1", "work-3"] and sorted(cloud.ended) == ["work-2", "work-4"]
+    )
+    assert "Intel Xeon Platinum 8573C" in out["machines"][1]["detail"]
+    assert out["continue_argv"] and "cancel_argv" not in out
+    cloud.cpu = {}
+    out, code = cloud.up("--continue", out["id"])  # Leases again, and only for the one that is missing.
+    assert code == 0 and len(out["given_out"]) == 3 and cloud.leases == 6
+
+
+def test_setup_runs_on_the_fastest_only_and_before_the_check(cloud, tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text("true\n")
+    cloud.seconds = {"work-2": 3.0}
+    out, code = cloud.up("work", "--count", "2", "--over", "3", "--setup", str(script))
+    assert code == 0 and sorted(cloud.setups) == ["work-1", "work-3"] == sorted(out["given_out"])
+
+
+def test_a_wrong_setup_script_is_not_tried_on_every_machine(cloud, tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text("false\n")
+    cloud.setup_code, cloud.seconds = 1, {"work-1": 0.7, "work-2": 0.8}
+    out, code = cloud.up("work", "--count", "2", "--over", "4", "--setup", str(script))
+    assert code == 1 and len(cloud.setups) == 2 and out["given_out"] == [] and not cloud.ended
+    assert "compute job log work-1 setup" in out["machines"][0]["detail"]
+
+
+def test_only_a_machine_that_is_given_out_is_renewed_and_joins_the_group(cloud):
+    out, _ = cloud.up("work", "--count", "2", "--over", "3", "--keep", "48h", "--group", "team")
+    assert all((keep, group) == (None, "none") for _, keep, group in cloud.starts)
+    rows = {row["compute"]["alias"]: row["compute"] for row in cloud.manager.records().values()}
+    assert sorted(rows) == sorted(out["given_out"]) and len(cloud.groups) == 2
+    assert all(member["keep"]["until"] > time.time() + 47 * 3600 for member in rows.values())
+
+
+def test_what_every_start_says_is_said_once(cloud, capsys):
+    cloud.up("work", "--count", "4")
+    assert capsys.readouterr().err.count("The lease timer is registered.") == 1
+
+
+# --- Ctrl-C at each step ----------------------------------------------------------------------------------------------
+
+STEPS = [
+    ("lease", "work-3"),
+    ("start", "work-2"),
+    ("measure", "work-4"),
+    ("check", None),
+    ("give", "work-3"),
+    ("end", None),
+]
+
+
+@pytest.fixture(params=STEPS, ids=lambda step: step[0])
+def stopped(request, cloud, capsys):
+    cloud.lease("work-1")
+    cloud.lease("mine")
+    cloud.seconds = {"work-2": 0.8, "work-3": 0.9}
+    cloud.at = request.param
+    began = time.monotonic()
+    out, code = cloud.up("work", "--count", "3")
+    assert code == 130 and out["state"] == "interrupted" and time.monotonic() - began < 8
+    cloud.report, cloud.text = out, capsys.readouterr().err
+    return cloud
+
+
+def test_a_stop_leaves_a_true_list(stopped):
+    out = stopped.report
+    assert out["not_given_out"] == stopped.names(tagged=True)
+    assert sorted([*out["given_out"], "mine", "work-1"]) == stopped.names(tagged=False)
+    there = {one["name"] for one in out["machines"] if one["state"] not in ("ended", "not leased")}
+    assert there == set(out["given_out"]) | set(out["not_given_out"])
+    assert f"--continue {out['id']}" in stopped.text and f"--cancel {out['id']}" in stopped.text
+
+
+def test_one_command_goes_on_after_a_stop(stopped):
+    out, code = stopped.up("--continue", stopped.report["id"])
+    assert code == 0 and len(out["given_out"]) == 3 and stopped.names(tagged=True) == []
+    assert stopped.names() == sorted([*out["given_out"], "mine", "work-1"])
+    assert set(stopped.report["given_out"]) <= set(out["given_out"])  # What was given out stays so.
+    assert stopped.leases <= 2 + 5 + 1  # A lease that was never made is no reason for more than the plan.
+
+
+def test_one_command_cleans_up_after_a_stop(stopped):
+    out, code = stopped.up("--cancel", stopped.report["id"])
+    assert code == 0 and stopped.names(tagged=True) == []
+    assert stopped.names() == sorted([*stopped.report["given_out"], "mine", "work-1"])
+    with pytest.raises(Exception, match="is cancelled"):
+        stopped.up("--continue", out["id"])
+
+
+def test_cancel_leaves_a_machine_with_unsaved_work(cloud):
+    cloud.at = ("check", None)
+    out, _ = cloud.up("work", "--count", "2")
+    cloud.unsaved = {"work-2"}
+    out, code = cloud.up("--cancel", out["id"])
+    assert code == 1 and out["not_given_out"] == ["work-2"] == cloud.names() and out["cancel_argv"][-1] == "--yes"
+    out, code = cloud.up("--cancel", out["id"], "--yes")
+    assert code == 0 and cloud.names() == []
+
+
+def test_a_machine_without_the_mark_is_never_ended(cloud):
+    """Its record is read again right before: the user can have taken it over in the meantime."""
+    cloud.at = ("check", None)
+    out, _ = cloud.up("work", "--count", "2")
+    fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
+    handle, _ = compute_fleet.mine(cloud.manager, fleet.ident)["work-1"]
+    look.change(cloud.manager, handle, lambda member: member.pop("fleet"))
+    cloud.dead.clear()
+    with pytest.raises(Exception, match="given out, so it was not ended"):
+        compute_fleet.end_one(cloud.manager, fleet, handle)
+    assert "work-1" in cloud.names()
+
+
+def test_two_commands_never_work_on_one_list(cloud):
+    cloud.at = ("check", None)
+    out, _ = cloud.up("work", "--count", "2")
+    fleet = compute_fleet.Fleet.read(cloud.home, out["id"])
+    with fleet.alone(), pytest.raises(Exception, match="Another command still works on"):
+        cloud.up("--cancel", out["id"])
+
+
+@pytest.mark.parametrize(
+    "argv,words",
+    [
+        (("a", "b", "--count", "2"), "--count takes one NAME"),
+        (("a", "--count", "0"), "--count takes 1 to"),
+        (("a", "--count", "3", "--over", "2"), "3 to 400"),
+        (("Bad_Name", "--count", "2"), "Invalid name"),
+        (("a", "--cpu", "9V74"), "--cpu belongs to"),
+        (("--continue", "nothing"), "There is no list nothing"),
+        (("a", "--count", "2", "--tools", "../x"), "--tools takes names"),
+    ],
+)
+def test_wrong_words_lease_nothing(cloud, argv, words):
+    with pytest.raises(Exception, match=words):
+        cloud.up(*argv)
+    assert cloud.leases == 0
+
+
+def test_the_table_has_one_line_for_each_machine(cloud):
+    cloud.seconds = {"work-3": 5.0}
+    out, _ = cloud.up("work", "--count", "2", "--over", "3")
+    text = compute_fleet.table(out)
+    lines = text.splitlines()
+    assert lines[0].split()[:3] == ["NAME", "STATE", "SPEED"] and "work-3" in lines[3] and "SLOW" in lines[3]
+    assert "2 of 2 machines were given out" in text
+
+
+def test_the_start_takes_the_mark_into_the_request(tmp_path, monkeypatch):
+    """The real `launch`: without the mark in the record a crash would leave machines that nobody knows."""
+    manager, asked = Environments(tmp_path, None, None), []
+    manager.path.parent.mkdir(parents=True)
+
+    def allocate(manager, begin, **options):
+        monkeypatch.setattr(manager, "start", lambda **request: asked.append(request["compute_request"]) or {})
+        return "c", begin("c")
+
+    monkeypatch.setattr(configurations, "allocate", allocate)
+    args = cli._build_parser().parse_args(["compute", "up", "box", "--plain"])
+    args.fleet = "work-1"
+    compute_admission.launch(manager, args)
+    assert asked[0]["fleet"] == "work-1"

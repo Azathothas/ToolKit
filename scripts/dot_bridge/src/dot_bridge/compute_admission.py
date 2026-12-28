@@ -2094,6 +2094,8 @@ def launched(manager, args):
                 request["keep"] = kept
             if group is not None:
                 request["group"] = {"name": group, "since": time.time(), "by": getattr(args, "group_by", None)}
+            if fleet := getattr(args, "fleet", None):
+                request["fleet"] = fleet  # Not given out yet (compute_fleet).
             network = request.get("guest_options", {}).get("net")
             if asked(manager.home, getattr(args, "direct_tailnet", False), network):
                 request["direct_tailnet"] = True

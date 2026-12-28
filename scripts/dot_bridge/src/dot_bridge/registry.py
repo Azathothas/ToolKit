@@ -1141,6 +1141,12 @@ FILES = {
     "D/tunnel/program.json": FileFamily(
         "D/tunnel/program.json", "Workers and cloud", "compute_platform", "The client program that was new enough"
     ),
+    "D/compute-fleets/{list}.json[.lock]": FileFamily(
+        "D/compute-fleets/{list}.json[.lock]",
+        "Workers and cloud",
+        "compute_fleet",
+        "One call of compute up --count: names, options and whom it gave out. The last 20 stay.",
+    ),
     "D/compute-ssh/connections-off": FileFamily(
         "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),

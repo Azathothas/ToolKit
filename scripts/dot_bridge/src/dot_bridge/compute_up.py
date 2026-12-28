@@ -16,7 +16,9 @@ from .work_placement import manager_for
 def start(manager, args, script):
     from .compute_admission import launch
 
-    args.on_lease = lambda: register(manager.home, args.progress, off=args.no_autostart)
+    args.on_lease = lambda: register(
+        manager.home, getattr(args, "announce", None) or args.progress, off=args.no_autostart
+    )
     report, code = launch(manager, args)
     if script and report.get("state") == "ready":
         args.progress(f"ready, now {args.setup_file.name} runs as the job setup")
@@ -51,6 +53,12 @@ def start(manager, args, script):
 
 
 def command(manager, args):
+    if args.count is not None or args.continue_fleet or args.cancel_fleet:
+        from .compute_fleet import command as fleet_command
+
+        return fleet_command(manager, args)
+    if alone := [flag for flag in ("over", "cpu", "tools", "yes") if getattr(args, flag)]:
+        raise ValidationError(f"--{alone[0]} belongs to compute up --count, --continue or --cancel.")
     script = compute_job.setup_script(args.setup_file) if args.setup_file else None
     if not args.more_names:
         args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
