@@ -175,8 +175,9 @@ def walk(root,omit):
             top=str(root/path.relative_to(root).parts[0])
             item=data.setdefault(top,[0,0]); item[0]+=1; item[1]+=info.st_size
 walk(work,lambda name: name in (".dot-bridge-lease","compute-guest-in"))
-if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git"))
-if shm not in (work,home): walk(shm,lambda name: False)
+if home!=work: walk(home,lambda name: (not saving and name==".local") or name in (".config",".git",".sudo_as_admin_successful"))
+# The platform and podman keep files of their own there, on a machine that nobody has used, too.
+if shm not in (work,home): walk(shm,lambda name: name=="codex-orbit-desktop" or name.startswith("libpod_"))
 while queue:
     if left()<=0:
         for pending,_ in queue: missed(pending,"no time left")

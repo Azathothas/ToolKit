@@ -411,6 +411,21 @@ def test_a_clean_pushed_repository_and_the_outputs_are_no_loss(work, tmp_path):
     assert found["repositories_checked"] == 1
 
 
+def test_a_machine_that_nobody_has_used_is_empty(work, tmp_path):
+    """The platform keeps sockets and tokens of its own in shared memory, and sudo and podman leave a mark. With them
+    every new machine seemed to hold unsaved work (seen live on 28 December 2026: 0 bytes on each of three)."""
+    own = tmp_path / "shm/codex-orbit-desktop/foreground"
+    own.mkdir(parents=True)
+    (own / "token").write_text("of the platform")
+    (own.parent / "lock").write_text("")
+    (tmp_path / "shm/libpod_lock").write_text("locks")
+    (work.home / ".sudo_as_admin_successful").write_text("")
+    found = work.look(outputs=())
+    assert found["complete"] and not found["data"] and not found["repositories"], found
+    (tmp_path / "shm/mine").write_text("work")
+    assert [item["path"] for item in work.look()["data"]] == [str(tmp_path / "shm/mine")]
+
+
 def test_uncommitted_unpushed_and_stashed_work_is_found(work, tmp_path):
     app = repository(work.folder / "app", tmp_path / "remote.git")
     (app / "a").write_text("2")
