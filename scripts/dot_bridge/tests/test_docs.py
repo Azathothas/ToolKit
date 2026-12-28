@@ -699,3 +699,10 @@ def test_upload_guide_explains_the_slot_wait():
 
     assert f"After waiting {WAIT_S} seconds" in reference.COMPUTE
     assert "without a slot" in reference.COMPUTE
+
+
+def test_update_guide_describes_saved_home_coverage():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### update\n")[1].split("### ")[0]
+    assert "0.1.20 and 0.2.0" in section and "update --to dot-bridge-v0.2.0" in section

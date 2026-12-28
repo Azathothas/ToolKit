@@ -375,7 +375,9 @@ def cli_text(spec, owner=None):
                 "Run `dot_bridge update --dry-run` to see proposed client repairs and gateway restarts. "
                 "The updater checks saved MCP entries with custom names in known client files. "
                 "It identifies the installation by its launcher. Entries owned by another installed copy keep their launcher. "
-                "Run `dot_bridge doctor` for the reason a saved entry cannot start."
+                "Run `dot_bridge doctor` for the reason a saved entry cannot start.\n\n"
+                "Offline upgrade checks read worker, lease and checkpoint records from saved 0.1.20 and 0.2.0 homes. "
+                "To select the previous release, use `dot_bridge update --to dot-bridge-v0.2.0`."
             )
         if key == "events":
             out.append(
