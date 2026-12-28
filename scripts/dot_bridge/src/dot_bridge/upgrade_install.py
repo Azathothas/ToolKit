@@ -549,13 +549,13 @@ def holders(target):
             rm.RmEndSession(session)
     # Include the long-lived uv trampoline itself for each public alias.
     cmd = (
-        "$image = [Console]::ReadLine(); Get-CimInstance Win32_Process | "
+        "$image = [Console]::ReadLine() | ConvertFrom-Json; Get-CimInstance Win32_Process | "
         "Where-Object { $_.ExecutablePath -eq $image } | ForEach-Object { $_.ProcessId }"
     )
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-Command", cmd],
-            input=str(target) + "\n",
+            input=json.dumps(str(target)) + "\n",  # ASCII, for each code page
             capture_output=True,
             text=True,
             timeout=8,

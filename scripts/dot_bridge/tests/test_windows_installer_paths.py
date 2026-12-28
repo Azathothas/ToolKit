@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -130,3 +131,20 @@ def test_the_second_of_two_installers_says_why_it_ends(layout, tmp_path):
         done = subprocess.run(program, capture_output=True, text=True)
     assert done.returncode == 1 and done.stderr.startswith("Another installer of dot_bridge runs.")
     assert "Traceback" not in done.stderr and not (root.parent / ".dot-bridge-store").exists()
+
+
+@windows
+@pytest.mark.filterwarnings(
+    "error"
+)  # The path was written in a thread, whose error was only a traceback on the screen.
+@pytest.mark.parametrize("name", NAMES, ids=["western", "other"])
+def test_the_program_that_blocks_is_found_in_a_folder_outside_ascii(tmp_path, name):
+    program = tmp_path / name / "hold.exe"
+    program.parent.mkdir()
+    shutil.copy2(shutil.which("ping.exe"), program)
+    running = subprocess.Popen([program, "-n", "60", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        assert running.pid in upgrade_install.holders(program)
+    finally:
+        running.kill()
+        running.wait()
