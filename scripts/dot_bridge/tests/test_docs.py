@@ -777,3 +777,8 @@ def test_combined_reference_covers_routing_failures():
 
 def test_machine_guide_explains_quiet_lease_recovery():
     assert "`lease_quiet`" in reference.COMPUTE and "after the quiet deadline" in reference.COMPUTE
+
+
+def test_release_notes_explain_repository_work_inside_dependencies():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "node_modules" in text and "commit, stash or file of its own" in text

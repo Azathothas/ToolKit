@@ -38,6 +38,8 @@ Each finished file appears after verification. Repeat an interrupted copy to reu
 
 ### Save unfinished work
 
+Save skips a `node_modules` directory beside its `package.json`. It preserves a nested repository with a commit, stash or file of its own.
+
 `dot_bridge compute save dev` brings back loose files and Git work, including unpushed commits and stashes. Read the receipt for omissions and use its `restore_argv` with an empty directory. Credential-like filenames are excluded by default. File contents and Git history can still hold secrets.
 
 Stop writers before using `dot_bridge compute down dev --save`. It checks the saved work again before ending the lease. A failed or partial save keeps the lease. FILL: live test with a restore on a computer without the bridge.
