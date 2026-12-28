@@ -768,38 +768,40 @@ def test_slow_profile_initialization_does_not_block_other_spawns(tmp_path, monke
 
 def test_concurrent_auto_spawns_share_pending_capacity_reads(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier, Event
+    from threading import Barrier
+
+    from dot_bridge import mcp_profiles
 
     server, _ = multi(tmp_path, 2)
-    started, release = Barrier(3), Event()
+    # Both spawns must have selected their futures before either observation completes.
+    pending = Barrier(4, timeout=10)
     observation = server.router.observation
+    wait = mcp_profiles.wait
     calls = []
 
     def sample(profile, *args):
         calls.append(profile.name)
-        started.wait(timeout=2)
-        assert release.wait(2)
+        pending.wait()
         return observation(profile, *args)
 
+    def wait_for_reads(futures, **kwargs):
+        if kwargs.get("return_when") == mcp_profiles.FIRST_COMPLETED:
+            pending.wait()
+        return wait(futures, **kwargs)
+
     monkeypatch.setattr(server.router, "observation", sample)
+    monkeypatch.setattr(mcp_profiles, "wait", wait_for_reads)
 
     def spawn(i):
         args = dict(name=f"work{i}", prompt="task", backend="codex")
         msg = dict(id=i, method="tools/call", params=dict(name="worker_spawn", arguments=args))
-        return server.handle_message(msg)["result"]["structuredContent"]
+        reply = server.handle_message(msg)
+        assert "result" in reply, reply
+        return reply["result"]["structuredContent"]
 
     try:
         with ThreadPoolExecutor(2) as pool:
-            one = pool.submit(spawn, 1)
-            started.wait(timeout=2)
-            two = pool.submit(spawn, 2)
-            try:
-                two.result(timeout=0.075)
-            except TimeoutError:
-                pass
-            finally:
-                release.set()
-            receipts = [one.result(), two.result()]
+            receipts = list(pool.map(spawn, (1, 2)))
             assert all(receipt.get("generation_id") for receipt in receipts)
             assert {r["profile"] for r in receipts} == set(server.profiles)
         assert sorted(calls) == sorted(server.profiles)
