@@ -35,6 +35,8 @@ JOURNAL_ATTEMPTS = 35
 REPLACE_BACKOFF_SECONDS = 0.05
 # 0.75 s for a read. One call can read many records under team.lock, and a replacement takes milliseconds.
 READ_ATTEMPTS = 6
+# A file that is being replaced on Windows is waited for at most this long.
+REPLACED_S = 3
 # ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
 # ERROR_LOCK_VIOLATION: all transient while another process holds the file.
 _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
@@ -91,7 +93,38 @@ def read_shared_bytes(path: Path) -> bytes:
         with open(open_shared(path), "rb") as stream:
             return stream.read()
 
-    return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+    end = time.monotonic() + REPLACED_S
+    replaced = True
+    while True:
+        try:
+            return retry_sharing_violation(read, attempts=READ_ATTEMPTS)
+        except FileNotFoundError:
+            # Without a writer one more read decides: it can have finished between the read and the question.
+            if not replaced or time.monotonic() > end:
+                raise
+            replaced = _being_replaced(path)
+        if replaced:
+            time.sleep(0.01)
+
+
+def _being_replaced(path: Path) -> bool:
+    """A fresh temporary file of atomic_write_bytes lies beside it. All releases use this name.
+
+    On a busy Windows a file has no name for up to 0.7 seconds (measured) while os.replace runs. Only this file tells
+    that from a file that does not exist. One that a dead writer left is old."""
+    if sys.platform != "win32":
+        return False
+    path = Path(path)
+    try:
+        with os.scandir(path.parent) as rows:
+            return any(
+                row.name.startswith(f".{path.name}.")
+                and row.name.endswith(".tmp")
+                and abs(time.time() - row.stat().st_mtime) < 2 * REPLACED_S
+                for row in rows
+            )
+    except OSError:
+        return False
 
 
 def read_shared(path: Path, encoding: str = "utf-8") -> str:

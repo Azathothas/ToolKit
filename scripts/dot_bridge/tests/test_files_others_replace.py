@@ -6,10 +6,12 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
-from dot_bridge import container_lock, dot_limits, env_access, gateway, hosts, install_mcp, worker_plane
+from dot_bridge import container_lock, dot_limits, env_access, fileio, gateway, hosts, install_mcp, worker_plane
 from dot_bridge.errors import BridgeError
 
 HANDLE = "env-" + "1" * 32
@@ -22,11 +24,12 @@ path, end = sys.argv[1], time.monotonic() + float(sys.argv[2])
 data = open(path, "rb").read()
 print("ready", flush=True)
 n = 0
+new = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.x1.tmp")  # As every release names it.
 while time.monotonic() < end:
-    with open(path + ".new", "wb") as f:
+    with open(new, "wb") as f:
         f.write(data)
     try:
-        os.replace(path + ".new", path)
+        os.replace(new, path)
         n += 1
     except PermissionError:
         pass
@@ -125,6 +128,27 @@ def test_a_file_that_is_replaced_again_and_again_reads_well(tmp_path, kind):
         replaced = int(other.stdout.read())
     assert replaced > 5 and reads > 20
     assert not errors, (len(errors), reads, replaced, sorted(set(errors))[:3])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows takes the name away")
+def test_a_missing_file_is_missing_at_once_unless_it_is_being_replaced(tmp_path):
+    path, new = tmp_path / "a.json", tmp_path / ".a.json.x1.tmp"
+
+    def missing():
+        since = time.monotonic()
+        with pytest.raises(FileNotFoundError):
+            fileio.read_shared(path)
+        return time.monotonic() - since
+
+    assert missing() < 0.5
+    new.write_text("new")
+    os.utime(new, (1, 1))  # A writer died here long ago.
+    assert missing() < 0.5
+    os.utime(new)
+    later = threading.Timer(0.6, new.rename, [path])
+    later.start()
+    assert fileio.read_shared(path) == "new"
+    later.join()
 
 
 HOLDER = """
