@@ -10,7 +10,8 @@ import os
 import re
 import shutil
 import tomllib
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from .fileio import read_shared_bytes
@@ -54,7 +55,8 @@ def _refusal(words):
     from .cli import _build_parser
 
     try:
-        options = _build_parser(json_errors=True).parse_args(words)
+        with redirect_stdout(StringIO()):
+            options = _build_parser(json_errors=True).parse_args(words)
     except ValidationError as exc:
         return False, str(exc).removesuffix(" No work was admitted.")
     except SystemExit:

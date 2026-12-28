@@ -206,3 +206,11 @@ def test_a_repaired_entry_answers_and_the_saved_one_does_not(accounts):
 
     assert start(entry).returncode == 2
     assert json.loads(start(new).stdout)["result"]["serverInfo"]
+
+
+def test_doctor_keeps_json_valid_for_a_help_entry(accounts, isolated_env, capsys):
+    launcher, homes = accounts
+    write(isolated_env / ".claude.json", {"manual": {"command": str(launcher), "args": ["mcp", "--help"]}})
+    cli.main(["--codex-home", str(homes["work"]), "--json", "doctor", "--local-only"])
+    notes = json.loads(capsys.readouterr().out)["advisories"]
+    assert any("manual" in note and "does not start" in note for note in notes if note)
