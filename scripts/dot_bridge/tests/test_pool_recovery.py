@@ -1215,7 +1215,10 @@ def leave(h, client):
     h.service.silent, client.patience = True, 1.0
     while len(h.asb.added) == before:
         assert client.post() is None
-    until(lambda: not h.service.running())
+    # The gateway leaves the turn alone for five minutes, for a client that comes back. The service ends it before.
+    until(lambda: not h.server.answering)
+    for turn in h.service.running():
+        h.asb.interrupt_turn(turn["thread"], turn["row"]["id"])
     h.service.silent, client.patience = False, 6.0
 
 

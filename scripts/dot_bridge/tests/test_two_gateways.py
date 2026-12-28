@@ -118,9 +118,17 @@ class Gateways:
         dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), success=True, source="worker")
 
     def limit(self, name):
+        """The success of a turn that has just ended can still be on its way to the record. The limit is the last word."""
         self.service.limited.add(name)
         home = self.root / name
-        dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
+        held = 0
+        while held < 5:
+            if dot_limits.blocked(dot_limits.member_evidence(home)):
+                held += 1
+            else:
+                held = 0
+                dot_limits._record(home, dot_limits.WORKER, dot_limits.scope(home), time.time(), source="worker")
+            time.sleep(0.1)
 
     def waiting(self):
         with self.shares.transaction() as db:
