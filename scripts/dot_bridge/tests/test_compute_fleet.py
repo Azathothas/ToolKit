@@ -807,3 +807,23 @@ def test_measurement_retry_uses_the_error_code(cloud, monkeypatch):
     out, code = cloud.up("work", "--count", "1", "--over", "2")
     assert code == 0 and out["given_out"] == ["work-2"]
     assert calls.count("work-1") == 1 and calls.count("work-2") == 2
+
+
+def test_failed_remeasurement_does_not_publish_an_old_speed_as_current(cloud, monkeypatch):
+    cloud.seconds.update({"work-1": 1, "work-2": 2})
+    cloud.at = ("check", None)
+    out, code = cloud.up("work", "--count", "1", "--over", "2")
+    assert code == 130
+    original = look.measure
+
+    def measure(manager, handle):
+        if manager.record(handle)["compute"]["alias"] == "work-1":
+            raise TimeoutError("no measurement")
+        return original(manager, handle)
+
+    monkeypatch.setattr(look, "measure", measure)
+    cloud.silent.add("work-1")
+    out, code = cloud.up("--continue", out["id"])
+    assert code == 0 and out["given_out"] == ["work-2"]
+    old = next(row for row in out["machines"] if row["name"] == "work-1")
+    assert "speed" not in old

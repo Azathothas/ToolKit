@@ -498,7 +498,8 @@ class Call:
     def measure(self, names, rows):
         """Exceptions for machines that could not be measured."""
         done = self.side(lambda name: look.measure(self.manager, rows[name][0])[1], names, len(names))
-        self.speeds.update({name: speed for name, speed in done.items() if not isinstance(speed, Exception)})
+        # A failed fresh sample must also supersede any older speed when this call builds its comparison.
+        self.speeds.update({name: None if isinstance(speed, Exception) else speed for name, speed in done.items()})
         return {name: result for name, result in done.items() if isinstance(result, Exception)}
 
     def choose(self, order, wanted):
