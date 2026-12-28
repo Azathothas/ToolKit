@@ -765,3 +765,11 @@ def test_release_notes_give_the_group_connection_limit():
 def test_pool_guide_names_the_member_catalog_source():
     assert "lists models from its members" in reference.CLIENTS
     assert "gateway home has no sign-in" in (docs.BRIDGE / "NOTES-new.md").read_text()
+
+
+def test_combined_reference_covers_routing_failures():
+    from types import SimpleNamespace
+
+    section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### mcp\n")[1].split("### ")[0]
+    for code in ("submission_unresolved", "compute_name_taken", "missing_home"):
+        assert code in section
