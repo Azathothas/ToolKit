@@ -391,3 +391,30 @@ install_version(Path(sys.argv[1]), [])
     updater.recover(versions)
     assert not folder.exists()
     assert selected(versions) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX retirement layout")
+def test_cleanup_resumes_after_removing_the_retired_lease(tmp_path):
+    import subprocess
+    import sys
+
+    versions = tmp_path / VERSIONS
+    folder = versions / "dot-bridge-v1.0.0.retired"
+    folder.mkdir(parents=True)
+    (folder / "lease").touch()
+    script = """
+import os, sys
+from pathlib import Path
+from dot_bridge.updater import clean
+unlink = Path.unlink
+def stop(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if path.name == "lease":
+        os._exit(92)
+Path.unlink = stop
+clean(Path(sys.argv[1]))
+"""
+    done = subprocess.run([sys.executable, "-c", script, str(versions)], timeout=30)
+    assert done.returncode == 92
+    updater.clean(versions)
+    assert not folder.exists()

@@ -324,7 +324,7 @@ def clean(versions):
                     shutil.rmtree(child)
                 else:
                     child.unlink()
-            (retired / "lease").unlink()
+            (retired / "lease").unlink(missing_ok=True)
             retired.rmdir()
         except OSError:
             continue  # A reader still uses this version. Retry at the next update.
