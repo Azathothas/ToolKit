@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from dot_bridge.post_install import sign_in_step
 from conftest import write_auth_json
 
 from dot_bridge import agents, cli, doc_spec, dot_limits, fileio, gateway, model_health, rescue
@@ -51,10 +52,10 @@ def failed_worker(d, monkeypatch):
 def test_a_spawn_without_a_sign_in_says_so_at_once(server, tmp_path):
     answer, failed = call(server, "spawn", name="one", prompt="hello")
     assert failed and answer["error_code"] == "auth_error" and "Nobody is signed in" in answer["error"]
-    assert "codex login" in answer["suggested_action"] and str(tmp_path) in answer["suggested_action"]
+    assert sign_in_step(tmp_path).command in answer["suggested_action"] and str(tmp_path) in answer["suggested_action"]
     assert call(server, "list")[0]["agents"] == []
     seen, failed = call(server, "capabilities")
-    assert not failed and seen["sign_in"] == "missing" and "codex login" in seen["suggested_action"]
+    assert not failed and seen["sign_in"] == "missing" and sign_in_step(tmp_path).command in seen["suggested_action"]
     assert call(server, "capabilities", refresh=True)[1]
 
 
@@ -160,7 +161,7 @@ def test_the_service_is_asked_whenever_something_can_be_left(row, turn):
 def test_quota_without_a_sign_in_fails_with_the_command(tmp_path, capsys):
     assert cli.main(["--codex-home", str(tmp_path), "quota"]) != 0
     said = capsys.readouterr()
-    assert "codex login" in said.err + said.out and "null" not in said.out
+    assert sign_in_step(tmp_path).command in said.err + said.out and "null" not in said.out
 
 
 def test_usage_without_a_sign_in_says_so_on_one_line(tmp_path, capsys):

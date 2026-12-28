@@ -220,3 +220,25 @@ def test_missing_status_at_terminal(tmp_path, monkeypatch, capsys):
     assert text.startswith("No lease") and "missing" in text and "compute list" in text
     assert cli.main([*args, "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "no_active_record"
+
+
+@pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize(
+    "words",
+    [["models", "--workers"], ["dot", "read"], ["local-work", "register"], ["contract"], ["quota"], ["dot", "watch"]],
+)
+def test_one_profile_step(tmp_path, capfd, monkeypatch, words, installed):
+    from dot_bridge import cli, runtime_env
+    from dot_bridge.post_install import _login_command, _shell_path
+
+    home = tmp_path / "new profile"
+    home.mkdir()
+    client = tmp_path / "a client"
+    monkeypatch.setattr(runtime_env, "find_codex_binary", lambda: str(client) if installed else None)
+    expected = (
+        _login_command(home, client) if installed else f"dot_bridge --codex-home {_shell_path(home)} post-install"
+    )
+    assert cli.main(["--codex-home", str(home), *words]) == 1
+    out, err = capfd.readouterr()
+    assert expected in out + err
+    assert "codex login` for this profile" not in out + err

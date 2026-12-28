@@ -3882,13 +3882,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
             if not args.as_json and report.get("auth", {}).get("error") and not has_auth_file(pctx.codex_home):
-                from .post_install import _login_command, _shell_path
+                from .post_install import sign_in_step
 
-                step = (
-                    _login_command(pctx.codex_home, Path(binary))
-                    if (binary := report.get("codex_binary"))
-                    else f"dot_bridge --codex-home {_shell_path(pctx.codex_home)} post-install"
-                )
+                step = sign_in_step(pctx.codex_home, report.get("codex_binary")).command
                 print(f"No sign-in found for this profile. Run `{step}`.")
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
@@ -4468,6 +4464,12 @@ def main(argv: list[str] | None = None) -> int:
 
                 options = {"slow_limit": args.slow_limit} if args.slow_limit is not None else {}
                 report = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home, **options)
+                if any(check.get("error_code") == "auth_error" for check in report.get("checks", [])):
+                    from .post_install import sign_in_step
+
+                    report["next_command"] = sign_in_step(pctx.codex_home).command
+                    if not args.as_json:
+                        print(f"No sign-in for {pctx.name}. Run `{report['next_command']}`.")
                 _emit(report, as_json=args.as_json)
                 return 0 if report["ok"] else 1
             if args.command == "env":
@@ -4786,7 +4788,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command == "models":
-                from .model_cli import login_command, login_hints, render_models, worker_view
+                from .model_cli import render_models, worker_view
+                from .post_install import sign_in_step
                 from .model_health import refused_last
 
                 worker_rows = [] if args.workers else None
@@ -4795,10 +4798,14 @@ def main(argv: list[str] | None = None) -> int:
                     asb,
                     include_hidden=args.include_hidden,
                     worker_rows=worker_rows,
-                    login_command=login_command(pctx.codex_home),
                 )
-                if view.get("next_command") == login_command(pctx.codex_home):
-                    view.update(login_hints(pctx.codex_home))
+                if view.get("next_command"):
+                    from os import name as os_name
+
+                    step = sign_in_step(pctx.codex_home)
+                    view.update(next_command=step.command, next_command_shell="powershell" if os_name == "nt" else "sh")
+                    if os_name == "nt":
+                        view["next_command_sh"] = step.sh
                 view["models"] = refused_last(pctx.codex_home, view["models"], lambda row: row["id"])
                 if args.workers:
                     view = worker_view(pctx.codex_home, view, worker_rows)

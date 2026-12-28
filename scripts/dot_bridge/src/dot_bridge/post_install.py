@@ -15,6 +15,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 from filelock import FileLock, Timeout
 
@@ -543,6 +544,34 @@ def _login_command(home: Path, codex: Path) -> str:
     return f"CODEX_HOME={folder} {binary} login"
 
 
+class SignInStep(NamedTuple):
+    command: str
+    argv: list[str]
+    sh: str
+
+
+def sign_in_step(home: Path, binary=...) -> SignInStep:
+    """Use the same profile and verified executable as doctor, including private installations."""
+    if binary is ...:
+        from .runtime_env import find_codex_binary
+
+        try:
+            binary = find_codex_binary()
+        except AuthError:
+            binary = None
+    if not binary:
+        argv = ["dot_bridge", "--codex-home", str(home), "post-install"]
+        return SignInStep(f"dot_bridge --codex-home {_shell_path(home)} post-install", argv, shlex.join(argv))
+    command = _login_command(home, Path(binary))
+    sh = f"CODEX_HOME={shlex.quote(str(home))} {shlex.quote(str(binary))} login"
+    argv = (
+        ["powershell.exe", "-NoProfile", "-Command", command]
+        if os.name == "nt"
+        else ["env", f"CODEX_HOME={home}", str(binary), "login"]
+    )
+    return SignInStep(command, argv, sh)
+
+
 def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
     # Keep the applied receipt even if doctor fails. Never copy arbitrary subprocess output.
     bridge = f"dot_bridge --codex-home {_shell_path(home)}"
@@ -580,7 +609,7 @@ def _check_sign_in(plan: dict, home: Path, codex: Path) -> int:
         return 5
     plan["doctor"] = {"exit_code": status, "issues": len(issues)}
     if error or expired:
-        detail = f"Sign-in expired or unavailable. Run `{_login_command(home, codex)}`. Run `{bridge} post-install`."
+        detail = f"Sign-in expired or unavailable. Run `{sign_in_step(home, codex).command}`."
         action = "sign_in"
         code = 10 if len(issues) == 1 and not pending else 5
     elif issues or pending:

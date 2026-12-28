@@ -279,6 +279,8 @@ def render_models(view):
     lines = []
     if view.get("warnings"):
         msg = ", ".join(view["warnings"])
+        if view.get("error_code") == "auth_error":
+            msg = "No sign-in available for this profile"
         if cmd := view.get("next_command"):
             msg += f". Run in {view.get('next_command_shell', 'sh')}: {cmd}"
             if cmd_sh := view.get("next_command_sh"):
