@@ -99,3 +99,24 @@ def test_file_added_in_a_bare_store_keeps_lease(machine, end, tmp_path, monkeypa
     monkeypatch.setattr(compute_save, "verify_repos", meanwhile)
     ended, _, omissions = end()
     assert not ended and any(name == str(path) and partial for name, _, partial in omissions)
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_credential_link_inside_saved_workspace(machine, tracked):
+    from test_safe_stop import git, repository
+
+    base = repository(machine.work / "project") if tracked else machine.work
+    data = base / "settings.txt"
+    data.write_bytes(b"synthetic private setting")
+    if tracked:
+        git(base, "add", data.name)
+        git(base, "commit", "-qm", "fixture")
+    (machine.work / "deploy.pem").symlink_to(data.relative_to(machine.work))
+    code, receipt = machine.save()
+    assert code == 2, receipt
+    manifest = json.loads((machine.dest / "manifest.json").read_bytes())
+    assert not manifest["repositories"]
+    skipped = manifest["skipped"]
+    assert any(item["path"] == str(data) and item["reason"] == "credential" and item["partial"] for item in skipped)
+    assert all(data.read_bytes() not in obj.read_bytes() for obj in (machine.dest / "objects").iterdir())
+    assert machine.save("--include-credentials")[0] == 0

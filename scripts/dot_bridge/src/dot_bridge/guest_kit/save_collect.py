@@ -495,7 +495,7 @@ def survey(scan, until):
     def follow(path):
         """What a link leads to outside of the saved folders is walked once, like a folder of its own."""
         target = Path(os.path.realpath(path))
-        if secret_path(scan, path) and not inside(target, (*scan["roots"], *temporary)):
+        if secret_path(scan, path):
             scan["closed"].append(target)
         if inside(target, (*scan["roots"], *temporary, *extra)) or target.parts[1:2] in (("proc",), ("sys",), ("dev",)):
             return
@@ -941,7 +941,7 @@ class Collection:
                 header, raw = entry.split(b"\t", 1)
                 name = os.fsdecode(raw)
                 size = header.split()[-1]
-                reason = "credential" if any(map(self.scan["secret"], Path(name).parts)) else None
+                reason = "credential" if secret_path(self.scan, repo / name) else None
                 if size.isdigit() and int(size) > FILE_LIMIT:
                     reason = "one-file size limit"
                 if reason and name not in excluded:
