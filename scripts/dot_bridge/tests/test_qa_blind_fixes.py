@@ -431,6 +431,8 @@ def test_unknown_model_and_effort_are_refused_at_spawn_with_the_valid_values(tmp
 
 
 def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
+    from test_fix_f import finish_batch
+
     write_catalog(
         tmp_path,
         [
@@ -450,7 +452,8 @@ def test_assignments_carry_their_own_model_effort_and_window(tmp_path, dots):
         "bravo": {"model": "gpt-6.2-sol", "effort": "medium", "context_window": 272000},
         "charlie": {"model": "gpt-6.2-astra", "effort": "low", "context_window": 872000},
     }
-    ready = call(a, "wait", timeout=2, all=True, verbose=True)["structuredContent"]["ready"][0]
+    finish_batch(a, "team")
+    ready = call(a, "wait", timeout=0, all=True, verbose=True)["structuredContent"]["ready"][0]
     settings = ready["settings"]
     assert settings["requested"]["charlie"]["model"] == spawned["helper_settings"]["charlie"]["model"]
     assert settings["raw"]["charlie"] == {}
