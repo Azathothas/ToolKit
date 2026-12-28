@@ -807,7 +807,11 @@ def submit(folder, args, home):
     with FileLock(folder / "action.lock", timeout=20):
         if action == "stop":
             return stop(folder)
-        prompt = args.fleet_file.read_text(encoding="utf-8-sig").strip()
+        try:
+            prompt = args.fleet_file.read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            option = "--brief" if action == "run" else "--message"
+            raise ValidationError(f"File not found. Set {option} to the path of an existing UTF-8 file.") from None
         if not prompt or "\0" in prompt:
             raise ValidationError("Provide a nonempty text brief or message.")
         # Retries of the same file revision must not start a second turn.

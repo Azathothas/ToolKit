@@ -45,3 +45,14 @@ def test_stop_without_lease_preserves_refusal(monkeypatch):
     monkeypatch.setattr(compute_job, "ask", lambda *args, **kwargs: (refusal, 1))
     args = SimpleNamespace(job_action="stop", name="check", lease="missing", as_json=False)
     assert compute_job.command(None, args) == (refusal, 1)
+
+
+@pytest.mark.parametrize(("action", "option"), [("run", "--brief"), ("send", "--message")])
+def test_missing_fleet_input(tmp_path, action, option):
+    from types import SimpleNamespace
+
+    from dot_bridge import fleet
+
+    args = SimpleNamespace(fleet_action=action, name="review", fleet_file=tmp_path / "missing.md")
+    with pytest.raises(ValidationError, match=f"File not found.*{option}"):
+        fleet.run(args, tmp_path, None)
