@@ -192,9 +192,11 @@ def look(home, *, only=False):
 
 
 def work_text(row):
-    """`2 jobs, 1 worker`, as short as a column needs it: `2j 1w`."""
+    """`2 jobs, 1 worker`, as short as a column needs it: `2j 1w`. `-` is none, and `?` is what nobody knows."""
     counts = [(row["jobs_running"], "j"), (row["workers_running"], "w")]
-    return " ".join(f"{count}{letter}" for count, letter in counts if count) or "-"
+    if all(count is None for count, _ in counts):
+        return "?"
+    return " ".join(f"{'?' if count is None else count}{letter}" for count, letter in counts if count != 0) or "-"
 
 
 def cells(row):

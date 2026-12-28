@@ -175,8 +175,8 @@ def look(manager, row, *, read_only=False):
     if seen.get("memory_largest"):
         name, size = seen["memory_largest"]
         facts["memory_largest"] = [printable(str(name)[:40]), number(size)]
-    if jobs := told_jobs(seen.get("jobs")):
-        facts["jobs"] = jobs
+    if isinstance(seen.get("jobs"), dict):  # None at all is an answer, too.
+        facts["jobs"] = told_jobs(seen["jobs"])
     return {
         **facts,
         "kernel": printable(str(seen["kernel"])[:80]),
@@ -296,7 +296,9 @@ def report(member, now):
         "speed_seconds": speed.get("seconds") if speed.get("boot") and speed["boot"] == facts.get("boot") else None,
         "cpu_model": facts.get("cpu_model"),
         "cpu_type": chip(facts.get("cpu_model")),
-        "jobs_running": sum(state == "running" for _, state in (facts.get("jobs") or {}).values()),
+        "jobs_running": None
+        if facts.get("jobs") is None
+        else sum(state == "running" for _, state in facts["jobs"].values()),
         "load": facts.get("load"),
         "cpu_percent": facts.get("cpu_percent"),
         "memory_used_percent": None if used is None else percent(used, facts["memory_bytes"], up=1),

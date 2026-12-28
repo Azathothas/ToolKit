@@ -2469,7 +2469,7 @@ Omit the target in `dot_bridge compute job start -- COMMAND ARG` or `dot_bridge 
 
 Placement takes machines with room first, then compares running work, load per CPU and memory use. If every machine is full, it takes the least loaded one and says so. The receipt includes the counts and measurements. Concurrent automatic starts on this PC take turns choosing.
 
-Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`.
+Use `compute job start --cpu 9V74 -- COMMAND` to choose only among machines whose processor has this text. The commands `compute list` and `compute top` show the processor and the time of `compute measure`, where less is faster. The `compute top` command also counts the jobs and workers that run on each machine, such as `2j 1w`, `-` for none and `?` for unknown.
 
 At most 8 uploads of files to machines run at once from this PC, over all programs of the user. Set `DOT_BRIDGE_UPLOADS_AT_ONCE` to change the number (1 to 64). A broken upload goes again after a pause.
 

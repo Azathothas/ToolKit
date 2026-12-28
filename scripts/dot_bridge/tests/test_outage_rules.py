@@ -879,6 +879,37 @@ def test_list_and_top_show_the_processor_and_the_idle_choice_takes_it(live, monk
         work_placement.choose(m, False, cpu="8573C")
 
 
+@pytest.mark.parametrize(
+    "jobs, workers, shown",
+    [
+        (2, 1, "2j 1w"),
+        (0, 0, "-"),
+        (None, None, "?"),
+        (None, 1, "?j 1w"),
+        (0, None, "?w"),
+        (3, 0, "3j"),
+        (None, 0, "?j"),
+    ],
+)
+def test_the_work_column_tells_none_from_unknown(jobs, workers, shown):
+    assert compute_top.work_text({"jobs_running": jobs, "workers_running": workers}) == shown
+
+
+def test_a_look_without_a_job_is_an_answer_and_no_look_is_none(live, monkeypatch):  # noqa: F811
+    m = live.m
+    row = m.record(HANDLE)
+    seen = dict(cpus=4, memory_bytes=1 << 30, disk_bytes=10**9, disk_used_bytes=1, disk_free_bytes=10**9, processes=1)
+    seen.update(process_limit=9, kernel="6", portal=True, boot="b", grows=False)
+    for jobs, wanted in (({}, 0), (None, None)):
+        monkeypatch.setattr(
+            m.service,
+            "execute",
+            lambda *a, jobs=jobs, **k: {"exit_code": 0, "stdout": json.dumps({**seen, "jobs": jobs})},
+        )
+        row["compute"]["machine"] = compute_machine.look(m, row)
+        assert compute_machine.report(row["compute"], time.time()).get("jobs_running") == wanted
+
+
 def test_top_shows_the_work_the_measured_speed_and_what_is_not_given_out(live, monkeypatch):  # noqa: F811
     from dot_bridge import machine_workers, machines
 
