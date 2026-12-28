@@ -3050,8 +3050,10 @@ directory names each one. A partial save exits with 2 and keeps the lease runnin
 says what is missing and gives the command that goes on. A failed save exits with 1.
 
 Your new and changed files are saved, also those that Git ignores, settings such as `.vscode` and `~/.config`, and folders such as
-`build` and `dist`. A link is saved as a link. A save is partial only because of files that look like credentials, a size limit,
-an unfinished Git operation, and things that cannot be read or lie outside the saved folders.
+`build` and `dist`. A link is saved as a link, and new files in the place that it leads to are saved too. A save is partial only
+because of files that look like credentials, a size limit, an unfinished Git operation, files that changed after they were read,
+and things that cannot be read or lie outside the saved folders. A file that a program writes on is saved as it was and named.
+If it is a `.log` file or belongs to a running job of the bridge, it does not make the save partial.
 
 Left out without making a save partial, and named in the receipt: files of the installation in the home that nobody
 changed since the lease began, sockets, the state of the running bridge and platform, and folders that a tool makes again from
@@ -3081,7 +3083,7 @@ to put them in the offline save. Credential screening uses filename patterns. Fi
 secrets.
 
 Use `--include-credentials` to include credential-like files. Choose a fresh directory when switching back
-to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if it detects changes.
+to a credential-excluding save. Before discard, `down --save` checks the saved files again and keeps the lease if they changed.
 Stop writers before saving because work written after the final check can still be lost.
 
 If work would be lost, `compute down` lists it and asks whether to continue. Without a terminal it returns
