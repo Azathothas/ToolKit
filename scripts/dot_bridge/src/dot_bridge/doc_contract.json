@@ -3685,7 +3685,7 @@
     "scripts/dot_bridge/src/dot_bridge/hosts.py names": "teaIITRQ7adGcmbKGFUJi/nBpdvYlY0vjVBEPRrWm+o=",
     "scripts/dot_bridge/src/dot_bridge/hosts.py state": "3vHO7+iQKTCSH9CKhV8stYpH2FdKEwCDaUZdPFN79Xs=",
     "scripts/dot_bridge/src/dot_bridge/http_server.py environment": "2ag1OJ+RTfUg2necXnrJDPHh6PlNqFt1tqZ3f/UYVYc=",
-    "scripts/dot_bridge/src/dot_bridge/http_server.py errors": "fM2Y2KLoe9HgbEZmdNb13ytHKNeuqe7vDvYY2ySn4WI=",
+    "scripts/dot_bridge/src/dot_bridge/http_server.py errors": "WuQB+tkAJA2Bh9NTHB0SQcyehvRb4DqioWlJQaG2KIg=",
     "scripts/dot_bridge/src/dot_bridge/http_server.py names": "MHIzMnAVbHwVMsV6woUt1tAt6cyQSfhJ51mPgljysCc=",
     "scripts/dot_bridge/src/dot_bridge/http_server.py routes": "tL53LZFGln7hoKgMRxKZbceoFctgLKAmmyfTB4Pw4P8=",
     "scripts/dot_bridge/src/dot_bridge/http_server.py state": "/iOr2d9HsaXbUY1DjxLBKCULjuEqILA/fZGnaPUHn8I=",
@@ -3864,7 +3864,7 @@
     "scripts/dot_bridge/src/dot_bridge/work_placement.py state": "eKhY9wKonW+ST54kHZHdX6uJp//ii79evjzomND0FaI=",
     "scripts/dot_bridge/src/dot_bridge/gateway_restart.py state": "/JXN34y2tOatXyUiTC0IvnybVwzlGEwTJK6adf1m4Rk=",
     "scripts/dot_bridge/src/dot_bridge/gateway_share.py errors": "uJZkz8BjKdChU4oj/LJCRd1QKYqYGkE2vclvqr609B0=",
-    "scripts/dot_bridge/src/dot_bridge/gateway_share.py state": "g2TbgtFKAqV4VW3WK3KCEgHBJOI2SaBXBMXZ0E/llhc="
+    "scripts/dot_bridge/src/dot_bridge/gateway_share.py state": "vuazCInhiYTaJYfW5UicIgsjzD44/AbyhA6GOVnmcqY="
   },
   "tool_list_bytes": {
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
