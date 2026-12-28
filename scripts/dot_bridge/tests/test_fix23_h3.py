@@ -197,7 +197,8 @@ def test_visible_heartbeat(h, monkeypatch, path):
     h.config.update(reasoning_summaries=False, sse_keepalive_seconds=10)
     h.restart()
     clock = Mock(wraps=time)
-    start = time.monotonic()
+    # Whole seconds: with a fraction, a step of 10 s comes out a hair shorter when the uptime crosses a power of two.
+    start = float(int(time.monotonic()))
     clock.monotonic.return_value = start
     monkeypatch.setattr(http, "time", clock)
     frame_times = [start]
