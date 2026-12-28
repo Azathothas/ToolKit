@@ -80,14 +80,17 @@ class Gateways:
 
     def workers(self):
         """The processes that serve, the oldest first."""
-        found = []
-        for child in psutil.Process(self.proc.pid).children():
+        found = {}
+        for child in psutil.Process(self.proc.pid).children(recursive=True):
             try:
                 if any("gateway_restart import _worker" in word for word in child.cmdline()):
-                    found.append((child.create_time(), child))
+                    found[child.pid] = child, child.create_time(), child.ppid()
             except psutil.Error:
                 continue
-        return [child for _, child in sorted(found, key=lambda row: row[0])]
+        # On Windows the python.exe of a venv starts the real one with the same words.
+        launchers = {parent for _, _, parent in found.values()}
+        serving = [(born, child) for child, born, _ in found.values() if child.pid not in launchers]
+        return [child for _, child in sorted(serving, key=lambda row: row[0])]
 
     def restart(self):
         """A graceful restart. Returns the old process and the new one."""
