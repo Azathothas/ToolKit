@@ -25,14 +25,18 @@ def retried(h, body, headers):
     """Post as a client does: a 503 about an unknown delivery names the seconds to wait for the same request."""
     for _ in range(10):
         response = h.post(PATH, body, headers)
-        if response.status_code != 503 or "delivery outcome unknown" not in response.text:
+        if response.status_code != 503:
             break
-        time.sleep(1)
+        error = response.json()["error"]
+        delay = error.get("reconcile_after")
+        if error["code"] != "upstream_unavailable" or type(delay) is not int or delay <= 0:
+            break
+        time.sleep(delay)
     return response
 
 
 @pytest.mark.parametrize("late", [None, "r7", "r9", "r14"])
-def test_twenty_tools_lost_ack_and_restart(gateway, late):
+def test_twenty_tools_lost_ack_and_restart(gateway, late, monkeypatch):
     """`late`: this call reaches the reader a second after the result before it, as on a busy computer."""
     h = gateway
     cap = fixture("codex_turn_request.json")
@@ -68,6 +72,20 @@ def test_twenty_tools_lost_ack_and_restart(gateway, late):
             h.restart()
             attach = h.asb.attach
 
+            if late is None:
+                post = h.post
+
+                def verify(*args):
+                    # Exhaust the first verification budget before the replay is examined.
+                    monkeypatch.setattr(h, "post", post)
+                    with monkeypatch.context() as timing:
+                        timing.setattr("dot_bridge.provider_bridge.PAUSE_WAIT_S", 0)
+                        response = post(*args)
+                    assert response.status_code == 503 and len(h.asb.responses) == 13
+                    return response
+
+                monkeypatch.setattr(h, "post", verify)
+
             def replay(t, attach=attach, **kwargs):
                 yield tool_req(t, "turn-1", "r14", "exec", {"input": "text(1)"}, ns="local__functions")
                 yield from attach(t, **kwargs)
@@ -78,7 +96,7 @@ def test_twenty_tools_lost_ack_and_restart(gateway, late):
         result = completed(response)
     assert result["output_text"] == "finished"
     # Each result once, and never a made up failure for a call whose confirmation was lost.
-    assert [(rid, ok) for rid, ok, _ in h.asb.responses] == [(f"r{n}", True) for n in range(1, 21)]
+    assert h.asb.responses == [(f"r{n}", True, str(n)) for n in range(1, 21)]
     assert len(h.asb.added) == 1
     assert not h.asb.interrupts
 
