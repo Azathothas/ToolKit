@@ -495,7 +495,7 @@ def test_multi_profile_guide_explains_replaying_a_lease_start():
         "### Move existing worker entries", 1
     )[0]
     assert "`request_key` on a new lease" in section
-    assert "original outcome" in section and "inspect the named profile" in section
+    assert "original outcome" in section and "Inspect the named profile" in section
 
 
 def test_job_guide_documents_the_persisted_cursor_and_setup_path():
@@ -577,8 +577,8 @@ def test_batch_build_guide_counts_attempts():
     from dot_bridge.compute_configurations import BUSY_TRIES
 
     text = reference.COMPUTE
-    assert f"{BUSY_TRIES} attempts in total" in text
-    assert "two consecutive failures" in text
+    assert f"at most {BUSY_TRIES} attempts per image" in text
+    assert "two consecutive build failures" in text
 
 
 def test_machine_wait_guide_explains_empty_success():
@@ -697,7 +697,7 @@ def test_notes_distinguish_new_disk_from_reconnection():
 def test_upload_guide_explains_the_slot_wait():
     from dot_bridge.upload_slots import WAIT_S
 
-    assert f"After waiting {WAIT_S} seconds" in reference.COMPUTE
+    assert f"waits up to {WAIT_S} seconds for a slot" in reference.COMPUTE
     assert "without a slot" in reference.COMPUTE
 
 
@@ -798,7 +798,7 @@ def test_audited_worker_and_pool_paragraph_lengths():
         (cli_text, "Use up to 64 ASCII"),
         (cli_text, "Run `dot_bridge mcp --profiles a,b,c`"),
         (reference.CLIENTS, "For a standalone listener"),
-        (reference.COMPUTE, "The command chooses free names"),
+        (reference.COMPUTE, "Use positive integers for `--count`"),
         (reference.COMPUTE, "Run `dot_bridge machine status` to list"),
         (reference.COMPUTE, "Before a timed measurement"),
     ):
