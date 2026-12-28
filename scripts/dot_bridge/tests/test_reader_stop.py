@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: 0BSD
+"""A cut becomes a stop when the conversation moves on or nobody comes back."""
+
+import time
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from provider_harness import TOKEN, Harness
+from test_answer_breaks import streamed_text
+from test_fix22_g4 import rows
+from test_fix24_turns import MODEL, PATHS, request
+from test_fix32_g1 import setup_pool
+from test_worker_plane import done, notif, tool_req
+
+from dot_bridge import http_server, replay
+from dot_bridge.gateway_share import CODEX
+
+PATH = PATHS[0]
+HEADERS = {"thread-id": "conversation", "turn-id": "first"}
+
+
+@pytest.fixture(params=["worker", "subagent", "worker-pool", "subagent-pool"])
+def gateway(tmp_path, monkeypatch, request):
+    plane, _, pooled = request.param.partition("-")
+    serve = http_server.GatewayServer.serve_forever
+    monkeypatch.setattr(http_server.GatewayServer, "serve_forever", lambda self: serve(self, 0.02))
+    monkeypatch.setattr(replay, "POLL_S", 0.05)
+    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
+    h = Harness(tmp_path, confirm_wait_seconds=0, force_plane=plane, allow_codex_credits=plane == "subagent")
+    try:
+        if pooled:
+            if plane == "subagent":
+                h.config.update(force_plane=None, codex_models=(MODEL,))
+            setup_pool(h, monkeypatch)
+            if plane == "subagent":
+                h.server.state.shares.set(*CODEX, 5, None)
+        yield h
+    finally:
+        h.stop()
+
+
+def delta(t, u, text):
+    return notif("itemAgentMessageDelta", threadId=t, turnId=u, delta=text, itemId="m")
+
+
+def cut(h):
+    h.asb.script = lambda t, u, _: [delta(t, u, "writing")]
+    headers = {**HEADERS, "Authorization": "Bearer " + TOKEN}
+    with httpx.stream("POST", h.base + PATH, json=request(PATH, True), headers=headers, timeout=5) as reply:
+        assert reply.status_code == 200, reply.read()
+        deadline = time.monotonic() + 5
+        for line in reply.iter_lines():
+            if "writing" in line:
+                break
+            assert time.monotonic() < deadline
+        else:
+            pytest.fail("Missing partial answer")
+    [turn] = h.asb.added
+    return turn["thread"], turn["turn"]
+
+
+def next_message(h):
+    body = request(PATH, True)
+    body["input"].append(dict(type="message", role="user", content="new message"))
+    return h.post(PATH, body, {**HEADERS, "turn-id": "second"})
+
+
+@pytest.mark.parametrize("age", [2, 20, 300])
+@pytest.mark.parametrize("state", ["writing", "tool", "completed"])
+def test_next_message_stops_first(gateway, state, age, monkeypatch):
+    h = gateway
+    if age == 2:
+        monkeypatch.setattr(replay, "READER_GRACE_S", 4)
+    thread, turn = cut(h)
+    running = state != "completed"
+    pending = set()
+    h.asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS" if running else "completed")]
+    feed = h.asb.feed(thread)
+    if age != 2:
+        assert rows(h)[0]["status"] == 499
+        clock = Mock(wraps=time)
+        clock.time.side_effect = lambda: time.time() + age
+        monkeypatch.setattr(replay, "time", clock)
+    if state == "tool":
+        pending.add("call")
+        feed.put(tool_req(thread, turn, "call", "inspect", {"part": 0}))
+    elif running:
+        feed.put(delta(thread, turn, " more"))
+    else:
+        feed.put(done(thread, turn))
+    order = []
+    interrupt = h.asb.interrupt_turn
+
+    def stop(t, turn_id=None):
+        assert (t, turn_id) == (thread, turn)
+        pending.clear()
+        order.append("interrupt")
+        return interrupt(t, turn_id)
+
+    def start(t, u, _):
+        order.append("start")
+        return [delta(t, u, "next"), done(t, u)]
+
+    h.asb.interrupt_turn, h.asb.script = stop, start
+    started = time.monotonic()
+    reply = next_message(h)
+    assert reply.status_code == 200, reply.text
+    assert streamed_text(reply, PATH) == "next"
+    assert time.monotonic() - started < 3
+    assert order == (["interrupt", "start"] if running else ["start"])
+    assert not pending and len(h.asb.added) == 2

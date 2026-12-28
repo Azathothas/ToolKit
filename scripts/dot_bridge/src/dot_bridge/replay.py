@@ -688,8 +688,14 @@ class Receipt:
                 data.setdefault("safe", True)
             if self.attempt_id:
                 data.setdefault("attempt_id", self.attempt_id)
+        previous = self.data
         self.data = data
         atomic_write_text(self.path, json.dumps(data, ensure_ascii=False), private=True)
+        if previous.get("abandoned") and not self.detached() and previous.get("key"):
+            marker = self.path.parent / "detached" / _digest(previous["key"])
+            with suppress(OSError):
+                if marker.read_text(encoding="utf8") == self.path.stem:
+                    marker.unlink()
 
     def frontier_failure(self):
         # No mutation or operator receipt exists. Persist only the local retry budget.
@@ -801,6 +807,36 @@ class Receipt:
             and self.data.get("abandoned")
             and not self.data.get("stalled")
         )
+
+    def leave_reader(self):
+        """Index the admitted receipt by conversation while it has no reader."""
+        self.save(**(self.data | {"abandoned": bool(self.data.get("turn_id")), "safe": False}))
+        if self.detached():
+            marker = self.path.parent / "detached" / _digest(self.data["key"])
+            atomic_write_text(marker, self.path.stem, private=True)
+
+    def stop_detached(self, home, asb):
+        """Under the receipt lock, stop exactly this turn before another can start."""
+        from .upstream import request_deadline
+
+        saved = self.data
+        thread = saved_thread(home, saved)
+        if not thread:
+            raise self.unresolved(schedule=False)
+        with request_deadline(time.monotonic() + 1):
+            result = lookup(asb, thread, saved.copy())
+        interrupted = result.status not in TERMINAL_STATUSES
+        if interrupted:
+            try:
+                with request_deadline(time.monotonic() + 2):
+                    asb.interrupt_turn(thread, turn_id=saved["turn_id"])
+            except PolicyRefusal:
+                raise
+            except (BridgeError, OSError) as exc:
+                raise self.unresolved(schedule=False) from exc
+            result = Lookup("admitted", "interrupted", saved["turn_id"])
+        self.retire(result, require_proof=True)
+        return interrupted
 
     def delivery_blocked(self, result):
         if self.data.get("phase") not in ("tool_delivery", "pause_verification"):
@@ -1162,6 +1198,20 @@ def claim(home, key, *, expire=True):
         yield receipt
 
 
+@contextmanager
+def detached_reader(home, binding_key):
+    marker = home / ".dot_bridge" / "replay" / "detached" / _digest(binding_key)
+    try:
+        key = marker.read_text(encoding="utf8")
+    except FileNotFoundError:
+        yield None
+        return
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise BridgeError("Invalid detached receipt. Check the prior result.", code="invalid_binding")
+    with claim(home, key, expire=False) as prior:
+        yield prior if prior.detached() and prior.data["key"] == binding_key else None
+
+
 def same_request(error):
     """Mark a refusal: the same request runs now, in this or another process."""
     error.same_request = True
@@ -1322,16 +1372,36 @@ class LiveStream:
 
 
 @contextmanager
-def live_stream(home, key, handler):
+def live_stream(home, key, handler, *, req=None, principal=None, account=None, plane=None):
     if not key:
         yield True
         return
     scope = (home.resolve(), key)
+    conversation = None
+    if req and req.conv_id and req.conv_source != "cache_key":
+        conversation = (scope[0], principal, account, plane, req.conv_id, req.agent_name, req.lane)
+    if conversation and req.items and req.items[-1].get("role") == "user":
+        # A later user message can arrive inside the reconnect grace period. Let the
+        # old producer release its receipt and pool locks before taking another slot.
+        with _stream_lock:
+            older = [s for k, s in _streams.items() if k != scope and s.conversation == conversation]
+        for stream in older:
+            with stream.changed:
+                if (
+                    not stream.readers
+                    and len(req.items) > stream.length
+                    and (stream.owner_gone or stream.disconnected())
+                ):
+                    stream.given_up = True
+                    stream.changed.wait_for(lambda: stream.closed, timeout=2)
     while True:
         with _stream_lock:
             current = _streams.get(scope)
             if current is None:
                 handler._live = current = _streams[scope] = LiveStream()
+                current.conversation = conversation
+                current.length = len(req.items) if req else 0
+                current.disconnected = handler._disconnected if conversation else None
                 break
             with current.changed:
                 current.readers += 1

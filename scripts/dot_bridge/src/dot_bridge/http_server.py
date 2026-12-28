@@ -3822,7 +3822,15 @@ def create_http_server(
                         account=self._router.config.id,
                         messages=self._messages,
                     )
-                    with replay.live_stream(pctx.codex_home, key if req.stream else None, self) as owner:
+                    with replay.live_stream(
+                        pctx.codex_home,
+                        key if req.stream else None,
+                        self,
+                        req=req if environment.mode == "none" else None,
+                        principal=principal.principal_id,
+                        account=self._router.config.id,
+                        plane=plane,
+                    ) as owner:
                         if not owner:
                             self._log_join(log, started)
                         else:
@@ -3900,7 +3908,15 @@ def create_http_server(
                         messages=self._messages,
                         live=True,
                     )
-                with replay.live_stream(pctx.codex_home, live_key if req.stream else None, self) as owner:
+                with replay.live_stream(
+                    pctx.codex_home,
+                    live_key if req.stream else None,
+                    self,
+                    req=req if environment.mode == "none" else None,
+                    principal=principal.principal_id,
+                    account=req.account_scope,
+                    plane=plane,
+                ) as owner:
                     if not owner:
                         self._log_join(log, started)
                         return

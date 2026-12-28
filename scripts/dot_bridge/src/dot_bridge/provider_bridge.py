@@ -2271,7 +2271,7 @@ class Exchange:
         receipt = self.req.receipt
         if receipt and receipt.data:
             # A repeat needs a fresh replay from the beginning, including already consumed events.
-            receipt.save(**(receipt.data | {"abandoned": bool(receipt.data.get("turn_id")), "safe": False}))
+            receipt.leave_reader()
             self.handle._driver.detach()
         else:
             _stop_reader(self.handle)
@@ -2884,6 +2884,9 @@ class WorkerBridge:
         if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
             raise receipt.prior_error("still owns the conversation")
         try:
+            if news and receipt.detached() and receipt.stop_detached(pctx.codex_home, st.pool.asb):
+                self._drop_turn(st, binding, over=True)
+                return "dropped"
             thread = replay.saved_thread(pctx.codex_home, saved)
             if left := receipt.settle(pctx.codex_home, st.pool.asb, deadline):
                 effects = binding.environment != "none" or self.environment_for(req).mode != "none"
@@ -3016,6 +3019,13 @@ class WorkerBridge:
         try:
             if binding.refused_input == _sha(compact(hashes)):
                 raise PolicyRefusal(replayed=True)
+            if not saved and not pool_admission and req.items and req.items[-1].get("role") == "user":
+                with replay.detached_reader(pctx.codex_home, binding.key) as prior:
+                    if prior:
+                        if hashes == prior.data.get("prefix"):
+                            raise prior.unresolved(schedule=False)
+                        if prior.stop_detached(pctx.codex_home, st.pool.asb):
+                            self._drop_turn(st, binding, over=True)
             evidence_start = time.time()
             if (
                 saved
