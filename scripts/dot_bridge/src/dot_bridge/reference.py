@@ -2559,15 +2559,14 @@ $names = ($reply | ConvertFrom-Json).given_out
    machine send it on. The group gives it the names and the keys:
 
 ```powershell
-dot_bridge compute copy ./code work-1:/workspace/code
 $first, $rest = $names
+dot_bridge compute copy ./code "${first}:/workspace/code"
 foreach ($name in $rest) {
     dot_bridge compute ssh $first -- rsync -a /workspace/code/ "${name}:/workspace/code/"
 }
 ```
 
-   `work-1` must be one of the names that you got. What comes from the internet belongs in the setup script, so each machine
-   gets it over its own line.
+   Fetch external dependencies in the setup script so each machine downloads its own copies.
 5. **One heavy job for each machine.** Two of them share the processors, and both take longer:
 
 ```powershell

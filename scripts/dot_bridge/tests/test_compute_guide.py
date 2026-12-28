@@ -64,3 +64,8 @@ def test_copy_stream_defaults():
 def test_retirement_guide_explains_save_scope():
     assert "With multiple leases, save each lease separately" in reference.COMPUTE
     assert "For retirement, `--include-credentials` requires `--save`." in reference.COMPUTE
+
+
+def test_fleet_distribution_example_uploads_to_the_elected_source():
+    example = reference.COMPUTE.split("**Spread your code", 1)[1].split("```powershell", 1)[1].split("```", 1)[0]
+    assert example.index("$first, $rest = $names") < example.index('"${first}:/workspace/code"')
