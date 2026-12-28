@@ -44,11 +44,16 @@ def gateway(root):
     def die(self, data, *, event=None):
         send(self, data, event=event)
         if event == "response.output_text.delta":
+            # The end of this process resets the connection, and Windows then drops what the client has not read yet.
+            # The subject is a client that has the first words, so it says when it has them.
+            end = time.monotonic() + 60
+            while not (target / "delta-seen").exists() and time.monotonic() < end:
+                time.sleep(0.01)
             os._exit(42)
 
     handler._write_sse = die
     print(bridge.base, flush=True)
-    time.sleep(30)
+    time.sleep(120)
 
 
 def client(home, bundle):

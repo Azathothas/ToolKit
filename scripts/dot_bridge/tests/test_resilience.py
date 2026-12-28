@@ -39,12 +39,13 @@ def test_killed_after_delta(tmp_path, finished):
     with child("gateway", tmp_path) as process:
         url = process.stdout.readline().strip()
         with httpx.stream(
-            "POST", url + PATH, json=BODY, headers={**HEADERS, "Authorization": "Bearer " + TOKEN}
+            "POST", url + PATH, json=BODY, headers={**HEADERS, "Authorization": "Bearer " + TOKEN}, timeout=60
         ) as response:
             lines = response.iter_lines()
             original_id = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))["response"]["id"]
             assert any("response.output_text.delta" in line for line in lines)
-        assert process.wait(10) == 42
+            (tmp_path / "delta-seen").touch()
+        assert process.wait(60) == 42
     h = Harness(tmp_path)
     try:
         recover(h, finished)
