@@ -144,9 +144,9 @@ def test_a_retiring_gateway_gives_its_free_conversations_away_at_once(tmp_path, 
         done(thread, turn),
     ]
     if pause:
-        service.script = lambda thread, turn, text: [tool_req(thread, turn, "r1", "local__look", {})]
+        service.script = lambda thread, turn, text: [tool_req(thread, turn, "r1", "local__exec_command", {"cmd": "x"})]
     items = [{"role": "user", "content": "one"}]
-    tools = [{"type": "function", "name": "look", "parameters": {"type": "object"}}]
+    tools = [{"type": "function", "name": "exec_command", "parameters": {"type": "object"}}]
     first = old.post("/v1/responses", {**CHAT, "input": items, "tools": tools}, headers).json()
     items += first["output"]
     new = successor(tmp_path, old)
@@ -192,7 +192,8 @@ def test_a_client_that_changes_the_gateway_goes_on_with_its_history(tmp_path, mo
     if wire == "/v1/responses":
         headers, field = {"thread-id": "moving"}, "input"
     else:
-        headers, field = {"x-claude-code-session-id": "moving"}, "messages"
+        headers = {"x-claude-code-session-id": "moving", "anthropic-version": "2023-06-01"}
+        field = "messages"
     body = {**CHAT, **({"max_tokens": 1000} if field == "messages" else {})}
     said = [{"role": "user", "content": "the first question"}]
     new = None
@@ -203,7 +204,9 @@ def test_a_client_that_changes_the_gateway_goes_on_with_its_history(tmp_path, mo
         for _ in range(2):
             reply = new.post(wire, {**body, field: said}, headers)
             assert reply.status_code == 200, reply.text
-            said += [{"role": "assistant", "content": "an answer"}, {"role": "user", "content": "one more"}]
+            answer = reply.json()["content" if field == "messages" else "output"]
+            said += [{"role": "assistant", "content": answer}] if field == "messages" else answer
+            said.append({"role": "user", "content": "one more"})
         moved = [turn for turn in service.added if turn["thread"] != service.added[0]["thread"]]
         assert len(moved) == 2 and len({turn["thread"] for turn in moved}) == 1
         assert all(text in moved[0]["text"] for text in ("the first question", "the first answer", "the second one"))

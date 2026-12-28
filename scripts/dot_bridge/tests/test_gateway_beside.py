@@ -71,6 +71,11 @@ def say(text):
     return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
 
 
+def turns(root):
+    """Each turn that the service got: the gateway and the thread."""
+    return [json.loads(line) for line in (root / "service.jsonl").read_text().splitlines()]
+
+
 @pytest.fixture
 def pair(request, tmp_path):
     """A gateway of an older release that runs, and a function that starts this one beside it."""
@@ -111,18 +116,25 @@ def test_a_running_older_gateway_keeps_its_conversations(pair):
     tool.append({"type": "function_call_output", "call_id": tool[-1]["call_id"], "output": "done"})
     assert older.turn("tool", tool) == (200, "tool result by older")
 
-    # The newer one does not take a conversation of a living owner, and its attempt does no harm.
+    # The newer one never takes a worker of a living owner. While a turn waits there, it refuses. Else it goes on
+    # from the history on a worker of its own. Both attempts do the older one no harm.
+    waiting = [say("use a tool")]
+    assert older.turn("waiting", waiting) == (200, "exec_command")
+    waiting.append({"type": "function_call_output", "call_id": waiting[-1]["call_id"], "output": "done"})
+    assert newer.turn("waiting", list(waiting)) == (429, "busy")
+    assert older.turn("waiting", waiting) == (200, "tool result by older")
     chat.append(say("three"))
-    assert newer.turn("chat", list(chat)) == (429, "busy")
+    assert newer.turn("chat", list(chat)) == (200, "by newer")
     assert older.turn("chat", chat) == (200, "by older")
+    assert {thread for name, thread in turns(root) if name == "older"} == {"older-1", "older-2", "older-3"}
 
     # One request with one id, sent to both, runs once.
-    before = len((root / "service.jsonl").read_text().splitlines())
+    before = len(turns(root))
     with ThreadPoolExecutor() as threads:
         both = [threads.submit(g.turn, "same", [say("same")], "request-1") for g in (older, newer)]
         answers = [reply.result() for reply in both]
     assert answers[0] == answers[1] and answers[0][0] == 200
-    assert len((root / "service.jsonl").read_text().splitlines()) == before + 1
+    assert len(turns(root)) == before + 1
 
     # Each one goes on with a conversation of the other after the other has ended.
     back = [say("five")]
@@ -135,5 +147,6 @@ def test_a_running_older_gateway_keeps_its_conversations(pair):
     older.stop()
     chat.append(say("eight"))
     assert start("later").turn("chat", chat) == (200, "by later")
-    served = [json.loads(line) for line in (root / "service.jsonl").read_text().splitlines()]
-    assert {thread for name, thread in served if name == "later"} == {"older-1"}  # the same worker, with its history
+    assert {thread for name, thread in turns(root) if name == "later"} == {
+        "older-1"
+    }  # the same worker, with its history
