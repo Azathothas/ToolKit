@@ -131,9 +131,36 @@ def _open_ids(row):
 
 def _in_order(row):
     """The turns as the machine took them. A lead and this PC can both send, and the numbers here only count what was
-    heard of. A turn that the machine has not confirmed yet comes last."""
-    turns = row["turns"]
-    return sorted(turns, key=lambda t: (t["state"] in OPEN and not t.get("confirmed"), t.get("seq") or 0, t["turn"]))
+    heard of.
+
+    The machine gives no place to a message that it does not have. The newest one of this PC comes last until its
+    fate is known and read, so that an older answer never passes for the newest. Then it stands where it was sent.
+    """
+    turns = sorted(row["turns"], key=lambda turn: turn["turn"])
+    newest = next((turn for turn in reversed(turns) if not turn.get("by")), None)
+    place, reached = {}, 0
+    for turn in turns:
+        reached = max(reached, turn.get("seq") or 0)
+        place[turn["id"]] = turn.get("seq") or reached
+
+    def rank(turn):
+        waits = turn["state"] in OPEN and not turn.get("confirmed")
+        return waits or (turn is newest and _unread_loss(turn)), place[turn["id"]], turn["turn"]
+
+    return sorted(turns, key=rank)
+
+
+def _never(turn):
+    """Whether this message never reached its machine, and cannot reach it any more."""
+    return turn["state"] == "done" and turn.get("submission") == "not_submitted"
+
+
+def _unread_loss(turn):
+    return _never(turn) and not turn.get("collected_at") and not turn.get("told_at")
+
+
+def _finds_first(turn, order):
+    return machine_rules.finds_first(dict(turn, never=_never(turn)), order)
 
 
 def _done(row):
@@ -273,18 +300,23 @@ class MachineWorkers:
         if workdir and not workdir.startswith(("/", "~/")):
             raise ValidationError("workdir must be an absolute path on the machine, or start with ~/.")
 
-    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False, light=False, handover=None):
+    def spawn(self, args, ctx, *, wait_for_submission=False, lead=False, light=False, handover=None, order=None):
         self._check_spawn(args)
         name = args["name"]
         machines.machine(self.home, args["machine"])
         key = _digest(args["request_key"]) if args.get("request_key") else None
         print_ = _digest({k: v for k, v in args.items() if k not in ("request_key", "force", "expected_generation_id")})
+        kept = ("request_key", "force", "expected_generation_id", "machine")
+        order = order or _digest([{k: v for k, v in args.items() if k not in kept}, lead, light])
         _ensure_private_dir(self.team.root)
         with self.team.lock:
             taken = self.team._path(name).exists() or self.team._batch_of(name) is not None
         if taken:
             raise BridgeError(agent_spec.error_text("name_in_use"), code="name_in_use")
-        settings = None if self.find(name) else self._settings(args)
+        known, first = self.find(name), None
+        if known and any(_finds_first(turn, order) for turn in known["turns"]):
+            self._resolve([known])
+        settings = None if known else self._settings(args)
         with self.edit(name) as box:
             old = box["row"]
             # The machine may have been away when this one was closed. Then it still holds the name there.
@@ -299,31 +331,38 @@ class MachineWorkers:
                 if old["keys"][key] != print_:
                     raise BridgeError(agent_spec.error_text("request_key_conflict"), code="request_key_conflict")
                 return dict(self.view(old), replayed=True)
-            if old and not old.get("closed_at"):
+            if old and not old.get("closed_at") and old["turns"] and all(map(_never, old["turns"])):
+                old = None  # Nothing of it ever reached a machine, so its name is free.
+            if old and not old.get("closed_at") and not key:
+                first = next((turn for turn in old["turns"] if _finds_first(turn, order)), None)
+            if old and not old.get("closed_at") and not first:
                 raise BridgeError(
                     f"Name in use since {_stamp(old['created_at'])} on machine {old['machine']}.", code="name_in_use"
                 )
-            row = dict(
-                version=1,
-                name=name,
-                id=secrets.token_hex(16),
-                custody=self._custody(),
-                owner=self.team.session,
-                owner_host=self.team.host,
-                machine=args["machine"],
-                workdir=args.get("workdir"),
-                timeout_s=args.get("timeout_s"),
-                created_at=time.time(),
-                turns=[],
-                keys={key: print_} if key else {},
-                replaces=replaces,
-                lead=lead,
-                weight=machine_rules.LIGHT if light else machine_rules.HEAVY,
-                handover=handover,
-                **(settings or self._settings(args)),
-            )
-            turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"))
-            box["row"] = row
+            if not first:
+                row = dict(
+                    version=1,
+                    name=name,
+                    id=secrets.token_hex(16),
+                    custody=self._custody(),
+                    owner=self.team.session,
+                    owner_host=self.team.host,
+                    machine=args["machine"],
+                    workdir=args.get("workdir"),
+                    timeout_s=args.get("timeout_s"),
+                    created_at=time.time(),
+                    turns=[],
+                    keys={key: print_} if key else {},
+                    replaces=replaces,
+                    lead=lead,
+                    weight=machine_rules.LIGHT if light else machine_rules.HEAVY,
+                    handover=handover,
+                    **(settings or self._settings(args)),
+                )
+                turn = self._add_turn(row, args["prompt"], None, args.get("timeout_s"), order)
+                box["row"] = row
+        if first:
+            return self._again(old, first, ctx)
         self._submit(row, turn, args["prompt"], False)
         return self._reply(row, turn, ctx, first=True, wait_for_submission=wait_for_submission)
 
@@ -332,9 +371,18 @@ class MachineWorkers:
         if _active(row):
             raise ValidationError(f"{row['name']} still works in that folder. Wait for it, or kill it first.")
         args = dict(environment="machine", machine=row["machine"], workdir=row["workdir"], prompt=text)
-        args.update(model=row["model"], effort=row["effort"])
+        args.update(model=row["model"], effort=row["effort"], timeout_s=row.get("timeout_s"))
+        order = _digest(["handover", row["id"], text])
+        for known in self.rows():
+            if known["machine"] == row["machine"] and any(_finds_first(turn, order) for turn in known["turns"]):
+                self._resolve([known])
+                known = self.find(known["name"]) or known
+                if first := next((turn for turn in known["turns"] if _finds_first(turn, order)), None):
+                    return dict(self._again(known, first, ctx), took_over=row["name"])
         light = row.get("weight") == machine_rules.LIGHT
-        given = dict(wait_for_submission=True, lead=row.get("lead") is True, light=light, handover=row["id"])
+        given = dict(
+            wait_for_submission=True, lead=row.get("lead") is True, light=light, handover=row["id"], order=order
+        )
         for name in machine_rules.successors(row["name"]):
             try:
                 return dict(self.spawn(dict(args, name=name), ctx, **given), took_over=row["name"])
@@ -343,7 +391,7 @@ class MachineWorkers:
                     raise
         raise BridgeError(f"Too many workers are named like {row['name']}.", code="name_in_use")
 
-    def _add_turn(self, row, text, key, timeout_s):
+    def _add_turn(self, row, text, key, timeout_s, order):
         import psutil
 
         me = psutil.Process()
@@ -356,6 +404,8 @@ class MachineWorkers:
             key=key,
             submitted_at=time.time(),
             timeout_s=timeout_s,
+            order=order,
+            doubt=True,
             # A later process can tell an abandoned submission from one that is under way.
             sender=[me.pid, me.create_time()],
         )
@@ -422,7 +472,7 @@ class MachineWorkers:
 
     def _abandon(self, row, turn):
         try:
-            self._update(row, turn, sender=None, unsure=True)
+            self._update(row, turn, sender=None)
         except BridgeError:
             pass  # The worker was closed meanwhile.
 
@@ -441,7 +491,7 @@ class MachineWorkers:
         """A cut tunnel comes back by itself, and every preparation wakes it. One that never worked does not."""
         return lambda exc: exc.code == "machine_tunnel_down" and machines.tunnel_returns(self.home, name, exc.details)
 
-    def _unsent(self, row, turn, exc):
+    def _unsent(self, row, turn, exc, reason=None):
         """A typed refusal before the start. Nothing ran for this turn."""
         details = {k: v for k, v in exc.details.items() if isinstance(v, (str, int, float, bool, list))}
         try:
@@ -451,6 +501,7 @@ class MachineWorkers:
                 state="done",
                 status="failed",
                 error_code=exc.code,
+                reason=reason,
                 error=str(exc)[:2000],
                 submission="not_submitted",
                 details=details,
@@ -481,15 +532,40 @@ class MachineWorkers:
         if refused:
             details = dict(now["details"], retry_safe=True, request_key_reusable=True)
             raise BridgeError(now["error"], code=now["error_code"], details=details)
-        view = self.view(row)
-        view["submission"] = "confirmed" if now.get("confirmed") else "pending"
-        if not now.get("confirmed") and not thread.is_alive():
+        return self._receipt(row, now, ctx)
+
+    def _receipt(self, row, turn, ctx, **more):
+        """What the caller learns about its message. Once it has read that the message is there, the doubt is over."""
+        there = turn.get("confirmed")
+        view = dict(self.view(row), submission="confirmed" if there else "pending", **more)
+        if not there and not self._sender_lives(turn):
             view["detail"] = (
                 "The machine gave no answer. The message may be there and may be running. "
                 f"dot_bridge machine status {row['machine']} settles it. The same message again starts nothing twice."
             )
         view["next_call"] = dict(tool="worker_wait", arguments=dict(names=[row["name"]]))
+
+        def read():
+            with suppress(BridgeError):  # The worker was closed meanwhile.
+                self._update(row, turn, doubt=False)
+
+        if there:
+            self._when_read(ctx, read)
         return view
+
+    def _again(self, row, turn, ctx):
+        """The same order after a lost answer. It is there or on its way, so it must not run twice."""
+        return self._receipt(row, turn, ctx, replayed=True, detail=REPEATED)
+
+    @staticmethod
+    def _when_read(ctx, action):
+        """Do it once the transport or the command line has written the answer out."""
+        from .agents import _delivery, on_delivery
+
+        if _delivery.get() is None:
+            action()
+        else:
+            on_delivery(lambda success: action() if success and not ctx.cancel_event.is_set() else None)
 
     def send(self, args, ctx, *, wait_for_submission=False):
         if args.get("steer"):
@@ -501,15 +577,15 @@ class MachineWorkers:
         if not (key and key in row["keys"]):
             self._resolve([row])
             self._settings(dict(model=row["model"], effort=row["effort"]))
+        if not key and (row := self.find(row["name"]) or row):
+            if first := next((turn for turn in reversed(row["turns"]) if _finds_first(turn, print_)), None):
+                return self._again(row, first, ctx)
         with self.edit(row["name"], row["id"]) as box:
             row = box["row"]
             if key and key in row["keys"]:
                 if row["keys"][key] != print_:
                     raise BridgeError(agent_spec.error_text("request_key_conflict"), code="request_key_conflict")
                 return dict(self.view(row), replayed=True)
-            sent = [turn for turn in row["turns"] if not turn.get("by")]
-            if not key and sent and self._unread_repeat(sent[-1], print_):
-                return dict(self.view(row), replayed=True, detail=REPEATED)
             pending = [turn for turn in _active(row) if turn["state"] in ("preparing", "sending")]
             if pending or len(_active(row)) >= MAX_OPEN_TURNS:
                 exc = BridgeError(
@@ -523,20 +599,13 @@ class MachineWorkers:
                 raise exc
             if key:
                 row["keys"][key] = print_
-            turn = self._add_turn(row, args["message"], key, args.get("timeout_s", row["timeout_s"]))
-            turn["order"] = print_
+            turn = self._add_turn(row, args["message"], key, args.get("timeout_s", row["timeout_s"]), print_)
             for old in _done(row)[:-KEPT_TURNS]:
                 if old.get("collected_at"):
                     self._answer_path(old).unlink(missing_ok=True)
                     row["turns"].remove(old)
         self._submit(row, turn, args["message"], args.get("interrupt") is True)
         return self._reply(row, turn, ctx, wait_for_submission=wait_for_submission)
-
-    @staticmethod
-    def _unread_repeat(turn, order):
-        """The same message again after one whose arrival nobody was told. It is there, so it must not run twice."""
-        told = turn.get("collected_at") or turn.get("told_at")
-        return turn.get("unsure") and turn.get("confirmed") and turn.get("order") == order and not told
 
     # --- what a lead on another machine did
 
@@ -627,9 +696,8 @@ class MachineWorkers:
         rows = [row for row in self.rows() if row["machine"] == machine and name in (row["name"], row.get("there"))]
         return rows[0] if rows else self._current(dict(name=name))
 
-    def ended(self, names):
-        """(views of the workers with an end that nobody has read or been told, whether others still work, what to do
-        once somebody has read the views)."""
+    def ended(self, names, ctx):
+        """(views of the workers with an end that nobody has read or been told, whether others still work)."""
         rows = self._fresh([row for row in self.rows() if row["machine"] in names])
         out, marks = [], []
         for row in rows:
@@ -643,9 +711,10 @@ class MachineWorkers:
                 with suppress(BridgeError), self.edit(row["name"], row["id"]) as box:
                     for turn in box["row"]["turns"]:
                         if turn["id"] in turns:
-                            turn["told_at"] = time.time()
+                            turn.update(told_at=time.time(), doubt=False)
 
-        return out, any(_active(row) for row in rows), told
+        self._when_read(ctx, told)
+        return out, any(_active(row) for row in rows)
 
     # --- what the machine says
 
@@ -749,17 +818,20 @@ class MachineWorkers:
                 if turn["state"] not in ("preparing", "sending") or self._sender_lives(turn):
                     continue
                 if turn["state"] == "preparing":
-                    exc = BridgeError("The session ended before this was sent. Nothing ran.", code="not_submitted")
-                    self._unsent(row, turn, exc)
+                    self._lose(row, turn, "its session ended before that")
                     continue
                 asked = dict(worker=row["id"], turn=turn["id"], open=_open_ids(row))
                 reply = machines.call(self.home, row["machine"], "lookup", asked)
                 if reply["found"]:
-                    self._update(row, turn, unsure=True)  # Its sender never told anybody that it arrived.
                     self._merge(row["name"], row["id"], reply["worker"])
                 else:
-                    text = f"{row['machine']} never got this message, and it cannot arrive late. Nothing ran for it."
-                    self._unsent(row, turn, BridgeError(text, code="not_submitted"))
+                    self._lose(row, turn, f"{row['machine']} never got it, and it cannot arrive late")
+
+    def _lose(self, row, turn, why):
+        """Its caller has gone without a word about this message. So it stays to be seen, with the way to repeat it."""
+        text = f"This message was NOT SENT: {why}. Nothing ran for it. Send it again with worker_send, or with "
+        text += f"dot_bridge machine send {row['machine']} {row['name']} FILE."
+        self._unsent(row, turn, BridgeError(text, code="not_submitted"), "not_sent")
 
     def _sender_lives(self, turn):
         if (thread := self.jobs.get(turn["id"])) is not None:
@@ -894,6 +966,9 @@ class MachineWorkers:
             age_s=max(0, int(time.time() - row["created_at"])),
             unread=len(unread),
         )
+        if lost := [turn for turn in turns if _unread_loss(turn) and turn is not now]:
+            out["not_sent"] = [turn["turn"] for turn in lost]
+            out["warning_not_sent"] = lost[-1]["error"]
         if now.get("beside"):
             out["warning"] = f"{', '.join(now['beside'])} worked in the same folder when this turn started."
         if row.get("last_line"):
@@ -1001,6 +1076,7 @@ class MachineWorkers:
                         for item in box["row"]["turns"]:
                             if item["id"] == turn:
                                 item.setdefault("collected_at", time.time())
+                                item["doubt"] = False
                 except BridgeError:
                     pass
 
@@ -1332,14 +1408,16 @@ def _closed(mine, team, name):
 
 
 def cli_wait(home, timeout=None):
-    """(views of the workers that ended, whether others still work, `told`), at the first end on any machine.
+    """(views of the workers that ended, whether others still work), at the first end on any machine.
 
-    Whether this PC or a lead started the worker: each end is told until `told` says that somebody has read it.
+    Whether this PC or a lead started the worker: each end is told until somebody has read it.
     """
     from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
 
     from .agents import AgentTeam
 
+    ctx = SimpleNamespace(cancel_event=threading.Event())
     end = None if timeout is None else time.monotonic() + timeout
     team = AgentTeam(home, lambda: None, max_chars=ANSWER_CAP)
     workers = MachineWorkers.of(team)
@@ -1353,10 +1431,10 @@ def cli_wait(home, timeout=None):
             names = sorted(machines.load(home))
             with ThreadPoolExecutor(16) as pool:
                 list(pool.map(learn, names))
-            found, working, told = workers.ended(names)
+            found, working = workers.ended(names, ctx)
             left = WAIT_STEP_S if end is None else min(WAIT_STEP_S, end - time.monotonic())
             if found or not working or left <= 0:
-                return found, working, told
+                return found, working
             time.sleep(left)
     finally:
         team.close()
@@ -1406,10 +1484,10 @@ def cli_command(home, args):
             return workers.result(params, ctx)
         if any(turn["state"] in ("preparing", "sending") for turn in _active(row)):
             raise ValidationError("A submission is still pending. Check status before stopping it.")
-        if not row["turns"]:
+        # The machine can only stop what it has. A message that never arrived does not name anything there.
+        had = [turn for turn in _in_order(row) if not _never(turn)]
+        if not had:
             return dict(stopped=False, processes_left=0)
-        return machines.call(
-            home, args.name, "stop", dict(worker=row["id"], through=_in_order(row)[-1]["id"]), timeout=CLOSE_S
-        )
+        return machines.call(home, args.name, "stop", dict(worker=row["id"], through=had[-1]["id"]), timeout=CLOSE_S)
     finally:
         team.close()

@@ -788,34 +788,45 @@ def _signin_note(home):
 
 
 def run(args, home, emit):
+    if args.machine_action in ("run", "status", "answer", "send", "kill", "wait"):
+        from .agents import wait_delivery
+
+        with wait_delivery() as delivered:
+            code = _work(args, home, emit)
+            delivered()  # Only what was written out counts as read.
+        return code
+    return _manage(args, home, emit)
+
+
+def _work(args, home, emit):
     action = args.machine_action
     if action == "wait" or (action == "status" and args.name is None):
         from .machine_work import command
 
-        args.after = None
         result, code = command(home, args)
         emit(result, as_json=args.as_json)
-        if args.after:
-            args.after()  # Only what was written out counts as told.
         return code
-    if action in ("run", "status", "answer", "send", "kill"):
-        from .machine_workers import cli_command
+    from .machine_workers import cli_command
 
-        if action == "run" and args.name is None:
-            from .work_placement import manager_for, placement
+    if action == "run" and args.name is None:
+        from .work_placement import manager_for, placement
 
-            with manager_for(home, args) as manager, placement(manager, worker=True, light=args.light) as choice:
-                args.name = choice["machine"]
-                result = dict(cli_command(home, args), placement=choice)
-        else:
-            result = cli_command(home, args)
-        if action == "answer" and not args.as_json and result.get("answer_cut"):
-            print(result["answer_cut"], file=sys.stderr)
-        emit(
-            result["text"] if action == "answer" and not args.as_json and result.get("text") else result,
-            as_json=args.as_json,
-        )
-        return 0
+        with manager_for(home, args) as manager, placement(manager, worker=True, light=args.light) as choice:
+            args.name = choice["machine"]
+            result = dict(cli_command(home, args), placement=choice)
+    else:
+        result = cli_command(home, args)
+    if action == "answer" and not args.as_json and result.get("answer_cut"):
+        print(result["answer_cut"], file=sys.stderr)
+    emit(
+        result["text"] if action == "answer" and not args.as_json and result.get("text") else result,
+        as_json=args.as_json,
+    )
+    return 0
+
+
+def _manage(args, home, emit):
+    action = args.machine_action
     if action == "list":
         emit(listing(home), as_json=args.as_json)
         return 0

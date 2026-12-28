@@ -52,6 +52,16 @@ BUSY_LOAD = 0.9
 LONG = 250_000
 
 
+def finds_first(start, order):
+    """Whether an order that is given again means this earlier start, or is wanted once more. The one rule for the PC
+    and for a lead.
+
+    `doubt` stands from before the start is sent until its caller has read an answer to it. So after a lost answer the
+    same order finds the first start, and the next one runs. A start that never reached its machine is no start.
+    """
+    return bool(start.get("doubt") and start.get("order") == order and not start.get("never"))
+
+
 def rank(used, light, cpus, load, memory, name):
     """The machine with the smallest rank gets the work. The first part says whether it is over its share there.
 

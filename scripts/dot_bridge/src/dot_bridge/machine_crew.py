@@ -294,7 +294,7 @@ def settle(machine, name):
         said = dict(found=False)
     if said["found"]:
         seen = said["worker"]
-        found = dict(id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time())
+        found = dict(id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time(), before=None)
         change(key, note["turn"], sure=True, sender=None, **found)
     else:
         change(key, note["turn"], sure=True, sender=None, never=True, doubt=False)
@@ -341,7 +341,9 @@ def hold(key):
 def earlier(order, machine=None):
     """(machine, name, note) of a start with this order whose caller has not read what became of it."""
     for key, note in notes_of(machine).items():
-        if note.get("order") == order and note.get("doubt"):
+        if past := (note.get("past") or {}).get(order):  # Another order to this worker came after it.
+            return (*key.split("/", 1), past)
+        if rules.finds_first(note, order):
             turn = note["turn"]
             hold(key)
             note = notes_of().get(key) or {}
@@ -363,9 +365,16 @@ def reserve(machine, name, request, order):
             before = rows.get(key)
             if before and phase(before) in ("starting", "unknown"):
                 continue  # Another start came in between.
+            if before and before.get("never"):
+                before = before.get("before")  # That one is no start. What was there before it still counts.
             note = dict(before) if before and request.get("called") else dict(id=request.get("worker"))
-            for old in ("never", "files"):
+            past = note.pop("past", {})
+            if note.get("doubt"):  # It is there, and its caller has not read that. The same order must still find it.
+                past = dict([*past.items(), (note["order"], dict(turn=note["turn"], id=note["id"]))][-20:])
+            for old in ("never", "files", "before"):
                 note.pop(old, None)
+            # Until the machine has the new start, the earlier one is what runs there, and its end is still to be told.
+            note.update(before=before, past=past)
             turn = secrets.token_hex(16)
             note.update(turn=turn, order=order, doubt=True, told=False, sure=False, at=time.time())
             rows[key] = dict(note, sender=agent.proof(os.getpid()))
@@ -376,7 +385,7 @@ def begin(machine, name, request, order, first=None):
     """Send one start. `first`: the note of an earlier one with the same order, which goes out again under its ids."""
     key = f"{machine}/{name}"
     if first:
-        turn, before = first["turn"], None
+        turn, before = first["turn"], notes_of().get(key, {}).get("before")
         request = dict(request, **({} if request.get("called") else dict(worker=first["id"])))
         change(key, turn, sure=False, sender=agent.proof(os.getpid()))
     else:
@@ -405,7 +414,8 @@ def begin(machine, name, request, order, first=None):
     finally:
         change(key, turn, sender=None)
     seen = reply["worker"]
-    change(key, turn, sure=True, id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time())
+    found = dict(id=seen["id"], disk=seen.get("disk"), files=seen["files"], at=time.time(), before=None)
+    change(key, turn, sure=True, **found)
     state = next((row["state"] for row in seen["turns"] if row["id"] == turn), "queued")
     out = dict(kind="worker", machine=machine, name=name, state=state)
     out.update(workdir=reply.get("workdir"), files=seen["files"])
@@ -414,7 +424,24 @@ def begin(machine, name, request, order, first=None):
     if beside := reply.get("beside"):
         out["warning"] = f"{', '.join(beside)} works in the same folder now."
     # The caller has read it: from here on the same order is a new one.
-    return out, 0, lambda: change(key, turn, doubt=False)
+    return out, 0, lambda: read_start(key, turn, order)
+
+
+def read_start(key, turn, order):
+    change(key, turn, doubt=False)
+    with memory() as rows:
+        if (past := (rows.get(key) or {}).get("past") or {}).get(order, {}).get("turn") == turn:
+            del past[order]
+
+
+def read_end(key, turn):
+    """The caller knows this end. A start that never arrived makes way for what it had covered."""
+    with memory() as rows:
+        if turn and (note := rows.get(key)) and note["turn"] == turn:
+            if note.get("never") and note.get("before"):
+                rows[key] = note["before"]
+            else:
+                note.update(told=True, doubt=False)
 
 
 def run(args):
@@ -561,7 +588,7 @@ def answer(args):
 
     def read():
         if noted in [turn["id"] for turn in worker["turns"]]:
-            change(key, noted, told=True, doubt=False)
+            read_end(key, noted)
 
     if args.as_json:
         return dict(row, text=text), 0, read
@@ -582,7 +609,7 @@ def kill(args):
     left = f" {reply['processes_left']} programs that it left behind still run." if reply.get("processes_left") else ""
     said = "Stopped. machine send goes on with the same conversation." if reply["stopped"] else "Nothing ran."
     out = dict(kind="worker", machine=args.name, name=args.worker, stopped=reply["stopped"], detail=said + left)
-    return out, 0, lambda: change(key, turn, told=True, doubt=False)  # Its lead knows about this end.
+    return out, 0, lambda: read_end(key, turn)  # Its lead knows about this end.
 
 
 def seconds(text):
@@ -643,8 +670,7 @@ def wait(args):
 
     def told():
         for row in ended:
-            if row.get("note"):
-                change(f"{row['machine']}/{row['name']}", row["note"], told=True, doubt=False)
+            read_end(f"{row['machine']}/{row['name']}", row.get("note"))
 
     if ended:
         return out, 0, told
@@ -891,10 +917,24 @@ def parser():
     return top
 
 
-def other_program(argv):
-    """A dot_bridge that somebody installed on this machine keeps all its other commands."""
+ACTIONS = dict(run=run, send=send, status=status, answer=answer, kill=kill, wait=wait, list=listing)
+
+
+def installed():
     folders = [f for f in os.environ.get("PATH", "").split(os.pathsep) if f and Path(f).resolve() != TOOLS]
-    if found := shutil.which("dot_bridge", path=os.pathsep.join(folders)):
+    return shutil.which("dot_bridge", path=os.pathsep.join(folders))
+
+
+def ours(argv):
+    """A dot_bridge that somebody installed on this machine keeps every command that is not for the group of it."""
+    if argv[:1] != ["machine"]:
+        return False
+    known = argv[1:2] == [] or argv[1] in ACTIONS or argv[1].startswith("-")
+    return installed() is None or bool(known and agent.group()[1])
+
+
+def other_program(argv):
+    if found := installed():
         os.execv(found, [found, *argv])
     print("On this machine dot_bridge has only: dot_bridge machine --help", file=sys.stderr)
     return 2
@@ -903,11 +943,10 @@ def other_program(argv):
 def execute(argv, given):
     """(text, lines beside it, exit code, what to do once somebody has read the text) of one command."""
     beside, as_json = [], False
-    actions = dict(run=run, send=send, status=status, answer=answer, kill=kill, wait=wait, list=listing)
     try:
         args = parser().parse_args(list(argv))
         args.given, args.beside, as_json = given, beside, args.as_json
-        result, code, *after = actions[args.action](args)
+        result, code, *after = ACTIONS[args.action](args)
     except Said as exc:
         return str(exc).rstrip(), beside, 0, lambda: None
     except Problem as exc:
@@ -927,7 +966,7 @@ def main(argv):
     if argv[:1] == ["mcp"]:
         serve()
         return 0
-    if argv[:1] != ["machine"]:
+    if not ours(argv):
         return other_program(argv)
     text, beside, code, after = execute(argv[1:], sys.stdin.read)
     try:
