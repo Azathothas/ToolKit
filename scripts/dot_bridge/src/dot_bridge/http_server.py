@@ -718,7 +718,7 @@ def load_token_file(path: str | Path) -> tuple[TokenPrincipal, ...]:
     """Read newline-delimited token specs (raw, PROFILE=TOKEN, or sha256:HEX) from a file."""
     file_path = Path(path).expanduser().resolve()
     if not file_path.is_file():
-        raise ValidationError(f"Token file not found: {file_path}")
+        raise ValidationError(f"Token file not found: {file_path}. See “Your first gateway” in the README.")
     lines = file_path.read_text(encoding="utf-8-sig").splitlines()
     principals = parse_token_specs(lines, already_hashed=False)
     if len(principals) == 1 and gateway_share.valid_name(Path(path).stem):
@@ -1517,7 +1517,7 @@ def create_http_server(
     if not config.principals and not config.allow_unauthenticated_loopback:
         raise ValidationError(
             "Refusing to start HTTP gateway without bearer tokens. "
-            "Pass --token-file, --token-sha256, --token, or DOT_BRIDGE_HTTP_TOKEN."
+            "See “Your first gateway” in the README for --token-file."
         )
     if config.allow_unauthenticated_loopback and config.host not in LOOPBACK_HOSTS:
         raise ValidationError("Unauthenticated mode is strictly restricted to loopback hosts.")

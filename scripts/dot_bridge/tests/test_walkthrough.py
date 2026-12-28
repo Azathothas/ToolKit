@@ -312,3 +312,29 @@ def test_missing_home_has_exact_setup(tmp_path, source, monkeypatch, capsys):
     assert cli.main([*opts, "dot", "read"]) == 1
     assert f"dot_bridge --codex-home {_shell_path(home)} post-install" in capsys.readouterr().err
     assert not home.exists()
+
+
+@pytest.mark.parametrize("words", [["gateway", "status"], ["serve", "--token-file", "missing.token"], ["serve"]])
+def test_gateway_prerequisite_links(tmp_path, words, capsys, monkeypatch):
+    from dot_bridge import cli
+
+    monkeypatch.delenv("DOT_BRIDGE_HTTP_TOKEN", raising=False)
+    assert cli.main(["--codex-home", str(tmp_path), *words]) == 1
+    assert "Your first gateway" in capsys.readouterr().err
+
+
+def test_first_gateway_commands_match():
+    import shlex
+    from dot_bridge.cli import _build_parser
+    from dot_bridge.reference import GATEWAY_RUN
+
+    assert "### Your first gateway" in GATEWAY_RUN
+    intro = GATEWAY_RUN.split("### Your first gateway")[1].split("\n### ")[0]
+    parser = _build_parser()
+    start, check = [
+        parser.parse_args(shlex.split(line)[1:]) for line in intro.splitlines() if line.startswith("dot_bridge ")
+    ]
+    assert start.command == "serve" and check.command == "mcp-probe"
+    assert start.token_file == [str(check.token_file)]
+    assert check.url == f"http://{start.host}:{start.port}/mcp"
+    assert "--port" in intro and "--spawn" not in intro

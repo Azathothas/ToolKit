@@ -1367,7 +1367,7 @@ A lease is a temporary cloud computer. Before copying from a lease, check its na
 | Run a worker from a written brief | `dot_bridge fleet run review --brief brief.md` |
 | Read messages in a Dot room | `dot_bridge dot read` |
 | [Watch for changes across my profiles](#follow-changes) | `dot_bridge events --all-profiles --follow` |
-| [Start a model gateway](#gateway) | `dot_bridge serve --token-file FILE` |
+| [Your first gateway](#your-first-gateway) | `dot_bridge serve --token-file client.token` |
 | Share a gateway across profiles | `dot_bridge serve --pool-profiles p1,p2 --share-history --token-file FILE` |
 | Print the remote MCP setup steps | `dot_bridge remote-mcp HOST` |
 | [Start a cloud lease](#standalone-compute-and-checkpoints) | `dot_bridge compute up dev` |
