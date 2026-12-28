@@ -12,6 +12,7 @@ from test_worker_plane import done, notif, tool_req
 
 from dot_bridge import cli, codex_limits, gateway
 from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.errors import BridgeError
 from dot_bridge.gateway_share import CODEX, Shares
 from dot_bridge.machine_link import read_json
 
@@ -80,6 +81,36 @@ def test_codex_stays_closed_until_the_operator_names_a_number(reserve):
     assert not reserve.turns
     assert reserve.ask("two", DOT_MODEL).status_code == 200
     assert [credits for _, credits in reserve.turns] == ["dot"]
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["plain", "with a turn id"])
+def test_a_new_thread_without_a_turn_takes_the_first_request(h, clock, keyed):  # noqa: F811
+    """Each request on Codex credits got 409 history_incomplete: the page of a new thread names no list at all."""
+    h.config.update(allow_codex_credits=True, force_plane="subagent")
+    h.restart()
+    h.asb.script = lambda thread, turn, text: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="OK", itemId="m"),
+        done(thread, turn),
+    ]
+    headers = {"thread-id": "one", **({"turn-id": "turn-1", "x-codex-turn-id": "turn-1"} if keyed else {})}
+    reply = h.post(PATH, dict(model=CODEX_MODEL, input="hello"), headers)
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["x-dot-bridge-billing"] == "codex" and len(h.asb.added) == 1
+
+
+@pytest.mark.parametrize(
+    "page",
+    [{}, {"data": None}, {"data": {"values": None}}, {"data": {"rows": []}}, {"data": {}, "nextCursor": "more"}],
+)
+def test_other_pages_without_a_list_prove_nothing(page):
+    from dot_bridge import replay
+
+    client = SimpleNamespace(list_turns=lambda *args, **kwargs: page)
+    session = SimpleNamespace(pool=SimpleNamespace(asb=client), thread_id="thread")
+    with pytest.raises(BridgeError):
+        replay.recent_turns(session)
+    client.list_turns = lambda *args, **kwargs: {"data": {}}
+    assert replay.recent_turns(session) == []
 
 
 def test_three_conversations_at_a_time_over_all_accounts(reserve):

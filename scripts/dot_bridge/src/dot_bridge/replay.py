@@ -160,6 +160,8 @@ def _page(asb, thread, limit, cursor=None):
         raise invalid
     data = page.get("data")
     rows = data.get("values") if isinstance(data, dict) else page.get("turns")
+    if data == {}:
+        rows = []  # The service leaves an empty list out. A new thread has this page.
     if not isinstance(rows, list):
         raise invalid
     next_page = None

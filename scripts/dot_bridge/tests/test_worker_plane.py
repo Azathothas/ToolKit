@@ -186,7 +186,8 @@ class FakeAsb:
         start = int(cursor or 0)
         page = values[start : start + limit]
         nxt = start + limit
-        return {"data": {"values": page}, **({"nextCursor": str(nxt)} if nxt < len(values) else {})}
+        # The service leaves an empty list out. Measured with a new thread: {"data": {}}.
+        return {"data": {"values": page} if page else {}, **({"nextCursor": str(nxt)} if nxt < len(values) else {})}
 
     def list_threads(self, *, limit=50, cursor=None, originators=None) -> dict[str, Any]:
         self.asb_list_threads_calls.append({"originators": list(originators or [])})
