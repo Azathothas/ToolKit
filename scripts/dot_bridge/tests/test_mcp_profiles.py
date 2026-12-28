@@ -30,8 +30,8 @@ def test_selection_pins_distinct_homes_without_opening_them(tmp_path):
 @pytest.mark.parametrize(
     ("credits", "digest"),
     [
-        (False, "9207a1b9da36481286d2ec6cd2509797b7cfbbff079600c2cb72604436fd9d82"),
-        (True, "2890819f6f5f8f96e49dfd3a45b724ed0f3f53509ef592d644833c241dc26c8a"),
+        (False, "9207a1b9da36481286d2ec6cd2509797b7cfbbff079600c2cb72604436fd9d82"),  # PinnedSha256
+        (True, "2890819f6f5f8f96e49dfd3a45b724ed0f3f53509ef592d644833c241dc26c8a"),  # PinnedSha256
     ],
 )
 def test_single_home_discovery_bytes(tmp_path, credits, digest):

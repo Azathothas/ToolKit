@@ -262,8 +262,8 @@ def test_single_home_compute_and_full_discovery_bytes(tmp_path):
 
     # Measured over the wire from the branch before enabling profile leases.
     for tool_set, digest in (
-        ("compute", "f2be75779bc02fb9f484e02a19934627811b769fb0a7bcc3ae9c1b9eeaaad853"),
-        ("full", "68b513d5538dc0fba514b64a70d52e7bf2c1a655c9b4020d49d4b9dff54e1b71"),
+        ("compute", "f2be75779bc02fb9f484e02a19934627811b769fb0a7bcc3ae9c1b9eeaaad853"),  # PinnedSha256
+        ("full", "68b513d5538dc0fba514b64a70d52e7bf2c1a655c9b4020d49d4b9dff54e1b71"),  # PinnedSha256
     ):
         server = McpDispatcher(ProfileContext("docs", tmp_path, "docs"), tool_set=tool_set)
         try:

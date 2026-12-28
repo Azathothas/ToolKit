@@ -194,7 +194,7 @@ def everything(seen, *, jobs="running"):
 
 
 def data_text(found):
-    """`90.0 MB in /home/agent (12 files, largest: results 80.0 MB, notes 10.0 MB)`, for each root."""
+    """`90.0 MB in /workspace (12 files, largest: results 80.0 MB, notes 10.0 MB)`, for each root."""
     texts = []
     for root in found.get("looked_in") or ():
         inside = [item for item in found["data"] if item["path"].startswith(root.rstrip("/") + "/")]

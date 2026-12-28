@@ -258,7 +258,7 @@ HELD = {
     "jobs": [],
     "containers": ["web (nginx)"],
     "volumes": [["pgdata", 2_000_000]],
-    "files": [["/home/agent/etl.tar", 4_900_000_000]],
+    "files": [["/home/user/etl.tar", 4_900_000_000]],
     "large_files": 1,
     "missed": [],
 }
@@ -277,7 +277,7 @@ def test_unsaved_shows_one_table_and_ends_nothing(ask, capsys):
     out = capsys.readouterr().out
     for words in ("3 files, 2 commits, 1 stash", "3.4 GB", "runs web (nginx)", "volume pgdata 2.0 MB"):
         assert words in out
-    assert "/home/agent/etl.tar 4.9 GB" in out
+    assert "/home/user/etl.tar 4.9 GB" in out
 
 
 def test_unsaved_says_when_it_does_not_know(ask, capsys):
