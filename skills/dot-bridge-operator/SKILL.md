@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=2a205a394aa181ecda2cf1e9524d2bd8b6cb0d0e675526fa077b7a083a2ce38c -->
+<!-- bridge-sha256: PinnedSha256=93e77ca86834b4c2d4790f8b0ba098953f8ae6097e52eb800bf3068c7dfe92a7 -->
 
 # dot-bridge-operator
 
@@ -2796,6 +2796,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Configuration readiness and publications. D/cloud-readiness.json.lock protects updates.` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
+| `D/cloud-snapshot.{sha16}.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock of a named compute configuration. A .work note identifies its holder.` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
@@ -2914,6 +2915,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/workers/strategies.json` | `Workers and cloud` | `worker_plane` | `Strategy results` |
 | `D/workers/{hash}.acquire.lock` | `Workers and cloud` | `worker_plane` | `Binding acquisition` |
 | `D/workers/{owner}.owner` | `Workers and cloud` | `worker_plane` | `Pool lease` |
+| `D/{lock}.queue/{register.lock\|number.ticket}` | `Workers and cloud` | `compute_repeat` | `The line of those who wait for a publication lock. Each waiter keeps its ticket locked` |
 | `DIR/{.save.lock,.lease-HANDLE,.includes-credentials}` | `Workers and cloud` | `compute_save` | `Save lock, lease identity (formerly .lease) and persistent credential opt-in marker.` |
 | `Desktop or Programs/ChatGPT Profiles/ChatGPT (NAME).lnk` | `Profile` | `PS` | `Per-profile shortcuts` |
 | `F/bootstrap.{lock,out,tmp,rc,pid}` | `Worker installation` | `cloud_worker_env` | `Installer lock, output, temporary and final receipts, legacy process ID` |

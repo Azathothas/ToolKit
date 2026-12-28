@@ -2,7 +2,7 @@
 name: dot-bridge-compute
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e077d0312a16e504364bb37db01f9abe7bcbb8a51424bd5ac6be5c61ce9a8b6d -->
+<!-- bridge-sha256: PinnedSha256=c4d8010251c145dcb0d93e5dd67fef3ab6f2bd270bc2326490e4b342f4d73dc5 -->
 
 # dot-bridge-compute
 
@@ -640,7 +640,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `[NAME ...]` | `optional` | `Additional leases to start in parallel with the same settings and setup script.` |
 | `--compute-configuration NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
-| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge configuration delete.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image, usually 6 to 10 minutes. Bridge limit (fixed): 30 minutes. Several names make theirs side by side. A configuration stays until you delete it with dot_bridge configuration delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -1470,7 +1470,7 @@ dot_bridge configuration pool update --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for one build. The wait for another build before it has a limit of its own, 4 hours.` |
 | `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup that this computer made.` |
 | `--yes` | `optional` | `Update without a question.` |
 | `--not-in-use` | `optional` | `I know that no other computer runs a machine on the named ones. Update them although this computer has no record that it made them. A machine that runs there all the same keeps the setup of its start.` |
@@ -1516,10 +1516,12 @@ dot_bridge configuration create
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for one build. The wait for another build before it has a limit of its own, 4 hours.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--compute-configuration NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
+| `--count N` | `optional` | `Make N more compute configurations side by side, one for each machine, 6 to 10 minutes each. An addition that was interrupted is finished first and counts as one. They stay until you delete them.` |
+| `--at-once N` | `optional` | `With --count: how many images are made at a time (default: 8).` |
 
 ### configuration update
 
@@ -1531,7 +1533,7 @@ dot_bridge configuration update
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for one build. The wait for another build before it has a limit of its own, 4 hours.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--compute-configuration NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
@@ -1548,7 +1550,7 @@ dot_bridge configuration build
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for one build. The wait for another build before it has a limit of its own, 4 hours.` |
 
 ### configuration verify
 
