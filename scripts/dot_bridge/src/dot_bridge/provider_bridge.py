@@ -2219,6 +2219,7 @@ class Exchange:
         if self.handle.status in TERMINAL_TURN_STATES:
             return
         self._mark_abandoned()
+        self.error_code = "stream_lost"
         _stop_reader(self.handle)
 
     def _mark_abandoned(self):

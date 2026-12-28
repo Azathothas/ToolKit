@@ -21,7 +21,7 @@ from test_worker_plane import done, notif
 from dot_bridge.asb import RPC_METHODS, AsbTurnDriver
 from dot_bridge.errors import AsbRpcError, AuthError
 from dot_bridge.provider_bridge import Exchange
-from dot_bridge.replay import Receipt
+from dot_bridge.replay import LiveStream, Receipt
 
 HEADERS = {**VERSION, "idempotency-key": "one", "thread-id": "conversation"}
 FINAL = {"string2": "MESSAGE_PHASE_STRING2_FINAL_ANSWER"}
@@ -205,21 +205,36 @@ def test_stream_that_ends_without_an_end(h, monkeypatch, path):
 
 @pytest.mark.parametrize("finishes", [True, False], ids=["finished", "running"])
 @pytest.mark.parametrize("path", PATHS)
-def test_client_that_left_has_a_code(h, path, finishes):
+def test_client_that_left_has_a_code(h, path, finishes, monkeypatch):
+    gone = threading.Event()
+    abandoned = LiveStream.abandoned
+
+    def observed(flight, disconnected):
+        result = abandoned(flight, disconnected)
+        if flight.owner_gone:
+            gone.set()
+        return result
+
+    monkeypatch.setattr(LiveStream, "abandoned", observed)
+    if not finishes:
+        monkeypatch.setattr("dot_bridge.replay.READER_GRACE_S", 0)
+        interrupt = AsbTurnDriver.interrupt
+
+        def acknowledged(driver, *args, **kwargs):
+            interrupt(driver, *args, **kwargs)
+            # Let the reader process the interruption before the caller can detach it.
+            assert driver.wait(10) == "interrupted"
+
+        monkeypatch.setattr(AsbTurnDriver, "interrupt", acknowledged)
     headers = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
     with httpx.stream("POST", h.base + path, json=request(path, True), headers=headers, timeout=10) as reply:
         for part in reply.iter_text():
             if "Found" in part:
                 break
+    assert gone.wait(10)
     [turn] = h.asb.added
     if finishes:
         heal(h)
-        # Two frames: the first write to a closed connection can still succeed.
-        for word in ("two ", "files."):
-            h.asb.feed(turn["thread"]).put(
-                notif("itemAgentMessageDelta", threadId=turn["thread"], turnId=turn["turn"], delta=word, itemId="m")
-            )
-            time.sleep(0.3)
         h.asb.feed(turn["thread"]).put(done(turn["thread"], turn["turn"]))
     end = time.monotonic() + 20
     while not (seen := rows(h, 1)) and time.monotonic() < end:
