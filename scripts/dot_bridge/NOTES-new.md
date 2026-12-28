@@ -122,5 +122,6 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 ## Known limits
 
 - The guest image is the one shipped with 0.2.0. Its limit on very large numbers of memory areas still applies.
-- Each copy needs a lease at one end. Two remote endpoints need the rendezvous store. Without it, stage the transfer on the PC and use scp for an outside SSH host.
+- Copy directly between two Linux SSH hosts. The public relay is the default for remote pairs.
+- If relay setup fails, the bridge can use a configured rendezvous store. Select `--via pc` to forward through the PC.
 - A tree is published one file at a time. With `--to`, each destination reads the source again.

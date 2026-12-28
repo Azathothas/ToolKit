@@ -627,3 +627,9 @@ def test_machine_run_guide_explains_local_prompt_and_remote_directory():
     section = docs.cli_text(SimpleNamespace(cli=doc_spec.commands())).split("### machine run\n")[1].split("### ")[0]
     assert "UTF-8" in section and "~/" in section
     assert "configured worker effort" in section
+
+
+def test_release_notes_describe_remote_copy_routes():
+    text = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "--via pc" in text and "two Linux SSH hosts" in text
+    assert "Each copy needs a lease" not in text
