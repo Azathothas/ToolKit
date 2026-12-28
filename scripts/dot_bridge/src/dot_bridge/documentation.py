@@ -167,7 +167,11 @@ def reconcile(
             raise ValueError(f"Invalid package stamp for {key}")
         before = snapshot(path)
         raw = before or b""
-        text = raw.decode("utf-8-sig")
+        try:
+            text, foreign = raw.decode("utf-8-sig"), False
+        except UnicodeDecodeError:
+            # An editor saved it in another encoding. It is an edited file, and the other documents still update.
+            text, foreign = raw.decode("utf-8-sig", errors="replace"), True
         left = right = ""
         current = text
         conflict = None
@@ -200,6 +204,9 @@ def reconcile(
                     return row, path, before, raw
                 if keep_removed_claude_hint and key == "CLAUDE.md" and key in receipts[0]:
                     conflict = "Previously installed guidance was removed. Run install-mcp to restore it."
+        if hint and foreign:
+            # The user's own text shares this file, so not even force may write a decoded copy of it.
+            conflict = "not UTF-8 text. Save it as UTF-8 and repeat the command"
         normalized = current.replace("\r\n", "\n")
         actual, intact = content(normalized)
         raw_hash = digest(current.encode()) if hint else digest(raw)

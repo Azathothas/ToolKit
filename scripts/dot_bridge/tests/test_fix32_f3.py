@@ -115,7 +115,7 @@ def test_post_install_partial_then_force(home, invoke, monkeypatch):
     skill = home / key
     skill.parent.mkdir(parents=True)
     edited = documentation.bundle()[key] + "private edit\n"
-    skill.write_text(edited)
+    skill.write_text(edited, encoding="utf-8")
     for flags in (["--dry-run"], []):
         plan = invoke("post-install", *flags, expected=1)
         row = plan["documents"][key]
@@ -124,15 +124,38 @@ def test_post_install_partial_then_force(home, invoke, monkeypatch):
         assert "private edit" not in json.dumps(plan)
         assert plan["documents"]["AGENTS.md"]["action"] == "install"
         assert plan["mcp"]["changed"] and plan["codex_cli"]
-        assert skill.read_text() == edited
+        assert skill.read_text(encoding="utf-8") == edited
         assert (home / "config.toml").exists() == (not flags)
     assert (home / "AGENTS.md").exists()
     preview = invoke("post-install", "--force", "--dry-run")
-    assert preview["documents"][key]["action"] == "replace" and skill.read_text() == edited
+    assert preview["documents"][key]["action"] == "replace" and skill.read_text(encoding="utf-8") == edited
     row = invoke("post-install", "--force")["documents"][key]
-    assert Path(row["backup_path"]).read_text() == edited
-    assert skill.read_text() == documentation.bundle()[key]
+    assert Path(row["backup_path"]).read_text(encoding="utf-8") == edited
+    assert skill.read_text(encoding="utf-8") == documentation.bundle()[key]
     assert invoke("post-install")["documents"][key]["action"] == "none"
+
+
+def test_document_in_another_encoding_is_an_edited_file(home, invoke, monkeypatch):
+    """One file saved in a Windows code page refused the whole setup and gave no file name."""
+    monkeypatch.setattr(post_install, "plan_codex", lambda yes: dict(action="keep", error=None, confirm=False))
+    monkeypatch.setattr(post_install, "_apply_codex", lambda *a, **kw: home / "codex.exe")
+    monkeypatch.setattr(post_install, "_check_sign_in", lambda *a: 0)
+    monkeypatch.setattr(post_install, "_offer_cloud_update", lambda *a, **kw: 0)
+    key = "skills/cg-profile/SKILL.md"
+    skill, agents = home / key, home / "AGENTS.md"
+    skill.parent.mkdir(parents=True)
+    edited, own = b"my notes \x92\n", b"my rules \x92\n"
+    skill.write_bytes(edited)
+    agents.write_bytes(own)
+    rows = invoke("post-install", expected=1)["documents"]
+    assert rows[key]["status"] == "modified" and rows[key]["action"] == "none"
+    assert "UTF-8" in rows["AGENTS.md"]["problem"] and rows["AGENTS.md"]["action"] == "none"
+    assert rows["skills/dot-bridge/SKILL.md"]["action"] == "install"
+    assert skill.read_bytes() == edited and agents.read_bytes() == own
+    rows = invoke("post-install", "--force", expected=1)["documents"]
+    assert Path(rows[key]["backup_path"]).read_bytes() == edited
+    assert skill.read_text(encoding="utf-8") == documentation.bundle()[key]
+    assert agents.read_bytes() == own
 
 
 @pytest.fixture

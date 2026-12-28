@@ -893,7 +893,9 @@ def test_busy_route_key_has_a_bounded_refusal(tmp_path, monkeypatch):
         settle(server)
         assert first.get("generation_id")
         folder = tmp_path / ".dot_bridge" / "mcp-routes"
-        pin_lock = next(folder.glob("set-*.lock"))
+        # Windows removes a lock file at its release, so name it after the binding.
+        pin = next(p for p in folder.glob("set-*") if p.suffix != ".lock")
+        pin_lock = pin.with_name(pin.name + ".lock")
         monkeypatch.setattr(mcp_profiles, "ADMISSION_LOCK_SECONDS", 0.1, raising=False)
         finished = threading.Event()
         with ThreadPoolExecutor(1) as pool:
