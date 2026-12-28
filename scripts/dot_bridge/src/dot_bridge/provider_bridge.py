@@ -4102,7 +4102,10 @@ class WorkerBridge:
         if binding.thread_tag is not None and binding.thread_tag != tag and mode != "bootstrap":
             # The pool replaced the thread (window, plane, eviction): it holds none of our history.
             size = session.confirmed.get("context_window") or window
-            mode, text = "bootstrap", bootstrap("worker_replaced", size if isinstance(size, int) else None)
+            mode = "bootstrap"
+            text = render_transcript(
+                turn_items, reason="worker_replaced", max_chars=move_budget_chars(size), require_full=True
+            )
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")

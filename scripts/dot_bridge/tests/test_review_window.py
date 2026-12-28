@@ -54,3 +54,21 @@ def test_later_page_must_not_omit_the_list():
     client = SimpleNamespace(list_turns=lambda *args, **kwargs: {"data": {}})
     with pytest.raises(BridgeError):
         replay._page(client, "thread", 100, "second")
+
+
+def test_archived_worker_replacement_preserves_all_results(h):
+    import json
+    from test_pool_recovery import long_conversation, whole
+
+    client = long_conversation(h)
+    h.stop()
+    home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
+    path = home / ".dot_bridge/workers/registry.json"
+    data = json.loads(path.read_text())
+    for row in data["workers"].values():
+        row["status"] = "archived"
+    path.write_text(json.dumps(data))
+    h.start()
+    assert client.say().work() == "finished after 4"
+    assert len(h.asb.forks) == 2
+    assert whole(h)
