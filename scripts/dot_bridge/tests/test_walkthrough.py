@@ -87,3 +87,23 @@ def test_setup_directory_unavailable(tmp_path, monkeypatch, number, hint):
     monkeypatch.setattr(analytics, "_ensure_private_dir", blocked)
     with pytest.raises(ValidationError, match=hint):
         install_mcp.config_lock(tmp_path)
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_doctor_leads_with_sign_in_step(tmp_path, monkeypatch, capsys, installed):
+    from dot_bridge import cli
+
+    report = dict(
+        ok=False,
+        auth={"ok": False, "error": "Missing sign-in."},
+        codex_binary=str(tmp_path / "client") if installed else None,
+    )
+    monkeypatch.setattr(cli, "_run_doctor", lambda *args: report)
+    monkeypatch.setattr(cli, "_emit_quota_report", lambda *args: print("quota"))
+    argv = ["--codex-home", str(tmp_path), "doctor"]
+    assert cli.main(argv) == 1
+    first = capsys.readouterr().out.splitlines()[0]
+    assert ("login" if installed else "post-install") in first
+    assert str(tmp_path) in first
+    assert cli.main([*argv, "--json"]) == 1
+    assert capsys.readouterr().out == "quota\n"

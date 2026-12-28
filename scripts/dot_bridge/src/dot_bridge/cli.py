@@ -3877,6 +3877,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
+            if (
+                not args.as_json
+                and report.get("auth", {}).get("error")
+                and not (pctx.codex_home / "auth.json").exists()
+            ):
+                from .post_install import _login_command, _shell_path
+
+                step = (
+                    _login_command(pctx.codex_home, Path(binary))
+                    if (binary := report.get("codex_binary"))
+                    else f"dot_bridge --codex-home {_shell_path(pctx.codex_home)} post-install"
+                )
+                print(f"No sign-in found for this profile. Run `{step}`.")
             _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
