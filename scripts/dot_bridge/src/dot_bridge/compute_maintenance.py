@@ -31,6 +31,7 @@ MAX_VISITS = 4
 PASS_S = 5  # Pause between two looks at the due leases.
 LOCK_WAIT_S = 20
 RENEW_BUDGET_S = 90
+TRY_S = 45
 VISIT_BUDGET_S = 300
 # A restarted guest boots and is certified again, and outputs can be large: minutes, not seconds.
 REPAIR_BUDGET_S = 2700
@@ -260,10 +261,11 @@ class Renewal(threading.Thread):
         manager = self.manager()
         self.sign_in, grant = auth_stamp(manager.home), None
         try:
-            # A try that hangs must not use up the time of the next ones. A good one took 6 to 12 s.
+            # A try that hangs must not use up the time of the next ones. A good one took 6 to 12 s, so a slow service
+            # gets TRY_S, or all that is left.
             grant = self.row["compute"].get("grant")
             left = grant - service_time() if isinstance(grant, (int, float)) else 0
-            budget = min(RENEW_BUDGET_S, max(20, left / 3)) if left > 0 else RENEW_BUDGET_S
+            budget = min(RENEW_BUDGET_S, max(TRY_S, left / 3), left) if left > 0 else RENEW_BUDGET_S
             with request_deadline(time.monotonic() + budget):
                 renew(manager, self.worker, None, VISIT_WORK_S)
         except Exception as exc:  # noqa: BLE001 - retry this lease independently of its check

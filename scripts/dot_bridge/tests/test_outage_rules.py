@@ -516,10 +516,40 @@ def test_a_renewal_that_hangs_leaves_time_for_the_next_one(monkeypatch, tmp_path
     budgets = []
     monkeypatch.setattr(maintenance, "note", lambda *a, **k: None)
     monkeypatch.setattr(lifecycle, "renew", lambda *a: budgets.append(current_deadline() - time.monotonic()))
-    for left in (90, 30, 6000):
+    for left in (90, 70, 30, 180, 6000):
         row = {"compute": {"grant": time.time() + left}}
         maintenance.Renewal(lambda: SimpleNamespace(home=tmp_path), "a", row, 1).run()
-    assert [round(budget) for budget in budgets] == [30, 20, 90]
+    assert [round(budget) for budget in budgets] == [45, 45, 30, 60, 90]
+
+
+def test_a_slow_service_still_renews_a_lease_near_its_end(monkeypatch, tmp_path):
+    """The service needs 25 s, and 70 s are left. A try that gets less is cut each time."""
+    now, end = [1_000_000.0], 1_000_070
+    row = dict(state="running", create_at=0, compute=dict(schema=2, admission="admitted", ttl_seconds=10**8, grant=end))
+    clock = SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+    clock.time, clock.monotonic = lambda: now[0], lambda: now[0]
+    cuts = []
+
+    def renew(*args):
+        budget = current_deadline() - now[0]
+        now[0] += min(25, budget)
+        if budget < 25:
+            cuts.append(budget)
+            raise TimeoutError
+        assert now[0] < end
+        row["compute"]["grant"] = now[0] + 21_600
+
+    monkeypatch.setattr(maintenance, "time", clock)
+    monkeypatch.setattr(time, "time", clock.time)
+    monkeypatch.setattr(lifecycle, "renew", renew)
+    monkeypatch.setattr(maintenance, "note", lambda *a, **k: None)
+    monkeypatch.setattr(maintenance.Renewal, "start", maintenance.Renewal.run)
+    visits = maintenance.Visits(lambda: SimpleNamespace(home=tmp_path))
+    visits.leases, visits.visit = lambda: {"a": row}, lambda *args: None
+    while now[0] < end and row["compute"]["grant"] == end:
+        visits.look()
+        now[0] += maintenance.PASS_S
+    assert row["compute"]["grant"] > end, cuts
 
 
 # --- a list of computers that came in part ---------------------------------------------------------------------
