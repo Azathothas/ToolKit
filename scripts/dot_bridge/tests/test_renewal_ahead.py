@@ -186,13 +186,15 @@ def test_a_record_that_nobody_can_read_stops_an_early_try(case, text):  # noqa: 
 
 
 def test_a_gateway_without_use_does_not_send_a_key_again_either(case, monkeypatch):  # noqa: F811
-    from dot_bridge.idle_refresh import IdleRefresh
+    from dot_bridge import idle_refresh
+
+    monkeypatch.setattr(idle_refresh, "load_auth_file", load_auth_file)
 
     creds = load_auth_file(case.key(DAYS // 2).home)
     manager = AuthManager(case.home)
     manager._note_renewal(key=auth.key_mark(creds))
     monkeypatch.setattr(manager, "_refresh_idle", lambda *a: pytest.fail("asked"))
-    task = IdleRefresh(manager, 1)
+    task = idle_refresh.IdleRefresh(manager, 1)
     with manager._watch_idle(task._stop) as watch:
         watch.last_use -= 2 * DAYS
         assert task._check(watch) == DAYS
