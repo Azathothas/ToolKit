@@ -529,16 +529,16 @@ def test_question_requires_whole_unquoted_final_line(text):
 
 def test_the_last_member_brings_the_outcome_of_its_batch(tmp_path, monkeypatch):
     """A busy computer needs time between the end of the last member and the record of the batch."""
-    from dot_bridge.analytics import AnalyticsLedger
+    from dot_bridge import agents
 
     monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
-    real = AnalyticsLedger.record_turn
+    real = agents._batch_usage
 
-    def slow(self, *args, **kwargs):
-        time.sleep(1)
-        return real(self, *args, **kwargs)
+    def slow(samples):
+        time.sleep(1)  # The first step after the last member is on record.
+        return real(samples)
 
-    monkeypatch.setattr(AnalyticsLedger, "record_turn", slow)
+    monkeypatch.setattr(agents, "_batch_usage", slow)
     asb = FakeAsb()
     asb.script = lambda t, n, p: response(t, n, "[[NEEDS_INPUT]] Color?") if p == "ask" else []
     d = server(tmp_path, make_bundle(asb))
