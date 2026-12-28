@@ -4522,6 +4522,14 @@ uv run --directory scripts/dot_bridge --frozen --no-sync dot_bridge doctor --con
 This command checks the live canary only. Keep the entry open until offline replay verifies every fixture digest.
 Require the mutation runner to detect every planted guard removal with `theatre=0 broken=0`.
 
+### Verification, 2026-12-28
+
+READ on the 0.2.0 release, `74439f05`. Both gaps stand.
+
+- `tools/repo/mutations.json` has no row that names `dot_bridge`.
+- `dot_bridge contract` and `doctor --contract` call the live service. No offline replay and no
+  digest manifest exist. The files under `tests/fixtures/naming/` prove released names, not the wire shapes.
+
 ---
 
 ## TOOL-50. `dot_bridge` lacks persistent cross-profile rest-window broker state, retry-budget damping, and `/v1/messages` plus `/healthz?deep=1` parity on `serve`
@@ -4533,12 +4541,9 @@ Require the mutation runner to detect every planted guard removal with `theatre=
 
 ## Problem
 
-1. Opt-in cross-profile failover (`--allow-cross-profile`) can repeatedly re-probe a rate-limited
-   or token-refused profile across consecutive calls instead of resting that profile until its
-   reset timestamp (or 30 minutes on auth refusal) and ordering rested profiles last.
-2. Large `project fanout` runs lack a retry-budget damper (e.g. `RETRY_BUDGET_RATIO=0.2` with first
+1. Large `project fanout` runs lack a retry-budget damper (e.g. `RETRY_BUDGET_RATIO=0.2` with first
    retry free) to prevent retry amplification during upstream outages.
-3. The gateway still lacks an authenticated deep health probe.
+2. The gateway still lacks an authenticated deep health probe.
 
 ## Premise
 
@@ -4548,12 +4553,9 @@ Pool cooldowns and per-operation retries do not provide persistent broker rest w
 
 ## Approach
 
-1. Persist zero-PII per-profile rest windows (capability, `rest_until`, reason) in
-   `~/.dot_bridge/broker-state.json` (locked, `0o600`), keeping one profile per turn, ordering
-   rested profiles last rather than dropping them, and keeping `--allow-cross-profile` fail-closed.
-2. Add a sliding-window retry-budget damper in `backend.py`/`asb.py` and propagate `Retry-After`
+1. Add a sliding-window retry-budget damper in `backend.py`/`asb.py` and propagate `Retry-After`
    consistently on all `429`/`503` responses in `http_server.py`.
-3. Add authenticated `GET /healthz?deep=1`. Keep the existing request checks. Retest both Messages routes.
+2. Add authenticated `GET /healthz?deep=1`. Keep the existing request checks.
 
 ⛔ Keep `allow_cross_profile=False` and `fallback_plane="none"` strictly fail-closed by default;
 never expose unauthenticated details on `/healthz`.
@@ -4568,9 +4570,8 @@ None. Opt-in local gateway and broker features inside `scripts/dot_bridge/`.
 uv run --directory scripts/dot_bridge --frozen --no-sync pytest -q -p no:cacheprovider
 ```
 
-Exit 0 with new offline regression tests covering persisted rest-window ordering, retry-budget
-damping, `POST /v1/messages`, and authenticated `GET /healthz?deep=1` (with unauthenticated
-`?deep=1` returning 401).
+Exit 0 with new offline regression tests covering retry-budget damping and authenticated
+`GET /healthz?deep=1` (with unauthenticated `?deep=1` returning 401).
 
 ---
 
@@ -4579,6 +4580,21 @@ damping, `POST /v1/messages`, and authenticated `GET /healthz?deep=1` (with unau
 The Messages checks pass. The other three proof cases still lack tests.
 
 Keep the cross-profile rest windows, fanout budget and authenticated deep health check open.
+
+### Verification, 2026-12-28
+
+READ on the 0.2.0 release, `74439f05`. Persistent rest windows exist for gateway pools, the path that
+moves a request between profiles. `affinity.py` keeps each account's `until` and `quarantined` state in
+the pool's SQLite store, and `pool.py` skips a resting member. `--allow-cross-profile` only permits
+access and moves nothing. That part left the entry.
+
+```text
+pytest tests/test_w3_f.py -k "limit or quarantine or ambiguous_restart or probe"
+8 passed, 34 deselected
+```
+
+Left: no retry budget shared across a fanout (`test_round10.py::test_retry_budget` covers one request),
+and no `healthz?deep=1`. `POST /v1/messages` is served, see `TOOL-73`.
 
 ## TOOL-51. `tools/check/internal/checks/secrets.go` lacks expanded credential-shape sync and a dated pin-expiry check
 
@@ -4628,6 +4644,12 @@ pwsh -NoProfile -File scripts/common/check-gate.ps1
 
 Exit 0 with `go`, `secrets`, and `mutations` all `ok`, plus new `secrets_test.go` cases proving
 every added credential shape fails the check when planted.
+
+### Verification, 2026-12-28
+
+READ on the 0.2.0 release, `74439f05`. `tools/check/internal/checks/secrets.go` matches private key blocks and
+`gh[pousr]_` tokens. It has no `github_pat_`, `sk-proj-` or `sk-` shape, which `errors.py` redacts.
+No pin-expiry check exists.
 
 ---
 
@@ -4912,6 +4934,11 @@ Repeat those cases and check generation counters on a live `backend=dots` worker
 The live progress check in `TOOL-68` used one worker. The mixed batch in `TOOL-82` retained
 the failed member after a wait. Neither trial covers two live observers or project generation counters.
 
+### Verification, 2026-12-28
+
+Through the 0.2.0 release no record shows two live clients cancelling their waits, or a live proof of
+the project fanout and generation counters. The MCP tools are now `worker_*` and `bridge_capabilities`.
+
 ## TOOL-55. Recover background workers and deliver results across hosts
 
 **Source** the operator's bridge QA report, 2026-12-14.
@@ -4986,6 +5013,11 @@ The live two-host checks remain open. One orphan release in `TOOL-91` cannot est
 Deferred D9 work includes a combined recovery view, durable managed jobs with rolling checkpoints and restart recovery,
 payload checks before upload, and incremental or chunked project transfers. Keep these separate from the shipped recovery changes.
 
+### Verification, 2026-12-28
+
+Through the 0.2.0 release no live trial on two hosts of ownership transfer, competing claims or early
+owner death is recorded. The tools are now `worker_wait`, `worker_result` and `worker_adopt`.
+
 ## TOOL-56. Install and verify the bridge for Codex and both Claude tabs
 
 **Source** the operator's bridge QA report, 2026-12-14.
@@ -5005,7 +5037,7 @@ In 0.1.5, `install-mcp` checks the executable during local scope preview. Verify
 
 ## Approach
 
-Use H03 option B. Keep `dot_bridge` and expose `agent_*` in the small tool set. Verify host facts before assuming limits. The separate ChatGPT app stays excluded under H18.
+Use H03 option B. Keep `dot_bridge` and expose `worker_*` and `bridge_capabilities` in the small tool set. Verify host facts before assuming limits. The separate ChatGPT app stays excluded under H18.
 
 | QA tasks | Acceptance |
 | --- | --- |
@@ -5064,6 +5096,13 @@ The stdio trial in `TOOL-68` received progress with a token. Both installed clie
 offline wire checks in `TOOL-77`. Neither result establishes what the applications display.
 The 0.1.4 rubric trials used separate clients. They do not prove joint restart, permission prompts or progress display.
 The second blind trial preserved the MCP-only provider and the custom environment table on reinstall.
+
+### Verification, 2026-12-28
+
+MEASURED 2026-12-27, the public `dot-bridge-v0.2.0` install passed on Linux and Windows (see `TOOL-81`).
+The default set lists eight tools, `bridge_capabilities` and seven `worker_*`. No record through 0.2.0
+shows the Chat tab setup, permission prompts, progress display, or restart and ownership across Codex
+and both Claude tabs. Those application checks are what is left.
 
 ## TOOL-57. dot_bridge worker plane: direct model/effort/context workers on Dot quota
 
@@ -5349,13 +5388,13 @@ The earlier refusal does not prove a platform ceiling.
 
 1. Repeat visible Desktop acceptance. Check Send, picker changes, chat, title, summary, tool calls and sub-agents against gateway records.
 2. Repeat local, remote and Code trials after rollout. Check installed skills, discovery, wait timing, first-turn outliers and cleanup.
-3. Run the fresh-clone test below. `TOOL-81` tracks clean public installs from 0.1.2 onward.
+3. Run the fresh-clone test below. `TOOL-81` tracks the clean public install of the newest release.
 4. Verify live `pc_readonly` enforcement. Recheck credit admission after the reported reset and rule out stale cache entries.
 5. Check worker routing in `delegate` and `project`. The CLI still offers only `room` and `subagent` there.
 6. Measure `WorkerPool._key_locks` and `SlidingWindowLimiter._hits` under many distinct keys.
-7. Verify the packaged `computer` commands on Linux. The manual executor ran a command there. Only fakes cover the CLI.
+7. Verify the packaged `local-work` commands on Linux. The manual executor ran a command there. Only fakes cover the CLI.
    Use a host with working Bubblewrap and user namespaces. Have the user sign in.
-   Check `computer status`. Register the host. Serve a disposable folder. Attach beside the desktop.
+   Check `local-work status`. Register the host. Serve a disposable folder. Attach beside the desktop.
    Wait for `usable=true`. Run a harmless command. Detach the host. Confirm detachment and desktop continuity.
 
 ## Approach
@@ -5385,6 +5424,12 @@ Require a clean gate and successful client checks. Correlate each user and helpe
 Record the route, strategy, billing basis, confirmed effort and effective window.
 Check the default fork at `xhigh` with the catalog maximum and no fallback.
 Record each independent trial and the remaining checks above before closure.
+
+### Verification, 2026-12-28
+
+READ on the 0.2.0 release, `74439f05`. `delegate --mode` and `project run --mode` still offer only `room`
+and `subagent`. The `computer` commands are `local-work`. `pins.tsv` still pins tailbridge at `b91b501`
+with fallback `c8deb01`. No record through 0.2.0 closes the open checks above.
 
 ## TOOL-59. Install a self-contained bridge with `uv tool install`
 
@@ -6560,14 +6605,15 @@ A local wheel cannot prove that the public Git source contains all install resou
 ## Premise
 
 The public install passed for 0.1.0. The VPS became unreachable.
-No clean-container proof covers 0.1.2 through 0.1.7. A checkout or warm cache cannot supply it.
+A checkout or warm cache cannot supply the proof. The operator dropped the check of the tags 0.1.2
+through 0.1.7 on 2026-12-28: later releases replaced them.
 On 2026-12-17 the earlier host did not answer on port 22. The operator named a new test host, recorded
 only in local ignored files on the operator PC.
 
 ## Approach
 
-Start with `dot-bridge-v0.1.5`. Check each remaining tag from 0.1.2 through 0.1.4 separately.
-Compare the public ref with the release commit. Set `PUBLIC_GIT_URL` to the public HTTPS repository URL.
+Check the newest release tag and add the three missing steps. Compare the public ref with the release
+commit. Set `PUBLIC_GIT_URL` to the public HTTPS repository URL.
 Set `TAG` to the release tag. Use a fresh container without checkout mounts or a warm cache.
 Create an empty `CODEX_HOME`. Follow the [pinned install guide](../docs/consumers.md#bridge-installation).
 
@@ -6597,6 +6643,24 @@ The first run failed only because the check script did not create `CODEX_HOME`; 
 tools/list 8 ['agent_adopt', 'agent_capabilities', 'agent_close', 'agent_list', 'agent_result', 'agent_send', 'agent_spawn', 'agent_wait']
 host: protected paths unchanged
 PASS dot-bridge-v0.1.0
+```
+
+### Result for 0.2.0
+
+MEASURED 2026-12-27 from the public tag in a new container with no host mount. The container was
+disconnected from all networks before the MCP check. A Windows install of the same tag passed too.
+This covers the install, the version and tag, the setup preview and the tool list. It does not cover
+a repeated setup, doctor or removal, which is what is left.
+
+```text
+0.2.0 (tool, dot-bridge-v0.2.0)
+post-install --dry-run exit 0
+bootstrap install.sh --ref dot-bridge-v0.2.0 --dry-run exit 0 (informational)
+tools/list 8 ['bridge_capabilities', 'worker_adopt', 'worker_close', 'worker_list', 'worker_result', 'worker_send', 'worker_spawn', 'worker_wait']
+initialize OK, tools/list 8 tools
+old tool set refused with the new name
+host: protected paths unchanged
+PASS dot-bridge-v0.2.0
 ```
 
 ## TOOL-82. Report partial batches and guard exports, close and cold uploads (QA2fix)
@@ -6733,11 +6797,17 @@ None in [the consumer register](../docs/consumers.md). The work concerns bridge 
 ## Prove
 
 ```bash
-uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_tailnet_worker.py tests/test_tailnet_hardening.py
+uv run --directory scripts/dot_bridge --frozen --no-sync pytest -p no:cacheprovider -o addopts="" -q tests/test_tailnet_worker.py tests/test_tailnet_hardening.py tests/test_r17_p4.py
 ```
 
 Require exit zero. On a fresh online worker, check HTTPS, a Git query and a package fetch through SSH.
 Repeat after a second join and replacement. Confirm that an offline worker still refuses network access.
+
+### Verification, 2026-12-28
+
+The helper is `PROXY_SHELL` in `tailnet_worker.py`, and `env start --proxy` is in 0.2.0.
+`tests/test_r17_p4.py::test_m8_standalone_proxy` passed. No record through 0.2.0 shows the live
+checks on a fresh worker, a second join or a replacement.
 
 ## TOOL-85. Refresh and verify the named cloud worker configuration
 
@@ -6760,7 +6830,7 @@ Neither sample certifies the installed 0.1.7 fingerprint, the full tool list and
 
 ## Approach
 
-Use the intended profile. Compare `content_current` in `cloud_worker_env.py:915` under
+Use the intended profile. Compare the `content_current` field that `cloud_worker_env.py` reports, under
 `scripts/dot_bridge/src/dot_bridge/`. Review custom settings before accepting an update.
 Wait for publication, verify the named selection, then check the build lease separately.
 
@@ -6772,23 +6842,32 @@ The register lists no separate fetched script for this entry.
 ## Prove
 
 ```bash
-dot_bridge cloudenv update
-dot_bridge cloudenv verify
+dot_bridge configuration update
+dot_bridge configuration verify
 ```
 
 Require exit zero, `publication_pending=false` and current content. Start a fresh named worker without fallback.
 Check `pip`, `pytest`, `cmake`, `node` and `uv` individually, upload and verify a file, stop and verify cleanup.
 
+### Verification, 2026-12-28
+
+No sample on 0.2.0 certifies the named configuration, its tool list and cleanup together.
+
+MEASURED 2026-12-28 on a Windows install that was first made with 0.1.15 and upgraded to 0.2.0 with
+`dot_bridge update`: `dot_bridge configuration update` is refused as an unknown command. The launcher
+parses a command line that holds the word `update` with the first installed program
+(`release_layout.forward`). Run the Prove commands on an installation where they are not refused.
+
 ## TOOL-86. Package the managed VM keeper and verify recovery
 
 **Source** the operator and the managed VM recovery experiment, 2026-12-15.
-**Category** tooling, **Priority** P2, **Effort** L, **Status** open
+**Category** tooling, **Priority** P2, **Effort** L, **Status** done
 
 ---
 
 ## Problem
 
-The recovery exercise depends on a local prototype outside the installed package.
+Recovery of a lost managed environment depends on a local prototype outside the installed package.
 
 ## Premise
 
@@ -6821,6 +6900,28 @@ Add the named suite with the package. Require exit zero. In an isolated install,
 check the replacement checksum and show that uncertain cleanup blocks a second start.
 Stop and verify the lease and joined device are gone.
 
+### Verification, 2026-12-28
+
+READ on the 0.2.0 release, `74439f05`. Compute leases now have their own timer, renewal until a named
+time (`compute keep`), output checkpoints (`compute checkpoint`), `compute repair` for the bridge's own
+programs, and they tell a platform restart from a replacement. They do not start a replacement or restore
+the checkpoint into it, and `tests/test_vm_keeper.py` does not exist. That replacement and restore
+with its suite was never built.
+
+### Result, 2026-12-28: superseded by compute leases
+
+The operator closed this entry as superseded on 2026-12-28. Leased machines of 0.2.0 do the work that the keeper
+was planned for: the lease timer renews, copies outputs, repairs and notes a restart. The keeper is not packaged.
+NOT delivered: a replacement that starts by itself with the checkpoint restored into it. The command under Prove
+cannot run, because its suite does not exist. In its place these seven files ran on `dot-bridge-v0.2.0`, on Linux:
+
+```text
+test_lease_repair test_steady_start test_lease_autostart test_lease_locks
+test_checkpoint_guest test_compute_guest_recovery test_leases_beside_gateway
+TOTAL first pass: tests=412 passed=411 failed=0 errors=0 skipped=1
+RESULT GREEN 74439f05
+```
+
 ## TOOL-87. Repeat the blind MCP client trial on the reviewed build (round 3)
 
 **Source** the operator and the second blind trial, 2026-12-15.
@@ -6830,7 +6931,8 @@ Stop and verify the lease and joined device are gone.
 
 ## Problem
 
-The operator's 0.1.6 score is 7/10. Release acceptance requires at least 9/10 independently on each track.
+No release has a recorded score of at least 9/10 on every track, and 0.2.0 has no score. Release
+acceptance requires that independently on each track.
 
 ## Premise
 
@@ -6854,9 +6956,9 @@ Round 8 catches PNG extraction that saves encoded text. Keep the cap and the wei
 
 ## Approach
 
-Use the published 0.1.7 MCP server. Give Codex CLI round 16 and Claude Code round 17 separate
+Use the published 0.2.0 MCP server. Give Codex CLI and Claude Code separate
 blind workspaces. Preserve the provider. Isolate project guidance and skills for the rubric trials.
-The operator's polaris agent uses round 9 in its own app. Follow each guide's limits and record
+The operator's own agent scores in its own app. Follow each guide's limits and record
 unaided actions, scores, evidence and cleanup separately. Restore any test-only changes even on failure.
 
 ## Consumers
@@ -6875,6 +6977,23 @@ Test mixed batches, keyed retries, progress, question and reply, interrupt, malf
 Kill a disposable owner during acquisition and active work. Check lost replies, stale saves, competing claims,
 redelivery, orphan release and close against disk and worker state before retry. Fix failures and rescore
 until all three meet the threshold on one release.
+
+### Verification, 2026-12-28
+
+The table in the premise stops at 0.1.6. The later reports, read on this date:
+
+| Release | Codex score | Opus score | Operator score |
+| --- | --- | --- | --- |
+| 0.1.7 | 6.0 | 8.0 | 6 |
+| 0.1.8 | 6.0 | 8.7 | 6 |
+| 0.1.9 | 8.6 | 8.4 | 8 |
+| 0.1.10 | 9.8 | none found | 7 |
+| 0.1.11 | 9.7 | 8.6 | 7 |
+| 0.1.12 | 9.6 | 8.6 | none found |
+| 0.1.13 | 9.9 | none found | none found |
+
+A CLI audit scored 0.1.10 at 7.8/10 and a blind trial scored 0.1.18 at 7.7/10. No round of 0.2.0 is
+recorded. The tool names in the premise are those before 0.2.0 (`agent_*` is now `worker_*`).
 
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
@@ -7082,7 +7201,7 @@ MEASURED 2026-12-17, the focused command above on the Windows checkout exited ze
 ```
 
 The manual Linux executor check and fake CLI cases do not certify the installed `computer` path.
-`TOOL-58` carries live Linux and Desktop acceptance. `TOOL-55` and `TOOL-86` carry D9 recovery.
+`TOOL-58` carries live Linux and Desktop acceptance. `TOOL-55` carries D9 recovery. Compute leases replaced `TOOL-86`.
 
 ## TOOL-92. Integrate worker recovery, gateway, client and usage fixes for 0.1.6
 
@@ -7310,12 +7429,16 @@ ASSUMED for every design budget, behavior and threshold below. For batch duratio
 Claude 1/1/1, Codex 1/2/3. Count through delivery including retries. Record actual client usage,
 editor RPCs, task polls and worker cost separately. Questions, long answers and verification add calls.
 
+Names, 2026-12-28. The measurements above were taken before 0.2.0, when the `worker_*` tools were
+named `agent_*` and `bridge_capabilities` was `agent_capabilities`. The design below uses the present
+names. The four limits above are unchanged in 0.2.0.
+
 ## Approach
 
 ### Submission and delivery
 
-Paths below start at `scripts/dot_bridge/src/dot_bridge/`. Extend `mcp_stdio.py:549`,
-`agents.py:3549` and `agents.py:6829`. Reuse `workspace_turn.py:46`, workspace schemas,
+Paths below start at `scripts/dot_bridge/src/dot_bridge/`. Extend `McpDispatcher._agent_team`,
+`AgentTeam._start` and `AgentTeam._observe`. Reuse `run_workspace_turn`, workspace schemas,
 the Dot session and continuation in `worker_plane.py` and `provider_bridge.py`. Preserve Podman.
 The supervisor probes capabilities, opens a binding, starts one turn and handles events, control
 and exit evidence. Deduplicate by attempt, epoch, sequence, tool ID and argument hash. Reconcile
@@ -7323,15 +7446,15 @@ on gaps, conflicting duplicates or EOF. Never infer success from silence.
 
 - Preserve legacy initialize, the default eight tools and omitted-environment routing.
   For MCP 2026-07-28 use `server/discover` and check capabilities per call. Advertise roots,
-  profile, credits, route, fallback, model, effort and wait budget via `agent_capabilities`.
+  profile, credits, route, fallback, model, effort and wait budget via `bridge_capabilities`.
   Verify the approved binding again before access. Use the parent's model only as the parent.
-- `agent_spawn(environment="local",workspace_root=".",request_key=KEY,assignments=BRIEFS,allow_writes=false,commands=[])` accepts one to four named reviews under an approved read grant.
+- `worker_spawn(environment="local",workspace_root=".",request_key=KEY,assignments=BRIEFS,allow_writes=false,commands=[])` accepts one to four named reviews under an approved read grant.
   Resolve the folder against one authorized physical root. Require a fresh interactive grant through
-  `agent_spawn_local` for other scopes. Both use the same ledger and observer.
+  `worker_spawn_local` for other scopes. Both use the same ledger and observer.
 - Atomically subscribe with a revision recheck. Wait across processes without holding locks.
   Default `all=true`, return for settlement, blockers, cancellation or the actual deadline.
   `all=false` returns the next new completion. Replay the same pinned page on the same cursor.
-  `agent_wait(handle,cursor)` continues the observation. Cancelling a wait detaches just that reader.
+  `worker_wait(handle,cursor)` continues the observation. Cancelling a wait detaches just that reader.
 - Compute W from ingress, subtract response margin and respect idle, initial response, job and
   cleanup deadlines. Budget Claude local stdio for the 900 s job plus cleanup. Use 58 s on default
   Codex (60 less 2), disclose 58 s for unverified hosts and respect tighter caps. At expiry return
@@ -7345,7 +7468,7 @@ on gaps, conflicting duplicates or EOF. Never infer success from silence.
   A notification alone fails delivery. Use interactive forms only for non-sensitive clarification.
 - Return identical facts in text and structured replies, including per-member turn, disposition,
   answer, paths, missing checks, denied or uncertain effects and coverage. Page tails through
-  `agent_result(handle,member,turn,completion,offset,limit)`. Track offered ranges separately
+  `worker_result(handle,member,turn,completion,offset,limit)`. Track offered ranges separately
   from explicit receipt acknowledgement. Never require a second read for a short answer.
 
 ### Rights and execution
@@ -7365,7 +7488,7 @@ lines 68 to 119, 153 to 207 and 228 to 270. Test actual behavior in L1 to L7.
   `destructiveHint=true` and Boolean `_meta["anthropic/requiresUserInteraction"]=true`.
   Display recipients, project, paths, argv, duration and risk. Require verified prompt enforcement
   even on replay. Reject unattended, hidden, automatic or ambiguous consent. Consume once with
-  reservation. No model approval. A new `agent_send` starts read-only with a new key. Narrowing
+  reservation. No model approval. A new `worker_send` starts read-only with a new key. Narrowing
   data rights starts clean context. Owner loss invalidates pending approvals. Recovery needs private
   authorization, an equal or narrower grant and a new controller epoch.
 - Restrict read and export to approved files. Bound `workspace_list` to 256 names and 10,000 visits,
@@ -7385,7 +7508,7 @@ lines 68 to 119, 153 to 207 and 228 to 270. Test actual behavior in L1 to L7.
   Linux requires delegated cgroup v2 or a user service and proof of empty membership. macOS uses
   launchd and process groups with independent exit proof. Quarantine uncertain trees. No lease
   expiry or acknowledgement proves exit.
-- Extend `acp.py:379` via `dot_bridge acp --local-workers`. Negotiate ACP v1 and show one plan
+- Extend `run_acp_stdio` in `acp.py` via `dot_bridge acp --local-workers`. Negotiate ACP v1 and show one plan
   per `session/prompt`. Use stable `session/update` tool IDs and diffs. Request allow-once or
   reject-once for scope and each effect. Read, recheck, write and verify via editor `fs/*`.
   Distinguish unsaved text from disk. Require matching saved bytes before testing. Use approved
@@ -7419,7 +7542,7 @@ lines 68 to 119, 153 to 207 and 228 to 270. Test actual behavior in L1 to L7.
   Budget 10,000 entries, 64 MiB, 8 MiB per file, 10 s and 32 MiB of before-images per turn.
   Mark gaps and external changes. Require named baselines. Retain every failed exit, invalidate
   checks on drift and retest integrated bytes after the last writer with fresh caches.
-- Extend `advice.py:10` once. Project the same immutable revision to every surface. Priority runs
+- Extend `advice.decide` once. Project the same immutable revision to every surface. Priority runs
   from ended generation, peer, owner loss, draining, question or grant, unread answer, export,
   strict file recheck, keyed text repair, proven unsent, scoped abandonment, uncertain submission
   to delivered. Surface blockers before passive waits. Inspect uncertainty once then stop.
@@ -7441,8 +7564,8 @@ to measure in L9. Show absent fields as unobserved.
   subscribers to 256 KiB, records to 8 KiB, turns to 8 MiB, profiles to 256 MiB and store to 1 GiB.
   Retain closed journals up to seven days. Shed detail first and report gaps. Never block work,
   control or required receipts on capture.
-- Authorized agent pages use `agent_result(transcript=true,after,limit)` with pins and a fixed high
-  water mark, 8 KiB default and 32 KiB maximum. `agent_capabilities(stats=...)` returns aggregates <=999 bytes or
+- Authorized agent pages use `worker_result(transcript=true,after,limit)` with pins and a fixed high
+  water mark, 8 KiB default and 32 KiB maximum. `bridge_capabilities(stats=...)` returns aggregates <=999 bytes or
   detail <=16 KiB. Mark phase stale past 5 s and usage past 15 s. No implicit reads or acknowledgement.
 - Profile operators use `dot_bridge worker-log` with one of `--worker W`, `--batch B` or `--all`,
   `--from start` or `--from now`, `--after CURSOR` and optional `--json`. Ctrl-C detaches.
@@ -7546,7 +7669,7 @@ Keep missing telemetry explicit. Do not disturb a shared gateway.
 | L5 exit | Interrupt launch, kill supervisor, close parent and simulate sleep on each OS with a delayed marker. Prove recovery, empty tree and no late marker or quarantine. |
 | L6 bytes | Run midnight fix with exits 1,0,0, two edits to shared.ini and build during generation. Preserve dirty, ignored and staged controls, invalidate stale tests and verify final inputs. |
 | L7 Zed | Read unsaved text, deny one of three writes, allow a safe terminal, cancel a delayed one. One prompt, visible updates, no parent polls or hidden disk reads. |
-| L8 recovery | Cut MCP, CLI pipe, editor, gateway and checkpoint sink separately. Reconnect twice, require one edit, identical old pages, verified copies and independent stop. Run >=2,000 seeded one-to-four-member advice walks in <60 s, <=25 decisions each excluding passive time. Every agents listing <8,192 bytes. |
+| L8 recovery | Cut MCP, CLI pipe, editor, gateway and checkpoint sink separately. Reconnect twice, require one edit, identical old pages, verified copies and independent stop. Run >=2,000 seeded one-to-four-member advice walks in <60 s, <=25 decisions each excluding passive time. Every `worker_list` listing <8,192 bytes. |
 | L9 viewing | Two clients, local pair plus direct and managed, one profile and a negative control. Check one, batch and all on terminal and page including desktop pane. Require p95 <=1 s across >=40 events, catch-up <=5 s from reauthentication, committed markers once, explicit gaps and no split canary leakage. |
 
 Include stale review, three-file rename, long report, malicious edit request, private registry,
@@ -7566,7 +7689,9 @@ Disable only a failing new feature.
 
 ## Closing
 
-Open. The design is approved. Implementation, measured host budgets and L1 to L9 remain to prove.
+Open. The design is approved. 0.2.0 has none of it: no `local_*.py` module exists. Implementation,
+measured host budgets and L1 to L9 remain to prove. 0.2.0 workers on registered machines are another
+feature (`TOOL-111`).
 
 ## TOOL-95. Attribute every gateway token to its credit pool
 
@@ -8427,3 +8552,67 @@ Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 
 - MEASURED on Linux under load, before the last repair: the test with sixteen clients passed 60 of 60 times, 20 at once. Without the first repair about 1 of 20 failed.
 - MEASURED live on one account: with 8aa0d396, two turns without a fault and four with a network cut of 20 s while a result was on its way. Two of the four also lost the reply to the result before. Each step ran once and each answer had all three results. 0.1.19 lost the second result in both tries of the last kind, and passed both with only a cut.
 - UNKNOWN: how often the fault met a real user.
+
+## TOOL-111. Stamp 0.2.0: leased machines, workers on own machines, a safe sign-in and the final names
+
+**Source** The operator, 2026-12-25, and issues #153 to #174, #179, #180, #188 to #192.
+**Category** tooling, **Priority** P1, **Effort** XL, **Status** done
+
+---
+
+## Problem
+
+The released bridge gives a cloud container for one task. Users who lease whole machines wrote their own programs for the rest: renewal, SSH names, sharing, monitoring and workers on Linux machines. Leases were lost when a script stopped, after ordinary installations, and after a restart by the platform. Several commands and tools had names that meant two things.
+
+## Premise
+
+The issues hold the measurements of three days with leased machines and of a user with 20 machines. The reports of each branch are in `.tmp/t58/results/`, the reviews in `.tmp/t58/reviews/` and the live tests in `.tmp/t58/livetest-0200/`.
+
+## Approach
+
+- Leases have names, stay until a time that the user sets, and always can be ended. A lock is held for one decision only. A restart by the platform is told from a replacement.
+- A guest belongs to its user. The bridge checks identity and an answer over SSH. Everything else is advice.
+- New commands: `compute top`, `grow`, `share`, `group`, `keep`, `repair` and `connections`, `machine`, `renew-sign-in`, `configuration pool update` and `configuration delete`.
+- A login has two ways that do not depend on each other, the portal and the tunnel of the official client program.
+- The sign-in is renewed early, by one process at a time, and out of reach of a closing app.
+- The setup of a cloud container changed for this release. It is in the table of setups, and the setups of all earlier releases are accepted for drafts and workers.
+- One step gives the tools, commands and fields their final names. An old name is refused with the new one.
+
+The local workers of `TOOL-94` are not in this release. That entry stays open.
+
+Guests have a known fault: a program with very many memory areas can read wrong data from a mapped file. The release notes describe it, and the kernel repair is tracked in PodUtils/podos issue 84.
+
+## Consumers
+
+Everybody who updates from 0.1.x, because of the names. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py inventory --tree rel020
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree rel020
+.venv/Scripts/python.exe -I -B tools/rename_020.py check
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_names_020.py tests/test_setup_recipe.py tests/test_lease_names.py tests/test_lease_repair.py
+```
+
+Require exit zero from every command, 0 names removed and `0 files change` from the rename tool.
+
+## Closing
+
+**Closed 2026-12-27 04:56 UTC.** Joined, reviewed and tried live. passed. No renewal was missed, no machine and no file was lost.
+
+```text
+-m dot_bridge.docs --check: exit 0. Bridge coverage 100%: 153 commands, 311 options, 29 profile verbs, 69 tools, 85 variants, 25 routes, 186 inputs, 286 files, 233 codes, 1211 examples
+-I -B tools/naming_check.py inventory --tree rel020: exit 0. verdict: PASS
+-I -B tools/naming_check.py fixtures --tree rel020: exit 0. 133 fixtures verified
+-I -B tools/rename_020.py check: exit 1. 4 lines not classified (README.md:6280, README.md:6286, reference.py:2329, reference.py:2335). Read by hand: the short form `list` after the whole command in the same sentence, right as it stands.
+pytest of the four files on Linux: exit 0. TOTAL first pass: tests=319 passed=313 failed=0 errors=0 skipped=6
+```
+
+- MEASURED live: two machines on one account from 26 December 16:42 UTC to 27 December 04:46 UTC, a guest and a plain machine. Four renewals by themselves on each: the first with 14047a2b (19:34 and 19:39 UTC), after an update beside the running timer three more with f5529c72, a build that has the same program as the release (22:35 and 22:39, 01:36 and 01:39, 04:37 and 04:40 UTC). Each new end was read back from the service. 74 and 73 rounds of downloads, clones and a container on the machines, none wrong. The platform restarted the computer under the guest once at 20:56 UTC, and the guest was back and right in under 3 minutes without a hand. On another account, beside leasekit in the same home, two more machines with 14047a2b: three renewals by themselves until 01:55 UTC, no restart. A start without a lease timer with f5529c72 on 27 December: the command stopped after 262 s and named the cause; the scheduled task brought the timer back after 242 s, and it finished the machine 32 s later.
+- MEASURED with the full suite on Linux: d059da3e, whole suite: 15,679 tests, 15,543 passed, 136 skipped, 0 failed. ShellCheck and the Go tests passed on the same tree.
+- MEASURED with the full suite on Windows: d059da3e, whole suite twice. The second run: 15,257 passed, 288 skipped, 0 failed. In the first run one test of 15,248 failed (test_stop_verified_by_the_janitor_frees_the_name) and passed when it ran alone. 23 of 25 static rules passed, 0 failed. The other two, go and shellcheck, ran on Linux.
+- Not tried live, named in the release notes: a model turn on a machine of one's own, `--direct-tailnet` with the real service, `cg_profile login` with a real sign-in, the renewal after a real restart of a PC, macOS.

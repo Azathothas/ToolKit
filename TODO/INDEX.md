@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 356  open 23  blocked 0  done 333
+total 357  open 22  blocked 0  done 335
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 129 | 134 |
-| P2 | 11 | 0 | 153 | 164 |
+| P1 | 5 | 0 | 130 | 135 |
+| P2 | 10 | 0 | 154 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **333** | **356** |
+| **all** | **22** | **0** | **335** | **357** |
 
 ---
 
@@ -157,7 +157,7 @@ total 356  open 23  blocked 0  done 333
 | TOOL-83 | P2 | L | done | Review the integrated bridge twice per scope | [`tooling.md`](tooling.md) |
 | TOOL-84 | P1 | M | open | Restore proxy and certificate settings in managed SSH sessions | [`tooling.md`](tooling.md) |
 | TOOL-85 | P1 | S | open | Refresh and verify the named cloud worker configuration | [`tooling.md`](tooling.md) |
-| TOOL-86 | P2 | L | open | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |
+| TOOL-86 | P2 | L | done | Package the managed VM keeper and verify recovery | [`tooling.md`](tooling.md) |
 | TOOL-87 | P2 | M | open | Repeat the blind MCP client trial on the reviewed build (round 3) | [`tooling.md`](tooling.md) |
 | TOOL-88 | P1 | L | done | Fix the first external user's reports and the round 3 to 5 findings | [`tooling.md`](tooling.md) |
 | TOOL-89 | P1 | L | done | Fix the 0.1.2 review and trial findings and GitHub issues 65 to 69 | [`tooling.md`](tooling.md) |
@@ -182,6 +182,7 @@ total 356  open 23  blocked 0  done 333
 | TOOL-108 | P1 | L | done | Repair what the live check of 0.1.18 found: the default model (issue #189), sign-in renewals that were cut off (issue #188) and calls that shared a connection | [`tooling.md`](tooling.md) |
 | TOOL-109 | P1 | S | done | Accept the cloud configurations of every release and restore the earlier setup (issue #192) | [`tooling.md`](tooling.md) |
 | TOOL-110 | P1 | S | done | Send a tool result again that the service did not take, and never answer a call again whose result it has | [`tooling.md`](tooling.md) |
+| TOOL-111 | P1 | XL | done | Stamp 0.2.0: leased machines, workers on own machines, a safe sign-in and the final names (issues #153 to #174, #179, #180, #188 to #192) | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

@@ -2,14 +2,12 @@
 
 [PROGRESS.md](PROGRESS.md) carries the work order.
 
-## 2026-12-26 Bridge 0.1.20 stamp
+## 2026-12-28 Bridge records at 0.2.0
 
 | Area | Result | Evidence |
 | --- | --- | --- |
-| Checkout | 0.1.20: 0.1.19 with the repair of a lost tool result | TOOL-110 |
-| Records | total 356  open 23  blocked 0  done 333 | INDEX.md |
-| Documentation | 100% coverage, 124 commands, 991 examples | Package documentation check |
-| Released names | validate, scan, inventory and fixtures passed, 0 names removed | `scripts/dot_bridge/tools/naming_check.py` |
-| Tests | Full suite passed on Linux and Windows, static checks passed | TOOL-110 |
-| Review | The repair came from a traced run and has a test that fails without it | TOOL-110 |
-| Pending | Wheel verification, publication and public install check | PROGRESS.md |
+| Entries | 13 open bridge entries checked against 0.2.0, TOOL-86 closed as superseded, 2 cut down | tooling.md |
+| Records | total 357  open 23  blocked 0  done 334 | INDEX.md |
+| Documents | Tool set defaults, a deletion claim and a version claim corrected in the manual. 0.2.0 renames noted in the register | `scripts/dot_bridge/README.md`, `docs/consumers.md` |
+| Found | `configuration update` is refused on a Windows install upgraded from 0.1.15 | TOOL-85 |
+| Release | 0.2.0 is published. 0.2.1 is not released | PROGRESS.md |
