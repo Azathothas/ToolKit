@@ -27,6 +27,7 @@ import difflib
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import threading
@@ -1597,6 +1598,13 @@ class BindingStore:
             return max(ttl, self.tool_deadline_s)
         return ttl
 
+    def can_resume(self, binding: Binding) -> bool:
+        if binding.live_handle() is not None:
+            return True
+        # A clock correction can put a valid on-disk update in the future.
+        age = self.clock() - binding.updated_at
+        return math.isfinite(age) and age < self.retention_seconds(binding)
+
     def linked_binding(self, identifier: str) -> Binding | None:
         try:
             key = json.loads(self._link(identifier).read_text(encoding="utf-8"))["key"]
@@ -1605,13 +1613,7 @@ class BindingStore:
         if not isinstance(key, str):
             return None
         candidate = self.get(key)
-        if (
-            candidate
-            and identifier in candidate.link_ids()
-            and (
-                candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < self.retention_seconds(candidate)
-            )
-        ):
+        if candidate and identifier in candidate.link_ids() and self.can_resume(candidate):
             return candidate
         return None
 
@@ -1693,13 +1695,7 @@ class BindingStore:
                 candidate = self.linked_binding(response_id)
         else:
             candidate = self.get(key)
-        if (
-            candidate
-            and candidate.last_response_id == response_id
-            and (
-                candidate.live_handle() or 0 <= self.clock() - candidate.updated_at < self.retention_seconds(candidate)
-            )
-        ):
+        if candidate and candidate.last_response_id == response_id and self.can_resume(candidate):
             return candidate
         return None
 

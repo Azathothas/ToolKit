@@ -598,7 +598,8 @@ def test_instructions_name_the_client_tools_not_the_worker_builtins():
     assert "local__clock__sleep" in out and "my_spawn_agent" in out and "`exec`" in out
 
 
-def test_headerless_tool_result_survives_restart_within_tool_deadline(harness):
+@pytest.mark.parametrize("wall_shift", [3900, -60], ids=["long-pause", "clock-rollback"])
+def test_headerless_tool_result_survives_restart_within_tool_deadline(harness, wall_shift):
     from dot_bridge.http_server import WORKER_TOOL_DEADLINE_S
 
     factory = harness.config["worker_pool_factory"]
@@ -618,7 +619,7 @@ def test_headerless_tool_result_survives_restart_within_tool_deadline(harness):
     call = completed(harness.post("/v1/responses", body))["output"][-1]
     harness.restart()
     original_clock = harness.server.bridge.clock
-    harness.server.bridge.clock = lambda: original_clock() + 3900
+    harness.server.bridge.clock = lambda: original_clock() + wall_shift
     attach = asb.attach
 
     def resume(thread, **kwargs):
