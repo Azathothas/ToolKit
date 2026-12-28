@@ -115,3 +115,13 @@ def test_install_guide_keeps_cloud_approval_separate():
     manual = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     install = manual.split("## Install\n", 1)[1].split("### Developer checkout", 1)[0]
     assert "Use `--yes` for local changes only" in install
+
+
+def test_first_page_setup_and_lease_prerequisites():
+    from dot_bridge.docs import people_text
+
+    text = people_text({"bridge.tag": "release"})
+    assert "uv tool install --python 3.13 ./scripts/dot_bridge" in text
+    assert "repeat `dot_bridge post-install`" in text
+    assert "compute list --offline" in text
+    assert "SSH" in text.split("compute copy", 1)[0]
