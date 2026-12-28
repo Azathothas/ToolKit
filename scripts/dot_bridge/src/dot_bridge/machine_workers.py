@@ -617,15 +617,20 @@ class MachineWorkers:
         """
         machines.folder(self.home)
         self.root.mkdir(mode=0o700, exist_ok=True)
-        known = {row["id"]: row for path in self.root.glob("*.json") if (row := _read(path))}
-        room = LEARN_MAX - sum(row["machine"] == machine and bool(row.get("by")) for row in known.values())
-        for seen in machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]:
+        listed = machines.call(self.home, machine, "list", timeout=LEARN_S)["workers"]
+        # Two PC commands can learn the same worker under different local aliases. Choose and
+        # reserve those aliases together, after SSH has returned and before merging turn data.
+        with self.team.lock:
+            known = {row["id"]: row for path in self.root.glob("*.json") if (row := _read(path))}
+            room = LEARN_MAX - sum(row["machine"] == machine and bool(row.get("by")) for row in known.values())
+            for seen in listed:
+                if seen["id"] not in known and seen["named"] and seen["by"] and room > 0:
+                    if row := self._take_in(machine, seen):
+                        known[row["id"]] = row
+                        room -= 1
+        for seen in listed:
             row = known.get(seen["id"])
-            if row and row["machine"] != machine:
-                continue  # A machine speaks for its own workers only. This id belongs to another one.
-            if row is None and seen["named"] and seen["by"] and room > 0:
-                row, room = self._take_in(machine, seen), room - 1
-            if row and not row.get("closed_at") and row["custody"] == self._custody():
+            if row and row["machine"] == machine and not row.get("closed_at") and row["custody"] == self._custody():
                 self._take_turns(row, seen["turns"])
         self.learned[machine] = time.monotonic()
 
@@ -644,9 +649,8 @@ class MachineWorkers:
 
         wanted = seen["name"] if PROJECT_ID_RE.match(seen["name"]) else "worker"
         for name in (wanted, f"{wanted[:30]}.{machine[:33]}", f"{wanted[:50]}.{seen['id'][:8]}"):
-            with self.team.lock:
-                if self.team._path(name).exists() or self.team._batch_of(name) is not None:
-                    continue
+            if self.team._path(name).exists() or self.team._batch_of(name) is not None:
+                continue
             with self.edit(name) as box:
                 if box["row"] and not box["row"].get("closed_at"):
                     continue

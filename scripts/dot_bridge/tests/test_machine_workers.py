@@ -421,3 +421,30 @@ def test_machine_run_policy(farm, capsys):
     page = farm.one()
     assert page["error_code"] == "cyber_policy" and not page["retry_safe"]
     assert sum(path == "/v1/responses" for path, _, _ in farm.gateway.seen) == 1
+
+
+def test_concurrent_discovery_records_a_lead_worker_once(farm, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from machine_harness import Crew
+    from test_machine_crew import model_of
+
+    from dot_bridge import machines
+
+    crew = Crew(farm, "m1", "m2")
+    crew("m1", "run", "m2", "part", crew.order("m1", "finished"), *model_of(crew))
+    records = machine_workers.MachineWorkers.of(farm.session.team)
+    listed = Barrier(2)
+    original = machines.call
+
+    def simultaneous(*args, **kwargs):
+        response = original(*args, **kwargs)
+        if args[2] == "list":
+            listed.wait(timeout=10)
+        return response
+
+    monkeypatch.setattr(machines, "call", simultaneous)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(records.learn, ["m2", "m2"]))
+    assert [row["name"] for row in records.rows()] == ["part"]
