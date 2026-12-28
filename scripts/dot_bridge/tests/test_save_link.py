@@ -1,5 +1,6 @@
 """The actual collector and downloader behind a metered local SSH subprocess."""
 
+from contextlib import contextmanager
 import base64
 import zlib
 import hashlib
@@ -69,7 +70,8 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
 
         if fault and len(argv) > 3 and argv[3] == SEND:
             inject = (
-                "sys.stdout.buffer.flush();__import__('time').sleep(60)"
+                "sys.stdout.buffer.flush(); import select; poll = select.poll(); "
+                "poll.register(sys.stdout, 0); poll.poll(30000); sys.exit(0)"
                 if fault == "stall"
                 else "data=bytes(len(data))"
             )
@@ -122,11 +124,34 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
     if not interrupt and not os.getenv("SAVE_LINK_BASELINE_LIMIT"):
         monkeypatch.setattr(compute_save, "SECONDS", 12)  # Each phase fits, the whole transfer does not.
     if fault:
-        from dot_bridge import compute_copy
+        from dot_bridge import compute_copy, save_stream
 
-        if fault == "stall":  # Only this fault is about time. The start of the program counts as well.
-            monkeypatch.setattr(compute_copy, "IDLE_TIMEOUT", 5)
-        failure, code = compute_save.save(manager, HANDLE, dest)
+        with monkeypatch.context() as timer:
+            if fault == "stall":
+                # The peer withholds its second full block. Advance the watchdog clock
+                # when the downloader asks for it, after it has verified the first.
+                now = 0
+                reader = save_stream.reader
+
+                @contextmanager
+                def stalled_reader(*args):
+                    with reader(*args) as read:
+                        full_blocks = 0
+
+                        def read_block(size):
+                            nonlocal full_blocks, now
+                            if size == 524288:
+                                full_blocks += 1
+                                if full_blocks == 2:
+                                    now = 1
+                            return read(size)
+
+                        yield read_block
+
+                timer.setattr(save_stream, "reader", stalled_reader)
+                timer.setattr(compute_copy, "time", SimpleNamespace(monotonic=lambda: now))
+                timer.setattr(compute_copy, "IDLE_TIMEOUT", 0.05)
+            failure, code = compute_save.save(manager, HANDLE, dest)
         assert code == 1 and not (dest / "manifest.json").exists(), failure
         assert ("stopped making progress" if fault == "stall" else "changed save payload") in failure["detail"]
         first = next((dest / "objects").glob("*"))
@@ -134,7 +159,6 @@ def test_save_over_portal(tmp_path, live, monkeypatch, interrupt):  # noqa: F811
         kept = {p.name for p in (dest / "objects").iterdir() if p.stat().st_size == 524288}
         assert kept
         fault = None
-        monkeypatch.setattr(compute_copy, "IDLE_TIMEOUT", 180)
     initial_calls, initial_trips, initial_time = count(), count("trips"), elapsed()
     report, code = compute_save.save(manager, HANDLE, dest)
     duration = time.monotonic() - start if os.getenv("SAVE_LINK_REAL") == "1" else elapsed()
