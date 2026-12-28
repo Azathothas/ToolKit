@@ -547,18 +547,31 @@ def tunnel_returns(home, name, details):
     return "up_at" in tunnel or tunnel.get("attempts", 0) < 3
 
 
-def model_list_ready(home, port):
-    """Whether the gateway of this PC has a model list. Without the service it can try for a minute and longer."""
-    found = []
+def model_list_ready(home):
+    """False if the gateway of this PC has no model list. Without the service it can try for a minute and longer.
 
-    def ask():
-        with contextlib.suppress(Exception):  # Any failure means the same here: no list.
-            found.extend(gateway_catalog(home, port) or ())
+    This is the question of the machine, asked on the way that the supervisor takes for it. A gateway that cannot be
+    asked says nothing here: the machine then finds out by itself.
+    """
+    from http.client import HTTPException
 
-    thread = threading.Thread(target=ask, daemon=True)
-    thread.start()
-    thread.join(CATALOG_S)
-    return bool(found)
+    from .gateway_client import verified_connection
+
+    root = home / ".dot_bridge"
+    try:
+        row = foreground_gateway(root) or read_json(root / "managed.json")
+        token = foreground_token(row) if row.get("token_file") else (root / "managed-token.txt").read_text().strip()
+        link = verified_connection(row, token, CATALOG_S)
+    except (BridgeError, HTTPException, OSError, ValueError, KeyError):
+        return True
+    try:
+        link.request("GET", "/v1/codex/models", headers={"Authorization": f"Bearer {token}"})
+        reply = link.getresponse()
+        return reply.status == 200 and bool(json.loads(reply.read()).get("models"))
+    except (HTTPException, OSError, ValueError, AttributeError):
+        return False
+    finally:
+        link.close()
 
 
 def prepare(home, name, *, wait=20, catalog_wait=60):
@@ -727,9 +740,8 @@ def check(home, name, *, install=False, wait=30):
             report["installed"] = call(home, name, "install", dict(files=CLIENT_FILES), timeout=900, alone=True)
         ensure_supervisor(home, replace=True)
         try:
-            gateway = require_gateway(home)
-            turns = gateway.get("worker_max") or turns
-            served = model_list_ready(home, gateway["port"])
+            turns = require_gateway(home).get("worker_max") or turns
+            served = model_list_ready(home)
             prepare(home, name, wait=wait, **({} if served else {"catalog_wait": 1}))
         except BridgeError as exc:
             if exc.code not in ("machine_client_missing", "machine_tunnel_down"):
