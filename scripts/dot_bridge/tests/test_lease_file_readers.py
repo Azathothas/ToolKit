@@ -35,14 +35,14 @@ WRITER = (
     COMMON
     + """
 manager._store(*lease(1))
-compute_session.write_ssh_names(home, manager.records())
+compute_session.write_ssh_names(home, manager.records)
 print("ready", flush=True)
 end, number, writes = time.monotonic() + seconds, 1, 0
 while time.monotonic() < end:
     number = number % int(sys.argv[4]) + 1
     if number > 1:
         manager._store(lease(number)[0], None if lease(number)[0] in manager.records() else lease(number)[1])
-        compute_session.write_ssh_names(home, manager.records())
+        compute_session.write_ssh_names(home, manager.records)
         writes += 1
 print(json.dumps(dict(writes=writes)))
 """
