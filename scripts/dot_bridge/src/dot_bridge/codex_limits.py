@@ -24,10 +24,24 @@ def _path():
     return Path.home() / ".dot_bridge" / "accounts" / "codex_limit.json"
 
 
+def _valid_row(row):
+    if not isinstance(row, dict):
+        return False
+    for field in ("at", "until"):
+        value = row.get(field)
+        if type(value) not in (int, float):
+            return False
+        try:
+            datetime.fromtimestamp(value, UTC)
+        except (OSError, OverflowError, ValueError):
+            return False
+    return True
+
+
 def _read():
     try:
         rows = json.loads(_path().read_text(encoding="utf8"))
-        return rows if isinstance(rows, dict) else {}
+        return {key: row for key, row in rows.items() if _valid_row(row)} if isinstance(rows, dict) else {}
     except (OSError, ValueError):
         return {}
 
