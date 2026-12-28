@@ -125,15 +125,26 @@ def test_the_gateway_has_a_place_for_each_slot(h, clock, monkeypatch, tmp_path):
     assert h.server.state.concurrency_sem._value == 40
 
 
-def test_a_pool_lists_the_models_of_its_members(h, clock, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("split_catalog", [False, True])
+def test_a_pool_lists_the_models_of_its_members(h, clock, monkeypatch, tmp_path, split_catalog):  # noqa: F811
     """The home of the gateway has no sign-in. Without a list, no machine and no client can start work."""
     models = h.bundle.backend.get_wham_models.return_value
     h.bundle.backend.get_wham_models.return_value = {"models": []}
     pooled(h, monkeypatch, tmp_path)
-    for name in ("a", "b"):
+    for index, name in enumerate(("a", "b")):
         bundle = h.dispatcher._get_clients(SimpleNamespace(codex_home=tmp_path / name))
-        bundle.backend.get_wham_models = Mock(return_value=models)
-    found = h.get("/v1/codex/models").json()["models"]
+        member_models = {"models": models["models"][index::2]} if split_catalog else models
+        bundle.backend.get_wham_models = Mock(return_value=member_models)
+    get_rows = h.server.state.catalog.rows
+
+    def rows(backend, home, *args):
+        offered, source = get_rows(backend, home, *args)
+        return offered, "live_stale" if split_catalog and home == tmp_path / "b" else source
+
+    monkeypatch.setattr(h.server.state.catalog, "rows", rows)
+    response = h.get("/v1/codex/models")
+    assert response.headers["x-dot-bridge-catalog-source"] == ("live_stale" if split_catalog else "live")
+    found = response.json()["models"]
     assert [row["slug"] for row in found][:2] == [row["slug"] for row in models["models"]]
 
 
