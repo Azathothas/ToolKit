@@ -275,14 +275,10 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
     raise exc
 
 
-# Keep provider-specific evidence in the ledger and one public worker quota code.
-_WORKER_QUOTA_CODES = {
-    dot_limits.WORKER,
-    "pool_limited",
-    "usage_limit_exceeded",
-    "insufficient_quota",
-    "out_of_workspace_credits",
-}
+# One public code for a Dot worker limit. Coding clients show the text of its HTTP 400 and stop.
+_WORKER_QUOTA_CODES = {dot_limits.WORKER, "pool_limited"}
+# A Codex limit keeps HTTP 429 and its own code.
+_CODEX_QUOTA_CODES = {"usage_limit_exceeded", "insufficient_quota", "out_of_workspace_credits"}
 
 
 def _quota_message(fields):
@@ -325,6 +321,16 @@ _ENVIRONMENT_FAILURE_STATUS = {
 
 def _client_error_code(code: str | None) -> str:
     return dot_limits.WORKER if code in _WORKER_QUOTA_CODES else code or "worker_failed"
+
+
+def _room_limit(exc, plane):
+    """Dot credits pay for the room, so its limit is a Dot limit under any code of the service."""
+    if plane != "room" or exc.code not in _CODEX_QUOTA_CODES:
+        return exc
+    shown = BridgeError(str(exc), code=dot_limits.WORKER)
+    shown.__cause__ = exc
+    shown.retry_after = getattr(exc, "retry_after", None)
+    return shown
 
 
 def _limit_fields(cause, headers):
@@ -429,6 +435,8 @@ def _failure_status(code: str) -> int:
         return 499
     if code in _WORKER_QUOTA_CODES:
         return 400
+    if code in _CODEX_QUOTA_CODES:
+        return 429
     return _ENVIRONMENT_FAILURE_STATUS.get(code, 502)
 
 
@@ -459,9 +467,9 @@ def _status_for(exc: BaseException) -> int:
         return 404
     if getattr(exc, "code", None) == "rate_limit_exceeded":
         return 503
-    if isinstance(exc, UsageLimitExceededError):
-        return 429
     code = getattr(exc, "code", "")
+    if isinstance(exc, UsageLimitExceededError) or code in _CODEX_QUOTA_CODES:
+        return 429
     if code in ("interrupted", "cancelled", "turn_stalled", "turn_timeout", "request_timeout"):
         return _failure_status(code)
     if code in ("busy", "room_busy"):
@@ -1717,7 +1725,7 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
-                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code):
+                if err_code in (dot_limits.WORKER, "model_unavailable", PolicyRefusal.code, *_CODEX_QUOTA_CODES):
                     body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
@@ -1746,13 +1754,14 @@ def create_http_server(
             if on_refusal is not None:
                 on_refusal(exc)
             self._hold_limit(exc)
-            status = self._wire_status(_status_for(exc), exc)
+            shown = _room_limit(exc, log.get("plane"))
+            status = self._wire_status(_status_for(shown), shown)
             if status == 499 and self._held_writer:
                 fields["outcome"] = "client_disconnected"
             self._log_generation(log, started, status=status, error_code=exc.code, **fields)
             if attempts := log.get("_attempts"):
                 headers = {**(headers or {}), **hedge.queue_headers(attempts[-1][1])}
-            self._send_classified_error(exc, headers)
+            self._send_classified_error(shown, headers)
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
@@ -1846,7 +1855,7 @@ def create_http_server(
                     retryable=False,
                     limit_fields={"source": "server_notice"},
                 )
-            elif status == 429 and isinstance(exc, UsageLimitExceededError):
+            elif status == 429 and (isinstance(exc, UsageLimitExceededError) or exc.code in _CODEX_QUOTA_CODES):
                 self._send_error(
                     429,
                     str(exc),
@@ -4835,7 +4844,8 @@ def create_http_server(
                     self._send_error(
                         _failure_status(failed[0]),
                         failed[1],
-                        err_type="api_error",
+                        err_type="rate_limit_error" if failed[0] in _CODEX_QUOTA_CODES else "api_error",
+                        retryable=False if failed[0] in _CODEX_QUOTA_CODES else None,
                         err_code=failed[0],
                         extra_headers=hdrs,
                         limit_fields=fields,
@@ -4886,6 +4896,8 @@ def create_http_server(
                         event["error"].update(message=message, **fields)
                         if enc.error_code == dot_limits.WORKER:
                             event["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
+                    elif event["type"] == "error" and enc.error_code in _CODEX_QUOTA_CODES:
+                        event["error"].update(type="rate_limit_error", code=enc.error_code)
                     if req.stream:
                         encoded = json.dumps(event)
                         if receipt:
@@ -4915,7 +4927,9 @@ def create_http_server(
                         status = 400
                         hdrs["X-Should-Retry"] = "false"
                         enc.error["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
-                    if status in (429, 529) and enc.error_code != dot_limits.DAILY:
+                    if enc.error_code in _CODEX_QUOTA_CODES:
+                        hdrs["X-Should-Retry"] = "false"
+                    elif status in (429, 529) and enc.error_code != dot_limits.DAILY:
                         hdrs.setdefault("Retry-After", "2")
                     send(self._send_json, status, enc.error, hdrs)
                 else:
@@ -4996,7 +5010,8 @@ def create_http_server(
                 self._send_error(
                     _failure_status(failed[0]),
                     failed[1],
-                    err_type="api_error",
+                    err_type="rate_limit_error" if failed[0] in _CODEX_QUOTA_CODES else "api_error",
+                    retryable=False if failed[0] in _CODEX_QUOTA_CODES else None,
                     err_code=failed[0],
                     extra_headers=hdrs,
                     limit_fields=fields,
@@ -5320,6 +5335,7 @@ def create_http_server(
                 log.update(self._rpc)
                 exc = _for_client(exc)
                 error_code = exc.code
+                exc = _room_limit(exc, log.get("plane"))
                 if writer is None or (exc.code == PolicyRefusal.code and not self._stream_started):
                     status = self._wire_status(_status_for(exc), exc)
                     self._send_classified_error(exc, hdrs)
