@@ -628,3 +628,28 @@ def test_zero_over_without_a_fleet_is_refused_before_start(monkeypatch):
     monkeypatch.setattr(compute_up, "start", lambda *unused: ({"state": "ready"}, 0))
     with pytest.raises(ValidationError, match="--over"):
         compute_up.command(None, args)
+
+
+def test_two_new_lists_with_the_same_prefix_are_independent(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from datetime import UTC, datetime
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2025, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(compute_fleet, "datetime", FixedTime, raising=False)
+    barrier = threading.Barrier(2)
+
+    def begin(n):
+        barrier.wait(timeout=5)
+        fleet = compute_fleet.Fleet.new(tmp_path, "work", {"state": "open", "count": n})
+        fleet.save()
+        return fleet
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(begin, (1, 2))
+    assert a.ident != b.ident
+    assert [json.loads(f.path.read_text())["count"] for f in (a, b)] == [1, 2]

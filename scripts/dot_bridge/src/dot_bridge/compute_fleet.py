@@ -21,8 +21,8 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from copy import copy
-from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
@@ -64,8 +64,7 @@ class Fleet:
 
     @classmethod
     def new(cls, home, prefix, data):
-        stamp = datetime.now(UTC).strftime("%m%d%H%M%S")
-        fleet = cls(home, f"{prefix[:40]}-{stamp}-{os.getpid() % 10_000}", data)
+        fleet = cls(home, f"{prefix[:40]}-{uuid4().hex}", data)
         fleet.path.parent.mkdir(parents=True, exist_ok=True)
         lists = sorted(fleet.path.parent.glob("*.json"), key=lambda path: path.stat().st_mtime)
         for old in lists[:-KEEP_LISTS]:
