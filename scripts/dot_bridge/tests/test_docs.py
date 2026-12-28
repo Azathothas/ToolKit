@@ -741,3 +741,10 @@ def test_guide_explains_the_guest_mapped_file_limit():
 
 def test_standalone_pool_guide_requires_two_profiles():
     assert "at least two distinct profile names" in reference.CLIENTS
+
+
+def test_gateway_share_guide_matches_name_bounds():
+    from dot_bridge.gateway_share import valid_name
+
+    assert valid_name("x" * 128) and not valid_name("x" * 129)
+    assert "1 to 128 ASCII" in reference.GATEWAY_RUN
