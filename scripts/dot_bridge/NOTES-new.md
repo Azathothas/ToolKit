@@ -96,6 +96,8 @@ Send a follow-up from a file or stop the current turn. On a registered lease, ag
 
 ## Better
 
+- Watch for `machine.new_disk` after a service restart. Commands that detect a replacement disk can return exit code 79. Check the lease before resuming work.
+
 - Before streaming, a worker limit returns HTTP 400 with `dot_worker_limit`. The daily limit returns HTTP 429 with `orbit_daily_limit`.
 - A full Codex usage window returns `usage_limit_exceeded`. Check the reported reset before retrying.
 - A worker limit after partial output closes the stream. Retry with full history.

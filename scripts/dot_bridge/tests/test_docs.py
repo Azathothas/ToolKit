@@ -687,3 +687,8 @@ def test_notes_give_the_upload_setting_and_range():
 
     notes = (docs.BRIDGE / "NOTES-new.md").read_text()
     assert SETTING in notes and f"1 to {MOST}" in notes and f"default is {AT_ONCE}" in notes
+
+
+def test_notes_distinguish_new_disk_from_reconnection():
+    notes = (docs.BRIDGE / "NOTES-new.md").read_text()
+    assert "exit code 79" in notes and "machine.new_disk" in notes
