@@ -27,16 +27,22 @@ def home(tmp_path, monkeypatch):
 
 
 class Line:
-    """The service, which counts how many files are on their way at once."""
+    """The service, which counts how many files are on their way at once. With `full` it holds the first ones until so
+    many are there together, so a slow machine changes nothing."""
 
-    def __init__(self, takes=0.05, faults=()):
+    def __init__(self, takes=0.05, faults=(), full=0):
         self.now = self.most = self.sent = 0
+        self.full, self.together = full, threading.Event()
         self.takes, self.faults, self.lock = takes, list(faults), threading.Lock()
 
     def unary(self, method, request, *, timeout):
         with self.lock:
             self.now, self.sent = self.now + 1, self.sent + 1
             self.most = max(self.most, self.now)
+            if self.now >= self.full:
+                self.together.set()
+        self.together.wait(60)
+        with self.lock:
             fault = self.faults.pop(0) if self.faults else None
         time.sleep(self.takes)
         with self.lock:
@@ -47,7 +53,7 @@ class Line:
 
 
 def test_twenty_eight_starts_upload_eight_at_a_time():
-    line = Line()
+    line = Line(full=upload_slots.AT_ONCE)
     service = EnvService(line)
     threads = [threading.Thread(target=service.write_file, args=("env", f"/f{n}", b"x")) for n in range(28)]
     for thread in threads:

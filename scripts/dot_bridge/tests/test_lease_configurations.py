@@ -361,14 +361,22 @@ def test_a_line_each_minute_says_what_a_start_does_while_one_call_waits(account,
     account.refuse[BASE] = held(BASE)
     make, begin = configurations.cloudenv_command, account.start
 
+    def until_said(text):
+        """One call of the service, which takes until the line is there. A busy PC can be late with it."""
+        end = time.monotonic() + 60
+        while not any(text in line for line in account.said) and time.monotonic() < end:
+            time.sleep(0.01)
+
     def slowly(*args, **options):
-        time.sleep(0.4)  # One call of the service.
+        what = (compute_record.waiting.get().get("phase") or ("",))[0]
+        if what and (what() if callable(what) else what) == "making the image":  # And not a look before it.
+            until_said("Still making the image")
         return make(*args, **options)
 
     def start(**options):
         if options["compute_config"] != BASE:
             compute_record.step("checking the portal route")
-            time.sleep(0.4)
+            until_said("Still starting the machine: checking the portal route")
         return begin(**options)
 
     monkeypatch.setattr(configurations, "cloudenv_command", slowly)
