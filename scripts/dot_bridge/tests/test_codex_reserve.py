@@ -112,7 +112,9 @@ def test_a_place_is_free_a_minute_after_the_answer(reserve, monkeypatch, runs):
     tools = [dict(type="function", name="exec_command", parameters=dict(type="object"))] if runs else None
     first = reserve.ask("first", tools=tools)
     assert first.status_code == 200 and (first.json()["output"][-1]["type"] == "function_call") is runs
-    assert reserve.ask("second").status_code == 429
+    refused = reserve.ask("second")
+    # The client waits as long as it is told, and the place can be free much earlier.
+    assert refused.status_code == 429 and 0 < int(refused.headers["retry-after"]) <= 60
     later = time.time() + 70
     monkeypatch.setattr(gateway_share, "time", SimpleNamespace(time=lambda: later))
     assert reserve.ask("second").status_code == (429 if runs else 200)

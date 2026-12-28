@@ -162,6 +162,9 @@ class Shares:
                         ).fetchall()
                         if maximum == 0 or len(active) >= maximum:
                             retry = active[maximum - 1][0] + held if maximum else (until or now + 60)
+                            if tuple(subject) == CODEX:
+                                # A place can be free long before its last possible moment. Clients wait as told.
+                                retry = min(retry, now + REST)
                             raise ShareLimit(*subject, maximum, until, min(retry, until) if until else retry, now)
                     db.execute("INSERT OR REPLACE INTO visits VALUES(?,?,?,?)", (*subject, conversation, now))
 
