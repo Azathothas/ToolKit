@@ -407,6 +407,34 @@ def two_hosts(ssh_config, monkeypatch, tmp_path):  # noqa: F811
     return run
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder that this user cannot write")
+def test_a_problem_names_the_machine_and_the_folder(hub):
+    source, locked = fill(hub.src / "file", 10), hub.dst / "locked"
+    locked.mkdir(mode=0o500)
+    argv = [sys.executable, "-IB", "-c", copy.BOOT]
+
+    def reason(source, target):
+        ends = [copy.Endpoint("ssh", str(source), "box1"), copy.Endpoint("ssh", str(target), "box2")]
+        with pytest.raises(copy.TransferError) as caught:
+            copy.one(ends, lambda end: argv, None, 1, lambda last: None, hub.said.append, via="relay")
+        return str(caught.value)
+
+    hub.said = []
+    assert reason(source, locked / "x") == f"box2: Permission denied: {locked}"
+    assert reason(source, hub.dst / "no/x") == f"box2: No such file or directory: {hub.dst / 'no'}"
+    assert reason(hub.src / "none", hub.dst / "x") == f"box1: No such file or directory: {hub.src / 'none'}"
+
+
+def test_a_machine_that_ssh_does_not_reach_is_named(folders):  # noqa: F811
+    ends = [copy.Endpoint("ssh", str(folders[0]), "typo"), copy.Endpoint("ssh", str(folders[1]), "box2")]
+    gone = [sys.executable, "-c", "import sys; sys.stdin.close(); sys.exit(255)"]
+    grant = {"via": copy.RELAY, "podnet": {}}
+    for _ in range(3):
+        with pytest.raises(copy.TransferError, match="^typo: Endpoint ended .* not a lease .*SSH above") as caught:
+            copy.transfer(ends, [gone, gone], None, grant, 1)
+        assert not caught.value.retryable and not caught.value.unreached
+
+
 def test_lines_that_a_login_prints_do_not_stop_a_copy(folders):  # noqa: F811
     src, dst = folders
     fill(src / "file", 100)

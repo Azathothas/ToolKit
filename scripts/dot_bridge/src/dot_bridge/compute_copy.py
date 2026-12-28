@@ -295,6 +295,21 @@ def heard(process, progress):
     return None
 
 
+def reason_of(word, end):
+    """What an end said. A problem with its files is one of that machine, so the machine is named."""
+    return f"{end.host}: {word['error']}" if word.get("exit") == 1 and end.host else word["error"]
+
+
+def no_start(end):
+    text = "Endpoint ended during setup. "
+    if end.kind == "ssh":
+        text += f"{end.host} is not a lease of this profile, so SSH looked for it with your own configuration. "
+    return (
+        f"{end.host or 'This PC'}: {text}Read the line of SSH above. The copy needs a login without a question, a known "
+        "host key and Python 3.11 or later there."
+    )
+
+
 def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=None):
     way = way_of(grant)
     remote = [i for i, e in enumerate(ends) if e.kind != "local"]
@@ -309,8 +324,6 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             stack.callback(shutdown, process)
             processes.append(process)
             progress()
-            if end.kind != "local":
-                process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
             cfg = dict(
                 path=end.path,
                 home=end.kind != "local",
@@ -327,17 +340,17 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
                 cfg.update(podnet=grant["podnet"])
             elif end.kind == "local":
                 cfg.update(forward=reach(ends[server], forward), host=ends[server].host)
-            send(process, cfg)
+            with contextlib.suppress(OSError):  # An end that is gone already has its reason, and it is read below.
+                if end.kind != "local":
+                    process.stdin.write(str(len(payload)).encode() + b"\n" + payload)
+                send(process, cfg)
         ready = []
-        for proc in processes:
+        for end, proc in zip(ends, processes):
             word = heard(proc, progress)
-            if word is None or "error" in word:
-                raise TransferError(
-                    word["error"]
-                    if word
-                    else "Endpoint ended during setup. Check its SSH diagnostic, login and Python installation.",
-                    [word["exit"] if word else proc.wait()],
-                )
+            if word is None:
+                raise TransferError(no_start(end), [proc.wait()])
+            if "error" in word:
+                raise TransferError(reason_of(word, end), [word["exit"]])
             ready.append(word)
         for i, proc in enumerate(processes):
             send(proc, ready[1 - i])
@@ -387,9 +400,10 @@ def transfer(ends, commands, forward, grant, streams, show=show_progress, stop=N
             codes = [refused[0]["exit"] if refused else processes[0].poll()]
             codes.append(failure["exit"] if failure and "exit" in failure else processes[1].poll())
             # What broke at the source is the cause. The target only sees that its streams end.
-            first = refused[0] if refused and refused[0]["exit"] != 75 else failure or (refused and refused[0])
+            at_source = refused and (refused[0]["exit"] != 75 or not failure)
+            first = refused[0] if at_source else failure
             raise TransferError(
-                first["error"]
+                reason_of(first, ends[0 if at_source else 1])
                 if first
                 else "Receiver did not confirm publication. Check the endpoint diagnostic and destination, then repeat the copy.",
                 codes,

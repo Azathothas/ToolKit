@@ -389,8 +389,11 @@ def report(exc):
     code = UNREACHED if type(exc).__name__ == "Unreached" else 75 if transient else 1
     if not getattr(exc, "reported", False):
         exc.reported = True
+        text = str(exc) or type(exc).__name__
+        if isinstance(exc, OSError) and exc.errno and exc.strerror:
+            text = exc.strerror + (f": {exc.filename}" if exc.filename else "")
         try:
-            files.message({"error": str(exc)[:1024] or type(exc).__name__, "exit": code})
+            files.message({"error": text[:1024], "exit": code})
         except OSError:
             print(f"compute copy: {exc}", file=sys.stderr, flush=True)
     return code

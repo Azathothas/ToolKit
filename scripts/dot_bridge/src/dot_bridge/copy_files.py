@@ -264,6 +264,8 @@ class Directory:
             os.mkdir(self.at(name), 0o700, dir_fd=self.dir_fd)
         except FileExistsError:
             return False
+        except OSError as exc:  # The name alone, which can be one of ours, does not say where.
+            raise type(exc)(exc.errno, exc.strerror, str(self.path)) from None
         return True
 
     def unlink(self, name):
@@ -280,7 +282,11 @@ class Directory:
         if os.name == "nt":
             fd = copy_windows.open_fd(path, 0, directory=True)
         else:
-            fd = os.open(name, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.fd)
+            flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+            try:
+                fd = os.open(name, flags, dir_fd=self.fd)
+            except OSError as exc:
+                raise type(exc)(exc.errno, exc.strerror, str(path)) from None
         try:
             if os.name == "nt":
                 info = path.lstat()
