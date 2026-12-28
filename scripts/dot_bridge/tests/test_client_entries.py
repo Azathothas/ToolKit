@@ -285,3 +285,13 @@ def test_manual_server_using_reserved_name_survives_setup(accounts, uninstall):
     with pytest.raises(ValidationError, match="Another command"):
         install_mcp.update_codex_config(home, command=str(launcher), uninstall=uninstall)
     assert path.read_bytes() == before
+
+
+def test_inspection_error_never_recommends_removing_the_file(accounts, isolated_env):
+    launcher, _ = accounts
+    path = isolated_env / ".claude.json"
+    path.write_bytes(b"{")
+    rows = client_entries.repair_known([], launcher, apply=False)
+    (note,) = client_entries.advice(rows)
+    assert "Cannot read" in note and str(path) in note
+    assert "remove" not in note and "does not start" not in note

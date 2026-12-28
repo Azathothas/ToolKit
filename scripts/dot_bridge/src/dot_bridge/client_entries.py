@@ -261,7 +261,10 @@ def advice(files):
     lines = []
     for path, rows in files.items():
         for row in rows:
-            what = f"The client entry {row['name']} in {path}" if row["name"] else f"The client file {path}"
+            if row["name"] is None:
+                lines.append(f"Could not inspect the client file {path}. {row['problem']}")
+                continue
+            what = f"The client entry {row['name']} in {path}"
             if row["action"] == "repair":
                 lines.append(f"{what} does not start. {row['change']} Run dot_bridge update to repair it.")
             if row["problem"]:
