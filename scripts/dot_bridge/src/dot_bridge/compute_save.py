@@ -191,6 +191,12 @@ def program_of(module):
     )
 
 
+def questions_of_the_look():
+    """LOOK without its walk: a save has one of its own, and a command of Windows has a limit."""
+    start, end = LOOK.index("def walk(root,omit):\n"), LOOK.index("\nwalk(work,lambda")
+    return LOOK[:start] + "def walk(root,omit): pass" + LOOK[end:]
+
+
 def beside(held, why, manifest):
     """Volumes, containers and jobs of the machine, which no save takes: rows for the list of what is not saved."""
     if held is None:
@@ -482,7 +488,15 @@ def save(manager, lease, directory=None, *, credentials=False, skip_copy=False, 
                 certificate=row["compute"].get("guest_ca_sha256"), link=hashlib.sha256(LINK_PROGRAM).hexdigest()
             )
             program = program_of(save_collect) + "\nOURS.update(" + repr(ours) + ")"
-            program += "\nprepare(Path(" + repr(remote) + "), " + repr(LOOK) + ", " + repr(credentials) + ")"
+            program += (
+                "\nprepare(Path("
+                + repr(remote)
+                + "), "
+                + repr(questions_of_the_look())
+                + ", "
+                + repr(credentials)
+                + ")"
+            )
 
             def fetch(name, size):
                 deadline = time.monotonic() + SECONDS

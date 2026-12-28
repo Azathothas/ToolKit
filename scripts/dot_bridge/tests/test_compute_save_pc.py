@@ -545,6 +545,10 @@ def test_a_command_that_windows_cannot_start_is_refused_in_words(windows):
 
 
 def test_the_program_of_the_save_has_room(pc):
-    program = compute_save.program_of(compute_save.save_collect) + repr(compute_save.LOOK)
-    packed = compute_checkpoint.packed_command(["python3", "-IB", "-c", program], True)
-    assert len(packed[3]) < 24_000
+    look = compute_save.questions_of_the_look()
+    compile(look, "look", "exec")
+    assert "os.scandir" not in look and "def check(" in look and "while queue:" in look
+    packed = compute_checkpoint.packed_command(
+        ["python3", "-IB", "-c", compute_save.program_of(compute_save.save_collect) + repr(look)], True
+    )
+    assert len(packed[3]) < 23_500  # The arguments and the options of ssh come on top.
